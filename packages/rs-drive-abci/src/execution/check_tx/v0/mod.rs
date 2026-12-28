@@ -3317,7 +3317,7 @@ mod tests {
             )
             .expect("expected to get key pair");
 
-        signer.add_identity_public_key(key.clone(), private_key);
+        signer.add_identity_public_key(key.clone(), &private_key);
 
         let (_, pk) = ECDSA_SECP256K1
             .random_public_and_private_key_data(&mut rng, platform_version)

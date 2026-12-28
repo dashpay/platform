@@ -197,8 +197,8 @@ mod tests {
             .expect("expected to fetch balances")
             .expect("expected to have an identity to get balance from");
 
-        // From protocol version 16 the identity registers post-quantum keys (ML_DSA_65_HASH256
-        // keys), which cost more than the ECDSA keys the protocol version 13 twin registers.
+        // From protocol version 16 the identity registers post-quantum keys (an
+        // ML_DSA_65_ECDSA_P384 master key and ML_DSA_65_HASH256 keys), which cost more than the ECDSA keys the protocol version 13 twin registers.
         let key_types: Vec<KeyType> = outcome
             .abci_app
             .platform
@@ -214,9 +214,10 @@ mod tests {
             .values()
             .map(|key| key.key_type())
             .collect();
-        assert_eq!(key_types, [KeyType::ML_DSA_65_HASH256; 5]);
+        assert_eq!(key_types[0], KeyType::ML_DSA_65_ECDSA_P384);
+        assert_eq!(key_types[1..], [KeyType::ML_DSA_65_HASH256; 4]);
 
-        // Each of those keys is found by a hash of its 32 bytes, one block, which registering
+        // Each hashed key is found by a hash of its 32 bytes, one block, which registering
         // the key pays for.
         let hashing = &platform_version.fee_version.hashing;
         let lookup_hash_price = hashing.sha256_ripe_md160_base + hashing.sha256_per_block;
@@ -226,9 +227,17 @@ mod tests {
         // 53), and an insert into a deeper tree costs more processing.
         let deeper_lookup_tree = 1_343_940;
         let balance_were_the_lookup_hashes_free = 99849473080 - 4_502_250;
+        // What the master key costs beyond a fifth hashed key whose lookup hash is free: 1,969
+        // more bytes of key data stored, about 5,380 more bytes of transaction, and its proof of
+        // possession and lookup hash checked. It is listed in the tree of unique key hashes,
+        // where an entry stores less than in the other.
+        let master_key = 87_236_060;
         assert_eq!(
             balance,
-            balance_were_the_lookup_hashes_free - 5 * lookup_hash_price - deeper_lookup_tree
+            balance_were_the_lookup_hashes_free
+                - master_key
+                - 4 * lookup_hash_price
+                - deeper_lookup_tree
         )
     }
 

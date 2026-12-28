@@ -1330,7 +1330,7 @@ pub enum PlatformWalletFFIResultCode {
     /// refuse a key an identity update adds or the limits a key limits update
     /// would leave a key with: a key type that may no longer be added (an
     /// `ECDSA_HASH160` key from protocol version 16, consensus error 10541),
-    /// or a temporary classical key with a total budget or an expiry beyond
+    /// a MASTER key of a type that may not be one (10543), or a temporary classical key with a total budget or an expiry beyond
     /// what such a key may carry (10542, and 40223, which the network charges
     /// for). Refused before anything was signed or sent: not sent, nothing
     /// was charged. Not retryable as it is: the host changes the key or the

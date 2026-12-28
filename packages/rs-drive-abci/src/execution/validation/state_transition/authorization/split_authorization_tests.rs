@@ -321,8 +321,10 @@ pub(in crate::execution::validation::state_transition) fn archive_pair(
         [SlotDeclaration::Address(AddressSlot::P2pkh), SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
             66 + 1_671
         }
-        [SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
-            2 * 3_312 + 1_671
+        [SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::Address(AddressSlot::P2sh { .. })] =>
+        {
+            // The proofs of a composite master key and of an ML-DSA-65 key
+            3_408 + 3_312 + 1_671
         }
         _ => RawStateTransition::split(&complete.transition, None, version)
             .unwrap()
@@ -783,7 +785,7 @@ async fn create_expiring_at(seed: u64, ty: KeyType, expires_at: Option<u64>) -> 
         unreachable!()
     };
     for (index, key) in create.public_keys_mut().iter_mut().enumerate() {
-        if ty.is_unique_key_type() {
+        if key.key_type().is_unique_key_type() {
             let public = identity.get_public_key_by_id(key.id()).unwrap();
             key.set_signature(
                 signer
@@ -894,7 +896,7 @@ async fn should_commit_identity_create_and_top_up_and_check_only_the_split_repla
     let (bad_pop, _) = pair(&with_tampered_proof(create.clone()));
     assert_matches!(
         assert_unpaid(&platforms[0], &bad_pop),
-        ConsensusError::SignatureError(SignatureError::BasicMLDSAError(_))
+        ConsensusError::SignatureError(SignatureError::BasicMLDSAECDSAP384Error(_))
     );
     let top_up = sign_lock(top_up(&owner.identity, 903), 903);
     for (st, seed) in [(create, 902), (top_up, 903)] {
@@ -1135,7 +1137,7 @@ async fn should_reject_an_extra_possession_on_a_hash_key() {
     let StateTransition::IdentityCreate(st) = &mut split.transition else {
         unreachable!()
     };
-    st.public_keys_mut()[0].set_signature(vec![1; 65].into());
+    st.public_keys_mut()[1].set_signature(vec![1; 65].into());
     assert_matches!(
         verify(&split).errors.as_slice(),
         [ConsensusError::SignatureError(

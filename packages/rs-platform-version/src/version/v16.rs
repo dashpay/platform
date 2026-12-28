@@ -502,9 +502,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       key at the MEDIUM security level (note 14); and as an ECDSA_SECP256K1 key for
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
-///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16), ML_DSA_44
-///       (note 17) or ML_DSA_65_ECDSA_P384_HASH256 (note 55).
+///     - A key added at MASTER is held to more: its type must hold even if ML-DSA is broken,
+///       so it is ML_DSA_65_ECDSA_P384 (note 16), its hash ML_DSA_65_ECDSA_P384_HASH256
+///       (note 55) or SLH_DSA_SHA2_128S (note 7). Key structure validation 2 refuses a MASTER
+///       key of another post-quantum type that signs (ML_DSA_65, ML_DSA_65_HASH256, ML_DSA_44) with
+///       `IdentityPublicKeyTypeNotAllowedForMasterError` (10543, a new error appended to
+///       `BasicError`), charged as the refusal of a classical key is. A classical MASTER key
+///       keeps 10541. Below MASTER nothing changes, and a MASTER key already on an identity
+///       keeps working.
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
@@ -528,8 +533,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       and DER). A proof of possession that does not verify is `BasicMLDSAECDSAP384Error`
 ///       (20022, a new error appended to `SignatureError`); a transition signature that does
 ///       not is `InvalidStateTransitionSignatureError` (20002), unpaid.
-///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
-///       and security level a key that signs may have, a MASTER key included; not ENCRYPTION
+///     - It is a post-quantum key and is allowed for every purpose and security level a key
+///       that signs may have, a MASTER key included (note 15); not ENCRYPTION
 ///       or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540). Key
 ///       structure validation 2 (note 15) allows it.
 ///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384`, 500,000
@@ -558,8 +563,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       signature by the other. A proof of possession that does not verify is
 ///       `BasicMLDSA44Error` (20023, a new error appended to `SignatureError`); a transition
 ///       signature that does not is `InvalidStateTransitionSignatureError` (20002), unpaid.
-///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
-///       and security level a key that signs may have, a MASTER key and a VOTING key included;
+///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose a
+///       key that signs may have, a VOTING key included, at every security level but MASTER;
 ///       not ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
 ///       10540). Key structure validation 2 (note 15) allows it.
 ///     - Checking one signature costs `verify_signature_ml_dsa_44`, 60,000 credits, a new
@@ -1340,7 +1345,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)
-        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, and a temporary one without a budget of at most 10 Dash (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 47)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, a MASTER key that rests on ML-DSA alone, and a temporary classical key without a budget of at most 10 Dash (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 47)
         // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: split form 0 (note 48), a private document create of version 1 names the stores it appends to, each a bucket of a private type (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)

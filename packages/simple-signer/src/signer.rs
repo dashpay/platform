@@ -88,13 +88,42 @@ impl Debug for SimpleSigner {
 }
 
 impl SimpleSigner {
-    /// Add a key to the signer
+    /// Add a key to the signer, with its private key of whatever size the key's type has. It
+    /// replaces a private key of another size the signer held for the key.
     pub fn add_identity_public_key(
         &mut self,
         public_key: IdentityPublicKey,
-        private_key: [u8; 32],
+        private_key: impl AsRef<[u8]>,
     ) {
-        self.private_keys.insert(public_key, private_key);
+        let private_key = private_key.as_ref();
+        match private_key.try_into() {
+            Ok(private_key) => {
+                self.private_keys_of_other_sizes.remove(&public_key);
+                self.private_keys.insert(public_key, private_key);
+            }
+            Err(_) => self
+                .add_identity_public_key_with_private_key_bytes(public_key, private_key.to_vec()),
+        }
+    }
+
+    /// Add a key a transition of this block creates, with its private key of whatever size the
+    /// key's type has: one of 32 bytes is held apart until [`Self::commit_block_keys`], one of
+    /// another size is held with the others from now on, as `private_keys_of_other_sizes` says.
+    pub fn add_identity_public_key_in_creation(
+        &mut self,
+        public_key: IdentityPublicKey,
+        private_key: impl AsRef<[u8]>,
+    ) {
+        let private_key = private_key.as_ref();
+        match private_key.try_into() {
+            Ok(private_key) => {
+                self.private_keys_of_other_sizes.remove(&public_key);
+                self.private_keys_in_creation
+                    .insert(public_key, private_key);
+            }
+            Err(_) => self
+                .add_identity_public_key_with_private_key_bytes(public_key, private_key.to_vec()),
+        }
     }
 
     /// Add a key whose private key is not 32 bytes to the signer: an ECDSA_P384 key and its 48
@@ -104,6 +133,9 @@ impl SimpleSigner {
         public_key: IdentityPublicKey,
         private_key: Vec<u8>,
     ) {
+        // `sign` looks among the 32 byte keys first.
+        self.private_keys.remove(&public_key);
+        self.private_keys_in_creation.remove(&public_key);
         self.private_keys_of_other_sizes
             .insert(public_key, private_key);
     }
@@ -743,6 +775,38 @@ mod tests {
             ),
             "{refused:?}"
         );
+    }
+
+    /// Adding a key again replaces the private key held for it, whatever the size of either and
+    /// whichever way it is added: `sign` never finds the one from before.
+    #[test]
+    fn should_replace_a_private_key_of_another_size_when_a_key_is_added_again() {
+        let private_key = [0x21; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let key = key_of(
+            KeyType::ML_DSA_65_ECDSA_P384,
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&private_key)
+                .expect("expected a public key"),
+        );
+        let held = |signer: &SimpleSigner| {
+            (
+                signer.private_keys.contains_key(&key),
+                signer.private_keys_in_creation.contains_key(&key),
+                signer.private_keys_of_other_sizes.contains_key(&key),
+            )
+        };
+
+        let mut signer = SimpleSigner::default();
+        signer.add_identity_public_key(key.clone(), [0x21; 32]);
+        signer.add_identity_public_key_in_creation(key.clone(), [0x21; 32]);
+        assert_eq!(held(&signer), (true, true, false));
+        assert!(sign_now(&signer, &key, b"message").is_err());
+
+        signer.add_identity_public_key_in_creation(key.clone(), private_key);
+        assert_eq!(held(&signer), (false, false, true));
+        assert!(sign_now(&signer, &key, b"message").is_ok());
+
+        signer.add_identity_public_key(key.clone(), [0x21; 32]);
+        assert_eq!(held(&signer), (true, false, false));
     }
 
     /// Printing a signer shows which public keys it holds and none of their private keys, of

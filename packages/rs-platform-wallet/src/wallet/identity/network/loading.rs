@@ -10,11 +10,11 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::BlockTime;
-use dash_sdk::platform::identity_keys::{look_up_identity_index, MasterKeyHash};
+use dash_sdk::platform::identity_keys::IdentityIndexLookup;
 use dash_sdk::platform::Fetch;
 
 use super::master_key_lookup::{
-    identity_for_index, seed_master_key_hashes, warn_of_identities_left_out, IdentityForIndex,
+    identity_for_index, look_up_by_seed, warn_of_identities_left_out, IdentityForIndex,
     ResidentMasterKeys,
 };
 use super::*;
@@ -49,14 +49,15 @@ enum ResolvedLoadKeys<'a> {
 }
 
 impl ResolvedLoadKeys<'_> {
-    fn into_hashes(
+    async fn look_up(
         self,
+        sdk: &dash_sdk::Sdk,
         network: key_wallet::Network,
         identity_index: u32,
-    ) -> WalletResult<Vec<MasterKeyHash>> {
+    ) -> WalletResult<IdentityIndexLookup> {
         match self {
-            Self::Resident(resident) => resident.into_hashes(network, identity_index),
-            Self::Seed(seed) => seed_master_key_hashes(seed, network, identity_index),
+            Self::Resident(resident) => resident.look_up(sdk, network, identity_index).await,
+            Self::Seed(seed) => look_up_by_seed(sdk, seed, network, identity_index).await,
         }
     }
 }
@@ -82,7 +83,7 @@ impl IdentityWallet {
     /// wallet has no private key`. The caller resolves the wallet's mnemonic into `seed` on demand
     /// (see the FFI resolver path) and hands it in here; the hashes are the ones a key-resident
     /// wallet with the same seed, and the discovery scan, look the index up by
-    /// (`master_key_lookup::seed_master_key_hashes`), so a load finds the same identity.
+    /// (`master_key_lookup::look_up_by_seed`), so a load finds the same identity.
     pub async fn load_identity_by_index_from_seed(
         &self,
         identity_index: u32,
@@ -116,19 +117,19 @@ impl IdentityWallet {
                 .identity_id_at_index(&wallet_id, identity_index);
             (keys, network, holder)
         };
-        let hashes = keys.into_hashes(network, identity_index)?;
-
-        let lookup = look_up_identity_index(&self.core.sdk, &hashes).await;
-        for (key_type, e) in &lookup.unanswered {
-            tracing::warn!(
-                "Failed to query identity at index {} by its {} master key: {}",
-                identity_index,
-                key_type,
-                e
-            );
-        }
+        let lookup = keys
+            .look_up(&self.core.sdk, network, identity_index)
+            .await?;
         if lookup.found.is_empty() {
             return match lookup.unanswered.into_iter().next() {
+                None if !lookup.unverified.is_empty() => {
+                    Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "the identity {} at identity index {identity_index} names this wallet's \
+                         master key but holds keys the wallet's seed does not give, so it is not \
+                         loaded as the wallet's",
+                        lookup.unverified[0]
+                    )))
+                }
                 None => {
                     self.ensure_current_generation().await?;
                     Ok(None)

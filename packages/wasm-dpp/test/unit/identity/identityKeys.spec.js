@@ -170,8 +170,15 @@ describe('identity keys', () => {
   });
 
   describe('validateIdentityPublicKeysStructure', () => {
-    function keysOfType(keyType, securityLevels) {
+    // Keys of `otherKeyType`, but for a master key, which is an ML_DSA_65_ECDSA_P384 key unless
+    // `masterKeyType` says otherwise
+    function keysOfType(
+      otherKeyType,
+      securityLevels,
+      masterKeyType = TYPES.ML_DSA_65_ECDSA_P384,
+    ) {
       return securityLevels.map((securityLevel, keyId) => {
+        const keyType = securityLevel === SECURITY_LEVELS.MASTER ? masterKeyType : otherKeyType;
         const key = new IdentityPublicKey(1);
         key.setId(keyId);
         key.setType(keyType);
@@ -185,7 +192,7 @@ describe('identity keys', () => {
       });
     }
 
-    it('should admit the ML_DSA_65 keys an identity registers', () => {
+    it('should admit the keys an identity registers', () => {
       const keys = keysOfType(TYPES.ML_DSA_65, [
         SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH, SECURITY_LEVELS.CRITICAL,
       ]);
@@ -197,6 +204,26 @@ describe('identity keys', () => {
       );
 
       expect(result.isValid()).to.equal(true);
+    });
+
+    it('should refuse a master key that rests on ML-DSA alone', () => {
+      [TYPES.ML_DSA_65, TYPES.ML_DSA_65_HASH256, TYPES.ML_DSA_44].forEach((masterKeyType) => {
+        const keys = keysOfType(
+          TYPES.ML_DSA_65,
+          [SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH],
+          masterKeyType,
+        );
+
+        const result = validateIdentityPublicKeysStructure(
+          keys.map((key) => key.toBuffer()),
+          true,
+          getLatestProtocolVersion(),
+        );
+
+        expect(result.isValid()).to.equal(false);
+        expect(result.getFirstError().getCode()).to.equal(10543);
+        expect(result.getFirstError().message).to.include('MASTER');
+      });
     });
 
     it('should refuse a key that is not given serialized', () => {
