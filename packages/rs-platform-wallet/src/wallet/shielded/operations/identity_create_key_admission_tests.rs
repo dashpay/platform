@@ -17,7 +17,7 @@ use dpp::shielded::OrchardBundleParams;
 use dpp::{
     block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
     consensus::{basic::BasicError, ConsensusError},
-    util::ml_dsa_65,
+    util::slh_dsa_sha2_128s,
     version::LATEST_VERSION,
 };
 use grovedb_commitment_tree::ProvingKey;
@@ -179,7 +179,7 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
     .await
     .unwrap_err();
 
-    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
             if message.contains("protocol version"));
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
@@ -194,8 +194,8 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
         &sdk,
         &store,
         master_key(
-            KeyType::ML_DSA_65,
-            ml_dsa_65::public_key_from_seed(&[3; 32]),
+            KeyType::SLH_DSA_SHA2_128S,
+            slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
         ),
     )
     .await
@@ -220,8 +220,8 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
 async fn should_refuse_a_create_with_a_deprecated_fallback_address_before_proving() {
     let sdk = sdk_at_the_latest_protocol_version().await;
     let master = master_key(
-        KeyType::ML_DSA_65,
-        ml_dsa_65::public_key_from_seed(&[3; 32]),
+        KeyType::SLH_DSA_SHA2_128S,
+        slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
     );
     for fallback in [
         PlatformAddress::P2pkh([0x11; 20]),
@@ -258,8 +258,8 @@ async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
         &sdk,
         &store,
         master_key(
-            KeyType::ML_DSA_65,
-            ml_dsa_65::public_key_from_seed(&[3; 32]),
+            KeyType::SLH_DSA_SHA2_128S,
+            slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
         ),
     )
     .await
@@ -274,12 +274,12 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
     let sdk = sdk_at_the_latest_protocol_version().await;
     let store = store_with_a_note();
     let master = master_key(
-        KeyType::ML_DSA_65,
-        ml_dsa_65::public_key_from_seed(&[3; 32]),
+        KeyType::SLH_DSA_SHA2_128S,
+        slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
     );
     let other = master_key(
-        KeyType::ML_DSA_65,
-        ml_dsa_65::public_key_from_seed(&[4; 32]),
+        KeyType::SLH_DSA_SHA2_128S,
+        slh_dsa_sha2_128s::public_key_from_seed(&[4; 32]),
     );
 
     let duplicate = create_with_pairs(

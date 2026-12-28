@@ -71,12 +71,12 @@ export function TokenQueriesScreen() {
       />
       <Action
         call="getIdentitiesTokenBalances"
-        note="iOS only."
+        note="iOS leaves out identities that never held the token; Android gives them null."
         run={() => getIdentitiesTokenBalances(managerId, idList(identityIds), tokenId)}
       />
       <Action
         call="getIdentityTokenInfos"
-        note="iOS only. Empty token ids: every token."
+        note="Both platforms refuse it without tokenIds, and with a limit or offset."
         run={() =>
           getIdentityTokenInfos(managerId, {
             identityId,
@@ -93,7 +93,6 @@ export function TokenQueriesScreen() {
       </Action>
       <Action
         call="getIdentitiesTokenInfos"
-        note="iOS only."
         run={() => getIdentitiesTokenInfos(managerId, idList(identityIds), tokenId)}
       />
       <Action

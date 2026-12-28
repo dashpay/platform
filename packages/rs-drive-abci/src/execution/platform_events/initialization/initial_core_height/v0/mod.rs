@@ -32,18 +32,18 @@ where
         let fork_info = self.core_rpc.get_fork_info("mn_rr")?.ok_or(
             ExecutionError::InitializationForkNotActive("fork is not yet known".to_string()),
         )?;
-        if !fork_info.active || fork_info.height.is_none() {
+        let mn_rr_fork_height = match fork_info.height {
+            Some(height) if fork_info.active => height,
             // fork is not good yet
-            return Err(ExecutionError::InitializationForkNotActive(format!(
-                "fork is not yet known (currently {:?})",
-                fork_info
-            ))
-            .into());
-        } else {
-            tracing::debug!(?fork_info, "core fork mn_rr is active");
+            _ => {
+                return Err(ExecutionError::InitializationForkNotActive(format!(
+                    "fork is not yet known (currently {:?})",
+                    fork_info
+                ))
+                .into())
+            }
         };
-        // We expect height to present if the fork is active
-        let mn_rr_fork_height = fork_info.height.unwrap();
+        tracing::debug!(?fork_info, "core fork mn_rr is active");
 
         let initial_height = if let Some(requested) = requested {
             tracing::debug!(
@@ -67,7 +67,9 @@ where
 
             let current_time = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("Time went backwards") // Copilot rocks :))
+                .map_err(|_| {
+                    ExecutionError::InitializationError("the system clock is before the Unix epoch")
+                })?
                 .as_millis() as TimestampMillis;
 
             if block_time > current_time {

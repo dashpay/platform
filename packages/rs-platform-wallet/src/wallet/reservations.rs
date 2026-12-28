@@ -2,10 +2,8 @@
 
 use dashcore::Transaction;
 use key_wallet::account::AccountType;
-use key_wallet_manager::WalletManager;
-use tokio::sync::RwLock;
 
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::wallet::ledger::WalletLedger;
 
 /// Refuse consumption at 20 `last_processed_height` blocks, before key-wallet can sweep the
 /// reservation at 24. The margin accommodates a lagging processed height. Releasing an expired
@@ -31,14 +29,13 @@ pub(crate) fn reservation_expired(registered_height: u32, current_height: Option
 /// in-broadcast fence) only after it returns. A caller holding a pin records
 /// its released verdict on the pin before awaiting.
 pub(crate) async fn release_reservation_after_rejected_broadcast(
-    wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
-    wallet_id: &WalletId,
+    ledger: &WalletLedger,
     funding_accounts: &[AccountType],
     tx: &Transaction,
     reservation_token: Option<key_wallet::ReservationToken>,
 ) {
-    let wm = wallet_manager.read().await;
-    let Some((_, info)) = wm.get_wallet_and_info(wallet_id) else {
+    let wallet_id = ledger.wallet_id();
+    let Ok(info) = ledger.read().await else {
         tracing::warn!(
             wallet_id = %hex::encode(wallet_id),
             ?funding_accounts,

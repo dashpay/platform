@@ -2,7 +2,7 @@ package org.dashfoundation.example.services
 
 /**
  * The single place a derived identity private key is persisted and then
- * scrubbed. Both registration-key provisioning ([DashpayKeyProvisioning]) and
+ * scrubbed. Both a new identity's key store ([NewIdentityKeyStore]) and
  * the add-key flow ([IdentityKeyAdditionFlow]) route their one allowed Kotlin
  * persist step through here, so the secret-handling discipline — store the
  * scalar, then zero the JVM copy on both the success and the failure path —

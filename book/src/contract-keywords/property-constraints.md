@@ -283,6 +283,8 @@ A write that changes no property is not judged against a rule that compares prop
 | `{ "sumOf": ["pledge", "amount"] }` | The total `amount` over every `pledge` | `documentsSummable: "amount"` |
 | `{ "sumOf": ["pledge", "amount", { "campaignId": "campaignRef" }] }` | The total over those matching the filter | An index with `summable: "amount"` whose properties are exactly the filter's keys |
 
+From protocol version 16, an index answering a filtered `countOf` or `sumOf` must list each filter key exactly once. For example, an index on `(a, a)` cannot answer a filter on `a` and `b`. Registration and update apply this rule to every submitted type, including a type already in the contract (`InvalidContractStructure`, 10231). Count and sum queries require the part of the index they use to cover every filter field.
+
 A filter maps each key, a property of the counted type or `$ownerId`, to the value it must take, read from the document being written (never `$actorId`: a total does not depend on who signs, though a rule may compare one beside an actor comparison): one of its properties (`"campaignRef"`), `$ownerId`, `$id` (its own id, for an identifier key), an integer, or a `{ "const": ... }` string or base58 identifier. From protocol version 15 a key may also be a byte array property, matched by a byte array property of the document: `{ "countOf": ["preorder", { "nameHash": "nameHash" }] }` counts the preorders holding the same hash as the one being written. The counted type may be the rule's own. `$id` counts the documents pointing at this one: `{ "countOf": ["vote", { "pollId": "$id" }] }` is how many votes name the poll being written.
 
 From protocol version 15 a key may instead match **any element** of a [typed array](typed-arrays.md) of the document being written, with `{ "in": "<array property>" }`. The total is then over the counted documents whose key is one of the list's distinct elements: for a `countOf`, how many of them there are. A list the document leaves out, or an empty one, matches nothing and reads 0, and a list holding an element twice counts its documents once.
@@ -312,7 +314,7 @@ A post is refused when one of its `tags` is the `tag` of a `bannedTag` document.
 - **Judged when the rule's own type is written.** A rule is never judged on writes of the type it counts. On its own type it holds for good, since every write that could raise the total is judged; a type with a contested index cannot total its own documents, since a document a contest awards is stored without any rule judged. On another type it is only checked when its own type is written, and can go stale later: deleting a `profile` does not undo a `post` that needed one. Deletes are not judged, so a lower bound can be broken by deleting documents, unless the counted type's [`deleteConstraints`](deletion.md#deleteconstraints) hold it.
 - **Transfers, purchases and price updates.** A total that depends on the owner (a filter value of `$ownerId`, or a `$ownerId` key on the rule's own type) is read again for a transfer or purchase, the document counted toward its new owner. A rule a transfer, purchase or price update judges for another read (`$transferredAt…`, `$updatedAt…` or `$revision`, of either version) reads its totals too.
 - **Billed.** Each total is a state read billed with the write. A total two rules read alike is read once. A total matching a key by the elements of an array is one state read per distinct element the document holds.
-- **Every earlier write counts.** A document batch carries one transition, and each state transition of a block is applied before the next is validated, so a total includes every write before it.
+- **Every earlier write counts.** During block execution a total includes writes from earlier state transitions and, in a PV16 atomic batch, the items already applied in that transaction.
 - **SDK pre-checks** cannot read state, so they do not judge a rule reading a total.
 
 ## Values of a referenced document
@@ -390,7 +392,7 @@ holds for a `b` of 0 without dividing by it. The same two conditions the other w
 
 ## Rules at registration
 
-The meta-schema checks the shape (`JsonSchemaError`, 10101):
+The meta-schema checks the shape (`JsonSchemaError`, 10101 with full validation; a node parses first and answers 10231 for what the parser refuses too):
 
 - the keyword is an object of one or more rules, named with 1 to 64 letters, digits or underscores;
 - every condition and every operator object has exactly one key;
@@ -405,7 +407,7 @@ The parser then checks the rules against the document type (`InvalidContractStru
 - every path an integer expression reads names an integer or boolean property; every path `length` or `byteLength` measures names a string property, and every path `count` counts an array or byte array property; every path `byteAt` reads, and every path a `startsWith` or `endsWith` of byte arrays tests, names a byte array property, within its `maxItems` when it declares one: an index below it, a constant no longer than it; every path a `contains` looks in names a typed array property whose elements are integers, strings or identifiers, of the kind of the value looked for (a string constant among them in the elements' `enum` when they declare one); every path compared with a string, or tested by `startsWith` or `endsWith`, names a string property, and a constant tested against one with an `enum` starts or ends one of its values; every path compared with an identifier names an identifier property; every path `present`, `absent` or `countPresent` tests names a property of any type, an object included;
 - no rule reads a property that is `transient` or inside a transient object, since a stored document could never be held to it;
 - every comparison and `in` reads at least one property: a comparison of constants would hold for every document or for none;
-- strings and identifiers are compared only with `equal`, `notEqual` and `in`; a string is never compared with an identifier; a byte array is tested only by `startsWith` and `endsWith`, against hex constants (an even number of hex digits) and other byte arrays, never a string or an identifier, and takes no default; a property is never compared with itself;
+- strings and identifiers are compared only with `equal`, `notEqual` and `in`; a string is never compared with an identifier; a byte array is tested only by `startsWith` and `endsWith`, against hex constants (an even number of hex digits) and other byte arrays, never a string or an identifier, and takes no default; a string or an identifier is never compared with itself, and a byte array is never tested against itself (an integer may be compared with itself);
 - string constants and `ifAbsent` defaults are in the property's `enum` when it has one; identifier constants are base58 identifiers of 32 bytes;
 - no literal divisor is 0 and no literal exponent is negative;
 - every time or height a rule reads, of either version, is one the type lists in `required`, and takes no `ifAbsent` default, nor does `$revision`;

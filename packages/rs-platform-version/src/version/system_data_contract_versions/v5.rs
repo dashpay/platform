@@ -14,9 +14,15 @@ use crate::version::system_data_contract_versions::SystemDataContractVersions;
 // 16 and written to state by the upgrade to it: its one document type, `keyExchange`, holds a
 // key encapsulation one identity writes to a decryption key of another, the one secret the
 // two then share.
+//
+// The keyword search contract v2 (keyword_search: 2): its documents, the search entries of a
+// contract, may leave state, which an update that no longer lists one makes happen, so a
+// reference to one is a `deletableDocument` reference. v1 (keyword_search: 1) remains for
+// PROTOCOL_VERSION_9 through PROTOCOL_VERSION_15.
 pub const SYSTEM_DATA_CONTRACT_VERSIONS_V5: SystemDataContractVersions =
     SystemDataContractVersions {
         dashpay: 4,
         key_exchange: 1,
+        keyword_search: 2,
         ..SYSTEM_DATA_CONTRACT_VERSIONS_V4
     };

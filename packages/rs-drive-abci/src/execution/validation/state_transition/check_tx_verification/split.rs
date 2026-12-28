@@ -1,5 +1,6 @@
 use super::v0::{
     next_block_info, recheck_asset_lock, reserve_unvalidated_state_work,
+    validate_added_keys_contract_bounds_for_check_tx,
     validate_public_key_hashes_not_in_state_for_check_tx,
 };
 use super::CheckTxExecutionEvent;
@@ -19,6 +20,7 @@ use crate::execution::validation::state_transition::batch::{
     prepare_batch_action, validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
 };
 use crate::execution::validation::state_transition::common::validate_identity_public_key_ids_exist_in_state::validate_identity_public_key_ids_exist_in_state;
+use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::validate_identity_public_keys_not_expired;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
@@ -164,6 +166,15 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
 ) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
     let st = execution_input.state_transition();
     let last = platform.state.last_block_info();
+    // As in the legacy form: free here, charged for in a block
+    let result = validate_identity_public_keys_not_expired(
+        st.public_keys_in_creation(),
+        last,
+        platform_version,
+    )?;
+    if !result.is_valid() {
+        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+    }
     let next = next_block_info(last);
     let checked = validate_before_proofs(
         platform,
@@ -348,7 +359,21 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
+    // And the contract bounds of those keys, which the first check judges for either form
+    // before the fee estimate prices the references of a bound key.
+    if matches!(level, CheckTxLevel::FirstTimeCheck) {
+        let result = validate_added_keys_contract_bounds_for_check_tx(
+            st,
+            platform,
+            &mut context,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+        }
+    }
     let mut reserved_bounds = Vec::new();
+    let mut unreserved_reads = None;
     if let (StateTransition::Batch(batch), true, Some(identity)) = (st, sponsored, identity) {
         let result = st.validate_identity_minimum_balance_once_gas_payer_is_known(
             identity,
@@ -392,6 +417,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
     } else {
         let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
         reserved_bounds = reservation.bounds.clone();
+        unreserved_reads = reservation.unreserved_reads;
         context.add_operations(reservation.into_operations());
     }
 
@@ -406,6 +432,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         CheckTxExecutionEvent {
             event,
             reserved_bounds,
+            unreserved_reads,
         },
     )))
 }

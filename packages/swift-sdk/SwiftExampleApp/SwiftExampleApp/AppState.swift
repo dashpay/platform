@@ -368,6 +368,10 @@ class AppState: ObservableObject {
     /// one a `PlatformWalletManager` holds — so shielded fee math sees
     /// the network's real version. Failure is non-fatal: the SDK still
     /// learns the version later from response metadata.
+    ///
+    /// The stored contracts are loaded again once it returns. `makeSdk`
+    /// loaded them at the version the SDK starts with, which can miss what
+    /// only the network's version knows of a contract.
     private func refreshProtocolVersion(for sdk: SDK) {
         // Reset so a network switch never carries the previous
         // network's version while the refresh is in flight.
@@ -380,6 +384,12 @@ class AppState: ObservableObject {
                     // Drop a stale result if the SDK was swapped (e.g.
                     // another network switch) while we were querying.
                     guard let self, self.sdk === sdk else { return }
+                    // Before the version is published: a view that waits for
+                    // it then finds the contracts as that version reads them.
+                    if let modelContext = self.modelContext {
+                        self.loadKnownContractsIntoSDK(
+                            sdk: sdk, network: sdk.network, modelContext: modelContext)
+                    }
                     self.platformProtocolVersion = version
                 }
             } catch {
@@ -400,6 +410,11 @@ class AppState: ObservableObject {
     /// for, into its trusted provider. The provider caches by contract id
     /// alone, so a contract stored for another network under the same id
     /// would shadow this network's copy; only `network`'s rows are loaded.
+    ///
+    /// Works before the SDK knows the network's protocol version, and without
+    /// a network: Rust reads a contract the SDK's version cannot at the first
+    /// later version that can. It also keeps a newer contract the provider
+    /// already holds, so loading again never puts an older copy back.
     private func loadKnownContractsIntoSDK(sdk: SDK, network: Network, modelContext: ModelContext) {
         do {
             let descriptor = FetchDescriptor<PersistentDataContract>(
@@ -438,7 +453,8 @@ class AppState: ObservableObject {
             }
 
         } catch {
-            NSLog("❌ Failed to load known contracts: \(error)")
+            // Rust loaded the contracts it could read; the error names the others.
+            NSLog("❌ Not every stored contract was loaded: \(error)")
             // Don't throw - this is not critical for SDK operation
         }
     }

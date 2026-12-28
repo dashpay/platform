@@ -6,6 +6,7 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.security.WalletMetadata
 import org.dashfoundation.dashsdk.wallet.DerivedIdentityKey
 import org.dashfoundation.dashsdk.wallet.ProviderDerivedKey
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -100,9 +101,25 @@ class WalletResultsTest {
         assertEquals(15, shaped.size)
     }
 
+    /** The SDK stores 32 zero bytes for an account that is no DashPay account. */
+    @Test
+    fun shouldGiveNoIdentityIdForAnAccountStoredWithZeros() {
+        val zeros = account.copy(userIdentityId = ByteArray(32), friendIdentityId = ByteArray(32))
+        val key = WalletResults.accountKey(zeros)
+        assertNull(key["userIdentityId"])
+        assertNull(key["friendIdentityId"])
+        assertNull(WalletResults.storedAccount(zeros)["friendIdentityId"])
+
+        // One byte that is not zero makes an id.
+        val low = ByteArray(32).also { it[31] = 1 }
+        val key1 = WalletResults.accountKey(account.copy(userIdentityId = low))
+        assertEquals("00".repeat(31) + "01", key1["userIdentityId"])
+    }
+
     @Test
     fun shouldGiveACoreAddressItsAccountKeyAndNoKeyType() {
         val row = CoreAddressEntity(
+            walletId = account.walletId,
             address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
             publicKey = ByteArray(0),
             poolTypeTag = 0,
@@ -122,48 +139,95 @@ class WalletResultsTest {
         assertEquals(13, shaped.size)
     }
 
+    /**
+     * The rows store txids, outpoints and block hashes in wire order; they are
+     * written in display order, as explorers and `sendCoreTransaction` show
+     * them, and the outpoint as `<txid>:<vout>`.
+     */
     @Test
     fun shouldCopyATxoAndATransactionWithASignedNetAmount() {
-        val txid = ByteArray(32) { 0x11 }
+        val txid = ByteArray(32) { it.toByte() }
+        val displayTxid = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        val spending = ByteArray(32) { (0x40 + it).toByte() }
+        val displaySpending = (31 downTo 0).joinToString("") { "%02x".format(0x40 + it) }
         val txo = WalletResults.storedTxo(
             TxoEntity(
-                outpoint = txid + byteArrayOf(0, 0, 0, 0),
-                vout = 0,
+                outpoint = txid + byteArrayOf(2, 1, 0, 0),
+                vout = 258,
                 amount = 150_000_000,
                 address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
                 txid = txid,
+                spendingTxid = spending,
+                createdAt = created,
+                lastUpdated = updated,
+            ),
+        )
+        assertEquals("$displayTxid:258", txo["outPointHex"])
+        assertEquals(displayTxid, txo["txid"])
+        assertEquals(displaySpending, txo["spendingTxid"])
+        assertEquals("150000000", txo["amount"])
+        assertEquals(14, txo.size)
+
+        // The shared row holds the receiver's values; the entry is the payer's.
+        val shared = TransactionEntity(
+            txid = txid,
+            transactionData = byteArrayOf(3, 0),
+            context = 0,
+            blockHash = null,
+            hasBlockPosition = false,
+            blockPosition = 9,
+            netAmount = 150_000_000,
+            fee = 7,
+            firstSeen = 1_766_200_000,
+            createdAt = created,
+            lastUpdated = updated,
+        )
+        val transaction = WalletResults.storedTransaction(
+            WalletTransaction(shared, netAmount = -150_000_226, direction = 1, fee = 226),
+        )
+        assertEquals("-150000226", transaction["netAmount"])
+        assertEquals(1, transaction["direction"])
+        assertEquals("226", transaction["fee"])
+        assertNull(transaction["blockPosition"])
+        assertNull(transaction["blockHash"])
+        assertEquals(displayTxid, transaction["txid"])
+        assertEquals("0300", transaction["transactionData"])
+        assertEquals(16, transaction.size)
+
+        // Not accounted yet for this wallet: null, never the shared row's values.
+        val pending = WalletResults.storedTransaction(
+            WalletTransaction(
+                shared.copy(context = 2, blockHash = spending),
+                netAmount = null,
+                direction = null,
+                fee = null,
+            ),
+        )
+        assertEquals(displaySpending, pending["blockHash"])
+        for (field in listOf("netAmount", "direction", "fee")) {
+            assertNull(field, pending[field])
+            assertEquals(true, pending.containsKey(field))
+        }
+        assertEquals(
+            "0",
+            WalletResults.storedTransaction(WalletTransaction(shared, 0, 2, null))["netAmount"],
+        )
+
+        val unspent = WalletResults.storedTxo(
+            TxoEntity(
+                outpoint = txid + byteArrayOf(0, 0, 0, 0),
+                vout = 0,
+                amount = 1,
+                address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
+                txid = null,
                 spendingTxid = null,
                 createdAt = created,
                 lastUpdated = updated,
             ),
         )
-        assertEquals("11".repeat(32) + "00000000", txo["outpoint"])
-        assertEquals("11".repeat(32), txo["txid"])
-        assertNull(txo["spendingTxid"])
-        assertEquals("150000000", txo["amount"])
-        assertEquals(14, txo.size)
-
-        val transaction = WalletResults.storedTransaction(
-            TransactionEntity(
-                txid = txid,
-                transactionData = byteArrayOf(3, 0),
-                context = 0,
-                blockHash = null,
-                hasBlockPosition = false,
-                blockPosition = 9,
-                netAmount = -150_000_226,
-                fee = 226,
-                firstSeen = 1_766_200_000,
-                createdAt = created,
-                lastUpdated = updated,
-            ),
-        )
-        assertEquals("-150000226", transaction["netAmount"])
-        assertEquals("226", transaction["fee"])
-        assertNull(transaction["blockPosition"])
-        assertNull(transaction["blockHash"])
-        assertEquals("0300", transaction["transactionData"])
-        assertEquals(16, transaction.size)
+        assertEquals("$displayTxid:0", unspent["outPointHex"])
+        assertNull(unspent["txid"])
+        assertNull(unspent["spendingTxid"])
     }
 
     @Test

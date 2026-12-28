@@ -175,10 +175,10 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
                         document_type_name.to_owned(),
                     )?;
 
-                    // lower enum representation means higher in security
-                    if document_security_level < highest_security_level {
-                        highest_security_level = document_security_level;
-                    }
+                    // In place: `strongest` is the minimum under the derived order, the `<`
+                    // this compared by, so the level is unchanged.
+                    highest_security_level =
+                        SecurityLevel::strongest([highest_security_level, document_security_level]);
                 }
             }
         };

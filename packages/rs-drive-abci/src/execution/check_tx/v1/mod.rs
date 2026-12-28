@@ -1,5 +1,8 @@
+mod batch;
+
 use super::{inactive_batch_error, CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::platform_events::state_transition_processing::pair_decode_error::pair_decode_error;
 use crate::execution::platform_events::state_transition_processing::process_batch::{
     eligible, enabled,
 };
@@ -56,7 +59,7 @@ impl<C: CoreRPCLike> Platform<C> {
             CheckTxInput::Pair(raw) => raw.witness.as_deref().unwrap_or_default(),
         };
         if !split && witness.is_empty() {
-            return self.check_tx_v0(tx, level, platform, platform_version);
+            return self.check_legacy_form(tx, level, platform, platform_version);
         }
         let id = hash_single(tx);
         let result = CheckTxResult {
@@ -114,19 +117,13 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             Err(ProtocolError::ConsensusError(error)) => return refuse(*error),
             Err(error) => {
-                let error: ConsensusError =
-                    SerializedObjectParsingError::new(error.to_string()).into();
+                let error = pair_decode_error(error);
                 if cache_failures && committed() {
                     verifier.reject_split(id, platform_version.protocol_version, error.clone());
                 }
                 return refuse(error);
             }
         };
-        if platform_version.drive_abci.methods.engine.check_tx == 0
-            && !eligible(&split.transition, platform_version)
-        {
-            return self.check_tx_v0(tx, level, platform, platform_version);
-        }
         let checked = self.check_split(&split, witness, id, result, platform, platform_version);
         // Tenderdash retains a busy pair, but evicts a refusal or an internal error.
         let evicted = match &checked {
@@ -278,6 +275,20 @@ impl<C: CoreRPCLike> Platform<C> {
                 ));
             }
             let estimate = fees.into_data()?;
+            let sponsored = event.validate_state_unless_signer_covers_a_refusal(
+                &estimate,
+                platform,
+                st,
+                Some((&input, &auth)),
+                level,
+                platform_version,
+            )?;
+            if !sponsored.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    result,
+                    sponsored.errors,
+                ));
+            }
             if let StateTransition::Batch(batch) = st {
                 let nullifiers = validate_batch_token_pool_nullifiers_unspent(
                     batch,

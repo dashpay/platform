@@ -7,7 +7,6 @@
  * refuses without calling the SDK until the hold is released.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   delistDpnsName,
   dpnsMarketplaceNameState,
@@ -25,6 +24,7 @@ import { usePalette } from '../../theme';
 import { Rows, creditsAsDash, shortId } from './Rows';
 import { TradeHoldNotice } from './TradeHoldNotice';
 import { trade, useTradeHold } from './state';
+import { IdText } from '../../components/identified';
 
 function historyTitle(event: DpnsNameHistoryEvent): string {
   switch (event.kind) {
@@ -74,11 +74,11 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
       <Section title="Name">
         <TextField testID="marketplaceName-name-input" label="name" value={name} onChangeText={setName} />
         {state === undefined ? null : (
-          <Text testID="marketplaceName-state" style={{ color: palette.text }}>
+          <IdText testID="marketplaceName-state" style={{ color: palette.text }}>
             {state === null
               ? 'Not registered.'
               : `${state.label}.dash, owner ${shortId(state.ownerId)}, ${creditsAsDash(state.priceCredits)}`}
-          </Text>
+          </IdText>
         )}
       </Section>
 

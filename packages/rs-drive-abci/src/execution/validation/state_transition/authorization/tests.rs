@@ -3,7 +3,7 @@
 //! the transition execution reads.
 
 pub(in crate::execution::validation::state_transition) use super::WitnessOmitted;
-use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
@@ -18,7 +18,7 @@ use crate::execution::validation::state_transition::processor::v1::tests::{
     address_funding, identity_create, platform, sender, signed_with_another_one_time_key,
     state_at, top_up, transfer,
 };
-use crate::execution::validation::state_transition::ValidationMode;
+use crate::execution::validation::state_transition::{recheck_batch_key, ValidationMode};
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::MockCoreRPCLike;
@@ -73,6 +73,7 @@ use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::util::hash::hash_double;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion, TryFromPlatformVersioned};
+use platform_version::version::mocks::v9_test::TEST_PROTOCOL_VERSION_9;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -316,6 +317,7 @@ fn identity_signed_check(
     platform: &TempPlatform<MockCoreRPCLike>,
     transition: &StateTransition,
     authorization: &dyn IdentitySignatureAuthorization,
+    split_transaction_len: Option<usize>,
     platform_version: &PlatformVersion,
 ) -> (
     ConsensusValidationResult<PartialIdentity>,
@@ -330,6 +332,7 @@ fn identity_signed_check(
             true,
             false,
             authorization,
+            split_transaction_len,
             None,
             &mut execution_context,
             platform_version,
@@ -348,13 +351,44 @@ fn assert_refused_signature(result: &ConsensusValidationResult<PartialIdentity>)
     assert!(result.data.is_none());
 }
 
-/// Generation 3 fetches, refuses and charges what generation 2 does, from execution: the
-/// operations it charges for a transition are the same whether the signature is verified from
-/// the transition or not verified at all, so a node that executes without the witness charges
-/// the same fee. The signature authorizes only the transition it was made for.
+/// The operations of `context` without the hashes of signed bytes, and those hashes.
+fn without_signed_bytes_hashes(
+    context: &StateTransitionExecutionContext,
+) -> (Vec<ValidationOperation>, Vec<ValidationOperation>) {
+    context
+        .operations_slice()
+        .iter()
+        .cloned()
+        .partition(|operation| !matches!(operation, ValidationOperation::DoubleSha256(_)))
+}
+
+/// Generation 3 fetches, refuses and charges what generation 2 does, from execution, and one
+/// thing more: the hashing of the bytes the signature is checked over, by their SHA-256 blocks.
+/// The operations it charges for a transition are the same whether the signature is verified
+/// from the transition or not verified at all, so a node that executes without the witness
+/// charges the same fee. The signature authorizes only the transition it was made for.
 #[tokio::test]
 async fn should_charge_the_identity_signature_check_from_execution_whatever_the_witness() {
     let platform_version = PlatformVersion::latest();
+    // Generation 2 is what protocol version 15 runs. Run it beside generation 3 with every
+    // other rule and fee of the latest version.
+    assert_eq!(
+        PlatformVersion::get(15)
+            .expect("expected protocol version 15")
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .common_validation_methods
+            .validate_state_transition_identity_signed,
+        2
+    );
+    let mut generation_2_version = platform_version.clone();
+    generation_2_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .common_validation_methods
+        .validate_state_transition_identity_signed = 2;
     let mut platform = platform();
     let sender = sender(&mut platform, 41, dash_to_credits!(1.0));
     let id = sender.identity.id();
@@ -371,39 +405,115 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
     let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
 
-    let (generation_2, generation_2_context) =
-        identity_signed_check(&platform, &transition, &transition, platform_version);
+    let (generation_2, generation_2_context) = identity_signed_check(
+        &platform,
+        &transition,
+        &transition,
+        None,
+        &generation_2_version,
+    );
+    let (latest, latest_context) =
+        identity_signed_check(&platform, &transition, &transition, None, platform_version);
     let (with_witness, with_witness_context) = identity_signed_check(
         &platform,
         input.state_transition(),
         &transition,
+        None,
         &TEST_PLATFORM_V7,
     );
     let (without_witness, without_witness_context) = identity_signed_check(
         &platform,
         input.state_transition(),
         &WitnessOmitted,
+        None,
         &TEST_PLATFORM_V7,
     );
 
     assert!(generation_2.is_valid_with_data());
+    assert_eq!(format!("{latest:?}"), format!("{generation_2:?}"));
     assert_eq!(format!("{with_witness:?}"), format!("{generation_2:?}"));
     assert_eq!(format!("{without_witness:?}"), format!("{generation_2:?}"));
+
+    // Generation 2 charges no hash of the signed bytes. Generation 3 charges one, of the
+    // signable bytes of a transition in the legacy form, and nothing else generation 2 does
+    // not.
+    let signable_bytes_blocks = sha256_block_count(
+        transition
+            .signable_bytes()
+            .expect("expected signable bytes")
+            .len(),
+        platform_version,
+    )
+    .expect("expected a block count");
+    assert!(signable_bytes_blocks > 0);
+    let (generation_2_operations, generation_2_hashes) =
+        without_signed_bytes_hashes(&generation_2_context);
+    assert_eq!(generation_2_hashes, []);
+    for context in [
+        &latest_context,
+        &with_witness_context,
+        &without_witness_context,
+    ] {
+        let (operations, hashes) = without_signed_bytes_hashes(context);
+        assert_eq!(operations, generation_2_operations);
+        assert_eq!(
+            hashes,
+            [ValidationOperation::DoubleSha256(signable_bytes_blocks)]
+        );
+    }
+    let generation_2_fee = generation_2_context
+        .fee_cost(&generation_2_version)
+        .expect("expected a fee");
+    let rates = &platform_version.fee_version.hashing;
+    let mut expected_fee = generation_2_fee.clone();
+    expected_fee.processing_fee +=
+        rates.single_sha256_base + rates.sha256_per_block * u64::from(signable_bytes_blocks);
     assert_eq!(
-        with_witness_context.operations_slice(),
-        generation_2_context.operations_slice()
-    );
-    assert_eq!(
-        without_witness_context.operations_slice(),
-        generation_2_context.operations_slice()
+        latest_context
+            .fee_cost(platform_version)
+            .expect("expected a fee"),
+        expected_fee
     );
     assert_eq!(
         with_witness_context
             .fee_cost(&TEST_PLATFORM_V7)
             .expect("expected a fee"),
-        generation_2_context
-            .fee_cost(platform_version)
-            .expect("expected a fee")
+        expected_fee
+    );
+
+    // A transition in the split form is charged by the length of its whole transaction,
+    // without wrapping: 1,023 blocks for the 65,535 bytes of the largest transition that is
+    // not a contract's, 1,750 for the 112,000 of the largest contract create or update.
+    for (transaction_len, blocks) in [(100, 1), (65_535, 1_023), (112_000, 1_750)] {
+        let (split, split_context) = identity_signed_check(
+            &platform,
+            input.state_transition(),
+            &WitnessOmitted,
+            Some(transaction_len),
+            &TEST_PLATFORM_V7,
+        );
+        assert_eq!(format!("{split:?}"), format!("{generation_2:?}"));
+        let (operations, hashes) = without_signed_bytes_hashes(&split_context);
+        assert_eq!(operations, generation_2_operations);
+        assert_eq!(hashes, [ValidationOperation::DoubleSha256(blocks)]);
+    }
+
+    // The recheck of a batch in the legacy form reads the key by the transition alone, and
+    // meters what the first admission metered
+    let mut recheck_context =
+        StateTransitionExecutionContext::default_for_platform_version(&TEST_PLATFORM_V7)
+            .expect("expected an execution context");
+    let rechecked = recheck_batch_key(
+        &transition,
+        &platform.drive,
+        &mut recheck_context,
+        &TEST_PLATFORM_V7,
+    )
+    .expect("expected the recheck to run");
+    assert!(rechecked.is_valid_with_data());
+    assert_eq!(
+        recheck_context.operations_slice(),
+        with_witness_context.operations_slice()
     );
 
     // The execution input carries no signature, so it cannot authorize itself
@@ -411,6 +521,7 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
         &platform,
         input.state_transition(),
         input.state_transition(),
+        None,
         &TEST_PLATFORM_V7,
     );
     assert_refused_signature(&refused);
@@ -430,6 +541,7 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
         &platform,
         input.state_transition(),
         &other_transfer,
+        None,
         &TEST_PLATFORM_V7,
     );
     assert_refused_signature(&refused);
@@ -507,10 +619,10 @@ fn assert_asset_lock_signature_charged_from_execution(
 ) {
     let input = ExecutionInput::from_legacy_form(transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
-    let latest_state = state_at(platform, PlatformVersion::latest().protocol_version);
+    let legacy_state = state_at(platform, TEST_PROTOCOL_VERSION_9);
     let split_state = state_at(platform, TEST_PROTOCOL_VERSION_7);
 
-    let generation_0 = transform(platform, transition, transition, &latest_state);
+    let generation_0 = transform(platform, transition, transition, &legacy_state);
     let with_witness = transform(platform, input.state_transition(), transition, &split_state);
     let without_witness = transform(
         platform,

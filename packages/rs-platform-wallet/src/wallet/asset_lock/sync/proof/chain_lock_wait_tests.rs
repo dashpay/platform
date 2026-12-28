@@ -31,6 +31,7 @@ use key_wallet::{
 };
 use tokio::sync::{Notify, RwLock};
 
+use crate::changeset::PlatformAddressRecipients;
 use crate::{
     test_support::{
         test_platform_wallet_manager, AlwaysOkBroadcaster, AlwaysRejectedBroadcaster,
@@ -42,6 +43,7 @@ use crate::{
         sync::{
             locate::{HeaderLookup, Located, MinedHeightLocator},
             proof::tests::FakeRecordStore,
+            reconstruction::remove_tracked_asset_locks_for_swept,
         },
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
@@ -285,6 +287,7 @@ async fn ctx_with_persister(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -334,6 +337,23 @@ async fn ok_ctx(
     proof: Option<AssetLockProof>,
     locator: Option<Arc<dyn MinedHeightLocator>>,
 ) -> OkCtx {
+    ok_ctx_of_type(
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        context,
+        status,
+        proof,
+        locator,
+    )
+    .await
+}
+
+async fn ok_ctx_of_type(
+    funding_type: AssetLockFundingType,
+    context: TransactionContext,
+    status: AssetLockStatus,
+    proof: Option<AssetLockProof>,
+    locator: Option<Arc<dyn MinedHeightLocator>>,
+) -> OkCtx {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
@@ -352,13 +372,7 @@ async fn ok_ctx(
     }
 
     let (transaction, _path) = manager
-        .build_asset_lock_transaction(
-            1_000_000,
-            0,
-            AssetLockFundingType::AssetLockShieldedAddressTopUp,
-            0,
-            &signer,
-        )
+        .build_asset_lock_transaction(1_000_000, 0, funding_type, 0, &signer)
         .await
         .unwrap();
     let out_point = OutPoint::new(transaction.txid(), 0);
@@ -379,13 +393,14 @@ async fn ok_ctx(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
-                funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                funding_type,
                 identity_index: 0,
                 amount: 1_000_000,
                 status,
@@ -517,19 +532,77 @@ async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitte
 mod chain_lock_fallback_submit {
     use super::*;
     use dash_sdk::platform::transition::put_settings::PutSettings;
+    use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
     use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
     use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+    use key_wallet::bip32::DerivationPath;
+    use key_wallet::signer::{Signer, SignerMethod};
     use std::collections::VecDeque;
+
+    use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 
     fn oversized() -> dash_sdk::Error {
         ConsensusError::from(StateTransitionMaxSizeExceededError::new(20_481, 20_480)).into()
+    }
+
+    /// The signer of the lock's key: it always signs.
+    struct LockKey;
+
+    #[async_trait]
+    impl Signer for LockKey {
+        type Error = String;
+
+        fn supported_methods(&self) -> &[SignerMethod] {
+            &[SignerMethod::Digest]
+        }
+
+        async fn sign_ecdsa(
+            &self,
+            _path: &DerivationPath,
+            sighash: [u8; 32],
+        ) -> Result<(EcdsaSignature, EcdsaPublicKey), String> {
+            let key = EcdsaSecretKey::from_bytes(&[1; 32]).unwrap();
+            Ok((
+                key.sign_recoverable(&sighash).signature().unwrap(),
+                key.public_key(),
+            ))
+        }
+
+        async fn public_key(&self, _path: &DerivationPath) -> Result<EcdsaPublicKey, String> {
+            unreachable!("a submission only signs")
+        }
+    }
+
+    /// A key store that refused a signature without saying that it lacks the key.
+    fn key_store_locked() -> dash_sdk::Error {
+        dash_sdk::Error::Protocol(dpp::ProtocolError::Generic("User not authenticated".into()))
+    }
+
+    /// One scripted attempt: whether the lock's key signs in it, and how it ends.
+    struct Attempt {
+        signs: bool,
+        result: Result<u32, dash_sdk::Error>,
+    }
+
+    fn signed(result: Result<u32, dash_sdk::Error>) -> Attempt {
+        Attempt {
+            signs: true,
+            result,
+        }
+    }
+
+    fn unsigned(refusal: dash_sdk::Error) -> Attempt {
+        Attempt {
+            signs: false,
+            result: Err(refusal),
+        }
     }
 
     type Call = (AssetLockProof, bool);
 
     type Outcome = Result<(Result<u32, dash_sdk::Error>, AssetLockProof), PlatformWalletError>;
 
-    async fn run(script: Vec<Result<u32, dash_sdk::Error>>) -> (Ctx, Outcome, Vec<Call>) {
+    async fn run(script: Vec<Attempt>) -> (Ctx, Outcome, Vec<Call>) {
         run_within(script, Duration::from_secs(5), |ctx| {
             ctx.instant_proof.clone()
         })
@@ -537,7 +610,7 @@ mod chain_lock_fallback_submit {
     }
 
     async fn run_within(
-        script: Vec<Result<u32, dash_sdk::Error>>,
+        script: Vec<Attempt>,
         bound: Duration,
         first: impl FnOnce(&Ctx) -> AssetLockProof,
     ) -> (Ctx, Outcome, Vec<Call>) {
@@ -560,7 +633,9 @@ mod chain_lock_fallback_submit {
         let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
         let out_point = ctx.out_point;
         let first = first(&ctx);
-        let submit = |proof: AssetLockProof, _settings: Option<PutSettings>| {
+        let submit = |proof: AssetLockProof,
+                      _settings: Option<PutSettings>,
+                      lock_key: Arc<LockSignatures<'static, LockKey>>| {
             let stored_chain_locked = store
                 .stored
                 .lock()
@@ -570,13 +645,21 @@ mod chain_lock_fallback_submit {
                 .filter_map(|locks| locks.asset_locks.get(&out_point))
                 .any(|entry| entry.status == AssetLockStatus::ChainLocked);
             calls.lock().unwrap().push((proof, stored_chain_locked));
-            let result = script.lock().unwrap().pop_front().unwrap();
-            async move { result }
+            let Attempt { signs, result } = script.lock().unwrap().pop_front().unwrap();
+            async move {
+                if signs {
+                    lock_key
+                        .sign_ecdsa(&DerivationPath::default(), [7; 32])
+                        .await
+                        .unwrap();
+                }
+                result
+            }
         };
         let result = tokio::time::timeout(
             bound,
             ctx.manager
-                .submit_with_chain_lock_fallback(first, None, None, "test", submit),
+                .submit_with_chain_lock_fallback(first, None, None, "test", &LockKey, submit),
         )
         .await
         .unwrap();
@@ -591,7 +674,7 @@ mod chain_lock_fallback_submit {
             500_000_000,
             500_000_001,
         ));
-        let (ctx, result, calls) = run(vec![Err(refusal.into()), Ok(7)]).await;
+        let (ctx, result, calls) = run(vec![signed(Err(refusal.into())), signed(Ok(7))]).await;
 
         let (submitted, effective) = result.unwrap();
         assert_eq!(submitted.unwrap(), 7);
@@ -603,7 +686,7 @@ mod chain_lock_fallback_submit {
 
     #[tokio::test(start_paused = true)]
     async fn should_resubmit_a_size_refusal_with_the_persisted_chain_proof() {
-        let (ctx, result, calls) = run(vec![Err(oversized()), Ok(7)]).await;
+        let (ctx, result, calls) = run(vec![signed(Err(oversized())), signed(Ok(7))]).await;
 
         let (submitted, effective) = result.unwrap();
         assert_eq!(submitted.unwrap(), 7);
@@ -628,7 +711,8 @@ mod chain_lock_fallback_submit {
             PlatformWalletError::Sdk(key_unavailable()).payment_delivery(),
             crate::PaymentDelivery::NotSent
         );
-        let (_ctx, result, calls) = run(vec![Err(oversized()), Err(key_unavailable())]).await;
+        let (_ctx, result, calls) =
+            run(vec![signed(Err(oversized())), unsigned(key_unavailable())]).await;
 
         assert_eq!(calls.len(), 2);
         let (submitted, _) = result.unwrap();
@@ -673,7 +757,10 @@ mod chain_lock_fallback_submit {
     #[tokio::test(start_paused = true)]
     async fn should_report_a_never_sent_height_retry_as_the_refused_attempts_unconfirmed_outcome() {
         let (ctx, result, calls) = run_within(
-            vec![Err(cl_height_too_low()), Err(key_unavailable())],
+            vec![
+                signed(Err(cl_height_too_low())),
+                unsigned(key_unavailable()),
+            ],
             Duration::from_secs(600),
             |ctx| chain_proof_at(ctx, 140),
         )
@@ -689,23 +776,42 @@ mod chain_lock_fallback_submit {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn should_keep_a_never_sent_first_attempt_resumable() {
-        let (_ctx, result, calls) = run(vec![Err(key_unavailable())]).await;
+    async fn should_hold_the_lock_when_no_attempt_was_signed() {
+        for refusal in [key_unavailable(), key_store_locked()] {
+            let (ctx, result, calls) = run(vec![unsigned(refusal)]).await;
 
-        assert_eq!(calls.len(), 1);
+            assert_eq!(calls.len(), 1);
+            let error = result.unwrap_err();
+            assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+            assert_eq!(
+                crate::wallet::asset_lock::orchestration::hold_resumable_lock(
+                    error,
+                    Some(ctx.out_point)
+                )
+                .held_asset_lock(),
+                Some(ctx.out_point)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_not_call_a_refused_resubmit_unsent_after_a_signed_attempt() {
+        let (_ctx, result, calls) =
+            run(vec![signed(Err(oversized())), unsigned(key_store_locked())]).await;
+
+        assert_eq!(calls.len(), 2);
         let error = result.unwrap().0.unwrap_err();
-        assert!(!error.is_state_transition_result_unconfirmed(), "{error:?}");
         assert_eq!(
-            held_lock(error, &calls),
-            Some(crate::wallet::asset_lock::orchestration::out_point_from_proof(&calls[0].0))
+            PlatformWalletError::Sdk(error).payment_delivery(),
+            crate::PaymentDelivery::MaybeSent
         );
     }
 
     #[tokio::test(start_paused = true)]
     async fn should_leave_the_lock_resumable_when_the_chain_proof_resubmit_fails() {
         let (ctx, result, calls) = run(vec![
-            Err(oversized()),
-            Err(dash_sdk::Error::Generic("transport failure".into())),
+            signed(Err(oversized())),
+            signed(Err(dash_sdk::Error::Generic("transport failure".into()))),
         ])
         .await;
 
@@ -780,6 +886,43 @@ async fn should_end_funded_proof_waits_when_the_registration_is_replaced() {
         AssetLockStatus::Broadcast
     );
     assert!(info.tracked_asset_locks[&out_point].proof.is_none());
+}
+
+/// Core sync drops a lock whose funding transaction lost an input to a confirmed spend. That
+/// transaction never gets a ChainLock, so the wait after an InstantSend timeout, which has no
+/// deadline, ends with an error that does not say the payment was not sent.
+#[tokio::test(start_paused = true)]
+async fn should_end_the_unbounded_chain_lock_wait_when_the_lock_is_swept() {
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::Broadcast,
+        None,
+        None,
+    )
+    .await;
+    let mut wait = Box::pin(
+        ctx.manager
+            .resolve_chain_proof_after_is_timeout(&ctx.out_point, None),
+    );
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+
+    let swept = remove_tracked_asset_locks_for_swept(
+        &ctx.wallet_manager,
+        &ctx.wallet_id,
+        &[ctx.out_point.txid],
+    )
+    .await;
+    assert!(swept.removed.contains(&ctx.out_point));
+
+    let error = tokio::time::timeout(Duration::from_secs(600), wait)
+        .await
+        .expect("a wait for a lock that is gone ends")
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockProofWait(message) if message.contains("no longer tracked")
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1730,6 +1873,133 @@ async fn should_never_report_a_top_up_chain_lock_fallback_failure_as_not_sent() 
         "{error:?}"
     );
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+}
+
+/// The Platform-address fallback checks the row again after the ChainLock
+/// wait: it hands the proof only to the funding the row records, and never
+/// for a consumed row or one of another type. A refusal is never `NotSent`:
+/// the lock was broadcast before the fallback.
+#[tokio::test(start_paused = true)]
+async fn should_reauthorize_a_platform_address_row_after_the_is_timeout_fallback() {
+    let payees = |tag: u8| {
+        PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([tag; 20]), Some(1_000_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap()
+    };
+    let address = AssetLockFundingType::AssetLockAddressTopUp;
+    let shielded = AssetLockFundingType::AssetLockShieldedAddressTopUp;
+    // (row type, row recipients, requested, must be recorded, allowed)
+    let cases = [
+        (address, Some(payees(1)), Some(payees(1)), true, true),
+        (address, Some(payees(1)), Some(payees(1)), false, true),
+        (address, None, None, false, true),
+        (address, None, Some(payees(1)), false, true),
+        (address, Some(payees(2)), Some(payees(1)), false, false),
+        (address, Some(payees(2)), None, false, false),
+        (address, None, Some(payees(1)), true, false),
+        (shielded, None, None, false, false),
+    ];
+    for (index, (funding_type, recorded, requested, must_be_recorded, allowed)) in
+        cases.into_iter().enumerate()
+    {
+        for consumed in [false, true] {
+            let locator = ScriptedLocator::new(vec![mined(140)]);
+            let ctx = ok_ctx_of_type(
+                funding_type,
+                TransactionContext::Mempool,
+                AssetLockStatus::Broadcast,
+                None,
+                Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+            )
+            .await;
+            set_ok_wallet_chain_lock(&ctx, 150).await;
+            {
+                let mut wm = ctx.wallet_manager.write().await;
+                let row = wm
+                    .info_mut(&ctx.wallet_id)
+                    .tracked_asset_locks
+                    .get_mut(&ctx.out_point)
+                    .unwrap();
+                row.platform_address_recipients = recorded.clone();
+                if consumed {
+                    row.status = AssetLockStatus::Consumed;
+                }
+            }
+            let result = tokio::time::timeout(
+                Duration::from_secs(900),
+                ctx.manager
+                    .resolve_platform_address_chain_proof_after_is_timeout(
+                        &ctx.out_point,
+                        None,
+                        requested.as_ref(),
+                        must_be_recorded,
+                    ),
+            )
+            .await
+            .expect("the fallback returns");
+            assert_eq!(
+                result.is_ok(),
+                allowed && !consumed,
+                "case {index}, consumed={consumed}: {result:?}"
+            );
+            if let Err(error) = result {
+                assert_ne!(
+                    error.payment_delivery(),
+                    PaymentDelivery::NotSent,
+                    "case {index}, consumed={consumed}: {error:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The lock is out, so a row or wallet removed before the Platform-address
+/// fallback is never `NotSent`: a new funding would pay twice.
+#[tokio::test(start_paused = true)]
+async fn should_never_report_a_row_lost_before_the_address_fallback_as_not_sent() {
+    for remove_wallet in [false, true] {
+        let locator = ScriptedLocator::new(vec![mined(140)]);
+        let ctx = ok_ctx_of_type(
+            AssetLockFundingType::AssetLockAddressTopUp,
+            TransactionContext::Mempool,
+            AssetLockStatus::Broadcast,
+            None,
+            Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+        )
+        .await;
+        set_ok_wallet_chain_lock(&ctx, 150).await;
+        {
+            let mut wm = ctx.wallet_manager.write().await;
+            if remove_wallet {
+                wm.remove_wallet(&ctx.wallet_id).unwrap();
+            } else {
+                wm.info_mut(&ctx.wallet_id)
+                    .tracked_asset_locks
+                    .remove(&ctx.out_point)
+                    .unwrap();
+            }
+        }
+        let error = ctx
+            .manager
+            .resolve_platform_address_chain_proof_after_is_timeout(
+                &ctx.out_point,
+                Some(Duration::from_secs(60)),
+                None,
+                false,
+            )
+            .await
+            .expect_err("no row is left to hand a proof for");
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "remove_wallet={remove_wallet}: {error:?}"
+        );
+    }
 }
 
 /// A refused top-up fallback leaves a `RecoveredFromChain` row in that

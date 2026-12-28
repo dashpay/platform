@@ -121,6 +121,27 @@ Hashing costs scale with the number of blocks processed:
 | Blake3 | 100 | 300 |
 | SHA-256 + RIPEMD-160 | 6,000 | 5,000 |
 
+A block is 64 bytes, and only whole blocks are counted.
+
+A signature is checked over a hash of the transition, and that hash is charged
+beside the verification, at the SHA-256 rate:
+
+- A transition funded by an asset lock pays for the blocks of its signable
+  bytes, or of its whole transaction in the split form.
+- From protocol version 16 a transition signed with an identity key pays the
+  same: 100 credits, and 5,000 for each block of its signable bytes, whatever
+  the type of the key. A transition in the split form is charged by the length
+  of its whole transaction instead. That is 15,100 credits for a transition of
+  250 bytes, at most 5,115,100 for the largest transition (65,535 bytes) and at
+  most 8,750,100 for the largest contract create or update (112,000 bytes).
+  Earlier protocol versions charge an identity signature its verification
+  alone.
+
+Like every charge of the signature check, it is paid only by a transition whose
+signature verifies: a refused signature costs the identity nothing. A masternode
+vote on a poll pays a fixed amount from the poll's fund, and a vote on an
+emergency switch is free; this changes neither.
+
 ## Minimum Fees
 
 Every state transition type has a minimum fee that must be met regardless of the
@@ -304,6 +325,12 @@ involved:
   bytes and moves them to the new owner, the references of the indexes it
   leaves unchanged included. Nobody is refunded for them, and the new owner is
   the one refunded when they are freed later.
+- A moderator's field change, and from protocol version 16 a replace or a price
+  update signed by an identity other than the document's owner, which
+  [permissions](../contract-keywords/permissions.md) may grant, name whoever
+  holds the storage already, so nothing is handed over unless a sponsor pays for
+  the write. The owner's own replace or price update names the owner, with and
+  without permissions.
 
 The signer's minimum balance pre-check runs before the contracts are loaded;
 its v1 asks a batch that requests sponsorship for its principal only
@@ -320,6 +347,17 @@ none, so a `PreferContractOwner` request falls to the signer, or the signer owns
 the contract) is held to the fee minimum an unsponsored batch meets, and a
 signer under it is refused with the pre-check's own error: the state of a batch
 only its signer can pay for is never validated for free.
+
+For a signer over the fee minimum, check tx decides once the fee of a sponsored
+batch is estimated. It leaves the state to the block only when the signer's
+balance covers that estimate, which is what an unsponsored signer has to hold,
+plus a conservative allowance for state reads. It uses
+`lookup_query_credits_reserved` for the action and again for each reference
+(`refersTo`) the document type lets a created or replaced document carry,
+raised by the signer's fee increase. The type-based allowance can include reads
+the fee estimate already reserves. When the signer holds less than that combined
+amount, check tx validates the batch against state on both checks. This only decides how much
+check tx validates: a valid batch is admitted whatever its signer holds.
 
 ### Optional token costs
 
@@ -537,8 +575,10 @@ the charge for the transaction's wire bytes during settlement.
 ## Refunds
 
 When data is removed from GroveDB (a document is deleted, a key is removed),
-the system calculates a refund of the original storage fee. Refunds are tracked
-per identity per epoch:
+the system calculates a refund of the original storage fee. From protocol version 16
+a storage refund is paid only to a registered identity. Admission reserves one
+balance read per potential refund recipient, and the payer is charged one read
+per distinct refund recipient. Refunds are tracked per identity per epoch:
 
 ```rust
 pub struct FeeRefunds(pub CreditsPerEpochByIdentifier);
@@ -651,21 +691,28 @@ pub struct FeeVersion {
 }
 ```
 
-`document_ttl` and `document_reference` are read from protocol version 14:
+From protocol version 14, `document_ttl` and `document_reference` cover
 the fees of documents whose type declares a [`ttl`](../data-model/document-ttl.md),
-and the budget of a [`chooseFirst`](../contract-keywords/refers-to-lookup.md#choosing-the-first-commitment-choosefirst)
+the budget of a [`chooseFirst`](../contract-keywords/refers-to-lookup.md#choosing-the-first-commitment-choosefirst)
 competitor scan (`choose_first_credits_per_candidate`, 100,000 credits a
 candidate, times `SystemLimits::max_choose_first_candidates`), which check tx
 reserves on top of a reveal's estimated fee, the processing fee of a
 [`where` entry comparing typed arrays](../contract-keywords/refers-to.md#typed-arrays)
 (`where_list_credits_per_element`, 100 credits for each list element it reads,
 billed before it compares them, and from protocol version 16 also for each
-element of the list an `inList` reference or role leaf collects), and what check tx reserves for each `refersTo`
-lookup query a create's references may make (`lookup_query_credits_reserved`,
-12,000,000 credits; a block bills the query at what it reads). Check tx holds a
-signer to its reservations, and leaves out of the gas it reports a transition
-as wanting those that only bound what a block may bill: the query allowance, the
-competitor scan's budget and its competitors' hashes. Platform states store only
+element of the list an `inList` reference or role leaf collects), and the allowance
+check tx reserves for `refersTo` document reads by ID or by lookup on creates
+and for reads a replace rechecks (`lookup_query_credits_reserved`, 12,000,000
+credits per read). When check tx skips state validation, it also uses this
+allowance for token references, potential removal record reads and, from protocol
+version 12, one by-ID read or set of index probes per create. Check tx reserves
+identity and key reads and estimates each contract reference separately from
+the foreign contracts needed for document reads. Both estimates use the maximum
+stored contract size. A block bills its actual reads.
+Check tx requires the payer to cover both guaranteed reads and estimates, but
+excludes the latter from reported gas, including the query allowance, optional
+identity reads, contract estimates, the competitor scan's budget and its
+competitors' hashes. Platform states store only
 `fee_version_number`, so neither group touches a stored format.
 
 Fee versions are stored in the `FEE_VERSIONS` array and looked up by number. The

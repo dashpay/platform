@@ -31,6 +31,7 @@ import type {
   ManagerId,
   Network,
   ShieldedAddress,
+  Txid,
   UInt64String,
   WalletId,
 } from './types';
@@ -107,7 +108,7 @@ export type ShieldedIdentityKeyBounds =
  * One public key of an identity to register: Swift
  * `ManagedPlatformWallet.IdentityPubkey`, Kotlin `IdentityPubkey`. The
  * numbers are the protocol's: `keyType` as rs-dpp numbers `KeyType`
- * (0 ECDSA_SECP256K1 ... 13 ML_KEM_768_ECDH_P384), `purpose` (0 AUTHENTICATION ...
+ * (0 ECDSA_SECP256K1 ... 14 ML_DSA_65_ECDSA_P384_HASH256), `purpose` (0 AUTHENTICATION ...
  * 6 OWNER) and `securityLevel` (0 MASTER ... 3 MEDIUM).
  */
 export interface ShieldedIdentityKey {
@@ -129,9 +130,12 @@ export interface ShieldedIdentityKey {
 export interface ShieldedIdentityCreateFromPoolArgs {
   walletId: WalletId;
   account: number;
-  /** The wallet's identity index the new identity takes. */
+  /** The wallet's identity index the new identity takes: the `identityIndex` of `provisionNewIdentity`. */
   identityIndex: number;
-  /** The new identity's keys, whose private halves the SDK has already stored. */
+  /**
+   * The new identity's keys, whose private halves the SDK has already stored:
+   * the `keys` of `provisionNewIdentity`, each written in this form.
+   */
   keys: ShieldedIdentityKey[];
   /** The note value spent, in credits: one of the active protocol version's exit denominations. */
   denomination: Credits;
@@ -187,8 +191,8 @@ export interface ShieldedFundFromAssetLockArgs {
 /** Arguments of {@link shieldedResumeFundFromAssetLock}. */
 export interface ShieldedResumeFundFromAssetLockArgs {
   walletId: WalletId;
-  /** The lock's 32-byte txid in wire (little-endian) order. */
-  txid: Hex;
+  /** The lock's txid in display order (see {@link Txid}): the txid part of its {@link ShieldedAssetLock.outPoint}. */
+  txid: Txid;
   vout: number;
   recipient: ShieldedAddress;
   surplusOutput?: Hex;
@@ -263,8 +267,11 @@ export type WalletDrainState = 'notSent' | 'pending' | 'completed';
 
 /** The asset lock of a wallet drain. */
 export interface WalletDrainOutpoint {
-  /** 32-byte txid in wire order, the order {@link shieldedResumeFundFromAssetLock} takes. */
-  txid: Hex;
+  /**
+   * The lock's txid in display order (see {@link Txid}): the txid part of
+   * its {@link ShieldedAssetLock.outPoint}, as {@link shieldedResumeFundFromAssetLock} takes it.
+   */
+  txid: Txid;
   vout: number;
 }
 
@@ -449,9 +456,10 @@ export interface ShieldedTokenMintToPoolFromIdentityArgs {
  * modules' events.
  *
  * - `shieldedAssetLockBuilt`: {@link shieldedFundFromAssetLock} built its
- *   asset lock, before the lock was stored or broadcast. `txid` is in wire
- *   order, the order {@link shieldedResumeFundFromAssetLock} takes;
- *   `outPoint` is the stored row's key ({@link ShieldedAssetLock}). Both SDKs
+ *   asset lock, before the lock was stored or broadcast. `txid` is in
+ *   display order (see {@link Txid}), the order
+ *   {@link shieldedResumeFundFromAssetLock} takes; `outPoint` is the stored
+ *   row's key ({@link ShieldedAssetLock}), `<txid>:<vout>`. Both SDKs
  *   report it (Swift and Kotlin `onAssetLockBuilt`).
  * - `shieldedSeedProgress`: {@link seedShieldedPoolNotes} is about to run,
  *   or has run, batch `batchIndex`. Both SDKs report it before and after
@@ -465,7 +473,7 @@ export type ShieldedEvent =
       managerId: ManagerId;
       walletId: WalletId;
       operationId: string | null;
-      txid: Hex;
+      txid: Txid;
       vout: number;
       outPoint: string;
     }
@@ -505,8 +513,10 @@ export function isShieldedProverReady(): Promise<boolean> {
 
 /**
  * Builds the Halo 2 proving key in the background, so the first shielded
- * spend does not wait for it, and resolves once it is built. Calling it
- * again resolves at once.
+ * spend does not wait for it, and resolves once it is built. A call made
+ * during the build waits for it; a later one resolves at once. On Android a
+ * build that fails is logged and leaves {@link isShieldedProverReady}
+ * `false`; the next spend builds the key.
  * iOS: `PlatformWalletManager.warmUpShieldedProver()` (static).
  * Android: `ShieldedProver.warmUp()`.
  */
@@ -517,7 +527,12 @@ export function warmUpShieldedProver(): Promise<void> {
 /**
  * The consensus fee, in credits, of a pool-paid shielded transition with
  * `numActions` Orchard actions (a single-note spend with change is 2), at
- * the protocol version the manager's network runs. No network request.
+ * the protocol version the manager's network runs. No network request:
+ * `configureShielded` learns that version in the background, and an
+ * estimate read before that, or offline, is priced at the version the SDK
+ * starts from and can be lower. The fee is the network's when
+ * `verifiedVersion` of `protocolVersionInfo` is not `null` and equals
+ * `effectiveVersion`.
  * iOS: `estimateShieldedFee(kind:numActions:)`.
  * Android: `estimateShieldedFee(kind, numActions)`.
  */
@@ -574,7 +589,7 @@ export function shieldedIdentityTopUpFromPool(
 /**
  * Creates an identity funded by one shielded note of `denomination`
  * (type 20) and returns its id. The keys' private halves must already be
- * stored by the SDK (the identity area's key preparation does that); the
+ * stored by the SDK (`provisionNewIdentity` does that); the
  * identity's new keys sign. Reads the stored mnemonic. Takes tens of seconds
  * for the proof.
  * iOS: `shieldedIdentityCreateFromPool(walletId:resolver:account:identityIndex:identityPubkeys:denomination:sendToAddressOnCreationFailure:identitySigner:)`.
@@ -851,7 +866,9 @@ export function shieldedTokenPoolUnwatch(managerId: ManagerId, walletId: WalletI
 
 /**
  * The notes a token pool spend of `amount` would use and its fee, as Rust
- * picks them now. Nothing is reserved or sent.
+ * picks them now. Nothing is reserved or sent. The fee is that of the
+ * network's protocol version, which one proved read learns first when it is
+ * not known yet.
  * iOS: `shieldedTokenSpendPreview(walletId:account:dataContractId:tokenContractPosition:kind:amount:)`.
  * Android: `shieldedTokenSpendPreview(walletId, contractId, tokenPosition, kind, amount, account)`.
  */

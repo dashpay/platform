@@ -146,7 +146,14 @@ impl<C> Platform<C> {
                 )))?;
 
             let proposer_payout = if i == proposers_len - 1 {
-                remaining_payouts + masternode_payout_leftover
+                // Checked in place in this shipped generation, which changes no outcome: the
+                // leftover is at most the `total_masternode_payout` just subtracted from
+                // `remaining_payouts`, so the sum is at most what that held before.
+                remaining_payouts
+                    .checked_add(masternode_payout_leftover)
+                    .ok_or(ExecutionError::Overflow(
+                        "overflow adding the final proposer remainder",
+                    ))?
             } else {
                 masternode_payout_leftover
             };
@@ -355,6 +362,91 @@ mod tests {
 
             for (_, balance) in refetched_share_identities_balances {
                 assert_eq!(balance, payout_credits);
+            }
+        }
+
+        #[test]
+        fn should_pay_the_division_remainder_to_the_last_proposer() {
+            let platform_version = PlatformVersion::get(13).expect("protocol version 13");
+            let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
+                .build_with_mock_rpc()
+                .set_initial_state_structure();
+            let transaction = platform.drive.grove.start_transaction();
+            platform.create_mn_shares_contract(Some(&transaction), platform_version);
+
+            let unpaid_epoch_tree = Epoch::new(0).expect("epoch");
+            let mut batch = GroveDbOpBatch::new();
+            unpaid_epoch_tree.add_init_current_operations(
+                1000,
+                1,
+                1,
+                1,
+                platform_version.protocol_version,
+                &mut batch,
+            );
+            batch.push(
+                unpaid_epoch_tree
+                    .update_processing_fee_pool_operation(101)
+                    .expect("should add operation"),
+            );
+            platform
+                .drive
+                .grove_apply_batch(batch, false, Some(&transaction), &platform_version.drive)
+                .expect("should apply batch");
+
+            let mut proposers =
+                create_test_masternode_identities_and_add_them_as_epoch_block_proposers(
+                    &platform.drive,
+                    &unpaid_epoch_tree,
+                    3,
+                    Some(68),
+                    Some(&transaction),
+                    platform_version,
+                );
+            // Proposers are paid in key order.
+            proposers.sort();
+
+            let unpaid_epoch = UnpaidEpochV0 {
+                epoch_index: 0,
+                start_block_height: 1,
+                next_epoch_start_block_height: 4,
+                start_block_core_height: 1,
+                next_unpaid_epoch_index: 1,
+                next_epoch_start_block_core_height: 1,
+                epoch_start_time: 0,
+                protocol_version: platform_version.protocol_version,
+                fee_multiplier: 0,
+            };
+            let mut batch = vec![];
+            platform
+                .add_epoch_pool_to_proposers_payout_operations(
+                    &unpaid_epoch.into(),
+                    0,
+                    &transaction,
+                    &mut batch,
+                    platform_version,
+                )
+                .expect("should distribute fees");
+            platform
+                .drive
+                .apply_drive_operations(
+                    batch,
+                    true,
+                    &BlockInfo::default(),
+                    Some(&transaction),
+                    platform_version,
+                )
+                .expect("should apply batch");
+
+            for (proposer, payout) in proposers.into_iter().zip([33, 33, 35]) {
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_balance(proposer, Some(&transaction), platform_version)
+                        .expect("should fetch the balance"),
+                    Some(payout)
+                );
             }
         }
     }

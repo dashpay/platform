@@ -4,7 +4,8 @@ import Foundation
 /// The DashPay area's conversions between the module's plain values and the
 /// Swift SDK's types, for `DashSdkDashPayImpl`. Argument readers refuse a
 /// value that does not convert with a `bridge` error naming the field, never
-/// its value; result builders copy every field unchanged.
+/// its value; result builders copy every field unchanged, except that a Core
+/// txid the SDK holds in wire order is written in display order.
 enum DashSdkDashPayMarshal {
     // MARK: - Arguments
 
@@ -86,7 +87,88 @@ enum DashSdkDashPayMarshal {
         return seconds
     }
 
+    /// `KeyExchangeRequestIntent`: which request the user asked for.
+    static func keyExchangeRequestIntent(_ intent: String, _ name: String) throws -> KeyExchangeRequestIntent {
+        switch intent {
+        case "first": return .first
+        case "rotation": return .rotation
+        default: throw DashSdkBridgeError("\(name) must be 'first' or 'rotation'")
+        }
+    }
+
     // MARK: - Results
+
+    /// `ContactRequestRoute`: Rust's answer, by name.
+    static func contactRequestRoute(_ route: ContactRequestRoute) -> String {
+        switch route {
+        case .classical: return "classical"
+        case .keyExchange: return "keyExchange"
+        case .keyExchangeKeysMissing: return "keyExchangeKeysMissing"
+        case .classicalKeysMissing: return "classicalKeysMissing"
+        }
+    }
+
+    /// `KeyExchangeRequestOutcome`. The request itself is the pair of ids the
+    /// caller passed.
+    static func keyExchangeRequestOutcome(_ outcome: KeyExchangeRequestOutcome) -> String {
+        switch outcome {
+        case .sent: return "sent"
+        case .alreadySent: return "alreadySent"
+        }
+    }
+
+    /// `KeyExchangeRequestFromCode`. That the request cannot be asked for its proof
+    /// changes nothing about the send, which is over.
+    static func keyExchangeRequestFromCode(_ outcome: KeyExchangeRequestOutcome) -> [String: Any] {
+        [
+            "outcome": keyExchangeRequestOutcome(outcome),
+            "hasContactCodeProof": DashSdkMarshal.orNull(try? outcome.request.hasContactCodeProof()),
+        ]
+    }
+
+    /// `ShownContactCode`. Its text has a key in it: it goes to the caller alone.
+    static func shownContactCode(_ shown: ShownContactCode) -> [String: Any] {
+        [
+            "code": shown.code,
+            "kind": contactCodeKind(shown.kind),
+            "validUntil": NSNumber(value: shown.validUntil.timeIntervalSince1970),
+            "recorded": shown.recorded,
+        ]
+    }
+
+    static func contactCodeKind(_ kind: ContactCodeKind) -> String {
+        switch kind {
+        case .olderRequest: return "olderRequest"
+        case .keyExchangeRequest: return "keyExchangeRequest"
+        }
+    }
+
+    /// `LatestContactRequests`: Rust's three answers, by name.
+    static func latestContactRequests(_ latest: LatestContactRequests) -> [String: Any] {
+        [
+            "sent": latestContactRequest(latest.sent),
+            "received": latestContactRequest(latest.received),
+            "rotation": keyExchangeRotation(latest.rotation),
+        ]
+    }
+
+    static func latestContactRequest(_ request: LatestContactRequest) -> String {
+        switch request {
+        case .none: return "none"
+        case .olderType: return "olderType"
+        case .throughKeyExchange: return "keyExchange"
+        }
+    }
+
+    static func keyExchangeRotation(_ rotation: KeyExchangeRotationReadiness) -> String {
+        switch rotation {
+        case .possible: return "possible"
+        case .nothingToFollow: return "nothingToFollow"
+        case .earlierUnsettled: return "earlierUnsettled"
+        case .referencesUsedUp: return "referencesUsedUp"
+        case .notReadYet: return "notReadYet"
+        }
+    }
 
     static func paymentAddressSupport(_ support: DashPayPaymentAddressSupport) -> [String: Any] {
         ["core": support.core, "platform": support.platform, "shielded": support.shielded]
@@ -109,8 +191,52 @@ enum DashSdkDashPayMarshal {
         ]
     }
 
+    /// `KeyExchangeContactSyncReport`. The Swift SDK returns the requests the
+    /// read newly tracked; `newRequestCount` is how many there are.
+    static func keyExchangeSyncReport(_ result: KeyExchangeContactRequestsResult) -> [String: Any] {
+        [
+            "newRequestCount": NSNumber(value: result.requests.count),
+            "entriesRead": DashSdkMarshal.decimal(result.entriesRead),
+            "requestsOpened": DashSdkMarshal.decimal(result.requestsOpened),
+            "requestsRejected": DashSdkMarshal.decimal(result.requestsRejected),
+            "entriesNotYet": DashSdkMarshal.decimal(result.entriesNotYet),
+            "entriesNotServed": DashSdkMarshal.decimal(result.entriesNotServed),
+            "bucketsReadCount": NSNumber(value: result.bucketsReadCount),
+            "identitiesWaitingCount": NSNumber(value: result.identitiesWaitingCount),
+            "unpersistedIdentityCount": NSNumber(value: result.unpersistedIdentityCount),
+            "identitiesReplacedCount": NSNumber(value: result.identitiesReplacedCount),
+            "wrappingKeyUnavailable": result.wrappingKeyUnavailable,
+            "disposition": keyExchangeReadDisposition(result.disposition),
+        ]
+    }
+
+    /// `KeyExchangeReadDisposition`: Rust's answer, by name.
+    static func keyExchangeReadDisposition(_ disposition: KeyExchangeReadDisposition) -> String {
+        switch disposition {
+        case .complete: return "complete"
+        case .blocked: return "blocked"
+        case .readAgain: return "readAgain"
+        }
+    }
+
+    /// `ContactRequestSyncReport`. The Swift SDK also returns the requests that
+    /// were not known before; the stored rows hold them.
+    static func contactRequestSyncReport(_ result: PublicContactRequestsResult) -> [String: Any] {
+        [
+            "failedIdentityIds": DashSdkMarshal.hexList(result.failedIdentities),
+            "degradedIdentityIds": DashSdkMarshal.hexList(result.degradedIdentities),
+            "unpersistedIdentityIds": DashSdkMarshal.hexList(result.unpersistedIdentities),
+            "identitiesAttempted": NSNumber(value: result.identitiesAttempted),
+            "complete": result.isComplete,
+            "reachedNone": result.reachedNone,
+        ]
+    }
+
+    /// `DashPayPaymentSent`. The Swift SDK returns the txid in wire order;
+    /// it is written in display order (`DashSdkMarshal.displayHex`), the
+    /// order of the payments list's `txid` and of block explorers.
     static func paymentSent(txid: Data, feeDuffs: UInt64) -> [String: Any] {
-        ["txid": DashSdkMarshal.hex(txid), "feeDuffs": DashSdkMarshal.decimal(feeDuffs)]
+        ["txid": DashSdkMarshal.displayHex(txid), "feeDuffs": DashSdkMarshal.decimal(feeDuffs)]
     }
 
     static func payment(_ payment: DashPayPayment) -> [String: Any] {
@@ -184,12 +310,17 @@ enum DashSdkDashPayMarshal {
         ]
     }
 
-    /// The stored numbers are Rust's: `UInt32` seconds and a `UInt64` amount
-    /// the model keeps in signed types, written back unsigned.
-    static func invitation(_ row: PersistentInvitation) -> [String: Any] {
-        [
+    /// `StoredInvitation`. The stored numbers are Rust's: `UInt32` seconds
+    /// and a `UInt64` amount the model keeps in signed types, written back
+    /// unsigned. The row's 36-byte `rawOutPoint` (txid in wire order, vout
+    /// little-endian) is written as the two values the reclaim calls take:
+    /// the txid in display order and the vout (`DashSdkMarshal.outPoint`).
+    static func invitation(_ row: PersistentInvitation) throws -> [String: Any] {
+        let outPoint = try DashSdkMarshal.outPoint(row.rawOutPoint, "rawOutPoint")
+        return [
             "outPointHex": row.outPointHex,
-            "rawOutPoint": DashSdkMarshal.hex(row.rawOutPoint),
+            "outPointTxid": outPoint.txid,
+            "outPointVout": NSNumber(value: outPoint.vout),
             "walletId": DashSdkMarshal.hex(row.walletId),
             "fundingIndex": row.fundingIndexRaw,
             "amountDuffs": DashSdkMarshal.decimal(UInt64(bitPattern: row.amountDuffs)),

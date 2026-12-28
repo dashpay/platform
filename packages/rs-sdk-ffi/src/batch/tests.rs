@@ -1,4 +1,5 @@
 use super::*;
+use crate::consensus_detail::tests::refusal as document_refusal;
 use crate::sdk::SDKWrapper;
 use crate::test_utils::test_utils::{
     create_mock_identity_public_key, create_mock_sdk_handle,
@@ -9,13 +10,17 @@ use crate::{
     dash_sdk_error_free, dash_sdk_result_free, dash_sdk_string_free, DashSDKConsensusErrorKind,
     DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType, FFIError,
 };
+use dash_sdk::dapi_grpc::platform::v0::Proof;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
+use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::document::{Document, DocumentV0};
 use dash_sdk::dpp::identity::IdentityPublicKey;
-use dash_sdk::dpp::platform_value::string_encoding::Encoding;
+use dash_sdk::dpp::platform_value::string_encoding::{encode, Encoding};
+use dash_sdk::dpp::platform_value::Value as PlatformValue;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
 use dash_sdk::dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
@@ -25,15 +30,19 @@ use dash_sdk::dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
+use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::transition::batch::{
     BatchError, BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey,
     StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::query_types::IdentityBalance;
 use dash_sdk::Error;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
@@ -47,7 +56,6 @@ fn b58(bytes: [u8; 32]) -> String {
 fn latest_contract() -> DataContract {
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::platform_value::platform_value;
-    use dash_sdk::dpp::version::PlatformVersion;
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
         .create_with_value_config(
@@ -348,9 +356,17 @@ fn should_refuse_null_and_malformed_inputs_at_the_boundary() {
     destroy_mock_sdk_handle(sdk);
 }
 
+fn oversized_batch(contract: &str) -> CString {
+    let cap = PlatformVersion::latest()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = vec![mint(contract); usize::from(cap) + 1];
+    CString::new(json!(items).to_string()).unwrap()
+}
+
 #[test]
 fn should_carry_a_typed_refusal_across_the_boundary() {
-    // The latest protocol version holds a batch to one item: the SDK refuses two before
+    // The SDK refuses an oversized batch before
     // reserving a nonce or signing, and the typed refusal reaches the host.
     let sdk = create_mock_sdk_handle_at_latest_version();
     let contract = latest_contract();
@@ -375,7 +391,7 @@ fn should_carry_a_typed_refusal_across_the_boundary() {
     let key = create_mock_identity_public_key();
     let signer = create_mock_signer();
     let contract_id = contract_id.to_string(Encoding::Base58);
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let items = oversized_batch(&contract_id);
     let mut error_json: *mut c_char = ptr::null_mut();
     let mut result = unsafe {
         dash_sdk_batch_execute(
@@ -495,7 +511,111 @@ fn result(receipt: Option<VerifiedTransactionReceipt>) -> StateTransitionWaitRes
             chain_id: "dash-test-1".into(),
         },
         receipt,
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
     }
+}
+
+/// A verified state before the block: the state at block 41, the one before the outcome's.
+fn verified_before(state: StateTransitionProofResult) -> StateBeforeBlockVerification {
+    StateBeforeBlockVerification::Verified(Box::new(StateBeforeBlock {
+        state,
+        owner_balance: Some(5),
+        metadata: ResponseMetadata {
+            height: 41,
+            core_chain_locked_height: 7,
+            epoch: 3,
+            time_ms: 1_799_999_999_000,
+            protocol_version: 16,
+            chain_id: "dash-test-1".into(),
+        },
+        proof: Proof::default(),
+    }))
+}
+
+#[test]
+fn should_write_the_state_before_the_block_in_the_shape_of_the_final_state() {
+    let before = VerifiedBatchFinalState {
+        items: vec![BatchItemResult {
+            item_index: 0,
+            kind: BatchItemKind::TokenMint,
+            entries: vec![token_entry(40)],
+        }],
+        batch_entries: vec![StateEntry {
+            key: StateKey::IdentityCreditBalance {
+                identity_id: Identifier::new(OWNER),
+            },
+            state: EntryState::Absent,
+        }],
+    };
+    let mut wait = result(None);
+    wait.state_before_block =
+        verified_before(StateTransitionProofResult::VerifiedBatchFinalState(before));
+    let json = batch_result_to_json(&wait).unwrap();
+
+    assert_eq!(
+        json["state_before_block"],
+        json!({
+            "type": "verified",
+            "tag": 2,
+            "items": [{
+                "item_index": 0,
+                "kind": {"type": "token_mint", "tag": 9},
+                "entries": [state_entry_to_json(&token_entry(40))],
+            }],
+            "batch_entries": [{
+                "key": {"type": "identity_credit_balance", "tag": 10, "identity_id": b58(OWNER)},
+                "state": {"type": "absent", "tag": 1},
+            }],
+            "owner_balance": 5,
+            "metadata": {
+                "height": 41,
+                "core_chain_locked_height": 7,
+                "epoch": 3,
+                "time_ms": 1_799_999_999_000u64,
+                "protocol_version": 16,
+                "chain_id": "dash-test-1",
+            },
+        })
+    );
+    // The after side is unchanged beside it: the state at the outcome's own block.
+    assert_eq!(json["metadata"]["height"], 42);
+    assert_eq!(
+        json["items"][0]["entries"][0],
+        state_entry_to_json(&token_entry(100))
+    );
+    assert_eq!(json["owner_balance"], json!(u64::MAX));
+}
+
+#[test]
+fn should_say_when_the_answer_carries_no_state_before_the_block_or_none_this_build_reads() {
+    let mut wait = result(None);
+    assert_eq!(
+        batch_result_to_json(&wait).unwrap()["state_before_block"],
+        json!({"type": "not_in_response", "tag": 0})
+    );
+    wait.state_before_block = StateBeforeBlockVerification::NotReadable;
+    assert_eq!(
+        batch_result_to_json(&wait).unwrap()["state_before_block"],
+        json!({"type": "not_readable", "tag": 1})
+    );
+}
+
+#[test]
+fn should_deliver_a_state_before_the_block_of_an_unmapped_shape_as_other() {
+    let mut wait = result(None);
+    wait.state_before_block = verified_before(
+        StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::new(OWNER)),
+    );
+    let json = batch_result_to_json(&wait).unwrap();
+    let before = &json["state_before_block"];
+    assert_eq!(before["type"], "other");
+    assert_eq!(before["tag"], OTHER_STATE_BEFORE_BLOCK_TAG);
+    assert!(before["debug"]
+        .as_str()
+        .unwrap()
+        .contains("VerifiedTokenBalanceAbsence"));
+    // The outcome itself is still delivered.
+    assert_eq!(json["items"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -637,6 +757,40 @@ fn refusal(receipt: Option<VerifiedTransactionReceipt>, item_index: Option<u32>)
 }
 
 #[test]
+fn should_forward_consensus_detail_in_both_batch_error_forms() {
+    let denied = BatchError::Refused(Box::new(BatchRefusal {
+        error: document_refusal(0, "page", DocumentActionRefusal::NotPermitted),
+        item_index: Some(0),
+        receipt: None,
+    }));
+    let bare = BatchError::MissingDetail {
+        code: 40156,
+        message: "refused".into(),
+        item_index: None,
+        receipt: None,
+    };
+    let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
+    for (batch, typed, expected_code) in [
+        (denied, true, 40156),
+        (bare, false, 40156),
+        (refusal(None, None), false, erase.code()),
+    ] {
+        let json = batch_error_to_json(&batch).unwrap();
+        let error = batch_error_to_dash_sdk_error(batch, Identifier::new(OWNER));
+        let detail = error
+            .consensus_detail()
+            .map(|s| serde_json::from_slice::<Value>(s.to_bytes()).unwrap());
+        let (_, code, _) = unsafe { into_parts(error) };
+        assert_eq!(detail.is_some(), typed);
+        assert_eq!(json["consensus_detail"], detail.unwrap_or(Value::Null));
+        if typed {
+            assert_eq!(json["consensus_detail"]["reason"], "NotPermitted");
+        }
+        assert_eq!(code, expected_code);
+    }
+}
+
+#[test]
 fn should_write_each_typed_batch_error() {
     let paid = VerifiedTransactionReceipt {
         block_height: 42,
@@ -656,6 +810,7 @@ fn should_write_each_typed_batch_error() {
     let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
     let proved = batch_error_to_json(&refusal(Some(paid), Some(1))).unwrap();
     assert_eq!(proved["type"], "refused");
+    assert_eq!(proved.get("consensus_detail"), Some(&Value::Null));
     assert_eq!(proved["consensus_code"], erase.code());
     assert_eq!(proved["consensus_kind"], "basic");
     assert_eq!(proved["item_index"], 1);
@@ -764,11 +919,9 @@ fn should_free_a_string_result_and_its_error_once() {
     unsafe { dash_sdk_string_free(ptr::null_mut()) };
 }
 
-/// A test protocol version: the latest one with room for a few items, as the cap will be
-/// once it is raised. The SDK reads its version tables by number, so the version is
-/// registered with the test versions.
+/// Allow several items and keep the legacy wire form for the signed-batch error response.
+/// Register the version because the SDK reads its version tables by number.
 pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
-    use dash_sdk::dpp::version::PlatformVersion;
     use platform_version::version::mocks::{
         v8_test::TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_SHIFT_BYTES,
     };
@@ -779,6 +932,7 @@ pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersio
             let mut version = PlatformVersion::latest().clone();
             version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
             version.system_limits.max_transitions_in_documents_batch = 6;
+            version.consensus = PlatformVersion::get(15).unwrap().consensus.clone();
             vec![version, TEST_PLATFORM_V8]
         })
         .iter()
@@ -975,9 +1129,9 @@ fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
     let key = critical_key();
     let signer = create_mock_signer();
     let contract_id = contract_id.to_string(Encoding::Base58);
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let items = oversized_batch(&contract_id);
     let host = tokio::runtime::Runtime::new().unwrap();
-    // The latest protocol holds a batch to one item: the call answers with that refusal
+    // The call returns the count refusal for the oversized batch
     // instead of panicking on the host's runtime.
     let mut result = host.block_on(async {
         let mut error_json: *mut c_char = ptr::null_mut();
@@ -1000,4 +1154,38 @@ fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
     assert_ne!(consensus_code, 0);
     unsafe { dash_sdk_result_free(&mut result) };
     destroy_mock_sdk_handle(sdk);
+}
+
+/// A document in a batch result writes a property typed as an identifier in
+/// base58, as it writes `$id`, so a host can pass it back as an id; other
+/// byte arrays stay base64. The document's value form wrote the property in
+/// base64.
+#[test]
+fn should_write_a_documents_identifier_properties_in_base58() {
+    const DOCUMENT: [u8; 32] = [0x0a; 32];
+    const CONTRACT: [u8; 32] = [0x33; 32];
+    let mut properties = BTreeMap::new();
+    properties.insert(
+        "contractId".to_string(),
+        PlatformValue::Identifier(CONTRACT),
+    );
+    properties.insert("hash".to_string(), PlatformValue::Bytes32([0x5c; 32]));
+    let document = Document::V0(DocumentV0 {
+        id: Identifier::new(DOCUMENT),
+        owner_id: Identifier::new(OWNER),
+        properties,
+        ..Default::default()
+    });
+
+    let json = state_value_to_json(&StateValue::Document(Box::new(document)));
+
+    assert_eq!(json["type"], json!("document"));
+    let written = &json["document"];
+    assert_eq!(written["contractId"], json!(b58(CONTRACT)));
+    assert_eq!(written["$id"], json!(b58(DOCUMENT)));
+    assert_eq!(written["$ownerId"], json!(b58(OWNER)));
+    assert_eq!(
+        written["hash"],
+        json!(encode(&[0x5c; 32], Encoding::Base64))
+    );
 }

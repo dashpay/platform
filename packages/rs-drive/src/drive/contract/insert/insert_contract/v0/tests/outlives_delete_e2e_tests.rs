@@ -27,6 +27,7 @@ use dpp::document::{Document, DocumentV0Setters};
 use dpp::platform_value::Value;
 use dpp::prelude::DataContract;
 use dpp::tests::json_document::json_document_to_json_value;
+use dpp::version::PlatformVersion;
 use grovedb::Element;
 use serde_json::json;
 
@@ -414,6 +415,7 @@ fn should_keep_a_hashtag_an_outliving_window_holds_at_zero_on_a_page() {
         document_type.indexes(),
         &where_clauses,
         &resolved,
+        PlatformVersion::latest(),
     )
     .expect("byDayHashtag answers the range");
     assert_eq!(index.name, "byDayHashtag");

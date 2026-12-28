@@ -106,6 +106,14 @@ impl SecurityLevel {
         (self as u8) <= (rhs as u8)
     }
 
+    /// The strongest of `levels` (`MASTER` is the strongest), or the weakest level when there
+    /// are none: the requirement one key signing documents of several types must meet. A batch
+    /// takes the levels of the strongest requirement among its documents
+    /// (`DocumentsBatchTransitionMethodsV0::combined_security_level_requirement`).
+    pub fn strongest(levels: impl IntoIterator<Item = SecurityLevel>) -> SecurityLevel {
+        levels.into_iter().min().unwrap_or(Self::lowest_level())
+    }
+
     /// The security levels a key may sign a document at when the document's type requires
     /// `self` (its `security_level_requirement`): `MASTER` alone when the requirement is
     /// `MASTER`, otherwise every level from `CRITICAL` to the requirement, strongest first. A
@@ -158,6 +166,21 @@ mod tests {
                 "{requirement}"
             );
         }
+    }
+
+    /// The strongest level wins whatever the order; with none, nothing asks for more than the
+    /// weakest.
+    #[test]
+    fn should_take_the_strongest_level() {
+        use SecurityLevel::*;
+        for a in SecurityLevel::full_range() {
+            for b in SecurityLevel::full_range() {
+                let stronger = if a.stronger_security_than(b) { a } else { b };
+                assert_eq!(SecurityLevel::strongest([a, b]), stronger, "{a} {b}");
+            }
+        }
+        assert_eq!(SecurityLevel::strongest([HIGH, MASTER, MEDIUM]), MASTER);
+        assert_eq!(SecurityLevel::strongest([]), MEDIUM);
     }
 
     // -- TryFrom<u8> valid --

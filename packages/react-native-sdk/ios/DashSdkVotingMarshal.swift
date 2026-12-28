@@ -52,6 +52,15 @@ struct DashSdkVotingObject {
         try DashSdkArguments.optionalNumber(field(key), path(key))
     }
 
+    /// Refuses an `offset` above 0, which the types do not have: Platform can
+    /// not prove a page with one. Ignoring it would give a JavaScript caller
+    /// that pages with it the first page again. `instead` says how to page.
+    func refuseOffset(_ instead: String) throws {
+        if let offset = try optionalNumber("offset"), offset > 0 {
+            throw DashSdkBridgeError("\(path("offset")) is not supported; \(instead)")
+        }
+    }
+
     /// An unsigned 64-bit integer, as a decimal string.
     func uint64(_ key: String) throws -> UInt64 {
         try DashSdkArguments.uint64(string(key), path(key))
@@ -213,6 +222,16 @@ enum DashSdkVotingMarshal {
         return type
     }
 
+    /// The identity type of a stored masternode row: `IdentityType`'s
+    /// masternode or evonode, named in lowercase as the spec writes them.
+    static func masternodeIdentityType(_ text: String, _ name: String) throws -> IdentityType {
+        switch text {
+        case "masternode": return .masternode
+        case "evonode": return .evonode
+        default: throw DashSdkBridgeError("\(name) must be \"masternode\" or \"evonode\"")
+        }
+    }
+
     /// `ContestedResourcePoll`, the vote poll of a contested resource.
     static func poll(_ args: DashSdkVotingObject) throws -> (
         contractId: String, documentType: String, indexName: String, indexValues: [String]
@@ -223,9 +242,8 @@ enum DashSdkVotingMarshal {
          indexValues: try args.strings("indexValues"))
     }
 
-    /// `MasternodeVoter`, as iOS reads it: the identity whose stored voting
-    /// key signs, and the masternode's pro_tx_hash. `votingKeyIdentifier`
-    /// is Android's.
+    /// `MasternodeVoter`: the identity whose stored voting key signs, and the
+    /// masternode's pro_tx_hash.
     static func voter(_ voter: DashSdkVotingObject) throws -> (identityId: Data, proTxHash: Data) {
         (identityId: try voter.bytes("identityId", length: DashSdkArguments.idLength),
          proTxHash: try voter.bytes("proTxHash", length: proTxHashLength))
@@ -477,6 +495,50 @@ enum DashSdkVotingMarshal {
             "votingKeyCheckMessage": orNull(row.votingKeyCheckMessage),
             "votingKeyCheckAddress": orNull(row.votingKeyCheckAddress.map(hex)),
         ]
+    }
+
+    /// `MasternodeIdentityStore` of the identity `loaded` the store was made
+    /// for. `earlierCheckKept` is the Swift SDK's own and not in the spec; a
+    /// `keyRefused`'s `checkRecorded` is false when the stored key could not
+    /// be read (`storedKeyUnreadable`, a locked device), so nothing was
+    /// recorded for it.
+    static func masternodeIdentityStore(
+        _ store: MasternodeLoadedIdentityStore,
+        of loaded: MasternodeVotingLoadedIdentity
+    ) -> [String: Any] {
+        switch store {
+        case .saved(let key, let checkRecorded, _):
+            return [
+                "kind": "saved",
+                "role": loaded.role.rawValue,
+                "identityId": hex(loaded.identityId),
+                "votingKeyCheck": orNull(loaded.votingKeyCheck.map(votingKeyCheck)),
+                // Always given: the bridge passes a voting key.
+                "key": orNull(key.map(keyStoreOutcome)),
+                "checkRecorded": checkRecorded,
+            ]
+        case .keyRefused(let message, let storedKeyUnreadable):
+            return [
+                "kind": "keyRefused",
+                "role": loaded.role.rawValue,
+                "identityId": hex(loaded.identityId),
+                "message": message,
+                "checkRecorded": !storedKeyUnreadable,
+            ]
+        }
+    }
+
+    /// `MasternodeIdentityStore` of a load that refused: the load's fields
+    /// (``votingLoad(_:)``) and `checkRecorded`, false when the refusal could
+    /// not be recorded because the stored key could not be read
+    /// (``MasternodeRefusedLoadRecord/storedKeyUnreadable``, a locked device).
+    static func masternodeIdentityStoreRefused(
+        _ load: MasternodeVotingLoad,
+        record: MasternodeRefusedLoadRecord
+    ) -> [String: Any] {
+        var refused = votingLoad(load)
+        refused["checkRecorded"] = !record.storedKeyUnreadable
+        return refused
     }
 
     static func keyStoreOutcome(_ outcome: KeychainManager.SpecialKeyStoreOutcome) -> [String: Any] {

@@ -163,7 +163,7 @@ where
             block_hash,
             block_execution_context
                 .unsigned_withdrawal_transactions()
-                .into(),
+                .try_into()?,
         );
 
     Ok(())

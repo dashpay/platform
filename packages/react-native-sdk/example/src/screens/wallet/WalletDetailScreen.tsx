@@ -1,9 +1,10 @@
 /**
  * One wallet, as the reference apps' wallet detail shows it: balances, the
  * unlock banner's status and the unlock, the seed phrase reveal, the
- * Keychain metadata (iOS: rename), adding the wallet to another network
- * (iOS app feature; here it works where both managers are open), and the
- * way into its accounts, receive, send, transactions and key health.
+ * stored wallet metadata (the iOS app's rename), adding the wallet to
+ * another network (iOS app feature; here it works where both managers are
+ * open), and the way into its accounts, receive, send, transactions and key
+ * health.
  *
  * The wallet is the `walletId` param, else the session's. testIDs of the
  * links: `walletDetail-open-<screenKey>`; the flow
@@ -38,11 +39,10 @@ import {
 import type { ScreenProps } from '../../navigation/types';
 import { useNavigation } from '../../navigation/Navigator';
 import { optionalText, withoutOmitted } from '../../inputs';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 import { Flow, Line, rowsOf } from './parts';
 import { duffsToDash } from './walletLogic';
-
-const NETWORKS = ['mainnet', 'testnet'] as const;
 
 const LINKS = [
   ['walletAccounts', 'Accounts'],
@@ -138,7 +138,7 @@ export function WalletDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="setWalletKeychainMetadata"
-        note="Rename (iOS): writes the name into the Keychain record, keeping its networks and birth height from the last read. The stored wallet row keeps its name: the module never writes the SDK's stores."
+        note="Rename, as the iOS app does: writes the name into the stored metadata (the Keychain on iOS, the Kotlin SDK's wallet storage on Android), keeping its networks and birth height from the last read. The stored wallet row keeps its name: the module never writes the SDK's stores."
         run={() =>
           setWalletKeychainMetadata(
             managerId,

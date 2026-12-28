@@ -24,12 +24,16 @@ use dash_sdk::dapi_grpc::platform::v0::{
 };
 use dash_sdk::dapi_grpc::Message;
 use dash_sdk::platform::transition::batch::{BatchError, BatchRefusal, VerifiedTransactionReceipt};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dash_sdk::{Sdk, SdkBuilder};
 use dpp::consensus::basic::document::BatchDocumentEraseError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::state::document::document_action_not_permitted_error::{DocumentActionNotPermittedError,DocumentActionRefusal};
+use rs_sdk_ffi::consensus_error_detail_c_string;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::DataContractFactory;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -138,6 +142,27 @@ fn should_write_the_wallets_record_of_a_batch() {
     );
 }
 
+#[test]
+fn should_carry_the_detail_of_a_batch_refusal() {
+    let error: ConsensusError = DocumentActionNotPermittedError::new(
+        Identifier::new([0; 32]),
+        "page".into(),
+        "replace".into(),
+        Identifier::new([1; 32]),
+        DocumentActionRefusal::NotPermitted,
+    )
+    .into();
+    let expected = consensus_error_detail_c_string(&error).unwrap();
+    let batch = BatchError::Refused(Box::new(BatchRefusal {
+        error,
+        item_index: Some(0),
+        receipt: None,
+    }));
+    let result = PlatformWalletFFIResult::from_batch_error(batch, true);
+    assert_eq!(result.consensus_code, 40156);
+    assert_eq!(result.consensus_detail(), Some(expected.as_c_str()));
+}
+
 fn refused() -> BatchError {
     BatchError::Refused(Box::new(BatchRefusal {
         error: BatchDocumentEraseError::new(1).into(),
@@ -177,6 +202,7 @@ fn should_keep_the_signed_intent_when_the_wait_has_no_merged_state() {
             ),
             metadata: Default::default(),
             receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
         },
         intent: pending,
     })
@@ -202,6 +228,8 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::MaybeSent
     );
     assert!(!sent.retryable);
+    // A signed batch Platform refused reads as Platform's refusal; the delivery stays.
+    assert!(sent.platform_refusal);
 
     let local = PlatformWalletFFIResult::from_batch_error(
         BatchError::InsufficientBalance {
@@ -219,6 +247,7 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::NotSent
     );
     assert!(local.retryable);
+    assert!(!local.platform_refusal);
 
     let strict = PlatformWalletFFIResult::from_batch_error(
         BatchError::from(dash_sdk::Error::ExecutionNotProved("batch".into())),
@@ -332,7 +361,18 @@ fn durable_wallet_handle(sdk: dash_sdk::Sdk) -> Handle {
     handle
 }
 
+/// A wallet whose manager is gone, as every wallet here that attaches its own store.
 fn wallet_handle(sdk: dash_sdk::Sdk) -> Handle {
+    managed_wallet_handle(sdk).1
+}
+
+/// A wallet and the manager it is registered on.
+fn managed_wallet_handle(
+    sdk: dash_sdk::Sdk,
+) -> (
+    platform_wallet::PlatformWalletManager<crate::persistence::FFIPersister>,
+    Handle,
+) {
     let manager = mock_manager_over(sdk, noop_persister());
     let wallet = crate::runtime::runtime()
         .block_on(manager.create_wallet_from_seed_bytes(
@@ -373,7 +413,7 @@ fn wallet_handle(sdk: dash_sdk::Sdk) -> Handle {
             .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
             .expect("the identity");
     });
-    PLATFORM_WALLET_STORAGE.insert(wallet)
+    (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
 }
 
 fn mint(contract: &str) -> Value {
@@ -497,7 +537,7 @@ fn should_refuse_null_and_malformed_inputs_without_panicking() {
 
 #[test]
 fn should_carry_the_typed_refusal_of_a_batch_above_the_cap() {
-    // The latest protocol version holds a batch to one item: the wallet's batch is refused
+    // The wallet refuses an oversized batch
     // before a nonce is reserved or anything is signed, and the host reads the typed refusal.
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(dashcore::Network::Testnet)
@@ -538,7 +578,11 @@ fn should_carry_the_typed_refusal_of_a_batch_above_the_cap() {
     });
     let handle = durable_wallet_handle(sdk);
     let signer = signing_signer();
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let cap = PlatformVersion::latest()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = vec![mint(&contract_id); usize::from(cap) + 1];
+    let items = CString::new(json!(items).to_string()).unwrap();
     let mut result_json: *mut c_char = ptr::null_mut();
     let mut error_json: *mut c_char = ptr::null_mut();
     let result = unsafe {
@@ -659,8 +703,9 @@ fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
 
 #[test]
 fn should_sign_nothing_for_a_wallet_without_a_durable_store() {
-    // No shielded store bound and none attached: the batch is refused before its items are
-    // read from the network, a nonce is reserved or anything is signed.
+    // Shielded support is not configured on the wallet's manager and no store is attached: the
+    // batch is refused before its items are read from the network, a nonce is reserved or
+    // anything is signed.
     let handle = wallet_handle(dash_sdk::Sdk::new_mock());
     let signer = refusing_signer();
     let contract = CONTRACT.to_string(Encoding::Base58);
@@ -702,7 +747,8 @@ fn restart_with(store: Arc<DurableStore>, nonce: u64) -> Handle {
     restart_at(store, nonce, PlatformVersion::latest())
 }
 
-fn restart_at(store: Arc<DurableStore>, nonce: u64, version: &'static PlatformVersion) -> Handle {
+/// An SDK whose network answers that `nonce` is the owner's last used one for the contract.
+fn sdk_at_nonce(nonce: u64, version: &'static PlatformVersion) -> Sdk {
     let mut sdk = SdkBuilder::new_mock()
         .with_network(dashcore::Network::Testnet)
         .with_version(version)
@@ -715,7 +761,11 @@ fn restart_at(store: Arc<DurableStore>, nonce: u64, version: &'static PlatformVe
         ))
         .unwrap();
     sdk.mock().set_response_height(42);
-    let handle = wallet_handle(sdk);
+    sdk
+}
+
+fn restart_at(store: Arc<DurableStore>, nonce: u64, version: &'static PlatformVersion) -> Handle {
+    let handle = wallet_handle(sdk_at_nonce(nonce, version));
     PLATFORM_WALLET_STORAGE
         .with_item(handle, |wallet| {
             runtime()
@@ -828,6 +878,79 @@ fn should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_pr
         vec![other]
     );
     PLATFORM_WALLET_STORAGE.remove(restarted);
+}
+
+/// The batch calls of a wallet whose manager configured shielded support, with no
+/// `platform_wallet_manager_bind_shielded` and no seed: they read the store the manager opened.
+#[cfg(feature = "shielded")]
+#[test]
+fn should_list_and_settle_a_batch_once_shielded_is_configured_with_no_bind() {
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, handle) = managed_wallet_handle(sdk_at_nonce(1, PlatformVersion::latest()));
+    let list_code = || {
+        let mut output = ptr::null_mut();
+        let result =
+            unsafe { platform_wallet_batch_list_pending(handle, OWNER.as_ptr(), &mut output) };
+        if !output.is_null() {
+            unsafe { platform_wallet_string_free(output) };
+        }
+        result.code
+    };
+    assert_eq!(
+        list_code(),
+        PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+    );
+
+    runtime()
+        .block_on(manager.configure_shielded(directory.path().join("shielded.sqlite")))
+        .unwrap();
+    assert_eq!(list_pending(handle, &OWNER), json!([]));
+
+    let wallet = PLATFORM_WALLET_STORAGE
+        .with_item(handle, Clone::clone)
+        .unwrap();
+    assert!(!runtime().block_on(wallet.is_shielded_bound()));
+    let mut batch = record(PendingBatchState::Unresolved);
+    batch.wallet_id = wallet.wallet_id();
+    let kept = runtime().block_on(async {
+        let store = wallet.pending_batch_store().unwrap();
+        store.store_pending_batch(&batch).await.unwrap();
+        store
+            .pending_batches(batch.wallet_id, batch.identity_id)
+            .await
+            .unwrap()
+    });
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].intent_id, batch.intent_id);
+    assert_eq!(
+        list_pending(handle, &OWNER),
+        json!([pending_batch_to_json(&kept[0])])
+    );
+
+    // The network proves the batch's first nonce consumed: the batch is settled by proof.
+    let (settled, result, error) = resolve(handle, batch.intent_id);
+    assert_eq!(
+        settled.code,
+        PlatformWalletFFIResultCode::Success,
+        "{}",
+        unsafe { message(&settled) }
+    );
+    assert!(error.is_null());
+    assert_eq!(result["held_nonces"], json!([]));
+    assert_eq!(list_pending(handle, &OWNER), json!([]));
+
+    // The handle outlives its manager and keeps the manager's store open for nothing.
+    drop(wallet);
+    drop(manager);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while list_code() != PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the store closes with its manager"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    PLATFORM_WALLET_STORAGE.remove(handle);
 }
 
 fn mock_answer<R: TransportRequest>(path: &Path, request: R, inner: R::Response) {

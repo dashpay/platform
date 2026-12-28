@@ -65,6 +65,10 @@ before each insert.
 
 - **Exact:** verifying the signature (15,000 credits for an ECDSA key, 300,000
   for BLS) and fetching the signing key and the identity's balance (18,000).
+  From protocol version 16 also hashing the batch's signable bytes
+  (`signedBytesHash`): 100 credits and 5,000 for each whole 64-byte block,
+  15,100 for a small document. Only the estimate with the archive fee
+  (`documentCreateCost`) has this part, because it builds the batch.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads
@@ -73,6 +77,14 @@ before each insert.
   `should_estimate_the_processing_of_the_writes_within_a_factor_of_two` holds
   the write estimate to Drive's processing fee. Processing is a few percent of
   a document's cost.
+- **Time windows that expire** (`timeWindowCleanup`, exact, from protocol
+  version 16): under a `timeRange` index with a `ttl`, the removal of every
+  tree the document creates, and of the queue entry of every window it creates,
+  prepaid: 500,000 credits each, 50,000 for every tree on the path to where it
+  is created, and 1,200,000 more for a group of a ranked index. A document
+  whose windows and values are already stored creates none and pays nothing
+  here. See
+  [Time-Range Index TTL](../drive/time-range-ttl.md#cleanup).
 - A `userFeeIncrease` raises the processing fee only.
 
 The per-document "minimum fee" of a batch (`document_batch_sub_transition`) is

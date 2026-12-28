@@ -33,22 +33,6 @@ fn tree_path() -> PathBuf {
     ))
 }
 
-pub(super) async fn clear_failing_at_the_purge(
-    coordinator: &NetworkShieldedCoordinator,
-    path: &std::path::Path,
-) {
-    let conn = rusqlite::Connection::open(path).unwrap();
-    conn.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends;")
-        .unwrap();
-    let cleared = coordinator.clear().await;
-    conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
-        .unwrap();
-    assert_matches!(
-            cleared,
-            Err(PlatformWalletError::ShieldedStoreError(ref message))
-                if message.contains("purge_all_subwallets failed"));
-}
-
 fn coordinator(path: &std::path::Path) -> NetworkShieldedCoordinator {
     NetworkShieldedCoordinator::new(
         fixtures::mock_sdk(),
@@ -180,11 +164,6 @@ async fn local_balance_distinguishes_availability_and_explicit_empty_scan() {
         scanned.accounts[&2].source,
         ShieldedBalanceSource::ScannedThisSession
     );
-    coordinator.clear().await.unwrap();
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::Unbound
-    );
 }
 
 async fn empty_pool_sdk() -> dash_sdk::Sdk {
@@ -265,46 +244,7 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
 }
 
 #[tokio::test]
-async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
-    let path = tree_path();
-    let coordinator = NetworkShieldedCoordinator::new(
-        Arc::new(empty_pool_sdk().await),
-        Network::Testnet,
-        path.clone(),
-        fixtures::open_store(&path),
-    );
-    let wallet = [8; 32];
-    register(&coordinator, wallet, &[0]).await;
-    coordinator.mark_hydrated(wallet, true).await;
-    let id = SubwalletId::new(wallet, 0);
-    coordinator
-        .store()
-        .write()
-        .await
-        .save_note(id, &note(1, 900, false))
-        .unwrap();
-    assert_eq!(
-        ready(&coordinator, wallet).await.accounts[&0].spendable_credits,
-        900
-    );
-
-    clear_failing_at_the_purge(&coordinator, &path).await;
-    assert!(!coordinator.is_hydrated(wallet).await);
-    assert_eq!(coordinator.registered_subwallets().await, vec![id]);
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
-    );
-    let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1);
-    let account = ready(&coordinator, wallet).await.accounts[&0];
-    assert_eq!(account.spendable_credits, 900);
-    assert_eq!(account.source, ShieldedBalanceSource::ScannedThisSession);
-    assert!(!coordinator.is_hydrated(wallet).await);
-}
-
-#[tokio::test]
-async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_purge() {
+async fn should_keep_the_balance_while_a_restarted_scan_runs() {
     let path = tree_path();
     let coordinator = coordinator(&path);
     let wallet = [12; 32];
@@ -316,38 +256,12 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
         store.append_commitment(&[7; 32], true).unwrap();
         store.set_last_synced_note_index(id, 1).unwrap();
     }
-    assert!(!coordinator.is_hydrated(wallet).await);
-    let scanned = ready(&coordinator, wallet).await.accounts[&0];
-    assert_eq!(scanned.spendable_credits, 900);
-    assert_eq!(scanned.source, ShieldedBalanceSource::ScannedThisSession);
 
-    clear_failing_at_the_purge(&coordinator, &path).await;
+    coordinator.restart_scan().await.unwrap();
 
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
-    );
-    {
-        let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().unwrap(), 0);
-        assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
-        let account = store.local_account_balance(id).unwrap();
-        assert_eq!(account.source, ShieldedBalanceSource::NoHistory);
-        assert_eq!(account.last_scanned_index, None);
-        assert!(!account.is_established());
-        assert_eq!(account.spendable_credits, 900);
-    }
-    assert_eq!(coordinator.registered_subwallets().await, vec![id]);
-
-    coordinator
-        .store()
-        .write()
-        .await
-        .set_last_synced_note_index(id, 1)
-        .unwrap();
-    let rescanned = ready(&coordinator, wallet).await.accounts[&0];
-    assert_eq!(rescanned.spendable_credits, 900);
-    assert_eq!(rescanned.source, ShieldedBalanceSource::ScannedThisSession);
+    let account = ready(&coordinator, wallet).await.accounts[&0];
+    assert_eq!(account.spendable_credits, 900);
+    assert_eq!(account.source, ShieldedBalanceSource::ScannedThisSession);
 }
 
 #[tokio::test]
@@ -375,12 +289,6 @@ async fn local_balance_unhydrated_requires_scan_coverage_for_every_account() {
         .set_last_synced_note_index(SubwalletId::new(wallet, 1), 0)
         .unwrap();
     assert_eq!(ready(&coordinator, wallet).await.accounts.len(), 2);
-    coordinator.clear().await.unwrap();
-    register(&coordinator, wallet, &[0, 1]).await;
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
-    );
 }
 
 #[tokio::test]
@@ -589,6 +497,87 @@ async fn should_reject_restored_local_balance_overflow() {
     );
 }
 
+#[tokio::test]
+async fn should_show_the_credits_a_pending_spend_holds_until_it_settles() {
+    let path = tree_path();
+    let coordinator = NetworkShieldedCoordinator::new(
+        fixtures::mock_sdk(),
+        Network::Testnet,
+        path.clone(),
+        fixtures::open_store(path),
+    );
+    let wallet = [0x17; 32];
+    register(&coordinator, wallet, &[0]).await;
+    coordinator.mark_hydrated(wallet, true).await;
+    let id = SubwalletId::new(wallet, 0);
+    let note = |n: u8, value: u64| ShieldedNote {
+        position: u64::from(n),
+        ..fixtures::note([n; 32], [n; 32], value, vec![n; 115])
+    };
+    let amounts = || async {
+        let balance = ready(&coordinator, wallet)
+            .await
+            .ordinary_balance()
+            .unwrap();
+        (balance.spendable_credits, balance.reserved_credits)
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        for (n, value) in [(1, 12), (2, 1_000), (3, 30)] {
+            store.save_note(id, &note(n, value)).unwrap();
+        }
+    }
+    assert_eq!(amounts().await, (1_042, 0));
+
+    {
+        let mut store = coordinator.store().write().await;
+        store.mark_pending(id, &[2; 32]).unwrap();
+        store.mark_pending(id, &[3; 32]).unwrap();
+    }
+    assert_eq!(amounts().await, (12, 1_030), "held, not gone");
+
+    coordinator
+        .store()
+        .write()
+        .await
+        .clear_pending(id, &[3; 32])
+        .unwrap();
+    assert_eq!(amounts().await, (42, 1_000), "freed");
+
+    coordinator
+        .store()
+        .write()
+        .await
+        .mark_spent(id, &[2; 32])
+        .unwrap();
+    assert_eq!(amounts().await, (42, 0), "spent");
+}
+
+#[test]
+fn should_leave_identity_accounts_out_of_the_reserved_total() {
+    let identity_account = shielded_identity_account_index(0).unwrap();
+    let account = |reserved_credits| ShieldedLocalAccountBalance {
+        reserved_credits,
+        source: ShieldedBalanceSource::Restored,
+        ..ShieldedLocalAccountBalance::default()
+    };
+    let mut snapshot = ShieldedLocalBalanceSnapshot {
+        accounts: [
+            (0, account(7)),
+            (1, account(5)),
+            (identity_account, account(900)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    assert_eq!(snapshot.ordinary_balance().unwrap().reserved_credits, 12);
+    snapshot.accounts.insert(1, account(u64::MAX));
+    assert_matches!(
+        snapshot.ordinary_balance(),
+        Err(PlatformWalletError::ShieldedStoreError(_))
+    );
+}
+
 fn snapshot_of(spendable: &[(u32, u64)]) -> ShieldedLocalBalanceSnapshot {
     snapshot_with_sources(
         &spendable
@@ -626,6 +615,7 @@ fn should_leave_identity_accounts_out_of_the_ordinary_balance() {
         snapshot.ordinary_balance().unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 150,
+            reserved_credits: 0,
             established: true,
         }
     );
@@ -635,6 +625,7 @@ fn should_leave_identity_accounts_out_of_the_ordinary_balance() {
 fn should_report_an_established_zero_ordinary_balance_without_an_ordinary_account() {
     let zero = ShieldedOrdinaryBalance {
         spendable_credits: 0,
+        reserved_credits: 0,
         established: true,
     };
     assert_eq!(snapshot_of(&[]).ordinary_balance().unwrap(), zero);
@@ -678,6 +669,7 @@ fn should_not_establish_the_ordinary_balance_while_an_ordinary_account_has_no_hi
         snapshot.ordinary_balance().unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 100,
+            reserved_credits: 0,
             established: false,
         }
     );
@@ -702,6 +694,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
             .unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 0,
+            reserved_credits: 0,
             established: false,
         }
     );
@@ -714,6 +707,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
             .unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 0,
+            reserved_credits: 0,
             established: true,
         }
     );

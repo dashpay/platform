@@ -1,11 +1,13 @@
 use super::super::BatchRewinds;
 use crate::error::{execution::ExecutionError, Error};
+use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult as Outcome;
 use dpp::identifier::Identifier;
 use drive::drive::Drive;
 use drive::grovedb::Transaction;
 
 pub(super) struct Trial<'a> {
     pub tx: &'a Transaction<'a>,
+    pub entry_depth: usize,
     pub drive: &'a Drive,
     pub proposer: bool,
     pub witness_budget_exceeded: bool,
@@ -31,6 +33,16 @@ impl Trial<'_> {
         Ok(())
     }
 
+    pub fn exit(self, outcome: Outcome) -> Result<Outcome, Error> {
+        self.check()?;
+        // Positional closes can consume a caller's scope or leave one open
+        // without poisoning the transaction.
+        if self.tx.undo_scope_depth() != self.entry_depth {
+            return Err(fatal());
+        }
+        Ok(outcome)
+    }
+
     pub fn begin(&self) -> Result<(), Error> {
         self.tx.begin_undo_scope().map_err(|_| fatal())
     }
@@ -44,6 +56,15 @@ impl Trial<'_> {
     }
 
     pub fn finish(&self) -> Result<(), Error> {
+        #[cfg(test)]
+        {
+            if super::tests::SKIP_FINISH.replace(false) {
+                return Ok(());
+            }
+            if super::tests::EXTRA_FINISH.replace(false) {
+                self.tx.finish_undo_scope().map_err(|_| fatal())?;
+            }
+        }
         self.tx.finish_undo_scope().map_err(|_| fatal())
     }
 

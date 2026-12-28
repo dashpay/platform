@@ -89,15 +89,18 @@ class WalletArgsTest {
         }
     }
 
+    /** Txids are given in display order and looked up in the wire order the rows are keyed by. */
     @Test
-    fun shouldReadAListOfHexAndRefuseAnythingElse() {
-        val list = WalletArgs.hexList(JavaOnlyArray.of("0aff", "BB"), "txids")
-        assertArrayEquals(byteArrayOf(0x0a, 0xff.toByte()), list[0])
-        assertArrayEquals(byteArrayOf(0xbb.toByte()), list[1])
-        assertEquals(0, WalletArgs.hexList(JavaOnlyArray.of(), "txids").size)
-        assertRefused("missing", "txids is missing") { WalletArgs.hexList(null, "txids") }
-        assertRefused("a number", "txids[1] must be a string") { WalletArgs.hexList(JavaOnlyArray.of("00", 1.0), "txids") }
-        assertRefused("not hex", "txids[0] is not hex") { WalletArgs.hexList(JavaOnlyArray.of("zz"), "txids") }
+    fun shouldReadAListOfDisplayOrderTxidsAsWireBytesAndRefuseAnythingElse() {
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        val list = WalletArgs.txidList(JavaOnlyArray.of(display, display.uppercase()), "txids")
+        assertArrayEquals(ByteArray(32) { it.toByte() }, list[0])
+        assertArrayEquals(ByteArray(32) { it.toByte() }, list[1])
+        assertEquals(0, WalletArgs.txidList(JavaOnlyArray.of(), "txids").size)
+        assertRefused("missing", "txids is missing") { WalletArgs.txidList(null, "txids") }
+        assertRefused("a number", "txids[1] must be a string") { WalletArgs.txidList(JavaOnlyArray.of(display, 1.0), "txids") }
+        assertRefused("not hex", "txids[0] is not hex") { WalletArgs.txidList(JavaOnlyArray.of("zz".repeat(32)), "txids") }
+        assertRefused("short", "txids[0] must be 32 bytes, got 2") { WalletArgs.txidList(JavaOnlyArray.of("0aff"), "txids") }
     }
 
     @Test
@@ -165,20 +168,6 @@ class WalletArgsTest {
         assertRefused("a negative birth height", "metadata.birthHeight must be a whole number") {
             WalletArgs.keychainMetadata(JavaOnlyMap.of("birthHeight", -1.0))
         }
-    }
-
-    /** `storedTransactions` reads in batches under SQLite's 999-variable limit, each id once. */
-    @Test
-    fun shouldBatchTheIdsOfOneReadWithoutRepeats() {
-        val ids = (0 until 1_001).map { index -> byteArrayOf((index shr 8).toByte(), index.toByte()) }
-        val repeated = ids + listOf(byteArrayOf(0, 7), byteArrayOf(3, 232.toByte()))
-        val chunks = WalletArgs.distinctChunks(repeated)
-        assertEquals(listOf(500, 500, 1), chunks.map { it.size })
-        assertTrue(chunks.all { it.size <= WalletArgs.ID_CHUNK })
-        val flattened = chunks.flatten()
-        assertEquals(ids.size, flattened.size)
-        ids.zip(flattened).forEach { (expected, actual) -> assertArrayEquals(expected, actual) }
-        assertEquals(emptyList<List<ByteArray>>(), WalletArgs.distinctChunks(emptyList()))
     }
 
     /** The SDK keys an identity's public key rows by this text. */

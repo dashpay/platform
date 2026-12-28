@@ -336,6 +336,18 @@ impl ExecutionInput {
         }
     }
 
+    /// The length of the whole transaction of a transition in the split form, which the
+    /// hashing of what an identity signature covers is charged by, and `None` for one in the
+    /// legacy form, which is charged by its signable bytes.
+    pub(crate) fn split_transaction_len_if_split(&self) -> Option<usize> {
+        match self.form {
+            ExecutionForm::Split {
+                transaction_len, ..
+            } => Some(transaction_len),
+            ExecutionForm::Legacy { .. } => None,
+        }
+    }
+
     /// Split asset locks use one tag for replay checks and authorization.
     pub(crate) fn asset_lock_signing_message(&self) -> Result<AssetLockSigningMessage, Error> {
         match self.form() {

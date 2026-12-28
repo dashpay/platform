@@ -7,12 +7,19 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEnti
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
+import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.tokens.ShownContactCode
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.json.JSONArray
 import java.util.Date
 
@@ -23,9 +30,6 @@ import java.util.Date
  * never its value; result builders copy every field unchanged.
  */
 internal object DashPayMarshal {
-    /** An outpoint's transaction id, in wire order. */
-    const val TXID_LENGTH = 32
-
     // ── Arguments ──────────────────────────────────────────────────────
 
     /**
@@ -69,6 +73,13 @@ internal object DashPayMarshal {
         }
     }
 
+    /** `KeyExchangeRequestIntent`: which request the user asked for. */
+    fun keyExchangeRequestIntent(intent: String, field: String): KeyExchangeRequestIntent = when (intent) {
+        "first" -> KeyExchangeRequestIntent.FIRST
+        "rotation" -> KeyExchangeRequestIntent.ROTATION
+        else -> throw BridgeException("$field must be 'first' or 'rotation'")
+    }
+
     // ── Registration keys ──────────────────────────────────────────────
 
     /**
@@ -88,6 +99,60 @@ internal object DashPayMarshal {
         "shielded" to support.shielded,
     )
 
+    /** `ContactRequestRoute`: Rust's answer, by name. */
+    fun contactRequestRoute(route: Dashpay.ContactRequestRoute): String = when (route) {
+        Dashpay.ContactRequestRoute.CLASSICAL -> "classical"
+        Dashpay.ContactRequestRoute.KEY_EXCHANGE -> "keyExchange"
+        Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING -> "keyExchangeKeysMissing"
+        Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING -> "classicalKeysMissing"
+    }
+
+    /** `KeyExchangeRequestOutcome`. The request itself is the pair of ids the caller passed. */
+    fun keyExchangeRequestOutcome(outcome: KeyExchangeRequestOutcome): String = when (outcome) {
+        KeyExchangeRequestOutcome.SENT -> "sent"
+        KeyExchangeRequestOutcome.ALREADY_SENT -> "alreadySent"
+    }
+
+    /** `ShownContactCode`. Its text has a key in it: it goes to the caller alone. */
+    fun shownContactCode(shown: ShownContactCode): Map<String, Any?> = mapOf(
+        "code" to shown.code,
+        "kind" to contactCodeKind(shown.kind),
+        "validUntil" to shown.validUntil.toDouble(),
+        "recorded" to shown.recorded,
+    )
+
+    fun contactCodeKind(kind: ContactCodeKind): String = when (kind) {
+        ContactCodeKind.OLDER_REQUEST -> "olderRequest"
+        ContactCodeKind.KEY_EXCHANGE_REQUEST -> "keyExchangeRequest"
+    }
+
+    /** `KeyExchangeRequestFromCode`: [hasProof] is null where the request could not be asked. */
+    fun keyExchangeRequestFromCode(outcome: KeyExchangeRequestOutcome, hasProof: Boolean?): Map<String, Any?> = mapOf(
+        "outcome" to keyExchangeRequestOutcome(outcome),
+        "hasContactCodeProof" to hasProof,
+    )
+
+    /** `LatestContactRequests`: Rust's three answers, by name. */
+    fun latestContactRequests(latest: LatestContactRequests): Map<String, Any?> = mapOf(
+        "sent" to latestContactRequest(latest.sent),
+        "received" to latestContactRequest(latest.received),
+        "rotation" to keyExchangeRotation(latest.rotation),
+    )
+
+    fun latestContactRequest(request: LatestContactRequest): String = when (request) {
+        LatestContactRequest.NONE -> "none"
+        LatestContactRequest.OLDER_TYPE -> "olderType"
+        LatestContactRequest.KEY_EXCHANGE -> "keyExchange"
+    }
+
+    fun keyExchangeRotation(rotation: KeyExchangeRotation): String = when (rotation) {
+        KeyExchangeRotation.POSSIBLE -> "possible"
+        KeyExchangeRotation.NOTHING_TO_FOLLOW -> "nothingToFollow"
+        KeyExchangeRotation.EARLIER_UNSETTLED -> "earlierUnsettled"
+        KeyExchangeRotation.REFERENCES_USED_UP -> "referencesUsedUp"
+        KeyExchangeRotation.NOT_READ_YET -> "notReadYet"
+    }
+
     fun contactInfoOutcome(outcome: ContactInfoPublishOutcome): String = when (outcome) {
         ContactInfoPublishOutcome.PUBLISHED -> "published"
         ContactInfoPublishOutcome.DEFERRED_UNTIL_TWO_CONTACTS -> "deferredUntilTwoContacts"
@@ -101,8 +166,46 @@ internal object DashPayMarshal {
         "privatePaymentsRestoreFailed" to readiness.privatePaymentsRestoreFailed,
     )
 
+    /** `KeyExchangeContactSyncReport`: Rust's 64-bit counts as decimal strings, the 32-bit ones as numbers. */
+    fun keyExchangeSync(result: Dashpay.KeyExchangeContactSyncResult): Map<String, Any?> = mapOf(
+        "newRequestCount" to result.newRequestCount.toDouble(),
+        "entriesRead" to Marshal.decimal(result.entriesRead),
+        "requestsOpened" to Marshal.decimal(result.requestsOpened),
+        "requestsRejected" to Marshal.decimal(result.requestsRejected),
+        "entriesNotYet" to Marshal.decimal(result.entriesNotYet),
+        "entriesNotServed" to Marshal.decimal(result.entriesNotServed),
+        "bucketsReadCount" to result.bucketsReadCount.toDouble(),
+        "identitiesWaitingCount" to result.identitiesWaitingCount.toDouble(),
+        "unpersistedIdentityCount" to result.unpersistedIdentityCount.toDouble(),
+        "identitiesReplacedCount" to result.identitiesReplacedCount.toDouble(),
+        "wrappingKeyUnavailable" to result.wrappingKeyUnavailable,
+        "disposition" to keyExchangeReadDisposition(result.disposition),
+    )
+
+    /** `KeyExchangeReadDisposition`: Rust's answer, by name. */
+    fun keyExchangeReadDisposition(disposition: Dashpay.KeyExchangeReadDisposition): String = when (disposition) {
+        Dashpay.KeyExchangeReadDisposition.COMPLETE -> "complete"
+        Dashpay.KeyExchangeReadDisposition.BLOCKED -> "blocked"
+        Dashpay.KeyExchangeReadDisposition.READ_AGAIN -> "readAgain"
+    }
+
+    /** `ContactRequestSyncReport`, every identity in the list the SDK has it in. */
+    fun contactRequestSync(report: Dashpay.ContactSyncReport): Map<String, Any?> = mapOf(
+        "failedIdentityIds" to report.failedIdentities.map(Marshal::hex),
+        "degradedIdentityIds" to report.degradedIdentities.map(Marshal::hex),
+        "unpersistedIdentityIds" to report.unpersistedIdentities.map(Marshal::hex),
+        "identitiesAttempted" to report.attemptedCount.toDouble(),
+        "complete" to report.isComplete,
+        "reachedNone" to report.reachedNone,
+    )
+
+    /**
+     * `DashPayPaymentSent`. The Kotlin SDK returns the txid in wire order;
+     * it is written in display order ([Marshal.displayHex]), the order of
+     * the payments list's `txid` and of block explorers.
+     */
     fun paymentSent(result: Dashpay.SendPaymentResult): Map<String, Any?> = mapOf(
-        "txid" to Marshal.hex(result.txid),
+        "txid" to Marshal.displayHex(result.txid),
         "feeDuffs" to Marshal.decimal(result.feeDuffs),
     )
 
@@ -181,16 +284,25 @@ internal object DashPayMarshal {
         "createdAtMs" to milliseconds(row.createdAt),
     )
 
-    fun invitation(row: InvitationEntity): Map<String, Any?> = mapOf(
-        "outPointHex" to row.outPointHex,
-        "rawOutPoint" to Marshal.hex(row.rawOutPoint),
-        "walletId" to Marshal.hex(row.walletId),
-        "fundingIndex" to u32(row.fundingIndexRaw),
-        "amountDuffs" to Marshal.decimal(row.amountDuffs),
-        "expiryUnix" to Integer.toUnsignedString(row.expiryUnix),
-        "createdAtSecs" to Integer.toUnsignedString(row.createdAtSecs),
-        "hasInviter" to row.hasInviter,
-        "status" to row.statusRaw,
-        "reclaimInFlight" to row.reclaimInFlight,
-    )
+    /**
+     * `StoredInvitation`. The row's 36-byte `rawOutPoint` (txid in wire
+     * order, vout little-endian) is written as the two values the reclaim
+     * calls take: the txid in display order and the vout.
+     */
+    fun invitation(row: InvitationEntity): Map<String, Any?> {
+        val (txid, vout) = Marshal.outPoint(row.rawOutPoint, "rawOutPoint")
+        return mapOf(
+            "outPointHex" to row.outPointHex,
+            "outPointTxid" to txid,
+            "outPointVout" to vout.toDouble(),
+            "walletId" to Marshal.hex(row.walletId),
+            "fundingIndex" to u32(row.fundingIndexRaw),
+            "amountDuffs" to Marshal.decimal(row.amountDuffs),
+            "expiryUnix" to Integer.toUnsignedString(row.expiryUnix),
+            "createdAtSecs" to Integer.toUnsignedString(row.createdAtSecs),
+            "hasInviter" to row.hasInviter,
+            "status" to row.statusRaw,
+            "reclaimInFlight" to row.reclaimInFlight,
+        )
+    }
 }

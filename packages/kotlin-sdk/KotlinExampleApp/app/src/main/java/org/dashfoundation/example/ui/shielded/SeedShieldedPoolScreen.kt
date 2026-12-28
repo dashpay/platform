@@ -52,8 +52,11 @@ import org.dashfoundation.example.util.hexToBytes
  * Submit is wired to the real pool-seeding FFI
  * (`platform_wallet_manager_shielded_seed_pool_notes` via
  * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.seedShieldedPoolNotes]):
- * it builds real + zero-value filler notes in batches of 6 actions, one ~30s
- * Halo 2 proof per batch, driving a per-batch progress callback. The simple
+ * it builds real + zero-value filler notes in batches, one Halo 2 proof per
+ * batch, driving a per-batch progress callback. How many notes a batch takes
+ * depends on the network's protocol version and is Rust's to say: the screen
+ * names no number of its own, and shows the batch estimate the callback
+ * brings. The simple
  * idle → in-flight → completed/failed phase machine mirrors Swift; the sheet
  * cannot be dismissed while a seed is in flight.
  */
@@ -77,7 +80,6 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
         }
 
         val target = targetText.toLongOrNull()
-        val batches = target?.let { (it + 5) / 6 } // ceil(target / MAX_ACTIONS_PER_BATCH)
         val inFlight = phase is SeedPhase.InFlight
         // A seeding that failed in the SDK runs again only when its failure
         // releases the slot (PaymentFailure.holdsSlot): one that may have
@@ -111,8 +113,9 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
             ) {
                 FormSection(title = "Target Pool Size") {
                     Text(
-                        "Builds real + zero-value filler notes in batches of 6 " +
-                            "actions so future shielded sends have change available.",
+                        "Builds real + zero-value filler notes in batches, so future " +
+                            "shielded sends have change available. The number of batches " +
+                            "is shown once seeding starts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -125,13 +128,6 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth().testTag("seedShieldedPool.target"),
                     )
-                    if (batches != null) {
-                        Text(
-                            "≈ $batches batch${if (batches == 1L) "" else "es"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                 }
 
                 when (val p = phase) {

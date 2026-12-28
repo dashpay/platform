@@ -81,8 +81,7 @@ fn should_reject_incompatible_init_chain_before_dispatch() {
     let platform = platform();
     let tx = platform.drive.grove.start_transaction();
     for (version, bytes, retention) in [(3, 0, 0), (2, 1, 0), (0, 0, 1), (-1, 0, 0), (4, 0, 0)] {
-        let mut request =
-            static_init_chain_request(&platform.config, PlatformVersion::latest().protocol_version);
+        let mut request = static_init_chain_request(&platform.config, 15);
         request.consensus_params = Some(ConsensusParams {
             version: Some(VersionParams {
                 consensus_version: version,
@@ -103,7 +102,7 @@ fn should_reject_incompatible_init_chain_before_dispatch() {
 fn should_keep_the_legacy_init_chain_response_without_a_record() {
     let platform = platform();
     let tx = platform.drive.grove.start_transaction();
-    let version = PlatformVersion::latest();
+    let version = PlatformVersion::get(15).unwrap();
     let mut request = static_init_chain_request(&platform.config, version.protocol_version);
     request.initial_core_height = 1;
     let response = platform.init_chain(request, &tx).unwrap();
@@ -124,23 +123,47 @@ fn should_keep_the_legacy_init_chain_response_without_a_record() {
 
 #[test]
 fn should_store_the_effective_init_chain_snapshot_in_the_genesis_transaction() {
-    for cv in [None, Some(0), Some(1), Some(2), Some(3)] {
-        let platform = platform();
-        let version = &TEST_PLATFORM_V8;
+    let local =
+        [None, Some(0), Some(1), Some(2), Some(3)].map(|cv| (Network::Regtest, cv, Some(100)));
+    let public = [Network::Mainnet, Network::Testnet, Network::Devnet]
+        .into_iter()
+        .flat_map(|network| [2, 3].map(|cv| (network, Some(cv), Some(100))));
+    for (network, cv, threshold) in local.into_iter().chain(public).chain([
+        (Network::Regtest, Some(2), None),
+        (Network::Regtest, Some(2), Some(0)),
+    ]) {
+        let mut platform = platform();
+        platform.config.network = network;
+        let version = PlatformVersion::latest();
         let mut request = static_init_chain_request(&platform.config, version.protocol_version);
         request.initial_core_height = 1;
         let mut params = complete_consensus_params(100);
+        params.validator.as_mut().unwrap().voting_power_threshold = threshold;
         params.version = cv.map(|consensus_version| VersionParams { consensus_version });
         let expected = if cv == Some(3) {
             params.clone()
         } else {
             params.block.as_mut().unwrap().max_witness_bytes = 0;
             params.block.as_mut().unwrap().witness_retention = 0;
-            activation_consensus_params(platform.config.network, version).unwrap()
+            let mut activation = activation_consensus_params(network, version).unwrap();
+            if network == Network::Regtest {
+                activation
+                    .validator
+                    .as_mut()
+                    .unwrap()
+                    .voting_power_threshold = threshold.or(Some(0));
+            }
+            activation
         };
         request.consensus_params = Some(params);
         let tx = platform.drive.grove.start_transaction();
-        let response = platform.init_chain(request, &tx).unwrap();
+        // Public chains replay their original protocol at genesis. Exercise this
+        // generation directly there to isolate its network-specific defaults.
+        let response = match network {
+            Network::Mainnet | Network::Testnet => platform.init_chain_v1(request, &tx, version),
+            _ => platform.init_chain(request, &tx),
+        }
+        .unwrap();
         assert_eq!(
             response.consensus_params,
             (cv != Some(3)).then_some(expected.clone())
@@ -166,6 +189,13 @@ fn should_store_the_effective_init_chain_snapshot_in_the_genesis_transaction() {
         platform.drive.grove.commit_transaction(tx).value.unwrap();
         assert_eq!(
             platform.fetch_consensus_params(None, version).unwrap(),
+            Some(expected.clone())
+        );
+        let config = platform.config.clone();
+        drop(platform.platform);
+        let reopened = TempPlatform::open_with_tempdir(platform.tempdir, config);
+        assert_eq!(
+            reopened.fetch_consensus_params(None, version).unwrap(),
             Some(expected)
         );
     }
@@ -230,7 +260,8 @@ fn should_refuse_cv4_activation_with_a_legacy_genesis() {
     let request = static_init_chain_request(&platform.config, version.protocol_version);
     assert!(matches!(
         platform.init_chain_v1(request, &tx, &version),
-        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+        Err(Error::Execution(ExecutionError::InvalidConsensusActivationParams(reason)))
+            if reason.contains("consensus version 4")
     ));
     assert_eq!(
         platform
@@ -238,4 +269,55 @@ fn should_refuse_cv4_activation_with_a_legacy_genesis() {
             .unwrap(),
         None
     );
+}
+
+#[test]
+fn should_refuse_a_complete_genesis_below_the_required_consensus_version() {
+    let platform = platform();
+    let tx = platform.drive.grove.start_transaction();
+    let mut version = TEST_PLATFORM_V8;
+    version.consensus.tenderdash_consensus_version = 4;
+    let mut request = static_init_chain_request(&platform.config, version.protocol_version);
+    request.initial_core_height = 1;
+    request.consensus_params = Some(complete_consensus_params(0));
+    let error = platform.init_chain_v1(request, &tx, &version).unwrap_err();
+    assert!(error.to_string().contains("expected 4"), "{error}");
+    assert_eq!(
+        platform
+            .fetch_consensus_params(Some(&tx), &version)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn should_require_room_for_the_largest_transition_in_a_full_genesis() {
+    let platform = platform();
+    let version = &TEST_PLATFORM_V8;
+    let tx = platform.drive.grove.start_transaction();
+    for limit in [65_539, 112_003, 112_004] {
+        let mut request = static_init_chain_request(&platform.config, version.protocol_version);
+        request.initial_core_height = 1;
+        let mut params = complete_consensus_params(0);
+        params.block.as_mut().unwrap().max_witness_bytes = limit;
+        request.consensus_params = Some(params.clone());
+        let result = platform.init_chain(request, &tx);
+        if limit < 112_004 {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("max_witness_bytes") && error.contains("112004"),
+                "{error}"
+            );
+            assert!(platform
+                .fetch_consensus_params(Some(&tx), version)
+                .unwrap()
+                .is_none());
+        } else {
+            assert!(result.unwrap().consensus_params.is_none());
+            assert_eq!(
+                platform.fetch_consensus_params(Some(&tx), version).unwrap(),
+                Some(params)
+            );
+        }
+    }
 }

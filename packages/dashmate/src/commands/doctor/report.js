@@ -38,6 +38,8 @@ The command collects diagnostic information and creates an archive, with the nod
     const tasks = new Listr(
       [
         {
+          // Without a title the default renderer has no line to show a refusal on
+          title: 'Confirm the archive',
           task: async (ctx, task) => {
             const agreement = await task.prompt({
               type: 'toggle',

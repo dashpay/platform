@@ -24,6 +24,9 @@ export default function configureTenderdashTaskFactory() {
               const chainId = `dashmate_local_${randomChainIdPart}`;
 
               platformConfigs.forEach((config, index) => {
+                if (configGroup.length === 1) {
+                  config.set('platform.drive.tenderdash.genesis.consensus_params.validator.threshold', 100);
+                }
                 config.set('platform.drive.tenderdash.genesis.chain_id', chainId);
 
                 const p2pPeers = platformConfigs

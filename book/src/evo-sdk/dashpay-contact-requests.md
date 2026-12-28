@@ -4,6 +4,12 @@ DashPay contact requests are `contactRequest` documents in the DashPay data
 contract. The document links the sender identity to `toUserId` and carries the
 sender's DIP-15 contact payment public key encrypted for the recipient.
 
+Protocol version 16 keeps `contactRequest` as it is: DashPay version 4 still
+takes new ones, and they are the contact requests that carry a key Core can
+pay today. It adds `privateContactRequestV2`, a private request keyed by a key
+exchange, described below. A later protocol version is expected to close
+`contactRequest` to new documents once Core pays post-quantum addresses.
+
 The Evo SDK derives the DIP-15 contact xpub with
 `wallet.deriveKeyFromSeedWithExtendedPath`. Applications still need to encrypt
 the derived contact xpub before submitting the document.
@@ -245,7 +251,7 @@ transition paid from the shielded pool. The chain stores it without reading it.
 | `accountReference` | integer, 0 to 2^32 - 1 | yes | as in `contactRequest` |
 | `addressRoots` | 512 | yes | the 16 script tree roots, 32 bytes each, of the Core post-quantum addresses the recipient pays the sender to |
 | `accountLabel` | up to 63 | no | the sender's label for the account |
-| `autoAcceptProof` | 38 to 102 | no | as in `contactRequest` |
+| `autoAcceptProof` | 38 to 102 | no | the 38-byte proof of a [contact code](../dashpay/contacts.md#the-contact-code), not the signature a `contactRequest` carries |
 | `shieldedAddress` | 43 | no | an Orchard receiving address for this contact |
 
 Two rules are the clients', not the chain's, and every wallet must follow them
@@ -271,12 +277,15 @@ their keys to check an exchange. A wallet that must hide its contacts reads
 through a node it trusts.
 
 The `OP_2 <root>` output type is not active on mainnet or testnet yet
-(dashpay/dips#202). Until it is, clients must not pay the `addressRoots` on
-those networks. A valid optional `shieldedAddress` is a separate destination,
+(dashpay/dips#202). Until it is, anyone can spend such an output, so clients must
+not pay the `addressRoots` on those networks. A root of 32 zero bytes is no address
+and is never paid. How a wallet derives its own is in
+[Contacts](../dashpay/contacts.md#what-a-sender-puts-into-a-privatecontactrequestv2). A valid optional `shieldedAddress` is a separate destination,
 paid on Platform from the shielded pool, independent of Core activation.
 
 `privateContactRequest`, the 589-byte private request of protocol version 15
-encrypted to the recipient's secp256k1 DashPay key, is unchanged.
+encrypted to the recipient's secp256k1 DashPay key, is unchanged and still
+takes new entries at protocol version 16.
 
 ## Current SDK boundary
 

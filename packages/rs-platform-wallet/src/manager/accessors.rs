@@ -22,13 +22,14 @@ use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::spv::SpvRuntime;
+use crate::wallet::core::account_balance::own_account_balance;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
 /// Result of [`PlatformWalletManager::provider_masternode_txs_blocking`]: the wallet's network (for
 /// base58 address encoding on the FFI side), its retained provider special transactions with their
 /// confirmation height and in-block position (for same-block ordering), a DML snapshot (`proTxHash
-/// -> is_valid`, `None` when the deterministic masternode list isn't available yet), and two
+/// -> is_valid`, `None` when SPV cannot supply a current masternode list), and two
 /// derive-and-compare ownership maps for the key kinds that live ONLY in payloads (never as
 /// on-chain addresses):
 ///
@@ -119,7 +120,7 @@ pub struct TrackedAssetLockSnapshot {
     /// `AssetLockFundingType` enum into a u8 lazily — see [`asset_lock_funding_type_to_u8`].
     pub lock_type: u8,
     /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
-    /// 4=Consumed, 5=RecoveredFromChain, 6=DrainCompleted.
+    /// 4=Consumed, 5=RecoveredFromChain, 6=DrainCompleted, 7=Refunded.
     pub status: u8,
     pub registration_index: u32,
     pub instant_lock_present: bool,
@@ -139,6 +140,9 @@ pub struct TrackedAssetLockSnapshot {
     /// that acknowledgement. Test `identity_recipient` for a missing
     /// recipient.
     pub identity_recipient_unassigned: bool,
+    /// An external Platform-address funding (lock type 4) that recorded the
+    /// addresses it pays (`TrackedAssetLock::platform_address_recipients`).
+    pub has_platform_address_recipients: bool,
 }
 
 /// Snapshot of the per-account metadata for a single account.
@@ -565,13 +569,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Access the per-identity token state sync coordinator.
-    pub fn identity_sync(&self) -> &IdentitySyncManager<P> {
+    pub fn identity_sync(&self) -> &IdentitySyncManager {
         &self.identity_sync_manager
     }
 
-    /// Clone the `Arc<IdentitySyncManager<P>>` so callers (e.g. FFI) can invoke
+    /// Clone the `Arc<IdentitySyncManager>` so callers (e.g. FFI) can invoke
     /// [`IdentitySyncManager::start`] which takes `&Arc<Self>`.
-    pub fn identity_sync_arc(&self) -> Arc<IdentitySyncManager<P>> {
+    pub fn identity_sync_arc(&self) -> Arc<IdentitySyncManager> {
         Arc::clone(&self.identity_sync_manager)
     }
 
@@ -652,15 +656,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .all_accounts()
             .iter()
             .map(|account| {
-                // Compute current balances only for funds-bearing accounts. Keep external
-                // contact account rows and key counts, but exclude their coins: they belong to
-                // the recipient, not this wallet (rust-dashcore#926).
+                // Keep the rows and key counts of accounts that hold none of this wallet's coins
+                // (keys-only accounts, a contact's watched account) at a zero balance.
                 let account_type = account.managed_account_type().to_account_type();
-                let balance = account
-                    .as_funds()
-                    .filter(|_| !account_type.is_contact_owned())
-                    .map(|a| computed_core_balance(a, last_processed_height))
-                    .unwrap_or_default();
+                let balance =
+                    own_account_balance(*account, last_processed_height).unwrap_or_default();
                 let (keys_used, keys_total) = account
                     .managed_account_type()
                     .address_pools()
@@ -778,15 +778,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return true;
         }
         info.core_wallet.update_synced_height(from_height);
-        // Advances the engine emitted before this reset must not be stored
-        // after it.
-        info.rewind_barrier.arm();
-        // Not persisted here, so remember it as owed: the next DashPay
-        // backfill record round carries it as that round's cursor, and no
-        // coverage reaches disk beside a durable cursor this reset retracted
-        // in memory only (dashpay/platform#4302 review).
-        let epoch = info.rewind_barrier.epoch();
-        info.dashpay_backfill.owe_cursor(from_height, epoch);
+        info.note_in_memory_rewind(current_height);
         tracing::info!(
             wallet_id = %hex::encode(wallet_id),
             from_height,
@@ -868,6 +860,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     AssetLockStatus::ChainLocked => 3,
                     AssetLockStatus::Consumed => 4,
                     AssetLockStatus::DrainCompleted => 6,
+                    AssetLockStatus::Refunded => 7,
                     AssetLockStatus::RecoveredFromChain => 5,
                 };
                 let (instant_lock_present, chain_lock_height) = match &lock.proof {
@@ -886,6 +879,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     chain_lock_height,
                     identity_recipient: lock.identity_recipient,
                     identity_recipient_unassigned: lock.is_unassigned_identity_top_up(),
+                    has_platform_address_recipients: lock.platform_address_recipients.is_some(),
                 }
             })
             .collect()
@@ -1356,29 +1350,6 @@ mod spv_rescan_tests {
         .await
         .unwrap();
     }
-}
-
-fn computed_core_balance(
-    account: &key_wallet::managed_account::ManagedCoreFundsAccount,
-    last_processed_height: u32,
-) -> key_wallet::wallet::balance::WalletCoreBalance {
-    let mut confirmed = 0u64;
-    let mut unconfirmed = 0u64;
-    let mut immature = 0u64;
-    let mut locked = 0u64;
-    for utxo in account.utxos.values() {
-        let value = utxo.txout.value;
-        if utxo.is_locked {
-            locked += value;
-        } else if !utxo.is_mature(last_processed_height) {
-            immature += value;
-        } else if utxo.is_confirmed || utxo.is_instantlocked || utxo.is_trusted {
-            confirmed += value;
-        } else {
-            unconfirmed += value;
-        }
-    }
-    key_wallet::wallet::balance::WalletCoreBalance::new(confirmed, unconfirmed, immature, locked)
 }
 
 #[cfg(test)]

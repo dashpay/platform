@@ -1,10 +1,14 @@
 package org.dashfoundation.example.util
 
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
+import org.dashfoundation.example.testing.consensusRefusal
+import org.dashfoundation.example.testing.nativeWalletError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -62,7 +66,69 @@ class PaymentRecoveryTest {
         }
     }
 
+    /** The code says which rule answered, not what was sent: the class keeps deciding that. */
+    @Test
+    fun shouldShowTheConsensusCodeWhateverTheClassIs() {
+        for (delivery in listOf(PaymentDelivery.MAYBE_SENT, PaymentDelivery.NOT_SENT, null)) {
+            val refusal = consensusRefusal("rule changed", 10246, delivery)
+            val shown = "rule changed\n\nConsensus error code: 10246"
+            assertEquals(shown, errorMessageWithCode(refusal))
+            val failure = PaymentFailure.of(refusal)
+            assertEquals(shown, failure.detail)
+            assertTrue(failure.message.endsWith(shown))
+
+            val withoutCode = PaymentFailure.of(nativeWalletError(99, "rule changed", delivery))
+            assertEquals(withoutCode.copy(detail = shown), failure)
+            assertEquals(withoutCode.holdsSlot, failure.holdsSlot)
+        }
+        assertEquals("boom", errorMessageWithCode(IllegalStateException("boom")))
+        assertNull(errorMessageWithCode(IllegalStateException()))
+        assertEquals("Consensus error code: 7", errorMessageWithCode(consensusRefusal("", 7, null)))
+    }
+
     /** A held invitation voucher is reclaimed; every other class reads as it always does. */
+    /**
+     * A failure Rust marked as Platform's refusal says so, with the consensus code, in place of
+     * "may have gone through"; its class, title and hold are the unmarked failure's.
+     */
+    @Test
+    fun shouldSayPlatformRefusedAFailureRustMarkedAndKeepItsHold() {
+        val marked = consensusRefusal("rule changed", 10246, PaymentDelivery.MAYBE_SENT, platformRefusal = true)
+        val unmarked = consensusRefusal("rule changed", 10246, PaymentDelivery.MAYBE_SENT)
+        assertTrue(isPlatformRefusal(marked))
+        assertFalse(isPlatformRefusal(unmarked))
+
+        assertEquals(
+            "Platform refused this. Check before trying again.\nrule changed\n\nConsensus error code: 10246",
+            errorMessageWithCode(marked),
+        )
+        assertEquals(
+            "Platform refused this. Check before trying again.\nrule changed\n\nConsensus error code: 10246",
+            mayHaveGoneThroughMessage(marked),
+        )
+        assertTrue(mayHaveGoneThroughMessage(unmarked).endsWith("It may have gone through. Do not submit it again until you know its outcome."))
+        assertEquals("note", maybeSentNote(unmarked, "note"))
+        assertEquals(PLATFORM_REFUSAL_NOTE, maybeSentNote(marked, "note"))
+
+        val failure = PaymentFailure.of(marked)
+        val plain = PaymentFailure.of(unmarked)
+        assertTrue(failure.platformRefusal)
+        assertEquals(
+            "Platform refused this. Check before trying again. rule changed\n\nConsensus error code: 10246",
+            failure.message,
+        )
+        assertTrue(plain.message.startsWith("The payment may have gone through."))
+        // Everything that follows the class stays.
+        assertEquals(plain.recovery, failure.recovery)
+        assertEquals(plain.title, failure.title)
+        assertEquals("May have gone through", failure.title)
+        assertEquals(plain.holdsSlot, failure.holdsSlot)
+        assertTrue(failure.holdsSlot)
+        assertEquals(plain.action, failure.action)
+        assertEquals(plain.releasableAfterReconciliation, failure.releasableAfterReconciliation)
+        assertEquals(plain.copy(platformRefusal = true), failure)
+    }
+
     @Test
     fun shouldTellAnInvitationVoucherToBeReclaimed() {
         val resume = PaymentRecovery.Resume(AssetLockBuiltOutPoint.fromRawBytes(held))

@@ -1,15 +1,29 @@
 //! Test-only fixtures shared by the crate's unit tests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
+use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+use dash_sdk::error::ContextProviderError;
+use dash_sdk::platform::{ContextProvider, DocumentQuery};
+use dash_sdk::query_types::{AddressInfo, AddressInfos, Documents};
 use dpp::address_funds::PlatformAddress;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::{DataContract, TokenConfiguration};
+use dpp::document::{Document, DocumentV0, DocumentV0Getters};
 use dpp::fee::Credits;
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::Identity;
+use dpp::platform_value::Value;
+use dpp::prelude::Identifier;
+use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dpp::util::strings::convert_to_homograph_safe_chars;
+use dpp::version::PlatformVersion;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PersistenceCapabilities;
 use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
 use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
@@ -18,6 +32,11 @@ use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::event_handler::{EventExtensionCallbacks, EventHandlerCallbacks, FFIEventHandler};
+use crate::handle::{Handle, PLATFORM_WALLET_STORAGE};
+use crate::key_exchange_secret_store::{
+    dash_sdk_key_exchange_secret_store_create, KeyExchangeSecretStoreHandle,
+    KeyExchangeSecretStoreVTable, KEY_EXCHANGE_SECRET_STORE_LOCKED,
+};
 use crate::persistence::{FFIPersister, PersistenceCallbacks, PersistenceExtensionCallbacks};
 use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use crate::runtime::runtime;
@@ -51,6 +70,17 @@ pub(crate) fn noop_persister() -> FFIPersister {
 /// `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` needs, takes every
 /// write and holds no wallet to restore.
 pub(crate) fn p2pqkh_storing_persister() -> FFIPersister {
+    p2pqkh_storing_persister_keeping(false)
+}
+
+/// [`p2pqkh_storing_persister`] of a host that also keeps shielded viewing
+/// keys, so a wallet on it can bind its shielded keys.
+#[cfg(feature = "shielded")]
+pub(crate) fn p2pqkh_and_viewing_key_storing_persister() -> FFIPersister {
+    p2pqkh_storing_persister_keeping(true)
+}
+
+fn p2pqkh_storing_persister_keeping(viewing_keys: bool) -> FFIPersister {
     unsafe extern "C" fn begin(_: *mut c_void, _: *const u8) -> i32 {
         0
     }
@@ -109,18 +139,39 @@ pub(crate) fn p2pqkh_storing_persister() -> FFIPersister {
     }
     unsafe extern "C" fn free_addresses(_: *mut c_void, _: *const P2pqkhAddressEntryFFI, _: usize) {
     }
+    #[allow(unused_mut)]
+    let mut callbacks = PersistenceCallbacks {
+        on_changeset_begin_fn: Some(begin),
+        on_changeset_end_fn: Some(end),
+        on_persist_wallet_metadata_fn: Some(wallet_metadata),
+        on_persist_account_registrations_fn: Some(account_registrations),
+        on_load_wallet_list_fn: Some(no_wallets),
+        on_load_wallet_list_free_fn: Some(free_no_wallets),
+        ..Default::default()
+    };
+    #[allow(unused_mut)]
+    let mut capabilities = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+        .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
+    #[cfg(feature = "shielded")]
+    if viewing_keys {
+        unsafe extern "C" fn persist_viewing_keys(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const crate::shielded_persistence::ShieldedViewingKeyFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        callbacks.on_persist_shielded_viewing_keys_fn = Some(persist_viewing_keys);
+        callbacks.on_load_shielded_viewing_keys_fn = Some(noop_load_viewing_keys);
+        callbacks.on_load_shielded_viewing_keys_free_fn = Some(noop_free_viewing_keys);
+        capabilities = capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS);
+    }
+    #[cfg(not(feature = "shielded"))]
+    let _ = viewing_keys;
     FFIPersister::new_with_persistence_capabilities_and_extensions(
-        PersistenceCallbacks {
-            on_changeset_begin_fn: Some(begin),
-            on_changeset_end_fn: Some(end),
-            on_persist_wallet_metadata_fn: Some(wallet_metadata),
-            on_persist_account_registrations_fn: Some(account_registrations),
-            on_load_wallet_list_fn: Some(no_wallets),
-            on_load_wallet_list_free_fn: Some(free_no_wallets),
-            ..Default::default()
-        },
-        PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
-            .union(PersistenceCapabilities::ATOMIC_CHANGESETS),
+        callbacks,
+        capabilities,
         PersistenceExtensionCallbacks {
             persist_p2pqkh_addresses: Some(persist_addresses),
             load_wallet_p2pqkh_addresses: Some(load_addresses),
@@ -220,6 +271,59 @@ pub(crate) fn test_mnemonic_resolver() -> *mut rs_sdk_ffi::MnemonicResolverHandl
             noop_resolver_destroy,
         )
     }
+}
+
+/// A key exchange secret store that answers locked to both callbacks, for calls that stop before
+/// they ask it. Free it with `dash_sdk_key_exchange_secret_store_destroy`.
+pub(crate) fn locked_key_exchange_store() -> *mut KeyExchangeSecretStoreHandle {
+    unsafe extern "C" fn read(_: *mut c_void, _: *const u8, _: *mut u8) -> u8 {
+        KEY_EXCHANGE_SECRET_STORE_LOCKED
+    }
+    unsafe extern "C" fn write(_: *mut c_void, _: *const u8, _: *const u8) -> u8 {
+        KEY_EXCHANGE_SECRET_STORE_LOCKED
+    }
+    unsafe {
+        dash_sdk_key_exchange_secret_store_create(KeyExchangeSecretStoreVTable {
+            context: std::ptr::null_mut(),
+            read_wrapping_key: Some(read),
+            write_wrapping_key: Some(write),
+            release: None,
+        })
+    }
+}
+
+/// A wallet of the test resolver's mnemonic on a mock SDK, in the handle storage, holding
+/// the identity `owner`, with no keys, when one is given. The manager keeps the wallet alive.
+pub(crate) fn stored_wallet(
+    owner: Option<[u8; 32]>,
+) -> (PlatformWalletManager<FFIPersister>, Handle) {
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+    let manager = mock_manager();
+    let wallet = runtime()
+        .block_on(manager.create_wallet_from_seed_bytes(
+            key_wallet::Network::Testnet,
+            &seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        ))
+        .expect("a wallet");
+    if let Some(owner) = owner {
+        let identity = Identity::V0(IdentityV0 {
+            id: Identifier::from(owner),
+            public_keys: BTreeMap::new(),
+            balance: 0,
+            revision: 0,
+        });
+        runtime().block_on(async {
+            let mut wm = wallet.wallet_manager().write().await;
+            wm.get_wallet_info_mut(&wallet.wallet_id())
+                .expect("the wallet's info")
+                .identity_manager
+                .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
+                .expect("the identity");
+        });
+    }
+    (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
 }
 
 /// A mnemonic resolver that reports no mnemonic stored
@@ -480,4 +584,111 @@ impl CountingResolver {
     pub(crate) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
+}
+
+/// Knows the one contract it is made with, for calls that ask for DashPay's before they fetch.
+pub(crate) struct DashpayProvider(pub(crate) Arc<DataContract>);
+
+impl ContextProvider for DashpayProvider {
+    fn get_data_contract(
+        &self,
+        id: &Identifier,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
+    }
+    fn get_token_configuration(
+        &self,
+        _token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+    fn get_quorum_public_key(
+        &self,
+        _quorum_type: u32,
+        _quorum_hash: [u8; 32],
+        _core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Config(
+            "no quorum keys in this test".into(),
+        ))
+    }
+    fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+/// [`mock_sdk`] that knows DashPay's contract, with that contract.
+pub(crate) fn mock_sdk_with_dashpay() -> (dash_sdk::Sdk, Arc<DataContract>) {
+    mock_sdk_with(SystemDataContract::Dashpay)
+}
+
+/// [`mock_sdk`] on a network where the username `label` belongs to `owner`.
+pub(crate) async fn mock_sdk_with_name(label: &str, owner: [u8; 32]) -> dash_sdk::Sdk {
+    let (mut sdk, contract) = mock_sdk_with(SystemDataContract::DPNS);
+    sdk.mock()
+        .expect_fetch(contract.id(), Some(contract.as_ref().clone()))
+        .await
+        .expect("the expectation is taken");
+    let mut query = DocumentQuery::new(contract, "domain").expect("a query");
+    query.where_clauses = [
+        ("normalizedParentDomainName", "dash".to_string()),
+        ("normalizedLabel", convert_to_homograph_safe_chars(label)),
+    ]
+    .map(|(field, value)| WhereClause {
+        field: field.into(),
+        operator: WhereOperator::Equal,
+        value: Value::Text(value),
+    })
+    .to_vec();
+    query.limit = 1;
+    let records = vec![(Value::Text("identity".into()), Value::Identifier(owner))];
+    let domain = Document::V0(DocumentV0 {
+        id: Identifier::from([0xD0; 32]),
+        owner_id: Identifier::from(owner),
+        properties: BTreeMap::from([("records".to_string(), Value::Map(records))]),
+        revision: Some(1),
+        ..Default::default()
+    });
+    sdk.mock()
+        .expect_fetch_many::<Identifier, Document, _, Documents>(
+            query,
+            Some(Documents::from_iter([(domain.id(), Some(domain))])),
+        )
+        .await
+        .expect("the expectation is taken");
+    sdk
+}
+
+fn mock_sdk_with(contract: SystemDataContract) -> (dash_sdk::Sdk, Arc<DataContract>) {
+    let contract =
+        load_system_data_contract(contract, PlatformVersion::latest()).expect("a bundled contract");
+    let contract = Arc::new(contract);
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .with_context_provider(DashpayProvider(Arc::clone(&contract)))
+        .build()
+        .expect("mock sdk");
+    (sdk, contract)
+}
+
+/// The query for DashPay's public contact requests whose `field` is `identity`, from the first on.
+pub(crate) fn contact_requests_with(
+    contract: &Arc<DataContract>,
+    field: &str,
+    identity: [u8; 32],
+) -> DocumentQuery {
+    let mut query = DocumentQuery::new(Arc::clone(contract), "contactRequest").expect("a query");
+    query.where_clauses = vec![WhereClause {
+        field: field.into(),
+        operator: WhereOperator::Equal,
+        value: Value::Identifier(identity),
+    }];
+    query.order_by_clauses = vec![OrderClause {
+        field: "$createdAt".into(),
+        ascending: true,
+    }];
+    query.limit = 100;
+    query
 }

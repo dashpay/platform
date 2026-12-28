@@ -17,6 +17,12 @@ struct TransactionsRoute: Hashable {
     let walletId: Data
 }
 
+/// Pushes `AccountDetailView` for one of the wallet's accounts.
+struct AccountRoute: Hashable {
+    let wallet: PersistentWallet
+    let account: PersistentAccount
+}
+
 struct WalletDetailView: View {
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var platformState: AppState
@@ -100,188 +106,238 @@ struct WalletDetailView: View {
         return seen.count
     }
 
+    /// How many of the wallet's pending operations Rust lists as open;
+    /// `nil` when they could not be listed, which is not the same as none.
+    @State private var openPendingOperations: Int? = 0
+
+    private func readOpenPendingOperations() {
+        openPendingOperations = (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+            .filter(\.isOpen).count
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            // Network indicator
-            HStack {
-                Label(platformState.currentNetwork.displayName, systemImage: "network")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color(UIColor.tertiarySystemBackground))
-                    .cornerRadius(8)
-                Spacer()
-            }
-            .padding(.horizontal)
-            .padding(.top, 8)
-
-            // Balance Card
-            BalanceCardView(
-                wallet: wallet,
-                network: wallet.network ?? platformState.currentNetwork,
-                onFundPlatform: { showFundPlatformAddress = true },
-                onTransferPlatform: { showTransferPlatformAddress = true },
-                onWithdrawPlatform: { showWithdrawPlatformAddress = true },
-                onPlatformBalanceHistory: { showPlatformBalanceHistory = true },
-                onPostQuantumAddresses: { showPostQuantumAddresses = true },
-                onFundShielded: { showShieldFromAssetLock = true }
-            )
-                .padding()
-
-            // Action Buttons
-            HStack(spacing: 16) {
-                Button {
-                    showSendTransaction = true
-                } label: {
-                    Label("Send", systemImage: "arrow.up.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    showReceiveAddress = true
-                } label: {
-                    Label("Receive", systemImage: "arrow.down.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(.horizontal)
-
-            // Devnet/testnet-only: seed the shielded pool's anonymity set
-            // so outgoing shielded transitions clear the 250-note minimum.
-            // Hidden on mainnet (the pool is seeded at genesis there, and
-            // the Rust side hard-errors on mainnet anyway).
-            if platformState.currentNetwork != .mainnet {
-                Button {
-                    showSeedShieldedPool = true
-                } label: {
-                    Label("Seed Pool Notes", systemImage: "square.stack.3d.up.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.seedPoolNotesButton")
-            }
-
-            UnfinishedWalletDrainsList(
-                drainCoordinator: walletManager.walletDrainCoordinator,
-                fundingCoordinator: walletManager.shieldedFundFromAssetLockCoordinator,
-                walletId: wallet.walletId
-            )
-
-            PendingPlatformFundFromAssetLocksList(
-                coordinator: walletManager.addressFundFromAssetLockCoordinator,
-                walletId: wallet.walletId,
-                assetLocks: walletAssetLocks,
-                drainMarkedOperationIds: drainMarkedOperationIds,
-                resumingAssetLock: $resumingAssetLock
-            )
-            .padding(.top, 8)
-
-            Divider()
-                .padding(.vertical, 8)
-
-            // Transactions Section
-            VStack(alignment: .leading, spacing: 8) {
+        // The whole screen scrolls as one, so no section may hold its own
+        // `List`: it would only get the height the others leave. The stack is
+        // not lazy, so each section's `.onAppear` runs when the screen opens.
+        ScrollView {
+            VStack(spacing: 0) {
+                // Network indicator
                 HStack {
-                    Text("Transactions")
-                        .font(.headline)
+                    Label(platformState.currentNetwork.displayName, systemImage: "network")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(UIColor.tertiarySystemBackground))
+                        .cornerRadius(8)
                     Spacer()
                 }
                 .padding(.horizontal)
+                .padding(.top, 8)
 
-                NavigationLink(value: TransactionsRoute(walletId: wallet.walletId)) {
+                // Balance Card
+                BalanceCardView(
+                    wallet: wallet,
+                    network: wallet.network ?? platformState.currentNetwork,
+                    onFundPlatform: { showFundPlatformAddress = true },
+                    onTransferPlatform: { showTransferPlatformAddress = true },
+                    onWithdrawPlatform: { showWithdrawPlatformAddress = true },
+                    onPlatformBalanceHistory: { showPlatformBalanceHistory = true },
+                    onPostQuantumAddresses: { showPostQuantumAddresses = true },
+                    onFundShielded: { showShieldFromAssetLock = true }
+                )
+                    .padding()
+
+                // Action Buttons
+                HStack(spacing: 16) {
+                    Button {
+                        showSendTransaction = true
+                    } label: {
+                        Label("Send", systemImage: "arrow.up.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button {
+                        showReceiveAddress = true
+                    } label: {
+                        Label("Receive", systemImage: "arrow.down.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.horizontal)
+
+                // Devnet/testnet-only: seed the shielded pool's anonymity set
+                // so outgoing shielded transitions clear the 250-note minimum.
+                // Hidden on mainnet (the pool is seeded at genesis there, and
+                // the Rust side hard-errors on mainnet anyway).
+                if platformState.currentNetwork != .mainnet {
+                    Button {
+                        showSeedShieldedPool = true
+                    } label: {
+                        Label("Seed Pool Notes", systemImage: "square.stack.3d.up.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.seedPoolNotesButton")
+                }
+
+                UnfinishedWalletDrainsList(
+                    drainCoordinator: walletManager.walletDrainCoordinator,
+                    fundingCoordinator: walletManager.shieldedFundFromAssetLockCoordinator,
+                    walletId: wallet.walletId
+                )
+
+                PendingPlatformFundFromAssetLocksList(
+                    coordinator: walletManager.addressFundFromAssetLockCoordinator,
+                    walletId: wallet.walletId,
+                    assetLocks: walletAssetLocks,
+                    drainMarkedOperationIds: drainMarkedOperationIds,
+                    resumingAssetLock: $resumingAssetLock
+                )
+                .padding(.top, 8)
+
+                Divider()
+                    .padding(.vertical, 8)
+
+                // Transactions Section
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("View All Transactions", systemImage: "list.bullet.rectangle")
-                            .font(.subheadline)
-
+                        Text("Transactions")
+                            .font(.headline)
                         Spacer()
+                    }
+                    .padding(.horizontal)
 
-                        if transactionCount > 0 {
-                            Text("\(transactionCount)")
+                    NavigationLink(value: TransactionsRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("View All Transactions", systemImage: "list.bullet.rectangle")
+                                .font(.subheadline)
+
+                            Spacer()
+
+                            if transactionCount > 0 {
+                                Text("\(transactionCount)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(UIColor.secondarySystemBackground))
+                                    .cornerRadius(8)
+                            }
+
+                            Image(systemName: "chevron.right")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color(UIColor.secondarySystemBackground))
-                                .cornerRadius(8)
                         }
-
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
                     }
+                    .buttonStyle(.plain)
                     .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
 
-                // Shielded Activity row — the derived private-operation
-                // history (shields, sends, unshields, withdrawals,
-                // identity-creates). Reads `PersistentShieldedActivity`
-                // from SwiftData; same value-based push as Transactions.
-                NavigationLink(value: ShieldedActivityRoute(walletId: wallet.walletId)) {
-                    HStack {
-                        Label("Shielded Activity", systemImage: "lock.rectangle.stack")
-                            .font(.subheadline)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    // Shielded Activity row — the derived private-operation
+                    // history (shields, sends, unshields, withdrawals,
+                    // identity-creates). Reads `PersistentShieldedActivity`
+                    // from SwiftData; same value-based push as Transactions.
+                    NavigationLink(value: ShieldedActivityRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("Shielded Activity", systemImage: "lock.rectangle.stack")
+                                .font(.subheadline)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
                     }
+                    .buttonStyle(.plain)
                     .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.shieldedActivityLink")
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.shieldedActivityLink")
 
-                // Shielded Tokens row: the tokens this wallet holds in the
-                // token shielded pools it watches, as Rust's local scan
-                // reports them (not SwiftData).
-                NavigationLink(value: ShieldedTokensRoute(walletId: wallet.walletId)) {
-                    HStack {
-                        Label("Shielded Tokens", systemImage: "lock.square.stack")
-                            .font(.subheadline)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    // Shielded Tokens row: the tokens this wallet holds in the
+                    // token shielded pools it watches, as Rust's local scan
+                    // reports them (not SwiftData).
+                    NavigationLink(value: ShieldedTokensRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("Shielded Tokens", systemImage: "lock.square.stack")
+                                .font(.subheadline)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
                     }
+                    .buttonStyle(.plain)
                     .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.shieldedTokensLink")
+
+                    // Pending Operations row: the operations Rust sent with an
+                    // outcome it did not see, read from Rust (not SwiftData).
+                    // The count is of the open ones.
+                    NavigationLink(value: PendingOperationsRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("Pending Operations", systemImage: "clock.arrow.circlepath")
+                                .font(.subheadline)
+                            Spacer()
+                            if openPendingOperations != 0 {
+                                Text(openPendingOperations.map(String.init) ?? "?")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(UIColor.secondarySystemBackground))
+                                    .cornerRadius(8)
+                                    .accessibilityIdentifier("walletDetail.pendingOperations.count")
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.pendingOperations.link")
+                    .onAppear { readOpenPendingOperations() }
+                    .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
+                        readOpenPendingOperations()
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.shieldedTokensLink")
+
+                Divider()
+                    .padding(.vertical, 8)
+
+                // Section header
+                HStack {
+                    Text("Accounts")
+                        .font(.headline)
+                        .padding(.horizontal)
+                    Spacer()
+                }
+                .padding(.top)
+
+                // Account List
+                AccountListView(wallet: wallet)
             }
-
-            Divider()
-                .padding(.vertical, 8)
-
-            // Section header
-            HStack {
-                Text("Accounts")
-                    .font(.headline)
-                    .padding(.horizontal)
-                Spacer()
-            }
-            .padding(.top)
-
-            // Account List
-            AccountListView(wallet: wallet)
         }
         .navigationTitle(wallet.label)
         .navigationBarTitleDisplayMode(.inline)
@@ -391,11 +447,31 @@ struct WalletInfoView: View {
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var showDeleteConfirmation = false
+    /// How many of the wallet's pending operations Rust listed as open when
+    /// the user asked to delete it; the confirmation says what deleting
+    /// means for them. `nil` when they could not be listed.
+    @State private var openPendingOperationsAtDelete: Int? = 0
+
+    /// The Delete Wallet confirmation. With open pending operations it also
+    /// says that deleting only removes their records.
+    static func deleteWalletMessage(openPendingOperations: Int?) -> String {
+        let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
+        if openPendingOperations == 0 { return base }
+        let subject: String
+        switch openPendingOperations {
+        case nil:
+            // Not listed is not none: the warning stays.
+            subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
+        case 1:
+            subject = "This wallet has 1 pending operation whose outcome is not known. It"
+        case let count?:
+            subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+        }
+        return base + "\n\n" + subject + " may already have executed or may still execute. "
+            + "Deleting the wallet does not cancel anything: it only removes the records, and the "
+            + "wallet stops looking for the outcome."
+    }
     @State private var isDeleting = false
-    @State private var mainnetAccountCount: Int? = nil
-    @State private var testnetAccountCount: Int? = nil
-    @State private var devnetAccountCount: Int? = nil
-    @State private var regtestAccountCount: Int? = nil
 
     // "View Seed Phrase" flow.
     @State private var isAuthorizingSeedPhrase = false
@@ -406,7 +482,7 @@ struct WalletInfoView: View {
     // See `WalletKeyHealthSheet`.
     @State private var showKeyHealthSheet = false
 
-    // Account counts come from SwiftData now.
+    /// The accounts of this wallet on every network it lives on.
     @Query private var accounts: [PersistentAccount]
     /// Identities owned by this wallet — passed to the key-health
     /// sheet so it can iterate them.
@@ -416,10 +492,32 @@ struct WalletInfoView: View {
         self.wallet = wallet
         self.onWalletDeleted = onWalletDeleted
         let walletId = wallet.walletId
-        _accounts = Query(filter: #Predicate<PersistentAccount> { $0.wallet.walletId == walletId })
+        _accounts = Query(filter: Self.accountsOnEveryNetwork(of: wallet))
         _walletIdentities = Query(
             filter: #Predicate<PersistentIdentity> { $0.wallet?.walletId == walletId }
         )
+    }
+
+    /// The accounts of `wallet` and of its rows for other networks. Each row
+    /// has its own `walletId`; they share a `walletGroupId`, which for a
+    /// legacy row without one is its `walletId` (see `loadNetworkStates`).
+    static func accountsOnEveryNetwork(of wallet: PersistentWallet) -> Predicate<PersistentAccount> {
+        let walletId = wallet.walletId
+        let groupId = wallet.walletGroupId.isEmpty ? walletId : wallet.walletGroupId
+        return #Predicate<PersistentAccount> {
+            $0.wallet.walletId == walletId || $0.wallet.walletGroupId == groupId
+        }
+    }
+
+    /// How many of `accounts` each network has.
+    static func accountCounts(_ accounts: [PersistentAccount]) -> [Network: Int] {
+        accounts.reduce(into: [:]) { counts, account in
+            if let network = account.wallet.network { counts[network, default: 0] += 1 }
+        }
+    }
+
+    private func accountCountText(_ network: Network) -> String {
+        String(Self.accountCounts(accounts)[network] ?? 0)
     }
 
     var body: some View {
@@ -564,7 +662,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Mainnet Accounts")
                             Spacer()
-                            Text(mainnetAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.mainnet))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -572,7 +670,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Testnet Accounts")
                             Spacer()
-                            Text(testnetAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.testnet))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -580,7 +678,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Devnet Accounts")
                             Spacer()
-                            Text(devnetAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.devnet))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -588,7 +686,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Regtest Accounts")
                             Spacer()
-                            Text(regtestAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.regtest))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -642,6 +740,9 @@ struct WalletInfoView: View {
                 // Delete Wallet Section
                 Section {
                     Button(action: {
+                        openPendingOperationsAtDelete =
+                            (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+                            .filter(\.isOpen).count
                         showDeleteConfirmation = true
                     }) {
                         HStack {
@@ -673,10 +774,6 @@ struct WalletInfoView: View {
             }
             .onAppear {
                 loadNetworkStates()
-                loadAccountCounts()
-            }
-            .onChange(of: accounts.count) { _, _ in
-                loadAccountCounts()
             }
             .alert("Error", isPresented: $showError) {
                 Button("OK") { }
@@ -691,7 +788,7 @@ struct WalletInfoView: View {
                     }
                 }
             } message: {
-                Text("Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase.")
+                Text(Self.deleteWalletMessage(openPendingOperations: openPendingOperationsAtDelete))
             }
             .sheet(
                 isPresented: Binding(
@@ -820,14 +917,6 @@ struct WalletInfoView: View {
         testnetEnabled = networks.contains(.testnet)
         regtestEnabled = networks.contains(.regtest)
         devnetEnabled = networks.contains(.devnet)
-    }
-
-    private func loadAccountCounts() {
-        let count = accounts.count
-        mainnetAccountCount = mainnetEnabled ? count : nil
-        testnetAccountCount = testnetEnabled ? count : nil
-        devnetAccountCount = devnetEnabled ? count : nil
-        regtestAccountCount = regtestEnabled ? count : nil
     }
 
     private func saveWalletName() {
@@ -1003,7 +1092,6 @@ struct WalletInfoView: View {
         }
 
         loadNetworkStates()
-        loadAccountCounts()
     }
 
     private func deleteWallet() async {
@@ -1081,6 +1169,16 @@ struct BalanceCardView: View {
 
     @Query private var addressBalances: [PersistentPlatformAddress]
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
+    // Observe writes even when a short sync passes between polls of isSyncing.
+    // Rust still supplies both the proven sum and its completeness.
+    @Query private var postQuantumAddresses: [PersistentPlatformP2pqkhAddress]
+    private struct BalanceRead: Equatable {
+        let walletId: Data
+        let updates: [Date]
+        let isSyncing: Bool
+    }
+    @State private var lastRead: BalanceRead?
+    @State private var lastBalance: ManagedPlatformAddressWallet.P2pqkhBalance?
     @Query private var shieldedNotes: [PersistentShieldedNote]
 
     init(
@@ -1105,8 +1203,13 @@ struct BalanceCardView: View {
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
+        _postQuantumAddresses = Query(
+            filter: #Predicate<PersistentPlatformP2pqkhAddress> {
+                $0.walletId == walletId && $0.networkRaw == walletNetworkRaw
+            }
+        )
         _syncStates = Query(
-            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.networkRaw == walletNetworkRaw }
+            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.walletId == walletId }
         )
         _shieldedNotes = Query(
             filter: PersistentShieldedNote.unspentPredicate(walletId: walletId)
@@ -1120,6 +1223,12 @@ struct BalanceCardView: View {
     /// the card is correct for a non-`firstWallet` wallet.
     private var shieldedBalance: UInt64? {
         walletManager.ordinaryShieldedBalance(walletId: wallet.walletId)
+    }
+
+    /// Shielded credits held by payments that are not settled yet, which
+    /// `shieldedBalance` leaves out.
+    private var heldShieldedCredits: UInt64 {
+        walletManager.heldShieldedCredits(walletId: wallet.walletId)
     }
 
     /// Core-chain balance summed from one Rust in-memory account snapshot.
@@ -1144,9 +1253,7 @@ struct BalanceCardView: View {
     /// `BackingData.swift:866: This model instance was invalidated…`.
     var platformBalance: UInt64 {
         let blastBalance = addressBalances.reduce(0) { $0 + $1.balance }
-        let hasSynced = syncStates.first.map { $0.syncHeight > 0 || $0.syncTimestamp > 0 }
-            ?? false
-        if blastBalance > 0 || hasSynced {
+        if blastBalance > 0 || !syncStates.isEmpty {
             return blastBalance
         }
         // Fall back to summing credits across the wallet's
@@ -1223,6 +1330,15 @@ struct BalanceCardView: View {
 
     var body: some View {
         let core = coreBalance
+        let read = BalanceRead(
+            walletId: wallet.walletId,
+            updates: postQuantumAddresses.map(\.lastUpdated),
+            isSyncing: platformBalanceSyncService.isSyncing
+        )
+        let balance = lastRead == read ? lastBalance : nil
+        let postQuantum = WalletBalanceCardState.PostQuantum(
+            proven: balance?.proven, unprovenAddresses: balance?.unprovenAddresses
+        )
         // A wallet holding any unspent shielded note row is not empty even
         // when its shielded balance is 0 (for example all its notes sit in
         // identity accounts), and a wallet whose shielded balance is not
@@ -1234,7 +1350,7 @@ struct BalanceCardView: View {
             immatureCore: core.immature,
             platform: platformBalance,
             shielded: shieldedBalance
-        ) && shieldedNotes.isEmpty
+        ) && shieldedNotes.isEmpty && postQuantum.isKnownZero
 
         VStack(spacing: 12) {
             if allZero {
@@ -1252,17 +1368,13 @@ struct BalanceCardView: View {
                     .accessibilityIdentifier("balanceCard.platform.history")
                 }
                 // A new wallet receives its first credits at one of these
-                // (ADDR-13). The card's balances leave them out, so it stays
-                // here with credits only at such an address, and says so.
+                // (ADDR-13). Keep the receive action on the empty card.
                 if let postQuantum = onPostQuantumAddresses {
                     Button(action: postQuantum) {
                         Label("Post-Quantum Addresses", systemImage: "lock.shield")
                             .font(.subheadline)
                     }
                     .accessibilityIdentifier("balanceCard.platform.postQuantum")
-                    Text("Credits at post-quantum addresses are not counted here.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
             } else {
                 // Core Balance row
@@ -1307,6 +1419,24 @@ struct BalanceCardView: View {
                         )
                 )
 
+                // Credits at the wallet's post-quantum addresses, shown
+                // apart from the Platform Balance above, which counts the
+                // classical addresses. The send screens spend both.
+                if !postQuantum.isKnownZero {
+                    WalletBalanceRow(
+                        label: "Post-Quantum Addresses",
+                        amount: postQuantum.amount,
+                        color: .teal,
+                        unit: .credits
+                    )
+                    .accessibilityIdentifier("balanceCard.postQuantumBalance")
+                    Text(postQuantum.isComplete
+                         ? "These credits are counted apart from the Platform Balance above. Transfer, Withdraw and Send spend both."
+                         : "Some balances are unknown. Only proven credits are shown, apart from the Platform Balance above.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
                 // Shielded Balance row — mirrors the Platform
                 // Balance row's trailing `+` affordance. When
                 // `onFundShielded` is wired the user can open the
@@ -1328,11 +1458,31 @@ struct BalanceCardView: View {
                         )
                     }
                 )
+                if heldShieldedCredits > 0 {
+                    WalletBalanceRow(
+                        label: "Shielded, Held",
+                        amount: heldShieldedCredits,
+                        color: .orange,
+                        unit: .credits,
+                        showSyncIndicator: false
+                    )
+                    .accessibilityIdentifier("balanceCard.shieldedHeld")
+                    Text("Held by a payment that is not settled yet. The shielded sync settles it. "
+                         + "Do not pay it again.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
         }
         .padding()
         .background(Color(UIColor.secondarySystemBackground))
         .cornerRadius(12)
+        .task(id: read) {
+            guard !Task.isCancelled else { return }
+            lastBalance = try? walletManager.wallet(for: read.walletId)?
+                .platformAddressWallet().p2pqkhBalance()
+            lastRead = read
+        }
     }
 }
 
@@ -1346,6 +1496,17 @@ struct WalletCoreBalance {
 /// the empty-state decision here prevents a future UI refactor from silently
 /// dropping non-spendable-but-owned Core value such as immature coinbase funds.
 enum WalletBalanceCardState {
+    struct PostQuantum {
+        let proven: UInt64?
+        let unprovenAddresses: UInt64?
+
+        var isComplete: Bool { proven != nil && unprovenAddresses == 0 }
+        var isKnownZero: Bool { isComplete && proven == 0 }
+
+        /// A partial positive sum is useful, but a partial zero is unknown.
+        var amount: UInt64? { proven == 0 && !isComplete ? nil : proven }
+    }
+
     static func isEmpty(
         confirmedCore: UInt64,
         unconfirmedCore: UInt64,
@@ -1496,7 +1657,7 @@ private struct WalletBalanceRow: View {
 // MARK: - Seed Phrase Reveal Sheet
 
 /// Read-only reveal of the mnemonic, gated by biometric auth on the
-/// caller side. Renders the 12-word phrase in a numbered grid with a
+/// caller side. Renders the phrase in a numbered grid with a
 /// copy-to-clipboard convenience and a warning banner.
 private struct SeedPhraseRevealSheet: View {
     let mnemonic: String
@@ -1532,7 +1693,6 @@ private struct SeedPhraseRevealSheet: View {
                                     .frame(width: 28, alignment: .trailing)
                                 Text(word)
                                     .font(.body)
-                                    .textSelection(.enabled)
                                 Spacer()
                             }
                             .padding(8)
@@ -1542,7 +1702,7 @@ private struct SeedPhraseRevealSheet: View {
                     }
 
                     Button {
-                        UIPasteboard.general.string = mnemonic
+                        UIPasteboard.general.setSecret(mnemonic)
                         copied = true
                         Task {
                             try? await Task.sleep(nanoseconds: 2_000_000_000)

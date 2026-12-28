@@ -5,11 +5,14 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 
 /**
- * Explicit transaction↔typed-account membership.
+ * Explicit transaction↔typed-account membership: one row for every account
+ * whose changeset bucket carried the transaction, as Swift's
+ * `PersistentTransaction.involvedAccounts`.
  *
- * Funds transactions also have TXO-derived membership, but provider special
- * transactions may match only through their payload and create no TXO. The
- * account FK points at the row carrying the complete typed account identity.
+ * Funds transactions also have TXO-derived membership, but a provider special
+ * transaction, or an asset lock crediting one of the wallet's identity keys,
+ * may match only through its payload and create no TXO. The account FK points
+ * at the row carrying the complete typed account identity.
  */
 @Entity(
     tableName = "transaction_account_involvements",

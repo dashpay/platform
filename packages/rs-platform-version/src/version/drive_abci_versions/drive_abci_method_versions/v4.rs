@@ -27,6 +27,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V4: DriveAbciMethodVersions = DriveAbciMeth
     core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
         update_core_info: 0,
         update_masternode_list: 0,
+        update_state_masternode_list: 0,
         update_quorum_info: 0,
         masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
             get_voter_identity_key: 0,
@@ -41,6 +42,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V4: DriveAbciMethodVersions = DriveAbciMeth
             disable_identity_keys: 0,
             update_masternode_identities: 0,
             update_operator_identity: 0,
+            reconcile_payout_keys: None,
             update_owner_withdrawal_address: 1,
             update_voter_identity: 0,
         },
@@ -140,6 +142,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V4: DriveAbciMethodVersions = DriveAbciMeth
         prune_shielded_pool_anchors: None,
         record_token_shielded_pool_anchors: None,
         expire_documents: None,
+        drain_expired_time_range_windows: None,
     },
     platform_state_storage: DriveAbciPlatformStateStorageMethodVersions {
         fetch_platform_state: 0,

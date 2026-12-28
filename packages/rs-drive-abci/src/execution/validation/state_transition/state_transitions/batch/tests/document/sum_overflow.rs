@@ -528,6 +528,9 @@ mod sum_overflow_tests {
     /// the result reports, leaving the documents as they were. The charge is the nonce bump
     /// and the validation, with the read of the total: a writer's first nonce on the contract
     /// stores bytes, a later one rewrites them.
+    // The charges below include, from protocol version 16, what an identity signature pays
+    // for hashing the transition's signable bytes: 10_100 for each create, 5_100 for the
+    // replace.
     fn expect_refused(
         fixture: &SumFixture,
         what: &str,
@@ -588,7 +591,7 @@ mod sum_overflow_tests {
         assert_eq!(fixture.total(TIP), i64::MAX);
 
         // Whoever writes it: the other writer's own sum is empty, the type's total is not.
-        for (writer, charge) in [(0, 490_800), (1, 12_172_340)] {
+        for (writer, charge) in [(0, 500_900), (1, 12_182_440)] {
             let stored_before = fixture.stored(TIP);
             let (outcome, _) = fixture.create(writer, TIP, 1).await;
             expect_refused(
@@ -638,7 +641,7 @@ mod sum_overflow_tests {
             TIP,
             i64::MAX,
             &stored_before,
-            532_880,
+            537_980,
         );
         assert_eq!(fixture.total(TIP), i64::MAX - 3);
 
@@ -726,7 +729,7 @@ mod sum_overflow_tests {
             TAGGED,
             limit,
             &stored_before,
-            12_110_100,
+            12_120_200,
         );
 
         let (outcome, _) = fixture.create(0, TAGGED, limit).await;
@@ -742,7 +745,7 @@ mod sum_overflow_tests {
             TAGGED,
             limit,
             &stored_before,
-            12_171_500,
+            12_181_600,
         );
     }
 

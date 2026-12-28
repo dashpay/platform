@@ -5,11 +5,12 @@
  *
  * testIDs: `events-subscribe-button`, `events-unsubscribe-button`,
  * `events-clear-button`, `events-status` (`subscriptions: <n>`),
- * `events-count` (`received: <n>`, since the last clear) and
- * `events-output` (the newest entries as JSON, newest first).
+ * `events-count` (`received: <n>`, since the last clear), `events-types` (how
+ * many of each type since then, `types: <type> <n>, ...`) and `events-output`
+ * (the newest entries as JSON, newest first).
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import {
   addListener,
   DashSdkEvent,
@@ -18,6 +19,7 @@ import {
 import { failureText, toJsonText } from '../format';
 import { monospace, usePalette } from '../theme';
 import { Button, Section } from './fields';
+import { IdText } from './identified';
 
 /** How many entries the output shows. Display only: `events-count` counts every one. */
 const SHOWN = 50;
@@ -37,6 +39,7 @@ export function EventLog() {
   const received = useRef(0);
   const [subscriptionCount, setSubscriptionCount] = useState(0);
   const [receivedCount, setReceivedCount] = useState(0);
+  const [typeCounts, setTypeCounts] = useState<Record<string, number>>({});
   const [entries, setEntries] = useState<Entry[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -64,6 +67,10 @@ export function EventLog() {
           event,
         };
         setReceivedCount(received.current);
+        setTypeCounts(previous => ({
+          ...previous,
+          [event.type]: (previous[event.type] ?? 0) + 1,
+        }));
         setEntries(previous => [entry, ...previous].slice(0, SHOWN));
       });
       subscriptions.current.push({ number, subscription });
@@ -83,6 +90,7 @@ export function EventLog() {
   const clear = () => {
     received.current = 0;
     setReceivedCount(0);
+    setTypeCounts({});
     setEntries([]);
     setFailure(null);
   };
@@ -107,20 +115,28 @@ export function EventLog() {
         <Button testID="events-clear-button" title="clear" onPress={clear} />
       </View>
       <View style={styles.row}>
-        <Text
+        <IdText
           testID="events-status"
           style={[styles.counter, { color: palette.text }]}
         >
           {`subscriptions: ${subscriptionCount}`}
-        </Text>
-        <Text
+        </IdText>
+        <IdText
           testID="events-count"
           style={[styles.counter, { color: palette.text }]}
         >
           {`received: ${receivedCount}`}
-        </Text>
+        </IdText>
       </View>
-      <Text
+      <IdText
+        testID="events-types"
+        style={[styles.counter, styles.types, { color: palette.text }]}
+      >
+        {`types: ${Object.entries(typeCounts)
+          .map(([eventType, count]) => `${eventType} ${count}`)
+          .join(', ')}`}
+      </IdText>
+      <IdText
         testID="events-output"
         selectable
         style={[
@@ -129,7 +145,7 @@ export function EventLog() {
         ]}
       >
         {failure ?? (entries.length === 0 ? '' : toJsonText(entries))}
-      </Text>
+      </IdText>
     </Section>
   );
 }
@@ -146,6 +162,9 @@ const styles = StyleSheet.create({
     fontFamily: monospace,
     fontSize: 13,
     marginRight: 12,
+  },
+  types: {
+    marginTop: 8,
   },
   output: {
     marginTop: 8,

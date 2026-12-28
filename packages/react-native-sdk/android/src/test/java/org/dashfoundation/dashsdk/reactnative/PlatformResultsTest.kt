@@ -321,7 +321,7 @@ class PlatformResultsTest {
     @Test
     fun shouldCopyATrackedAssetLockAndAWalletIdentityRow() {
         val lock = TrackedAssetLockSnapshot(
-            outpointTxid = ByteArray(32) { 0x11 },
+            outpointTxid = ByteArray(32) { it.toByte() },
             outpointVout = 1,
             lockType = 0,
             status = 3,
@@ -333,7 +333,7 @@ class PlatformResultsTest {
         )
         assertEquals(
             mapOf(
-                "outpointTxid" to "11".repeat(32),
+                "outpointTxid" to (31 downTo 0).joinToString("") { "%02x".format(it) },
                 "outpointVout" to 1.0,
                 "lockType" to 0.0,
                 "status" to 3.0,

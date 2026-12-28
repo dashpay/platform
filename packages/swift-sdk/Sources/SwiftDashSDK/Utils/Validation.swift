@@ -23,11 +23,22 @@ public enum AddressValidator {
 
     private static let hexCharacterSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
 
-    /// Platform address in hex is 21 bytes = 42 hex characters.
+    /// The storage bytes of a P2PKH or P2SH address in hex: 21 bytes = 42 hex
+    /// characters. For a source address a pasted ECDSA key signs for; an
+    /// address to pay may be of any type, see `validateRecipientAddressHex`.
     /// - Returns: `true` if string is exactly 42 hex characters.
     public static func validateHexAddress(_ hex: String) -> Bool {
         guard hex.count == 42 else { return false }
         return hex.unicodeScalars.allSatisfy { hexCharacterSet.contains($0) }
+    }
+
+    /// The storage bytes of a Platform address of any type, in hex. Rust
+    /// decides whether the bytes are an address, so a post-quantum address
+    /// (33 bytes) passes and a type byte or length no address has does not.
+    public static func validateRecipientAddressHex(_ hex: String) -> Bool {
+        guard let bytes = Data(hexString: hex) else { return false }
+        // The network only picks the prefix of the text, which is not used.
+        return DashPayProfile.paymentAddressString(kind: .platform, bytes: bytes, network: .testnet) != nil
     }
 
     /// Private key in hex is 32 bytes = 64 hex characters.
@@ -117,8 +128,8 @@ public enum TransferInputValidator {
         if !AddressValidator.validatePrivateKey(inputPrivateKeyHex) {
             errors.append("Private key must be 64 hex characters")
         }
-        if !AddressValidator.validateHexAddress(outputAddressHex) {
-            errors.append("Output address must be 42 hex characters")
+        if !AddressValidator.validateRecipientAddressHex(outputAddressHex) {
+            errors.append("Output address is not a Platform address")
         }
         if AddressValidator.validateAmount(inputAmount) == nil {
             errors.append("Input amount must be a positive number")
@@ -165,8 +176,8 @@ public enum WithdrawInputValidator {
             errors.append("Input amount must be a positive number")
         }
         if useChangeAddress {
-            if !AddressValidator.validateHexAddress(changeAddressHex) {
-                errors.append("Change address must be 42 hex characters")
+            if !AddressValidator.validateRecipientAddressHex(changeAddressHex) {
+                errors.append("Change address is not a Platform address")
             }
         }
 
@@ -202,8 +213,8 @@ public enum TopUpAddressFromAssetLockValidator {
     ) -> ValidationResult {
         var errors: [String] = []
 
-        if !AddressValidator.validateHexAddress(outputAddressHex) {
-            errors.append("Output address must be 42 hex characters")
+        if !AddressValidator.validateRecipientAddressHex(outputAddressHex) {
+            errors.append("Output address is not a Platform address")
         }
         if !AddressValidator.validatePrivateKey(assetLockPrivateKeyHex) {
             errors.append("Asset lock private key must be 64 hex characters")
@@ -271,10 +282,12 @@ public enum IdentityTopUpFromAddressesValidator {
 /// Validates the identity transfer-to-addresses form.
 public enum IdentityTransferToAddressesValidator {
 
+    /// `identityPrivateKeyHex` is `nil` when the wallet that holds the
+    /// identity signs, so no key is pasted.
     public static func validate(
         identityId: String,
         outputAddressHex: String,
-        identityPrivateKeyHex: String,
+        identityPrivateKeyHex: String?,
         amount: String
     ) -> ValidationResult {
         var errors: [String] = []
@@ -282,10 +295,10 @@ public enum IdentityTransferToAddressesValidator {
         if !AddressValidator.validateIdentityId(identityId) {
             errors.append("Identity ID is required")
         }
-        if !AddressValidator.validateHexAddress(outputAddressHex) {
-            errors.append("Output address must be 42 hex characters")
+        if !AddressValidator.validateRecipientAddressHex(outputAddressHex) {
+            errors.append("Output address is not a Platform address")
         }
-        if !AddressValidator.validatePrivateKey(identityPrivateKeyHex) {
+        if let identityPrivateKeyHex, !AddressValidator.validatePrivateKey(identityPrivateKeyHex) {
             errors.append("Identity private key must be 64 hex characters")
         }
         if AddressValidator.validateAmount(amount) == nil {
@@ -331,8 +344,8 @@ public enum IdentityCreateFromAddressesValidator {
         if UInt32(nonce.trimmingCharacters(in: .whitespaces)) == nil {
             errors.append("Nonce must be a valid number")
         }
-        if useChangeAddress, !AddressValidator.validateHexAddress(changeAddressHex) {
-            errors.append("Change address must be 42 hex characters")
+        if useChangeAddress, !AddressValidator.validateRecipientAddressHex(changeAddressHex) {
+            errors.append("Change address is not a Platform address")
         }
 
         return errors.isEmpty ? .valid() : .invalid(errors)

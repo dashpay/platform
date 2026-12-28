@@ -28,23 +28,19 @@
  * a typed voting private key are not exposed: both reference apps offer them
  * only in debug builds.
  *
- * **Stored-key votes on Android need the host's native code.** On iOS a host
- * using only this package can vote with a stored key: load the masternode
- * ({@link loadMasternodeForVoting}), store its voting key
- * ({@link storeMasternodeKey}), then vote with `{ identityId, proTxHash }`;
- * the Swift SDK reads the key from the Keychain by identity id. On Android
- * the Kotlin SDK signs only with a key recorded on the loaded identity's Room
- * `identities` row, so {@link storeMasternodeKey} stores a voting key only
- * for an identity whose row is stored on the manager's network, and rejects
- * otherwise. The Kotlin SDK writes that row with
- * `MasternodeVotingKeyStore.storeLoadedIdentity` (the loaded identity with its
- * voting key), which this package does not call yet; so on Android the
- * stored-key votes succeed only for rows the host app stored natively, and
- * {@link storedMasternodeVoters} lists only those.
+ * **Stored-key votes.** Store the masternode's identity with its voting key
+ * once ({@link loadAndStoreMasternodeIdentity}), then vote with
+ * `{ identityId, proTxHash }` on both platforms; the host writes no rows of
+ * its own. The Swift SDK reads the key from the Keychain by identity id; the
+ * Kotlin SDK signs with the key the identity's Room `identities` row names on
+ * the manager's network, the row {@link loadAndStoreMasternodeIdentity}
+ * stores. On Android {@link storeMasternodeKey} stores a voting key only for
+ * an identity whose row is stored there, and rejects otherwise.
  */
 import NativeDashSdkVoting from './NativeDashSdkVoting';
 import { call } from './internal/call';
 import type { Credits, Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
+import type { WaitEvidence } from './tokens';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -326,25 +322,24 @@ export interface ProposalChoiceParams {
 }
 
 /**
- * The masternode a stored-key vote is cast for, and the stored voting key
- * that signs it. Build it from a {@link StoredMasternodeVoter} row (or, on
- * iOS, from an identity whose voting key {@link storeMasternodeKey} stored).
+ * The masternode a stored-key vote is cast for, and the loaded identity
+ * whose stored voting key signs it: the `identityId` and `proTxHash`
+ * {@link loadAndStoreMasternodeIdentity} stored, or a
+ * {@link StoredMasternodeVoter} row's. Both SDKs reject a refused key and
+ * check an unchecked or inconclusive key once before signing. If Platform
+ * cannot determine the result, the vote can proceed and the next use checks
+ * again. A failed check call or save stops the vote.
  *
- * iOS signs with `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`
- * and reads `identityId`; Android signs with
- * `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)` and reads
- * `votingKeyIdentifier`, which is then required. On Android that identifier
- * is the one {@link storeMasternodeKey} returns, or a
- * {@link StoredMasternodeVoter} row's, and the identity's row must be stored
- * natively (see "Stored-key votes on Android" at the top of this file).
+ * iOS signs with `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`;
+ * Android with `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
+ * which signs with the key the identity's row on the manager's network names
+ * and rejects when there is none.
  */
 export interface MasternodeVoter {
   /** The loaded masternode or evonode identity that holds the voting key. */
   identityId: IdentityId;
   /** The masternode's 32-byte pro_tx_hash, wire order. */
   proTxHash: Hex;
-  /** The stored key's identifier (`StoredMasternodeVoter.votingKeyIdentifier`); read on Android only. */
-  votingKeyIdentifier?: string;
 }
 
 /** A masternode vote on a contested resource. */
@@ -461,7 +456,10 @@ export interface StoredMasternodeVoter {
   votingKeyCheckAddress: Hex | null;
 }
 
-/** The slot of a masternode identity's special key. */
+/**
+ * The slot of a masternode identity's special key. Android has the `voting`
+ * slot only (see {@link storeMasternodeKey}).
+ */
 export type MasternodeKeyType = 'voting' | 'owner' | 'payout';
 
 /**
@@ -482,6 +480,63 @@ export type MasternodeKeyStoreOutcome =
   | { kind: 'conflicting'; storedKeyDigest: Hex }
   | { kind: 'failed' }
   | { kind: 'changedSinceConfirmation' };
+
+/** Arguments of {@link loadAndStoreMasternodeIdentity}. */
+export interface LoadAndStoreMasternodeIdentityArgs {
+  /** The masternode's 32-byte pro_tx_hash, wire order. Recorded on the row. */
+  proTxHash: Hex;
+  /** The row's identity type: a masternode or an evonode. */
+  identityType: 'masternode' | 'evonode';
+  /** The masternode's voting private key, 64 hex characters or compressed WIF. A secret: never log it. */
+  votingPrivateKey: string;
+  /** The row's alias. Omitted: a stored row keeps its alias, a new row has none. */
+  alias?: string;
+}
+
+/**
+ * What {@link loadAndStoreMasternodeIdentity} did.
+ *
+ * - `saved`: Rust loaded the masternode's identity (`role` and `identityId`
+ *   as in {@link MasternodeVotingLoad}), its row is stored on the manager's
+ *   network, and `key` says what became of the voting key (as
+ *   {@link storeMasternodeKey} reports it: `stored`, `alreadyStored`,
+ *   `conflicting` with the kept key's digest, or `failed`). `votingKeyCheck`
+ *   is the load's check of the key. `checkRecorded` is true when that check
+ *   was recorded as Rust says on the row naming the entered key (and on the
+ *   masternode's other rows); it is false when the key was not stored
+ *   (`conflicting`, `failed`) or the record could not be written, and a later
+ *   load of the stored key writes it. Only `stored` and `alreadyStored` make
+ *   the entered key the one a {@link MasternodeVoter} vote signs with.
+ * - `keyRefused`: Rust's rules refused the voting key the load checked
+ *   (`message` is the check's reason). Neither the key nor the row was
+ *   stored; what Rust says to record for the same key already stored is
+ *   recorded. `checkRecorded` is false when that could not be done because
+ *   the stored key could not be read (on iOS, a locked device): unlock and
+ *   load again.
+ * - `refused`: the load refused, as {@link loadMasternodeForVoting} does. No
+ *   row or key was stored. When the key was refused for a voter identity
+ *   (`votingKeyRefusedFor`) whose row on the manager's network holds this
+ *   same key, what Rust says to record for the refusal is written on that
+ *   row, so a key Platform no longer accepts is not left recorded as valid.
+ *   `checkRecorded` is false as for `keyRefused`.
+ */
+export type MasternodeIdentityStore =
+  | {
+      kind: 'saved';
+      role: 'owner' | 'voter';
+      identityId: IdentityId;
+      votingKeyCheck: MasternodeVotingKeyCheck | null;
+      key: MasternodeKeyStoreOutcome;
+      checkRecorded: boolean;
+    }
+  | {
+      kind: 'keyRefused';
+      role: 'owner' | 'voter';
+      identityId: IdentityId;
+      message: string;
+      checkRecorded: boolean;
+    }
+  | { kind: 'refused'; message: string; votingKeyRefusedFor: IdentityId | null; checkRecorded: boolean };
 
 /** Arguments of {@link contestedResources}. */
 export interface ContestedResourcesArgs {
@@ -520,19 +575,28 @@ export interface ContestedResourceIdentityVotesArgs {
   identityId: Base58Id;
   /** Omitted: the SDK's default. */
   limit?: number;
-  offset?: number;
+  /** The vote poll id the page starts after: the `vote_poll_id` of the last vote of the page before. Omitted: the first page. */
+  startAfter?: Base58Id;
   orderAscending: boolean;
 }
 
-/** Arguments of {@link votePollsByEndDate}. Bounds are milliseconds since the Unix epoch, included. */
+/**
+ * Arguments of {@link votePollsByEndDate}. Bounds are milliseconds since the Unix epoch, included.
+ *
+ * To read the next page, pass the `timestamp` of the last entry as
+ * `startTimeMs` (as `endTimeMs` when `orderAscending` is false) and skip the
+ * polls you already have: `limit` counts polls, so a page can end between two
+ * polls with the same end time. If a full page holds a single end time, ask
+ * again with a larger `limit`. A node takes no more than its own cap, 100 by
+ * default: polls beyond that with one end time can not be read this way.
+ */
 export interface VotePollsByEndDateArgs {
   /** Omitted: no lower bound. */
   startTimeMs?: UInt64String;
   /** Omitted: no upper bound. */
   endTimeMs?: UInt64String;
-  /** Omitted: the SDK's default. */
+  /** The most vote polls to return, counted over all entries. Omitted: the SDK's default. */
   limit?: number;
-  offset?: number;
   orderAscending: boolean;
 }
 
@@ -718,9 +782,9 @@ export function editDecisionProposal(
  * voting key, and waits for Platform's response. A masternode may vote 5
  * times on a proposal, never repeating the answer it gave.
  *
- * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`,
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
  * `SDK.castDecisionProposalVote(proposalId:choice:proTxHash:votingAddress:signer:)`.
- * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)`,
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
  * `Sdk.decisionProposals.castVote(proposalId, choice, proTxHash, voter)`.
  */
 export function castDecisionProposalVote(
@@ -730,6 +794,30 @@ export function castDecisionProposalVote(
   voter: MasternodeVoter,
 ): Promise<void> {
   return call(() => NativeDashSdkVoting.castDecisionProposalVote(managerId, proposalId, choice, voter));
+}
+
+/**
+ * {@link castDecisionProposalVote}, returning what the native SDK verified
+ * of the vote's wait: the receipt, the proof's guarantee and the state
+ * before the vote's block.
+ *
+ * iOS: `SDK.castDecisionProposalVoteWithWaitResult`. Android:
+ * `Sdk.castDecisionProposalVoteWithWaitResult`.
+ */
+export function castDecisionProposalVoteWithWaitResult(
+  managerId: ManagerId,
+  proposalId: Base58Id,
+  choice: YesNoAbstainVoteChoice,
+  voter: MasternodeVoter,
+): Promise<WaitEvidence> {
+  return call(
+    () => NativeDashSdkVoting.castDecisionProposalVoteWithWaitResult(
+        managerId,
+        proposalId,
+        choice,
+        voter,
+      ) as Promise<WaitEvidence>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -932,9 +1020,9 @@ export function enterMultipleChoiceProposalChoice(
  * Votes among a proposal's choices for a masternode, signed with its stored
  * voting key, and waits for Platform's response.
  *
- * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`,
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
  * `SDK.castMultipleChoiceProposalVote(proposalId:choice:proTxHash:votingAddress:signer:)`.
- * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)`,
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
  * `Sdk.multipleChoiceProposals.castVote(proposalId, choice, proTxHash, voter)`.
  */
 export function castMultipleChoiceProposalVote(
@@ -944,6 +1032,29 @@ export function castMultipleChoiceProposalVote(
   voter: MasternodeVoter,
 ): Promise<void> {
   return call(() => NativeDashSdkVoting.castMultipleChoiceProposalVote(managerId, proposalId, choice, voter));
+}
+
+/**
+ * {@link castMultipleChoiceProposalVote}, returning what the native SDK
+ * verified of the vote's wait.
+ *
+ * iOS: `SDK.castMultipleChoiceProposalVoteWithWaitResult`. Android:
+ * `Sdk.castMultipleChoiceProposalVoteWithWaitResult`.
+ */
+export function castMultipleChoiceProposalVoteWithWaitResult(
+  managerId: ManagerId,
+  proposalId: Base58Id,
+  choice: MultipleChoiceVoteChoice,
+  voter: MasternodeVoter,
+): Promise<WaitEvidence> {
+  return call(
+    () => NativeDashSdkVoting.castMultipleChoiceProposalVoteWithWaitResult(
+        managerId,
+        proposalId,
+        choice,
+        voter,
+      ) as Promise<WaitEvidence>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -973,7 +1084,11 @@ export function contestedIndexValueText(value: string): Promise<string> {
 
 /**
  * The vote state of the DPNS contest for `label` (normalized) that
- * `identityId`, held by the wallet, contends in; `null` when there is none.
+ * `identityId`, held by the wallet, contends in. Only running contests are read:
+ * the winner is always `none`, and `null` means that the identity contends in no
+ * running contest of that name, an ended one included. A contest whose vote
+ * state could not be read is left out too, so `null` is no proof that there is
+ * none.
  *
  * iOS: `ManagedPlatformWallet.fetchContestVoteState(identityId:label:)`.
  * Android: `ManagedPlatformWallet.fetchContestVoteState(identityId, label)`.
@@ -999,13 +1114,29 @@ export function fetchContestVoteState(
  * Casts a masternode vote on a contested resource, signed with the
  * masternode's stored voting key, and waits for Platform's response.
  *
- * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`,
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
  * `SDK.castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingAddress:signer:)`.
- * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)`,
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
  * `PlatformWalletManager.voteCasting.castVote(sdk, ..., voter)`.
  */
 export function castContestedResourceVote(managerId: ManagerId, args: CastContestedResourceVoteArgs): Promise<void> {
   return call(() => NativeDashSdkVoting.castContestedResourceVote(managerId, args));
+}
+
+/**
+ * {@link castContestedResourceVote}, returning what the native SDK verified
+ * of the vote's wait.
+ *
+ * iOS: `SDK.castContestedResourceVoteWithWaitResult`. Android:
+ * `Sdk.castContestedResourceVoteWithWaitResult`.
+ */
+export function castContestedResourceVoteWithWaitResult(
+  managerId: ManagerId,
+  args: CastContestedResourceVoteArgs,
+): Promise<WaitEvidence> {
+  return call(
+    () => NativeDashSdkVoting.castContestedResourceVoteWithWaitResult(managerId, args) as Promise<WaitEvidence>,
+  );
 }
 
 /**
@@ -1086,17 +1217,56 @@ export function checkMasternodeVotingKey(
 }
 
 /**
+ * Loads the masternode `args.proTxHash` (wire order) with its voting key and
+ * stores what Rust loaded: the identity's row on the manager's network (as
+ * {@link storedMasternodeVoters} lists it) and the voting key, into an empty
+ * slot only. After it the stored-key votes ({@link MasternodeVoter}) sign on
+ * both platforms, with no row written by the host. A different key already
+ * stored is kept and reported as `conflicting`. Rejects when nothing could be
+ * proved, as {@link loadMasternodeForVoting} does. A {@link closeManager}
+ * while the call runs: on iOS the call rejects and stores nothing; on Android
+ * the close waits for the call to end. `votingPrivateKey` is a secret: never
+ * log it.
+ *
+ * Native reads the key text, forms its voting address, loads the masternode
+ * with it and stores the loaded identity in the same call, so the check that
+ * decides whether the key is stored is the one made of this key, on this
+ * manager's network. Rust decides which identity is loaded, whether the key
+ * is stored and what is recorded for it; the SDKs persist that.
+ *
+ * iOS: `KeyValidation.privateKeyBytes(fromText:)`,
+ * `SDK.masternodeVotingAddress(privateKey:)`,
+ * `SDK.loadMasternodeForVoting(proTxHash:votingAddress:)`, then
+ * `KeychainManager.storeLoadedIdentity(_:proTxHash:identityType:network:votingPrivateKey:alias:in:)`
+ * (or, for a refused load, `KeychainManager.recordRefusedLoad`) with a context
+ * of the manager's `modelContainer`.
+ * Android: `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`, then
+ * `PlatformWalletManager.loadAndStoreMasternodeIdentity(proTxHash, identityType, key, alias)`,
+ * which runs the load and `MasternodeVotingKeyStore.storeLoadedIdentity` (or,
+ * for a refused load, `recordRefusedLoad`) as one operation the manager's
+ * close waits for.
+ * The key is zeroed on both.
+ *
+ * Owner and payout keys are not stored here; on iOS
+ * {@link storeMasternodeKey} stores them.
+ */
+export function loadAndStoreMasternodeIdentity(
+  managerId: ManagerId,
+  args: LoadAndStoreMasternodeIdentityArgs,
+): Promise<MasternodeIdentityStore> {
+  return call(() => {
+    const result = NativeDashSdkVoting.loadAndStoreMasternodeIdentity(managerId, args);
+    return result as Promise<MasternodeIdentityStore>;
+  });
+}
+
+/**
  * The stored masternode and evonode identity rows of the manager's network
  * that hold a masternode voting key, oldest first on iOS, as the reference
  * apps' voter pickers read them (identity type `"Masternode"` or
  * `"Evonode"`, a voting key identifier set). Read only: rows are written by
- * the host that loads a masternode identity (both reference apps write them
- * themselves; on Android the Kotlin SDK's
- * `MasternodeVotingKeyStore.storeLoadedIdentity` writes one, which this
- * package does not call), so in a host using only this package the list is
- * empty. On iOS that does not stop a stored-key vote; on
- * Android it does (see "Stored-key votes on Android" at the top of this
- * file).
+ * {@link loadAndStoreMasternodeIdentity} (or by a native host, as both
+ * reference apps load masternodes through the same SDK calls).
  *
  * iOS: the SwiftData `PersistentIdentity` rows with a
  * `votingPrivateKeyIdentifier` and an `identityType` of
@@ -1116,8 +1286,9 @@ export function storedMasternodeVoters(managerId: ManagerId): Promise<StoredMast
  *
  * iOS: `KeychainSigner.storedMasternodeVotingAddress(identityId:)`, which
  * reads the key (and rejects when none is stored or the Keychain is locked).
- * Android: `MasternodeVotingKeyStore.votingAddressOfIdentifier(identifier)`,
- * which reads the address from `voter.votingKeyIdentifier` and reads no key.
+ * Android: `MasternodeVotingKeyStore.votingAddressOfIdentifier` of the
+ * identifier `MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network)`
+ * finds on the voter's row (rejects when the row names none); no key is read.
  */
 export function storedMasternodeVotingAddress(managerId: ManagerId, voter: MasternodeVoter): Promise<Hex> {
   return call(() => NativeDashSdkVoting.storedMasternodeVotingAddress(managerId, voter));
@@ -1135,10 +1306,16 @@ export function storedMasternodeVotingAddress(managerId: ManagerId, voter: Maste
  * then `storeIfAbsent(database, identityId, networkRaw, key)`, the port of
  * `storeSpecialKeyIfAbsent` with `.voting`; it rejects when no row of the
  * identity is stored on the manager's network, where the Kotlin SDK records
- * the key (see "Stored-key votes on Android" at the top of this file). The
- * `identifier` it returns is the `votingKeyIdentifier` an Android vote takes.
+ * the key: store the identity first with
+ * {@link loadAndStoreMasternodeIdentity}, which stores the voting key too.
  * Owner and payout keys are not available on Android, as the Kotlin SDK has
- * no slot for them; the call rejects with a `bridge` error.
+ * no slot for them; the call rejects with a `bridge` error. That is decided,
+ * not pending (decision D-48): Android keeps only the voting key, while the
+ * iOS slots and the `owner` and `payout` kinds of {@link MasternodeKeyType}
+ * stay. Neither reference app stores those two keys (SwiftExampleApp stopped
+ * importing them in dashpay/platform#7680). To withdraw with an owner or
+ * payout key on either platform, pass it for the one call to
+ * `trackedMasternodeWithdraw` (`sync.ts`), which stores nothing.
  */
 export function storeMasternodeKey(
   managerId: ManagerId,
@@ -1213,9 +1390,11 @@ export function contestedResourceVotersForIdentity(
 }
 
 /**
- * Every contested-resource vote a masternode identity cast, as the SDK's
- * JSON text: an array of objects, each carrying `vote_poll_id`,
- * `resource_vote_choice` and `vote_count`. When the SDK has no data, iOS
+ * One page of the contested-resource votes a masternode identity cast, in
+ * the order of their vote poll ids, as the SDK's JSON text: an array of
+ * objects, each carrying `vote_poll_id`, `resource_vote_choice` and
+ * `vote_count`. To read the next page, pass the last `vote_poll_id` as
+ * `startAfter`. When the SDK has no data, iOS
  * returns `"[]"` and Android `null`.
  *
  * iOS: `SDK.getContestedResourceIdentityVotes(...)`, its parsed array
@@ -1232,11 +1411,11 @@ export function contestedResourceIdentityVotes(
 
 /**
  * Vote polls whose end date is within the bounds, both included, as the
- * SDK's JSON text: an array of objects (`timestamp` and `vote_polls`). Each
- * SDK's own bound defaults apply when a bound is omitted. When the SDK has no
- * data, iOS returns `"[]"` and Android `null`.
+ * SDK's JSON text: an array of objects (`timestamp` and `vote_polls`). An
+ * omitted bound is no bound, on both platforms. When the SDK has no data, iOS
+ * returns `"[]"` and Android `null`.
  *
- * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)`,
+ * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:orderAscending:)`,
  * its parsed array written back as JSON text.
  * Android: `Sdk.voting.votePollsByEndDate(...)`, its text unchanged.
  */

@@ -6,7 +6,7 @@ use dapi_grpc::platform::v0::{
 };
 use dash_sdk::{
     platform::{DocumentQuery, FetchMany, Query},
-    Sdk,
+    Error, Sdk,
 };
 use dpp::{
     data_contract::{
@@ -127,6 +127,8 @@ async fn should_match_public_mock_poll_expectations_with_effective_query_limits(
                 expected.0
             );
         } else {
+            // A proved fetch of a request that asks for no proof is refused, also by a mock
+            // that holds an answer to it: no node could give one it can be read from.
             sdk.mock()
                 .expect_fetch_many::<_, VotePoll, _, VotePollsGroupedByTimestamp>(
                     raw,
@@ -134,6 +136,9 @@ async fn should_match_public_mock_poll_expectations_with_effective_query_limits(
                 )
                 .await
                 .unwrap();
+            let refused = VotePoll::fetch_many(&sdk, raw).await;
+            assert!(matches!(refused, Err(Error::Config(_))), "{refused:?}");
+            continue;
         }
         assert_eq!(VotePoll::fetch_many(&sdk, raw).await.unwrap().0, expected.0);
     }
@@ -196,6 +201,9 @@ async fn should_match_public_mock_identity_vote_expectations_with_effective_quer
                 )
                 .await
                 .unwrap();
+            let refused = ResourceVoteWithCount::fetch_many(&sdk, raw).await;
+            assert!(matches!(refused, Err(Error::Config(_))), "{refused:?}");
+            continue;
         }
         assert_eq!(
             ResourceVoteWithCount::fetch_many(&sdk, raw.clone())
@@ -203,5 +211,34 @@ async fn should_match_public_mock_identity_vote_expectations_with_effective_quer
                 .unwrap(),
             expected
         );
+    }
+}
+
+/// Both queries are always proved, and a query with an offset can not be: the SDK refuses to
+/// build the request, so no caller may be offered one.
+#[test]
+fn should_refuse_a_vote_query_with_an_offset() {
+    let sdk = Sdk::new_mock();
+    let polls = VotePollsByEndDateDriveQuery {
+        start_time: None,
+        end_time: None,
+        limit: Some(5),
+        offset: Some(1),
+        order_ascending: true,
+    };
+    let votes = ContestedResourceVotesGivenByIdentityQuery {
+        identity_id: Identifier::from([4; 32]),
+        limit: Some(5),
+        offset: Some(1),
+        start_at: None,
+        order_ascending: true,
+    };
+    let refusals = [
+        polls.query(&sdk.query_settings()).map(|_| ()),
+        votes.query(&sdk.query_settings()).map(|_| ()),
+    ];
+    for refusal in refusals {
+        let error = refusal.expect_err("an offset is refused").to_string();
+        assert!(error.contains("offset"), "{error}");
     }
 }

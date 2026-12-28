@@ -26,7 +26,7 @@ use tracing::warn;
 
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::super::signing_key::SignerRef;
-use super::attached::replaced_store_error;
+use super::attached::other_store_error;
 use super::pending::{is_pool_deposit, PendingBatch, PendingBatchState, PendingBatchStore};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
@@ -125,8 +125,8 @@ fn wallet_error(error: BatchError) -> PlatformWalletError {
     }
 }
 
-/// The key a batch needs: the security levels every item admits, and one bounds scope per
-/// item.
+/// The key a batch needs: the security levels every item admits, and the bounds scopes of
+/// every item, one for what it acts on and one more for a token of another contract it pays in.
 pub(super) struct BatchKeyRequirement<'d> {
     pub(super) levels: Vec<SecurityLevel>,
     pub(super) scopes: Vec<SigningScope<'d>>,
@@ -134,7 +134,9 @@ pub(super) struct BatchKeyRequirement<'d> {
 
 impl<'d> BatchKeyRequirement<'d> {
     /// The highest level any item demands, and `CRITICAL` as soon as one item is a token
-    /// action: the levels left are those every item admits.
+    /// action or pays in another contract's token: the levels left are those every item admits.
+    /// The payment rule starts at protocol version 16, and no earlier version admits a batch of
+    /// several items, the only kind signed here, so it holds whatever the network runs.
     pub(super) fn of(items: &'d [BatchItem<'_>]) -> Self {
         let mut levels = vec![
             SecurityLevel::CRITICAL,
@@ -147,6 +149,7 @@ impl<'d> BatchKeyRequirement<'d> {
                 BatchItem::Document {
                     action,
                     document_type,
+                    payment,
                     ..
                 } => {
                     let admitted = document_type
@@ -162,6 +165,17 @@ impl<'d> BatchKeyRequirement<'d> {
                             document_type_name: document_type.name(),
                         },
                     });
+                    // A token cost paid in another contract's token asks for a key that could
+                    // transfer that token.
+                    if let Some((contract_id, position)) = payment.as_ref().and_then(|payment| {
+                        payment.external_token_payment(document_type.data_contract_id())
+                    }) {
+                        levels.retain(|level| *level == SecurityLevel::CRITICAL);
+                        scopes.push(SigningScope::Token {
+                            contract_id,
+                            position,
+                        });
+                    }
                 }
                 BatchItem::Token(token) => {
                     levels.retain(|level| *level == SecurityLevel::CRITICAL);
@@ -194,8 +208,9 @@ impl IdentityWallet {
     /// attempt and its nonces in `store` before anything is sent.
     ///
     /// The signing key is the wallet's own choice: an `AUTHENTICATION` key at the highest
-    /// level any item demands (`CRITICAL` as soon as one item is a token action), whose
-    /// contract bounds cover every item. A `TRANSFER` key never signs a batch of several
+    /// level any item demands (`CRITICAL` as soon as one item is a token action or pays in
+    /// another contract's token), whose contract bounds cover every item and every token of
+    /// another contract an item pays in. A `TRANSFER` key never signs a batch of several
     /// items. The signer's proved credit balance is read for the SDK's floor check.
     /// Contracts the items name must be known to the SDK's context provider, which verifies
     /// the proofs.
@@ -231,10 +246,10 @@ impl IdentityWallet {
             )
             .into());
         }
-        // A store the wallet's batches moved away from keeps no new one: refused before
+        // A store other than the one attached to the wallet keeps no new batch: refused before
         // anything is signed.
-        if self.operations.attached_batch_store.is_replaced(store) {
-            return Err(replaced_store_error().into());
+        if self.operations.attached_batch_store.keeps_elsewhere(store) {
+            return Err(other_store_error().into());
         }
         // A batch kept before a restart still holds its nonces: none is handed out again.
         self.restore_pending_batch_nonces(identity_id, store)
@@ -543,8 +558,8 @@ impl IdentityWallet {
 
     /// Write `record` into `store`, with the signed `transitions` it gained when there are
     /// any. An unresolved record is written under the shared side of the gate a replacement
-    /// of the wallet's store holds exclusively, and is refused in a store a replacement moved
-    /// this wallet's batches away from, where nothing reads it after a restart.
+    /// of the wallet's store holds exclusively, and is refused in a store other than the one
+    /// attached to the wallet, where nothing reads it after a restart.
     async fn write_record(
         &self,
         store: &dyn PendingBatchStore,
@@ -572,9 +587,8 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey>,
     {
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)?
-                .identity_manager
+            let info = self.core.ledger().read().await?;
+            info.identity_manager
                 .wallet_identity(self.wallet_id(), identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?

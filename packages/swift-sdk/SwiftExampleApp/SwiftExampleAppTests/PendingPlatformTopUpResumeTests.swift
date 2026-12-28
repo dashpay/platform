@@ -83,19 +83,25 @@ final class PendingPlatformTopUpResumeTests: XCTestCase {
 
     // MARK: - status axis
 
-    /// Built (0) has not been broadcast; Consumed (4) is the terminal
-    /// tombstone `resume_asset_lock` rejects outright. Both stay out on
-    /// either funding type.
-    func testRejectsBuiltAndConsumedOnBothTopUpTypes() {
+    func testShouldOfferBuiltAddressTopUpsButHideConsumedLocks() {
         for fundingType in [4, 5] {
-            for status in [0, 4] {
-                XCTAssertFalse(
-                    PendingPlatformFundFromAssetLocksList.isResumableTopUp(
-                        row(status: status, fundingType: fundingType)
-                    ),
-                    "status \(status) on fundingType \(fundingType) must stay hidden"
-                )
-            }
+            XCTAssertEqual(
+                PendingPlatformFundFromAssetLocksList.isResumableTopUp(row(status: 0, fundingType: fundingType)),
+                fundingType == 4)
+            XCTAssertFalse(
+                PendingPlatformFundFromAssetLocksList.isResumableTopUp(row(status: 4, fundingType: fundingType)))
+        }
+    }
+
+    /// The row is stored before the lock is sent, so a payment to someone else
+    /// interrupted there is a Built (0) lock and must be offered: it appears on
+    /// no other screen.
+    func testShouldOfferABuiltAddressLockThroughTheWholeRowDecision() {
+        for (status, offered) in [(0, true), (1, true), (2, true), (3, true), (4, false), (5, true), (6, false), (7, false)] {
+            XCTAssertEqual(
+                PendingPlatformFundFromAssetLocksList.isOfferedForResume(
+                    fundingTypeRaw: 4, statusRaw: status, operationId: nil, markedOperationIds: []),
+                offered, "status \(status)")
         }
     }
 

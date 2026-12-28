@@ -38,6 +38,15 @@ export function readSpec(file: string): SpecFile {
   };
 }
 
+/**
+ * Spec methods that no exported function of the same name forwards to: an
+ * event subscription's plumbing. `subscribeToEvents` (`platform.ts`)
+ * resolves a subscription object rather than native's value, and that
+ * object's listener and `remove()` make the other two calls.
+ * `tests/subscriptions.test.ts` covers all three.
+ */
+export const SUBSCRIPTION_METHODS = ['subscribeToEvents', 'acknowledgeSubscriptionEvent', 'cancelSubscription'];
+
 let cached: SpecFile[] | null = null;
 
 /** Every spec of the package, `NativeDashSdk.ts` first. */

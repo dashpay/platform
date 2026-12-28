@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::changeset::AssetLockChangeSet;
+use crate::changeset::DurableCursors;
 use crate::wallet::core::CoreWallet;
 #[cfg(test)]
 use crate::wallet::core::WalletGeneration;
@@ -30,6 +31,8 @@ pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
     pub(in crate::wallet) persister: WalletPersister,
     pub(super) mined_height_locator: Arc<dyn MinedHeightLocator>,
     pub(super) operations: Arc<AssetLockOperations>,
+    /// What the host holds of each wallet's scan position. Taken before the wallet manager's lock.
+    pub(in crate::wallet) durable_cursors: DurableCursors,
 }
 
 #[derive(Default)]
@@ -46,6 +49,9 @@ pub(super) struct AssetLockOperations {
     /// while holding the wallet manager's lock.
     pub(super) recipient_assignment_serial: tokio::sync::Mutex<()>,
     pub(super) resume_dispatch_claims: std::sync::Mutex<BTreeMap<OutPoint, usize>>,
+    /// Locks whose refund is proved and not stored yet, see
+    /// [`AssetLockManager::record_asset_lock_refund`].
+    pub(super) refunds_awaiting_storage: std::sync::Mutex<BTreeSet<OutPoint>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,
     /// Outpoints whose resume gave up on the broadcast transport and now has a readiness-deferred
@@ -69,6 +75,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             lock_notify,
             persister,
             operations: Arc::default(),
+            durable_cursors: DurableCursors::default(),
             mined_height_locator: Arc::new(NoMinedHeightLocator),
         }
     }
@@ -95,12 +102,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self
     }
 
+    /// Shares `durable_cursors` with the adapter that stores scan advances.
+    pub(crate) fn with_durable_cursors(mut self, durable_cursors: DurableCursors) -> Self {
+        self.durable_cursors = durable_cursors;
+        self
+    }
+
     pub(super) fn shared_handle(&self) -> Self {
         Self {
             core: Arc::clone(&self.core),
             lock_notify: Arc::clone(&self.lock_notify),
             persister: self.persister.clone(),
             operations: Arc::clone(&self.operations),
+            durable_cursors: Arc::clone(&self.durable_cursors),
             mined_height_locator: Arc::clone(&self.mined_height_locator),
         }
     }
@@ -111,14 +125,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
         if let Err(e) = self
             .persister
-            .store(crate::changeset::PlatformWalletChangeSet {
+            .store_or_owe(crate::changeset::PlatformWalletChangeSet {
                 asset_locks: Some(cs),
                 ..Default::default()
             })
         {
             tracing::error!(
                 error = %e,
-                "AssetLockManager: failed to queue changeset for persistence"
+                "AssetLockManager: failed to store changeset"
             );
         }
     }
@@ -143,28 +157,30 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Uses `tokio::sync::RwLock::blocking_read` — must NOT be called from
     /// within a tokio async context.
     pub fn list_tracked_locks_blocking(&self) -> Vec<TrackedAssetLock> {
-        let wm = self.core.wallet_manager.blocking_read();
         self.core
-            .registered_info(&wm)
+            .ledger()
+            .blocking_read()
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
 
     /// List all tracked asset locks (async version).
     pub async fn list_tracked_locks(&self) -> Vec<TrackedAssetLock> {
-        let wm = self.core.wallet_manager.read().await;
         self.core
-            .registered_info(&wm)
+            .read_info()
+            .await
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
 
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_lock_amount(&self, out_point: &OutPoint) -> Option<u64> {
-        let wm = self.core.wallet_manager.read().await;
         self.core
-            .registered_info(&wm)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .read_info()
+            .await
+            .ok()?
+            .tracked_asset_locks
+            .get(out_point)
             .map(|lock| lock.amount)
     }
 }

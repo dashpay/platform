@@ -5,9 +5,9 @@ use crate::platform::emergency_switches::{
     EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
 };
 use crate::platform::transition::broadcast::retry_tests::{retrying_broadcast, Attempt};
-use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
+use crate::platform::transition::broadcast::{batch_broadcast_error, default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
-    decode_submission, sign_identity_transition, BroadcastRequestForStateTransition,
+    decode_submission, sign_identity_transition, wait_request, BroadcastRequestForStateTransition,
     TransitionSubmission,
 };
 use crate::platform::transition::identity_intent::IdentityTransitionIntent;
@@ -84,7 +84,9 @@ use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::CHAIN_ID;
-use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
+use drive_proof_verifier::block_proof::fixtures::{
+    block_answer, owner_answer, state_proofs_around, TestQuorum,
+};
 use drive_proof_verifier::types::{
     IdentityContractNonceFetcher, IdentityNonceFetcher, ShieldedNullifierStatus, ShieldedNullifierStatuses,
     TokenShieldedNullifiersQuery,
@@ -157,13 +159,8 @@ fn pair(contract_id: Identifier) -> IdentityContractPair {
 fn version() -> PlatformVersion {
     let mut version = PlatformVersion::latest().clone();
     version.system_limits.max_transitions_in_documents_batch = 6;
-    version
-        .dpp
-        .state_transition_serialization_versions
-        .split_form = TEST_PLATFORM_V8
-        .dpp
-        .state_transition_serialization_versions
-        .split_form;
+    // Keep both codecs available with the pre-activation policy for fallback and receipt tests.
+    version.consensus = PlatformVersion::get(15).unwrap().consensus.clone();
     version
 }
 
@@ -550,6 +547,56 @@ fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
     message
 }
 
+/// A strict wait after a send whose refusal came without a receipt still settles it from a
+/// proved block holding these bytes with the reported code, as a reported refusal is settled
+/// ([`TransitionSubmission::wait_failure`]): receipts are best effort, and the block proves the
+/// paid refusal as well. A block that holds them with another code settles nothing.
+#[test_case::test_case(10431, true; "the block proves the reported refusal")]
+#[test_case::test_case(10432, false; "the block holds another code")]
+#[tokio::test]
+async fn should_settle_a_strict_refusal_without_a_receipt_from_its_block(code: u32, settled: bool) {
+    let sdk = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let intent = two(u64::MAX)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    let st = attempt.transition();
+    let request = st.broadcast_request_for_state_transition().unwrap();
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+        .unwrap();
+    // The node reports the refusal without the receipt that would prove it
+    answer(&sdk, attempt, refusal(attempt, false)).await;
+    expect_inclusion_with_code(&sdk, attempt, code).await;
+
+    let error = st
+        .broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
+        .await
+        .unwrap_err();
+
+    if settled {
+        assert!(
+            matches!(&error, Error::StateTransitionBroadcastError(refusal) if refusal.code == 10431),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.consensus_error(),
+            Some(&BatchDocumentEraseError::new(1).into())
+        );
+    } else {
+        let message = assert_execution_not_proved(&error, true);
+        assert!(message.contains("unverified node hint: node hint"));
+    }
+    let dapi = sdk.mock_dapi().lock().await;
+    assert_eq!(dapi.request_count(&request), 1);
+    assert_eq!(dapi.request_count(&status_request(attempt)), 1);
+}
+
 #[test_case::test_case(true; "verified paid refusal")]
 #[test_case::test_case(false; "unverified node hint")]
 #[tokio::test]
@@ -933,7 +980,7 @@ async fn answer(sdk: &Sdk, attempt: &BatchAttempt, wait: WaitForStateTransitionR
     sdk.mock_dapi()
         .lock()
         .await
-        .expect(&submission.wait_request_v1(), &Ok(response(wire)))
+        .expect(&submission.wait_request_v1(true), &Ok(response(wire)))
         .unwrap();
 }
 
@@ -1262,10 +1309,17 @@ async fn wait_for_snapshot(
         protocol_version: PlatformVersion::latest().protocol_version,
         ..Default::default()
     };
+    let receipt = included.then(|| receipt(attempt.raw(), 0));
+    // A proof of the receipt's own block is signed under its block id
+    let proof = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.block_proof.as_ref())
+        .map(|block| state_proofs_around(block).1)
+        .unwrap_or_default();
     let wire = WaitForStateTransitionResultResponseV1 {
         metadata: Some(metadata.clone()),
-        result: Some(WaitResult::Proof(Default::default())),
-        transaction_receipt: included.then(|| receipt(attempt.raw(), 0)),
+        result: Some(WaitResult::Proof(proof)),
+        transaction_receipt: receipt,
         ..Default::default()
     };
     answer(sdk, attempt, wire).await;
@@ -1284,7 +1338,7 @@ async fn wait_for_snapshot(
             sdk,
             None,
             WaitPolicy::for_intent(sdk.version()),
-            |request, response| async move {
+            |request, response, inclusion, _arrival| async move {
                 assert_eq!(
                     request,
                     attempt
@@ -1296,14 +1350,18 @@ async fn wait_for_snapshot(
                     panic!()
                 };
                 assert!(matches!(result.result, Some(WaitResult::Proof(_))));
-                assert!(result.transaction_receipt.is_none());
-                Ok((
-                    StateTransitionProofOutcome::affected_state(
+                // The answer as it arrived, beside the receipt verified once over the exact
+                // submitted bytes
+                assert_eq!(result.transaction_receipt.is_some(), inclusion.is_some());
+                Ok(StateTransitionResultAroundBlock {
+                    outcome: StateTransitionProofOutcome::affected_state(
                         StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
                     )
                     .with_owner_balance(Some(456)),
-                    result.metadata.unwrap(),
-                ))
+                    metadata: result.metadata.unwrap(),
+                    state_before_block: StateBeforeBlockVerification::NotInResponse,
+                    receipt: inclusion,
+                })
             },
         )
         .await
@@ -1312,7 +1370,7 @@ async fn wait_for_snapshot(
         sdk.mock_dapi()
             .lock()
             .await
-            .request_count(&submission.wait_request_v1()),
+            .request_count(&submission.wait_request_v1(true)),
         1
     );
 
@@ -1364,6 +1422,7 @@ async fn should_return_a_single_item_outcome_from_the_latest_attempt() {
     let (key, signer) = signer();
     let mut intent = BatchBuilder::new(OWNER, u64::MAX)
         .with_item(mint(0, Some(OWNER)))
+        .with_verified_max_witness_bytes(0) // expect_batch_wait uses the legacy transaction ID
         .build(&sdk, &key, &signer, None)
         .await
         .unwrap();
@@ -1672,6 +1731,11 @@ fn status_request(attempt: &BatchAttempt) -> GetRecentStateTransitionStatusReque
 }
 
 async fn expect_inclusion(sdk: &Sdk, attempt: &BatchAttempt) {
+    expect_inclusion_with_code(sdk, attempt, 0).await
+}
+
+/// A node reports `attempt` committed at height 42, and the proved block holds it with `code`.
+async fn expect_inclusion_with_code(sdk: &Sdk, attempt: &BatchAttempt, code: u32) {
     let committed = GetRecentStateTransitionStatusResponse {
         version: Some(StatusResponseVersion::V0(
             GetRecentStateTransitionStatusResponseV0 {
@@ -1683,7 +1747,7 @@ async fn expect_inclusion(sdk: &Sdk, attempt: &BatchAttempt) {
             },
         )),
     };
-    let block = block_answer(42, &[(attempt.raw().transaction.clone(), 0, vec![], 5)]);
+    let block = block_answer(42, &[(attempt.raw().transaction.clone(), code, vec![], 5)]);
     let mut dapi = sdk.mock_dapi().lock().await;
     dapi.expect(&status_request(attempt), &Ok(response(committed)))
         .unwrap();
@@ -1853,7 +1917,12 @@ async fn should_refuse_a_batch_above_the_active_limit_before_reading_anything() 
         public_note: None,
         group: None,
     };
-    let error = ResolvedBatch::resolve(&sdk, OWNER, vec![token(1), token(2)])
+    let cap = sdk
+        .version()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = (1..=u64::from(cap) + 1).map(token).collect();
+    let error = ResolvedBatch::resolve(&sdk, OWNER, items)
         .await
         .unwrap_err();
     // The refusal the builder's count check gives, before any read.
@@ -1889,7 +1958,7 @@ async fn should_send_split_by_default_only_after_activation_and_keep_the_pair() 
     let sdk = sdk(0).await;
     let (key, signer) = signer();
     let mut version = version();
-    version.consensus = TEST_PLATFORM_V8.consensus.clone();
+    version.consensus = PlatformVersion::latest().consensus.clone();
     let mut intent = two(u64::MAX)
         .build_at(&sdk, &key, &signer, None, &version)
         .await
@@ -1945,7 +2014,7 @@ async fn should_sign_a_transfer_for_the_selected_form_and_bind_wait_to_transacti
         .unwrap();
     assert_eq!(legacy.form(), StateTransitionForm::Legacy);
     assert!(legacy.witness.is_none());
-    version.consensus = TEST_PLATFORM_V8.consensus.clone();
+    version.consensus = PlatformVersion::latest().consensus.clone();
     let split = sign_identity_transition(unsigned.clone(), &key, &signer, None, &version)
         .await
         .unwrap();
@@ -1958,7 +2027,7 @@ async fn should_sign_a_transfer_for_the_selected_form_and_bind_wait_to_transacti
     let wait = split.wait_for_state_transition_result_request().unwrap();
     assert_eq!(
         wait,
-        TransitionSubmission::from_request(&joined, request).wait_request()
+        wait_request(TransitionSubmission::from_request(&joined, request).id())
     );
     assert_eq!(
         sign_identity_transition(unsigned.clone(), &key, &signer, Some(0), &version)
@@ -2072,7 +2141,7 @@ fn should_require_a_definite_matching_witness_refusal() {
 
 #[tokio::test]
 async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
-    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V8] {
+    for version in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
         let mut sdk = SdkBuilder::new_mock()
             .with_version(version)
             .build()
@@ -2088,7 +2157,7 @@ async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
             .await
             .unwrap();
         let request = raw.broadcast_request_for_state_transition().unwrap();
-        let wait = raw.wait_for_state_transition_result_request().unwrap();
+        let wait = default_wait_request(raw.id(), sdk.version());
         {
             let mut dapi = sdk.mock_dapi().lock().await;
             dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
@@ -2353,9 +2422,8 @@ async fn should_only_resign_a_transfer_after_a_definite_witness_refusal() {
                 .unwrap();
         let first = split.broadcast_request_for_state_transition().unwrap();
         let fallback = legacy.broadcast_request_for_state_transition().unwrap();
-        let wait = if uncertain { &split } else { &legacy }
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait =
+            default_wait_request(if uncertain { &split } else { &legacy }.id(), sdk.version());
         {
             let mut dapi = sdk.mock_dapi().lock().await;
             dapi.expect(&first, &Err(witness_refusal(uncertain)))
@@ -2425,7 +2493,7 @@ async fn should_retain_single_signature_fallback_persistence_and_admission_acros
     assert_ne!(fallback.id(), intent.first_attempt().id());
     assert_eq!(fallback.form(), StateTransitionForm::Legacy);
     let request = fallback.broadcast_request_for_state_transition().unwrap();
-    let wait = fallback.wait_for_state_transition_result_request().unwrap();
+    let wait = default_wait_request(fallback.id(), sdk.version());
     {
         let mut dapi = sdk.mock_dapi().lock().await;
         assert_eq!(dapi.request_count(&first), 1);
@@ -2499,13 +2567,16 @@ async fn should_check_single_signature_size_before_prompting_the_signer() {
 
 #[tokio::test]
 async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
+    let legacy = PlatformVersion::get(15).unwrap();
+    let active = PlatformVersion::latest();
     let (mut key, signer) = signer();
     key.set_purpose(Purpose::TRANSFER);
-    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, active)
         .await
         .unwrap();
     let request = raw.broadcast_request_for_state_transition().unwrap();
-    let wait = raw.wait_for_state_transition_result_request().unwrap();
+    // The replay waits at the version it discovers
+    let wait = default_wait_request(raw.id(), active);
     enum Replay {
         Broadcast,
         Wait,
@@ -2513,12 +2584,12 @@ async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
     }
     for mode in [Replay::Broadcast, Replay::Wait, Replay::BroadcastAndWait] {
         let mut sdk = SdkBuilder::new_mock()
-            .with_initial_version(PlatformVersion::latest())
+            .with_initial_version(legacy)
             .build()
             .unwrap();
         expect_epoch_refresh(&mut sdk).await;
         sdk.mock()
-            .set_response_protocol_version(TEST_PLATFORM_V8.protocol_version);
+            .set_response_protocol_version(active.protocol_version);
         {
             let mut dapi = sdk.mock_dapi().lock().await;
             dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
@@ -2541,10 +2612,7 @@ async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
                     .unwrap_err();
             }
         }
-        assert_eq!(
-            sdk.protocol_version_number(),
-            TEST_PLATFORM_V8.protocol_version
-        );
+        assert_eq!(sdk.protocol_version_number(), active.protocol_version);
         let dapi = sdk.mock_dapi().lock().await;
         assert_eq!(
             dapi.request_count(&request),
@@ -2555,19 +2623,13 @@ async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
             usize::from(!matches!(mode, Replay::Broadcast))
         );
     }
-    let mut pinned = SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut pinned = SdkBuilder::new_mock().with_version(legacy).build().unwrap();
     expect_epoch_refresh(&mut pinned).await;
     pinned
         .mock()
-        .set_response_protocol_version(TEST_PLATFORM_V8.protocol_version);
+        .set_response_protocol_version(active.protocol_version);
     raw.broadcast(&pinned, None).await.unwrap_err();
-    assert_eq!(
-        pinned.protocol_version_number(),
-        PlatformVersion::latest().protocol_version
-    );
+    assert_eq!(pinned.protocol_version_number(), legacy.protocol_version);
     assert_eq!(pinned.mock_dapi().lock().await.request_count(&request), 0);
 }
 
@@ -2883,19 +2945,21 @@ async fn should_preserve_unconfirmed_indexed_batch_refusals() {
 
 #[tokio::test]
 async fn should_replay_after_a_proved_epoch_probe_even_when_confirmation_fails() {
+    let legacy = PlatformVersion::get(15).unwrap();
+    let active = PlatformVersion::latest();
     let mut sdk = SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::latest())
+        .with_initial_version(legacy)
         .build()
         .unwrap();
     let (mut key, signer) = signer();
     key.set_purpose(Purpose::TRANSFER);
-    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, active)
         .await
         .unwrap();
 
     // Only the genesis probe has an answer. Its proved metadata suffices to
     // select the codec even though the current epoch cannot be confirmed.
-    let protocol_version = TEST_PLATFORM_V8.protocol_version;
+    let protocol_version = active.protocol_version;
     sdk.mock().set_response_protocol_version(protocol_version);
     sdk.mock()
         .expect_fetch(

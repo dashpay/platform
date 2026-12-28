@@ -1172,6 +1172,7 @@ mod tests {
             &where_clauses,
             "remaining",
             &[],
+            platform_version,
         )
         .expect("expected the depth index to serve the query");
         assert_eq!(index.name, "depth");

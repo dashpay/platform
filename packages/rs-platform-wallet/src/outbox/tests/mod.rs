@@ -2,19 +2,23 @@
 
 mod manager;
 mod resolve;
+mod resume;
 mod send;
 mod store_contract;
 
 use std::sync::{Arc, Mutex};
 
 use super::record::{
-    Attempt, DispatchState, Gate, NewOperation, OperationId, OperationState, PendingOperation,
+    Attempt, DispatchState, Gate, NewOperation, OperationId, OperationState, OperationSummary,
+    PendingOperation,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use super::store_contract::{
-    attempt, dispatched, gate, inserted, operation, probe, stored, storing_probe, transition,
-    OTHER_WALLET, WALLET,
+    asset_lock_attempt, asset_lock_transition, attempt, dispatched, dispatched_on_asset_lock,
+    further_probe, gate, inserted, operation, out_point_gate, probe, stored, storing_probe,
+    transition, OTHER_WALLET, WALLET,
 };
+use super::view::PendingOperationStoreStatus;
 use crate::wallet::platform_wallet::WalletId;
 
 /// A store that records which calls it took, and fails the one it is told
@@ -23,7 +27,11 @@ struct ScriptedStore {
     inner: Arc<dyn OutboxStore>,
     calls: Mutex<Vec<&'static str>>,
     failing: Mutex<Option<&'static str>>,
+    after: Mutex<Option<(&'static str, StoreHook)>>,
 }
+
+/// What a test has a store do right after a call it took.
+type StoreHook = Box<dyn Fn(&dyn OutboxStore) + Send + Sync>;
 
 impl ScriptedStore {
     fn over(inner: Arc<dyn OutboxStore>) -> Arc<Self> {
@@ -31,12 +39,28 @@ impl ScriptedStore {
             inner,
             calls: Mutex::default(),
             failing: Mutex::default(),
+            after: Mutex::default(),
         })
     }
 
     /// Fail every later call of `method`, until told otherwise.
     fn fail(&self, method: &'static str) {
         *self.failing.lock().expect("failing") = Some(method);
+    }
+
+    /// Run `hook` on the store right after each call of `method`
+    /// (`record_attempt`, `note_rebroadcast` or `get`), as another caller's
+    /// change landing at that moment.
+    fn after(&self, method: &'static str, hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static) {
+        *self.after.lock().expect("hook") = Some((method, Box::new(hook)));
+    }
+
+    fn ran(&self, method: &'static str) {
+        if let Some((after, hook)) = self.after.lock().expect("hook").as_ref() {
+            if *after == method {
+                hook(&*self.inner);
+            }
+        }
     }
 
     /// Fail nothing from here on.
@@ -49,6 +73,12 @@ impl ScriptedStore {
         self.calls.lock().expect("calls").clone()
     }
 
+    /// How many calls of `method` were taken so far.
+    fn count(&self, method: &'static str) -> usize {
+        let calls = self.calls();
+        calls.iter().filter(|call| **call == method).count()
+    }
+
     fn call(&self, method: &'static str) -> Result<(), OutboxStoreError> {
         self.calls.lock().expect("calls").push(method);
         if *self.failing.lock().expect("failing") == Some(method) {
@@ -59,6 +89,25 @@ impl ScriptedStore {
 }
 
 impl OutboxStore for ScriptedStore {
+    fn status(&self) -> PendingOperationStoreStatus {
+        self.inner.status()
+    }
+
+    fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+        at: u64,
+    ) -> Result<(), OutboxStoreError> {
+        self.call("abandon")?;
+        self.inner.abandon(wallet_id, id, at)
+    }
+
+    fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.call("summaries")?;
+        self.inner.summaries(wallet_id)
+    }
+
     fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
         self.call("insert")?;
         self.inner.insert(new)
@@ -66,7 +115,9 @@ impl OutboxStore for ScriptedStore {
 
     fn record_attempt(&self, id: OperationId, attempt: Attempt) -> Result<(), OutboxStoreError> {
         self.call("record_attempt")?;
-        self.inner.record_attempt(id, attempt)
+        self.inner.record_attempt(id, attempt)?;
+        self.ran("record_attempt");
+        Ok(())
     }
 
     fn claim_dispatch(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
@@ -104,17 +155,26 @@ impl OutboxStore for ScriptedStore {
 
     fn note_rebroadcast(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
         self.call("note_rebroadcast")?;
-        self.inner.note_rebroadcast(id, at)
+        self.inner.note_rebroadcast(id, at)?;
+        self.ran("note_rebroadcast");
+        Ok(())
     }
 
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {
-        self.inner.get(id)
+        let record = self.inner.get(id);
+        self.ran("get");
+        record
     }
 
     fn open_operations(
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
+        // Not recorded in `calls`: a read, which the tests that compare
+        // the whole list of calls do not count.
+        if *self.failing.lock().expect("failing") == Some("open_operations") {
+            return Err(OutboxStoreError::Storage("open_operations failed".into()));
+        }
         self.inner.open_operations(wallet_id)
     }
 

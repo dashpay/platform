@@ -1,11 +1,9 @@
-use super::super::{
-    decision_proposal::tests::proposals_sdk,
-    signing_key::tests::{
-        assert_sent_once_with_the_next_key, available, lock_checking_signer,
-        wallet_with_signing_keys, wallet_with_signing_keys_on, MismatchedStoredKeys,
-    },
-};
+use super::super::decision_proposal::tests::proposals_sdk;
 use super::*;
+use crate::test_support::signing::{
+    assert_sent_once_with_the_next_key, available, lock_checking_signer, wallet_with_signing_keys,
+    wallet_with_signing_keys_on, MismatchedStoredKeys,
+};
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, PaymentDelivery};
 use async_trait::async_trait;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
@@ -739,7 +737,7 @@ async fn should_skip_document_keys_below_the_type_requirement() {
 
 #[tokio::test]
 async fn should_refuse_a_disabled_explicit_document_key_as_not_sent() {
-    use super::super::signing_key::tests::{identity, wallet_with_identity};
+    use crate::test_support::signing::{identity, wallet_with_identity};
     use dpp::consensus::signature::{PublicKeyIsDisabledError, SignatureError};
     use dpp::consensus::ConsensusError;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
@@ -776,7 +774,7 @@ async fn should_refuse_a_disabled_explicit_document_key_as_not_sent() {
 
 #[tokio::test]
 async fn should_refuse_an_explicit_document_key_missing_from_the_identity_as_not_sent() {
-    use super::super::signing_key::tests::{identity, wallet_with_identity};
+    use crate::test_support::signing::{identity, wallet_with_identity};
 
     let wallet = wallet_with_identity(identity(
         Purpose::AUTHENTICATION,
@@ -830,6 +828,112 @@ async fn should_refuse_an_erase_of_a_document_type_the_contract_lacks_as_not_sen
     assert!(signer.0.lock().unwrap().is_empty());
 }
 
+/// Every document write refuses what it finds before it signs (a document type the contract
+/// lacks, properties that are no JSON) as not sent, and never asks the signer: nothing reached
+/// Platform, so the caller may correct the input and write again.
+#[tokio::test]
+async fn should_refuse_each_document_write_before_signing_as_not_sent() {
+    let contract = contract_requiring(SecurityLevel::HIGH);
+    let (contract_id, note_id, other) =
+        (contract.id(), Identifier::from(NOTE_ID), identifier(0x77));
+    let wallet_fetching_the_contract = || async {
+        let mut sdk = proposals_sdk();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .unwrap();
+        wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+    };
+    let signer = RecordingSigner::default();
+
+    let mut refusals = Vec::new();
+    let wallet = wallet_fetching_the_contract().await;
+    let id = wallet.identity();
+    refusals.push((
+        "create",
+        id.create_document_with_signer(&owner(), &contract_id, "missing", "{}", None, &signer)
+            .await
+            .map(drop),
+    ));
+    let wallet = wallet_fetching_the_contract().await;
+    let id = wallet.identity();
+    refusals.push((
+        "replace",
+        id.replace_document_with_signer(&owner(), &contract_id, "missing", &note_id, "{}", &signer)
+            .await
+            .map(drop),
+    ));
+    let wallet = wallet_fetching_the_contract().await;
+    let id = wallet.identity();
+    refusals.push((
+        "delete",
+        id.delete_document_with_signer(&owner(), &contract_id, "missing", &note_id, &signer)
+            .await
+            .map(drop),
+    ));
+    let wallet = wallet_fetching_the_contract().await;
+    let id = wallet.identity();
+    refusals.push((
+        "delete by values, properties that are no JSON",
+        id.delete_document_by_values_with_signer(
+            &owner(),
+            &contract_id,
+            "note",
+            &note_id,
+            "not json",
+            &signer,
+        )
+        .await
+        .map(drop),
+    ));
+    let wallet = wallet_fetching_the_contract().await;
+    let id = wallet.identity();
+    refusals.push((
+        "transfer",
+        id.transfer_document_with_signer(
+            &owner(),
+            &contract_id,
+            "missing",
+            &note_id,
+            &other,
+            &signer,
+        )
+        .await
+        .map(drop),
+    ));
+    let wallet = wallet_fetching_the_contract().await;
+    let id = wallet.identity();
+    refusals.push((
+        "set price",
+        id.set_document_price_with_signer(&owner(), &contract_id, "missing", &note_id, 10, &signer)
+            .await
+            .map(drop),
+    ));
+    let wallet = wallet_fetching_the_contract().await;
+    let id = wallet.identity();
+    refusals.push((
+        "purchase",
+        id.purchase_document_with_signer(&owner(), &contract_id, "missing", &note_id, 10, &signer)
+            .await
+            .map(drop),
+    ));
+
+    for (what, refusal) in refusals {
+        let error = refusal.expect_err(what);
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{what}: {error:?}"
+        );
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::InvalidIdentityData(_),
+            "{what}"
+        );
+    }
+    assert!(signer.0.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn should_reject_unavailable_explicit_document_key_outside_wallet_lock() {
     let wallet = wallet_with_signing_keys().await;
@@ -878,10 +982,8 @@ fn should_take_the_creation_time_out_of_the_values() {
             if message.contains("must be a number of milliseconds"));
 }
 
-use super::super::{
-    key_selection::tests::{bound_key, identity, key},
-    signing_key::tests::KeyFilter,
-};
+use super::super::key_selection::tests::{bound_key, identity, key};
+use crate::test_support::signing::KeyFilter;
 use dpp::identity::identity_public_key::{
     accessors::v0::IdentityPublicKeySettersV0, contract_bounds::ContractBounds,
 };

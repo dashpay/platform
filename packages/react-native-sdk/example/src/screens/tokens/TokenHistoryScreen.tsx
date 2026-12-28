@@ -63,7 +63,7 @@ export function TokenHistoryScreen({ params }: ScreenProps) {
     <>
       <Section
         title="Every read"
-        note="Uses managerId and walletId. iOS only."
+        note="Uses managerId and walletId."
         testID="tokenHistory-section"
       >
         <TextField

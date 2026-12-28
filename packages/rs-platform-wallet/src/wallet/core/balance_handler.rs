@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use dash_spv::EventHandler;
+use key_wallet::WalletCoreBalance;
 
 use crate::events::{PlatformEventHandler, WalletEvent};
 use crate::wallet::platform_wallet::WalletId;
@@ -46,26 +47,39 @@ impl BalanceUpdateHandler {
     }
 }
 
+/// The wallet and the balance upstream sends `event` with, or `None` for an
+/// event that carries no balance.
+///
+/// The one classification of balance-bearing events: the live wallet balance
+/// ([`BalanceUpdateHandler`]) and the stored account balances (the event
+/// adapter's `CoreChangeSet::account_balances`) both follow it, so the two
+/// cannot disagree on which events change what the wallet holds. Exhaustive
+/// on purpose, so a new upstream variant has to be placed.
+pub(crate) fn event_balance(event: &WalletEvent) -> Option<(&WalletId, &WalletCoreBalance)> {
+    match event {
+        WalletEvent::TransactionDetected {
+            wallet_id, balance, ..
+        }
+        | WalletEvent::TransactionInstantLocked {
+            wallet_id, balance, ..
+        }
+        | WalletEvent::BlockProcessed {
+            wallet_id, balance, ..
+        }
+        | WalletEvent::TransactionsSwept {
+            wallet_id, balance, ..
+        }
+        | WalletEvent::ChainTruncated {
+            wallet_id, balance, ..
+        } => Some((wallet_id, balance)),
+        WalletEvent::SyncHeightAdvanced { .. } | WalletEvent::ChainLockProcessed { .. } => None,
+    }
+}
+
 impl EventHandler for BalanceUpdateHandler {
     fn on_wallet_event(&self, event: &WalletEvent) {
-        let (wallet_id, balance) = match event {
-            WalletEvent::TransactionDetected {
-                wallet_id, balance, ..
-            }
-            | WalletEvent::TransactionInstantLocked {
-                wallet_id, balance, ..
-            }
-            | WalletEvent::BlockProcessed {
-                wallet_id, balance, ..
-            }
-            | WalletEvent::TransactionsSwept {
-                wallet_id, balance, ..
-            }
-            | WalletEvent::ChainTruncated {
-                wallet_id, balance, ..
-            } => (wallet_id, balance),
-            WalletEvent::SyncHeightAdvanced { .. } => return,
-            WalletEvent::ChainLockProcessed { .. } => return,
+        let Some((wallet_id, balance)) = event_balance(event) else {
+            return;
         };
 
         let Some(wallets) = self.wallets.upgrade() else {

@@ -17,9 +17,15 @@ use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::{
     sha256_block_count, signature_verification_operation::SignatureVerificationOperation,
-    OperationLike,
+    OperationLike, ValidationOperation,
 };
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
+use crate::execution::validation::state_transition::identity_credit_withdrawal::tests::{
+    assert_script_asset_unlock, script_owner_withdrawal,
+};
 use crate::execution::validation::state_transition::identity_top_up::StateTransitionIdentityTopUpTransitionActionTransformer;
 use crate::execution::validation::state_transition::processor::v1::{
     address_witness_and_proof_tests::{
@@ -77,10 +83,12 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
 };
+use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::split_form::{
-    split_signed_part, AddressSlot, DecodedStateTransition, RawStateTransition, SlotDeclaration,
-    SplitStateTransition, SplitStateTransitionV0,
+    slot_message, split_signed_part, AddressSlot, DecodedStateTransition, RawStateTransition,
+    SlotDeclaration, SplitStateTransition, SplitStateTransitionV0,
 };
 use dpp::state_transition::StateTransition;
 use dpp::util::{ecdsa_p384, hash::hash_double, ml_dsa_65_ecdsa_p384};
@@ -132,7 +140,12 @@ pub(in crate::execution) async fn sign(
 ) -> StateTransition {
     st.set_signature_public_key_id(key.id());
     let bytes = split_signed_part(&st, VERSION).unwrap();
-    st.set_signature(signer.sign(key, &bytes).await.unwrap());
+    st.set_signature(
+        signer
+            .sign(key, &slot_message(&bytes, 0).unwrap())
+            .await
+            .unwrap(),
+    );
     st
 }
 
@@ -307,8 +320,10 @@ pub(in crate::execution::validation::state_transition) fn archive_pair(
         [SlotDeclaration::Address(AddressSlot::P2pkh), SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
             66 + 1_671
         }
-        [SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
-            2 * 3_312 + 1_671
+        [SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::Address(AddressSlot::P2sh { .. })] =>
+        {
+            // The proofs of a composite master key and of an ML-DSA-65 key
+            3_408 + 3_312 + 1_671
         }
         _ => RawStateTransition::split(&complete.transition, None, version)
             .unwrap()
@@ -407,6 +422,7 @@ async fn should_authorize_and_commit_transfers_for_each_signing_scheme() {
         KeyType::ML_DSA_65_HASH256,
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_ECDSA_P384,
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
     ]
     .into_iter()
     .enumerate()
@@ -423,6 +439,15 @@ async fn should_authorize_and_commit_transfers_for_each_signing_scheme() {
                 let secret = [34; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
                 (
                     ml_dsa_65_ecdsa_p384::public_key_from_private_key(&secret).unwrap(),
+                    secret.to_vec(),
+                )
+            }
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                let secret = [35; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+                (
+                    ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&secret)
+                        .unwrap()
+                        .to_vec(),
                     secret.to_vec(),
                 )
             }
@@ -710,8 +735,12 @@ async fn should_require_possession_before_committing_an_update_or_charging_a_wro
         let StateTransition::IdentityUpdate(update) = &mut st else {
             unreachable!()
         };
-        update.public_keys_to_add_mut()[0]
-            .set_signature(signer.sign(&key, &message).await.unwrap());
+        update.public_keys_to_add_mut()[0].set_signature(
+            signer
+                .sign(&key, &slot_message(&message, 1).unwrap())
+                .await
+                .unwrap(),
+        );
         let st = sign(st, &owner.signer, master).await;
         let (invalid, _) = pair(&with_tampered_proof(st.clone()));
         assert_matches!(
@@ -733,16 +762,36 @@ async fn should_require_possession_before_committing_an_update_or_charging_a_wro
 }
 
 async fn create(seed: u64, ty: KeyType) -> StateTransition {
+    create_expiring_at(seed, ty, None).await
+}
+
+/// [`create`], whose key 1 expires at `expires_at`.
+async fn create_expiring_at(seed: u64, ty: KeyType, expires_at: Option<u64>) -> StateTransition {
     let mut st = identity_create_with_keys(seed, ty).await;
+    if expires_at.is_some() {
+        let StateTransition::IdentityCreate(create) = &mut st else {
+            unreachable!()
+        };
+        let key = &mut create.public_keys_mut()[1];
+        let IdentityPublicKeyInCreation::V0(v0) = key.clone() else {
+            unreachable!()
+        };
+        *key = IdentityPublicKeyInCreationV1::from_v0_with_limits(v0, None, expires_at).into();
+    }
     let (identity, signer) = identity_with_keys(seed + 1, ty);
     let message = split_signed_part(&st, VERSION).unwrap();
     let StateTransition::IdentityCreate(create) = &mut st else {
         unreachable!()
     };
-    for key in create.public_keys_mut() {
-        if ty.is_unique_key_type() {
+    for (index, key) in create.public_keys_mut().iter_mut().enumerate() {
+        if key.key_type().is_unique_key_type() {
             let public = identity.get_public_key_by_id(key.id()).unwrap();
-            key.set_signature(signer.sign(public, &message).await.unwrap());
+            key.set_signature(
+                signer
+                    .sign(public, &slot_message(&message, index + 1).unwrap())
+                    .await
+                    .unwrap(),
+            );
         }
     }
     sign_lock(st, seed)
@@ -751,7 +800,12 @@ async fn create(seed: u64, ty: KeyType) -> StateTransition {
 fn sign_lock(mut st: StateTransition, seed: u64) -> StateTransition {
     let message = split_signed_part(&st, VERSION).unwrap();
     let (_, private) = asset_lock(seed);
-    st.set_signature(signer::sign(&message, &private).unwrap().to_vec().into());
+    st.set_signature(
+        signer::sign(&slot_message(&message, 0).unwrap(), &private)
+            .unwrap()
+            .to_vec()
+            .into(),
+    );
     st
 }
 
@@ -841,7 +895,7 @@ async fn should_commit_identity_create_and_top_up_and_check_only_the_split_repla
     let (bad_pop, _) = pair(&with_tampered_proof(create.clone()));
     assert_matches!(
         assert_unpaid(&platforms[0], &bad_pop),
-        ConsensusError::SignatureError(SignatureError::BasicMLDSAError(_))
+        ConsensusError::SignatureError(SignatureError::BasicMLDSAECDSAP384Error(_))
     );
     let top_up = sign_lock(top_up(&owner.identity, 903), 903);
     for (st, seed) in [(create, 902), (top_up, 903)] {
@@ -1082,7 +1136,7 @@ async fn should_reject_an_extra_possession_on_a_hash_key() {
     let StateTransition::IdentityCreate(st) = &mut split.transition else {
         unreachable!()
     };
-    st.public_keys_mut()[0].set_signature(vec![1; 65].into());
+    st.public_keys_mut()[1].set_signature(vec![1; 65].into());
     assert_matches!(
         verify(&split).errors.as_slice(),
         [ConsensusError::SignatureError(
@@ -1294,4 +1348,57 @@ async fn should_bill_the_resolved_post_quantum_key_on_a_wrong_revision() {
         full.1.archive_fee,
         6_750 * complete.transaction_len() as u64 + 844 * 3_312
     );
+}
+
+#[tokio::test]
+async fn should_pay_a_script_for_an_owner_key_withdrawal_in_both_forms() {
+    let mut platforms = [platform(), platform()];
+    let amount = dash_to_credits!(0.1);
+    let [(st, signer, owner), _] = platforms
+        .each_mut()
+        .map(|p| script_owner_withdrawal(p, amount, VERSION));
+    let st = sign(st, &signer, &owner).await;
+    commit_both(&platforms, &st);
+    for p in &platforms {
+        let tx = p.drive.grove.start_transaction();
+        assert_script_asset_unlock(p, amount, &tx, VERSION);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_script_hash_signing_key_in_the_split_form_before_authorization() {
+    let mut p = platform();
+    let (st, signer, owner) = script_owner_withdrawal(&mut p, dash_to_credits!(0.1), VERSION);
+    let mut st = sign(st, &signer, &owner).await;
+    st.set_signature_public_key_id(0);
+    let (full, _) = pair(&st);
+    assert_matches!(
+        assert_unpaid(&p, &full),
+        ConsensusError::SignatureError(SignatureError::InvalidIdentityPublicKeyTypeError(_))
+    );
+    let mut context =
+        StateTransitionExecutionContext::default_for_platform_version(VERSION).unwrap();
+    let validation = input(&full)
+        .state_transition()
+        .validate_state_transition_identity_signed(
+            &p.drive,
+            true,
+            false,
+            &SplitStateTransitionAuthorization::new(&full, VERSION),
+            Some(full.transaction_len()),
+            None,
+            &mut context,
+            VERSION,
+        )
+        .unwrap();
+    assert_matches!(
+        validation.errors.as_slice(),
+        [ConsensusError::SignatureError(
+            SignatureError::InvalidIdentityPublicKeyTypeError(_)
+        )]
+    );
+    assert!(!context
+        .operations_slice()
+        .iter()
+        .any(|op| matches!(op, ValidationOperation::SignatureVerification(_))));
 }

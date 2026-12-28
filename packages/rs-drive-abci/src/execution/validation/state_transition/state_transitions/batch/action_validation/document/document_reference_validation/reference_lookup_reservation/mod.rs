@@ -9,27 +9,20 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
 
-/// What check tx reserves, on top of the estimated fee of `action`, for the `refersTo` lookups
-/// of its creates when it does not validate their state. Document reference validation bills a
-/// block, for each lookup a create's references make, the double SHA-256 of a computed key, the
-/// lookup query, at what it reads, and for a lookup declaring `consume` the delete of the
-/// document it finds, which the block prices with the create. None of them is in the estimate
-/// of a create whose state was not validated, so the reservation holds the signer to them: a
-/// signer check tx admits can pay for the create's lookups in a block. A query's cost is only
-/// known from state, so it is reserved as an allowance
-/// (`FeeDocumentReferenceVersion::lookup_query_credits_reserved`).
+/// Estimates the reads a block may bill for references on a create or replace when check tx
+/// skips state validation. These include identities, identity keys, contracts, tokens and
+/// documents read by id or by `findBy`. Creates also reserve the hashes of computed keys and
+/// the deletes of consumed documents.
 ///
 /// # Parameters
-/// * `action`: The transformed state transition whose creates are reserved for.
-/// * `drive`: Prices the delete of a consumed document, by estimation.
-/// * `block_info`: The block check tx estimates in.
-/// * `platform_version`: Selects the method version and prices the reservation.
+/// * `action` is the transformed state transition.
+/// * `drive` estimates contract fetches and deletes of consumed documents.
+/// * `block_info` supplies the epoch check tx estimates in.
+/// * `platform_version` selects the method version and prices the reservation.
 ///
 /// # Returns
-/// * `Ok(CheckTxReservation)`: the operations reserving the lookups of its creates, none for an
-///   action holding no create whose references make one: the keys' hashes and the consumed
-///   documents' deletes are billed, the queries' allowances bounds.
-/// * `Err(Error)` when the method version is unknown, or pricing a delete fails.
+/// * `Ok(CheckTxReservation)` with the billed operations and bounds.
+/// * `Err(Error)` when the method version is unknown or an estimate fails.
 pub(in crate::execution::validation::state_transition) fn reference_lookup_reservation(
     action: &StateTransitionAction,
     drive: &Drive,

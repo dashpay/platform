@@ -7,7 +7,6 @@
  * finds or stops finding it without the host also writing the SDK's rows.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   hasIdentityPrivateKey,
   revealIdentityPrivateKey,
@@ -19,6 +18,7 @@ import { useSession } from '../../session';
 import { monospace, usePalette } from '../../theme';
 import { Link } from './rows';
 import { useIdentitiesState } from './state';
+import { IdText } from '../../components/identified';
 
 export function KeyDetailScreen({ params }: ScreenProps) {
   const palette = usePalette();
@@ -34,9 +34,9 @@ export function KeyDetailScreen({ params }: ScreenProps) {
   return (
     <>
       <Section title="Key" note="The row the SDK stored, as last read by storedIdentityKeys.">
-        <Text testID="identity-key-detail-row" selectable style={{ color: palette.muted, fontFamily: monospace }}>
+        <IdText testID="identity-key-detail-row" selectable style={{ color: palette.muted, fontFamily: monospace }}>
           {row === undefined ? 'No stored row read for it.' : JSON.stringify(row, null, 2)}
-        </Text>
+        </IdText>
         <TextField testID="identity-key-detail-keyId-input" label="keyId" value={keyId} onChangeText={setKeyId} />
         <TextField testID="identity-key-detail-publicKey-input" label="publicKey (hex)" value={publicKey} onChangeText={setPublicKey} />
         <Link

@@ -18,6 +18,9 @@ import java.lang.ref.Reference
  * Execute one atomic batch using caller-owned native IdentityPublicKeyHandle
  * and SignerHandle pointers. Both must stay live until this call returns.
  * Rust checks the fee floor and the signing key. Admission may require a higher reserve.
+ * [proveStateBeforeBlock] `false` asks the node for no state before the
+ * batch's block, and [BatchResult.stateBeforeBlock] is then
+ * [StateBeforeBlockVerification.NotInResponse].
  *
  * @throws BatchException Do not re-sign if the intent is unresolved or
  *   `underlying.delivery == PaymentDelivery.MAYBE_SENT`. Any other exception
@@ -30,9 +33,19 @@ internal suspend fun Sdk.executeBatch(
     keyHandle: Long,
     signerHandle: Long,
     userFeeIncrease: UShort = 0u,
+    proveStateBeforeBlock: Boolean = true,
 ): BatchResult = queryGate.submitBatch(items) { json, error ->
     try {
-        BatchNative.executeSdk(handle, ownerId, json, keyHandle, signerHandle, userFeeIncrease.toInt(), error)
+        BatchNative.executeSdk(
+            handle,
+            ownerId,
+            json,
+            keyHandle,
+            signerHandle,
+            userFeeIncrease.toInt(),
+            proveStateBeforeBlock,
+            error,
+        )
     } finally {
         // The gate protects against explicit close. Keep the cleaner from reclaiming the borrowed handle too.
         Reference.reachabilityFence(this)
@@ -43,6 +56,14 @@ internal suspend fun Sdk.executeBatch(
  * Sign and submit once with the wallet's signer. Rust chooses the key and
  * tracks the signed attempts. A batch is never split, even when the balance
  * is below the required reserve. Check the receipt separately from the state.
+ *
+ * The wallet keeps the signed attempts in the shielded store its manager opens:
+ * call [PlatformWalletManager.configureShielded] once per manager, in every
+ * process. Every wallet of the manager then has the store, with no
+ * `bindShielded` and no seed. Before that call nothing is signed and the
+ * failure is `DashSdkError.PlatformWallet.PendingBatchStoreUnavailable`
+ * (native code 110). The same holds for [listPendingBatches],
+ * [resolvePendingBatch] and [retryPendingBatch].
  *
  * @throws BatchException Inspect `mayStillExecute` before signing its items again.
  *   This includes incomplete failure reports, even when the intent is missing.

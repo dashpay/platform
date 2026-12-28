@@ -59,8 +59,9 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   invitationMinimumDuffs: '120000',
   invitations: [
     {
-      outPointHex: `${'cd'.repeat(32)}:1`,
-      rawOutPoint: `${'dc'.repeat(32)}01000000`,
+      outPointHex: `${'dc'.repeat(32)}:1`,
+      outPointTxid: 'dc'.repeat(32),
+      outPointVout: 1,
       walletId: 'aa'.repeat(32),
       fundingIndex: 0,
       amountDuffs: '120000',

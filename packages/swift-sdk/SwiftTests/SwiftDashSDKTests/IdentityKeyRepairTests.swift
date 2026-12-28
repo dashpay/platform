@@ -174,20 +174,21 @@ final class IdentityKeyRepairTests: XCTestCase {
         XCTAssertFalse(try probe(data, .ecdsaHash160, container: container, keychain: keychain))
     }
 
-    /// A key type the signer does not sign with (ECDSA P-384, whose private
-    /// key is a 48 byte scalar) is answered, not refused.
+    /// A key type the signer does not sign with (ML-KEM-768, whose private
+    /// key is a 64 byte seed) is answered, not refused.
     func testProbeAnswersForAKeyTypeTheSignerDoesNotSignWith() throws {
+        XCTAssertFalse(IdentityPrivateKeySigner.signsKeyType(KeyType.mlKem768.rawValue))
         let container = try DashModelContainer.createInMemory()
         let keychain = makeKeychain()
-        let scalar = Data(repeating: 0x21, count: 48)
-        let data = try keyData(.ecdsaP384, privateKey: scalar)
+        let seed = Data(repeating: 0x21, count: 64)
+        let data = try keyData(.mlKem768, privateKey: seed)
         let account = "identity_privkey.\(walletId.toHexString()).\(derivationPath)"
-        try insertIdentityKey(.ecdsaP384, data: data, identifier: account, in: ModelContext(container))
+        try insertIdentityKey(.mlKem768, data: data, identifier: account, in: ModelContext(container))
         defer { keychain.deleteKeyData(identifier: account) }
 
         keychain.storeIdentityPrivateKey(
-            scalar, derivationPath: derivationPath, metadata: metadata(.ecdsaP384, data: data))
-        XCTAssertTrue(try probe(data, .ecdsaP384, container: container, keychain: keychain))
+            seed, derivationPath: derivationPath, metadata: metadata(.mlKem768, data: data))
+        XCTAssertTrue(try probe(data, .mlKem768, container: container, keychain: keychain))
         XCTAssertTrue(try probe(data, nil, container: container, keychain: keychain))
     }
 

@@ -32,7 +32,7 @@ export default function enableCoreQuorumsTaskFactory(generateBlocks) {
           ctx.expectedComplaints = 0;
 
           ctx.masternodeCoreServices = ctx.coreServices
-            .filter((coreService) => coreService.getConfig().getName() !== 'local_seed');
+            .filter((coreService) => coreService.getConfig().get('core.masternode.enable'));
 
           ctx.masternodeRpcClients = ctx.masternodeCoreServices
             .map((coreService) => coreService.getRpcClient());

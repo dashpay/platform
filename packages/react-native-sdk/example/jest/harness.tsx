@@ -12,13 +12,17 @@
  * `jest/nativeDashSdkMock.ts` to stub and inspect calls.
  */
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, TextInput } from 'react-native';
 import ReactTestRenderer, {
   ReactTestInstance,
   ReactTestRenderer as Renderer,
 } from 'react-test-renderer';
 import App from '../src/App';
 import { navigationRef } from '../src/navigation/Navigator';
+import { contactRequestReads } from '../src/screens/dashpay/contactRequestReads';
+import { contactRequests } from '../src/screens/dashpay/contactRequests';
+import { light } from '../src/theme';
+import { textContent } from './textContent';
 
 export const FILES = '/data/user/0/org.dashfoundation.dashsdk.example/files';
 
@@ -31,7 +35,15 @@ function root(): ReactTestInstance {
   return renderer.root;
 }
 
+/** The rendered app, to search it in ways the helpers below do not. */
+export function appRoot(): ReactTestInstance {
+  return root();
+}
+
 export async function renderApp(filesDirectory = FILES): Promise<void> {
+  // Kept outside the React tree, as long as the bundle: a new app has none.
+  contactRequests.reset();
+  contactRequestReads.reset();
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(
       <App filesDirectory={filesDirectory} />,
@@ -119,9 +131,16 @@ export function pressable(
   return node;
 }
 
-function input(testID: string): ReactTestInstance {
+/**
+ * The text input of `testID` (the shown one when several are mounted): the
+ * `TextInput` itself, as a device types into it, not a component that wraps
+ * it and takes the same props.
+ */
+export function input(testID: string): ReactTestInstance {
   const candidates = allByTestId(testID).filter(
-    candidate => typeof candidate.props.onChangeText === 'function',
+    candidate =>
+      candidate.type === TextInput &&
+      typeof candidate.props.onChangeText === 'function',
   );
   const node = candidates.find(isShown) ?? candidates[0];
   if (node === undefined) {
@@ -147,11 +166,42 @@ export async function type(testID: string, value: string): Promise<void> {
   });
 }
 
+/**
+ * An edit as iOS reports it: `onChange` with the field's whole text and the
+ * caret after the edit, then `onChangeText` with the text, as React Native's
+ * TextInput calls them. {@link type} reports only the text.
+ */
+export async function edit(
+  testID: string,
+  shown: string,
+  caret: number,
+): Promise<void> {
+  const node = input(testID);
+  if (!isShown(node)) {
+    throw new Error(`${testID} is not shown: open its screen first`);
+  }
+  await ReactTestRenderer.act(async () => {
+    node.props.onChange?.({
+      nativeEvent: {
+        text: shown,
+        selection: { start: caret, end: caret },
+        eventCount: 0,
+        target: 0,
+      },
+    });
+    node.props.onChangeText(shown);
+  });
+}
+
 export function inputValue(testID: string): string {
   return input(testID).props.value;
 }
 
-/** The text a host element of `testID` shows (the shown one when several are mounted). */
+/**
+ * The text a host element of `testID` shows (the shown one when several are
+ * mounted). On iOS the id of a text is on a view around it
+ * (`src/components/identified.tsx`), so this reads the text inside it.
+ */
 export function text(testID: string): string {
   const hosts = allByTestId(testID).filter(
     candidate => typeof candidate.type === 'string',
@@ -160,8 +210,17 @@ export function text(testID: string): string {
   if (node === undefined) {
     throw new Error(`no host element ${testID}`);
   }
-  const { children } = node.props;
-  return Array.isArray(children) ? children.join('') : String(children ?? '');
+  return textContent(node);
+}
+
+/** The colour of the text of `testID` (the first shown one), by its name in the light palette. */
+export function colourOf(testID: string): string | undefined {
+  const [shown] = allByTestId(testID).filter(
+    node => typeof node.type === 'string' && isShown(node),
+  );
+  const [label] = shown.findAll(node => (node.type as unknown) === 'Text');
+  const colour = StyleSheet.flatten(label.props.style)?.color;
+  return Object.entries(light).find(([, value]) => value === colour)?.[0];
 }
 
 /** The parsed JSON of a call's output box. */

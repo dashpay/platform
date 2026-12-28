@@ -22,6 +22,35 @@ class MarshalTest {
         assertArrayEquals(ByteArray(0), Marshal.bytes("", "proof"))
     }
 
+    /**
+     * Core hashes cross in display order, the order explorers and the DashPay
+     * payments list use: the SDKs' wire-order bytes reversed, both ways.
+     */
+    @Test
+    fun shouldWriteAndReadCoreHashesInDisplayOrder() {
+        val wire = ByteArray(32) { it.toByte() }
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        assertEquals(display, Marshal.displayHex(wire))
+        assertArrayEquals(wire, Marshal.txid(display, "txid"))
+        assertArrayEquals(wire, Marshal.txid(Marshal.displayHex(wire), "txid"))
+        assertNull(Marshal.displayHexOrNull(null))
+        assertNull(Marshal.displayHexOrNull(ByteArray(0)))
+        assertEquals(display, Marshal.displayHexOrNull(wire))
+        assertBridgeError("txid must be 32 bytes, got 2") { Marshal.txid("0001", "txid") }
+    }
+
+    /** A stored 36-byte outpoint reads as its display-order txid and its unsigned little-endian vout. */
+    @Test
+    fun shouldReadAStoredOutPoint() {
+        val wire = ByteArray(32) { it.toByte() }
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        val raw = wire + byteArrayOf(0xfe.toByte(), 0xff.toByte(), 0xff.toByte(), 0xff.toByte())
+        assertEquals(display to 4_294_967_294L, Marshal.outPoint(raw, "outpoint"))
+        assertEquals("$display:4294967294", Marshal.outPointHex(raw, "outpoint"))
+        assertEquals("$display:1", Marshal.outPointHex(wire + byteArrayOf(1, 0, 0, 0), "outpoint"))
+        assertBridgeError("outpoint must be 36 bytes, got 32") { Marshal.outPoint(wire, "outpoint") }
+    }
+
     @Test
     fun shouldRefuseTextThatIsNotHex() {
         // Odd length, a prefix, a non-hex letter, and digits of another script
@@ -115,9 +144,27 @@ class MarshalTest {
         assertEquals(Sdk.ContextProviderKind.ADAPTIVE, OpenOptions.of("testnet", "adaptive", null).contextProvider)
         assertEquals(KeySecurityPolicy.AUTH_GATED, OpenOptions.of("testnet", null, "authGated").keySecurityPolicy)
 
-        assertBridgeError("options.network must be") { OpenOptions.of("devnet", null, null) }
+        assertBridgeError("options.network must be") { OpenOptions.of("regtest", null, null) }
         assertBridgeError("options.contextProvider must be") { OpenOptions.of("testnet", "spv", null) }
         assertBridgeError("options.androidKeySecurityPolicy must be") { OpenOptions.of("testnet", null, "DEVICE_BOUND") }
+    }
+
+    /** The devnet's name and URL pass as given: the Kotlin SDK checks them. */
+    @Test
+    fun shouldTakeADevnetWithItsNameAndRefuseOneWithoutOrOnAnotherNetwork() {
+        val named = OpenOptions.of("devnet", null, null, devnet = DevnetOptions("mezcal", null))
+        assertEquals(Network.DEVNET, named.network)
+        assertEquals(DevnetOptions("mezcal", null), named.devnet)
+        val withUrl = DevnetOptions("", "http://192.0.2.1")
+        assertEquals(withUrl, OpenOptions.of("devnet", null, null, devnet = withUrl).devnet)
+        assertNull(OpenOptions.of("testnet", null, null).devnet)
+
+        assertBridgeError("options.devnet is missing") { OpenOptions.of("devnet", null, null) }
+        for (network in listOf("testnet", "mainnet")) {
+            assertBridgeError("options.devnet is only for network 'devnet'") {
+                OpenOptions.of(network, null, null, devnet = DevnetOptions("mezcal", null))
+            }
+        }
     }
 
     private fun assertBridgeError(expected: String, block: () -> Unit) {

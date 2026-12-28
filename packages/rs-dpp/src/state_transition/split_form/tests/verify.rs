@@ -12,8 +12,8 @@ use crate::identity::KeyType::{self, *};
 use crate::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use crate::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use crate::state_transition::split_form::{
-    split_signed_part, AddressSlot, DecodedStateTransition, RawStateTransition, SlotDeclaration,
-    SplitStateTransition, SplitStateTransitionV0,
+    slot_message, split_signed_part, AddressSlot, DecodedStateTransition, RawStateTransition,
+    SlotDeclaration, SplitStateTransition, SplitStateTransitionV0,
 };
 use crate::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use crate::tests::utils::{high_s_twin, uncompressed_header_twin};
@@ -28,10 +28,10 @@ use platform_version::version::PlatformVersion;
 use secp256k1::ecdsa::RecoverableSignature;
 use secp256k1::{Message, PublicKey as Secp256k1PublicKey, SecretKey as Secp256k1SecretKey};
 use std::collections::BTreeMap;
-use std::slice;
 use std::sync::LazyLock;
 
 const SIGNED_PART: &[u8] = b"\xff\x01 the signed part of a split-form transaction";
+const SLOT_ZERO: &[u8] = b"\xff\x01 the signed part of a split-form transaction\x00";
 
 /// `SIGNED_PART` with one bit of the byte at `position` flipped.
 fn mutated(position: usize) -> Vec<u8> {
@@ -143,7 +143,7 @@ fn negate_p384_s(signature: &[u8]) -> Vec<u8> {
 
 // Identity keys
 
-/// An identity key and its entry over `SIGNED_PART`.
+/// An identity key and its entry over `SLOT_ZERO`.
 struct IdentitySigner {
     key_type: KeyType,
     key_data: Vec<u8>,
@@ -155,40 +155,47 @@ const COMPOSITE_SECRET: [u8; 80] = [9; 80];
 
 fn identity_signer(key_type: KeyType) -> IdentitySigner {
     let (key_data, entry) = match key_type {
-        ECDSA_SECP256K1 => (compressed_key(1), secp_sign(1, SIGNED_PART, 0)),
-        ECDSA_HASH160 => (key_hash(2).to_vec(), secp_sign(2, SIGNED_PART, 0)),
+        ECDSA_SECP256K1 => (compressed_key(1), secp_sign(1, SLOT_ZERO, 0)),
+        ECDSA_HASH160 => (key_hash(2).to_vec(), secp_sign(2, SLOT_ZERO, 0)),
         #[cfg(feature = "bls-signatures")]
         BLS12_381 => {
             let secret = BlsSecretKey::from_be_bytes(&[3; 32]).expect("a valid scalar");
             (
                 secret.public_key().to_bytes().to_vec(),
-                secret.sign(SIGNED_PART).expect("signs").to_bytes().to_vec(),
+                secret.sign(SLOT_ZERO).expect("signs").to_bytes().to_vec(),
             )
         }
         ECDSA_P384 => (
             ecdsa_p384::public_key_from_private_key(&P384_SECRET).expect("a valid scalar"),
-            ecdsa_p384::sign(SIGNED_PART, &P384_SECRET).expect("signs"),
+            ecdsa_p384::sign(SLOT_ZERO, &P384_SECRET).expect("signs"),
         ),
         ML_DSA_44 => (
             ml_dsa_44::public_key_from_seed(&[5; 32]),
-            ml_dsa_44::sign(SIGNED_PART, &[5; 32]).expect("signs"),
+            ml_dsa_44::sign(SLOT_ZERO, &[5; 32]).expect("signs"),
         ),
         ML_DSA_65 => (
             ml_dsa_65::public_key_from_seed(&[6; 32]),
-            ml_dsa_65::sign(SIGNED_PART, &[6; 32]).expect("signs"),
+            ml_dsa_65::sign(SLOT_ZERO, &[6; 32]).expect("signs"),
         ),
         ML_DSA_65_HASH256 => (
             ml_dsa_65::public_key_hash_from_seed(&[7; 32]).to_vec(),
-            ml_dsa_65::sign_with_public_key(SIGNED_PART, &[7; 32]).expect("signs"),
+            ml_dsa_65::sign_with_public_key(SLOT_ZERO, &[7; 32]).expect("signs"),
         ),
         SLH_DSA_SHA2_128S => (
             slh_dsa_sha2_128s::public_key_from_seed(&[8; 32]),
-            slh_dsa_sha2_128s::sign(SIGNED_PART, &[8; 32]).expect("signs"),
+            slh_dsa_sha2_128s::sign(SLOT_ZERO, &[8; 32]).expect("signs"),
         ),
         ML_DSA_65_ECDSA_P384 => (
             ml_dsa_65_ecdsa_p384::public_key_from_private_key(&COMPOSITE_SECRET)
                 .expect("a valid key"),
-            ml_dsa_65_ecdsa_p384::sign(SIGNED_PART, &COMPOSITE_SECRET).expect("signs"),
+            ml_dsa_65_ecdsa_p384::sign(SLOT_ZERO, &COMPOSITE_SECRET).expect("signs"),
+        ),
+        ML_DSA_65_ECDSA_P384_HASH256 => (
+            ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&COMPOSITE_SECRET)
+                .expect("a valid key")
+                .to_vec(),
+            ml_dsa_65_ecdsa_p384::sign_with_public_key(SLOT_ZERO, &COMPOSITE_SECRET)
+                .expect("signs"),
         ),
         other => panic!("{other} has no test signer"),
     };
@@ -212,6 +219,7 @@ static IDENTITY_SIGNERS: LazyLock<Vec<IdentitySigner>> = LazyLock::new(|| {
         ML_DSA_65_HASH256,
         SLH_DSA_SHA2_128S,
         ML_DSA_65_ECDSA_P384,
+        ML_DSA_65_ECDSA_P384_HASH256,
     ]
     .into_iter()
     .map(identity_signer)
@@ -320,6 +328,16 @@ fn should_refuse_an_identity_entry_that_does_not_fit_its_key_type() {
             "{key_type}"
         );
     }
+    // The same hash and signature verify only under the signing key type.
+    let hashed = signer(ECDSA_HASH160);
+    assert!(verify_identity(SIGNED_PART, hashed, &hashed.entry));
+    assert!(verify_identity_key_entry(
+        SIGNED_PART,
+        BIP13_SCRIPT_HASH,
+        &hashed.key_data,
+        &hashed.entry
+    )
+    .is_err());
     // An ML-DSA-65 entry under an ML-DSA-44 key.
     let ml_dsa_65_signer = signer(ML_DSA_65);
     let ml_dsa_44_signer = signer(ML_DSA_44);
@@ -331,7 +349,6 @@ fn should_refuse_an_identity_entry_that_does_not_fit_its_key_type() {
     )
     .is_err());
     // An ECDSA_HASH160 key whose data is not a 20-byte hash.
-    let hashed = signer(ECDSA_HASH160);
     assert!(verify_identity_key_entry(
         SIGNED_PART,
         ECDSA_HASH160,
@@ -365,9 +382,36 @@ fn should_require_the_carried_key_of_a_hashed_ml_dsa_65_identity_key_to_hash_to_
     .is_err());
     // The right key, but a signature under the empty context string of a full ML_DSA_65 key.
     let public_key = ml_dsa_65::public_key_from_seed(&[7; 32]);
-    let plain = ml_dsa_65::sign(SIGNED_PART, &[7; 32]).expect("signs");
+    let plain = ml_dsa_65::sign(SLOT_ZERO, &[7; 32]).expect("signs");
     let entry = [public_key, plain].concat();
     assert!(!verify_identity(SIGNED_PART, hashed, &entry));
+}
+
+/// The hashed composite key and the full one here are one key pair, as one identity may hold
+/// them: an entry made for either form is refused as the other's.
+#[test]
+fn should_keep_the_entries_of_a_composite_key_and_of_its_hash_apart() {
+    let full = signer(ML_DSA_65_ECDSA_P384);
+    let hashed = signer(ML_DSA_65_ECDSA_P384_HASH256);
+    let as_hashed = [&full.key_data[..], &full.entry].concat();
+    assert_eq!(as_hashed.len(), hashed.entry.len());
+    assert!(!verify_identity(SIGNED_PART, hashed, &as_hashed));
+    let as_full = &hashed.entry[ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE..];
+    assert_eq!(as_full.len(), full.entry.len());
+    assert!(!verify_identity(SIGNED_PART, full, as_full));
+
+    // The hash of another key, and a stored hash of the wrong length.
+    let other_hash =
+        ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&[0x77; 80]).expect("a valid key");
+    for key_data in [&other_hash[..], &hashed.key_data[..31]] {
+        assert!(verify_identity_key_entry(
+            SIGNED_PART,
+            ML_DSA_65_ECDSA_P384_HASH256,
+            key_data,
+            &hashed.entry
+        )
+        .is_err());
+    }
 }
 
 #[test]
@@ -399,9 +443,12 @@ fn should_verify_a_proof_of_possession_only_with_a_full_key_being_added() {
     for signer in IDENTITY_SIGNERS.iter() {
         let key_type = signer.key_type;
         let verify = |part: &[u8], entry: &[u8]| {
-            verify_proof_of_possession_entry(part, key_type, &signer.key_data, entry).is_ok()
+            verify_proof_of_possession_entry(part, 0, key_type, &signer.key_data, entry).is_ok()
         };
-        if matches!(key_type, ECDSA_HASH160 | ML_DSA_65_HASH256) {
+        if matches!(
+            key_type,
+            ECDSA_HASH160 | ML_DSA_65_HASH256 | ML_DSA_65_ECDSA_P384_HASH256
+        ) {
             // A hashed key is added without a proof of possession.
             assert!(!verify(SIGNED_PART, &signer.entry), "{key_type}");
             continue;
@@ -421,6 +468,7 @@ fn should_verify_a_proof_of_possession_only_with_a_full_key_being_added() {
     let ecdsa = signer(ECDSA_SECP256K1);
     assert!(verify_proof_of_possession_entry(
         SIGNED_PART,
+        0,
         ML_KEM_768,
         &ecdsa.key_data,
         &ecdsa.entry
@@ -432,7 +480,7 @@ fn should_verify_a_proof_of_possession_only_with_a_full_key_being_added() {
 fn should_refuse_a_proof_of_possession_in_any_but_its_one_secp256k1_form() {
     let ecdsa = signer(ECDSA_SECP256K1);
     let verify = |entry: &[u8]| {
-        verify_proof_of_possession_entry(SIGNED_PART, ECDSA_SECP256K1, &ecdsa.key_data, entry)
+        verify_proof_of_possession_entry(SIGNED_PART, 0, ECDSA_SECP256K1, &ecdsa.key_data, entry)
             .is_ok()
     };
     assert!(verify(&ecdsa.entry));
@@ -443,6 +491,7 @@ fn should_refuse_a_proof_of_possession_in_any_but_its_one_secp256k1_form() {
     let p384 = signer(ECDSA_P384);
     assert!(verify_proof_of_possession_entry(
         SIGNED_PART,
+        0,
         ECDSA_P384,
         &p384.key_data,
         &negate_p384_s(&p384.entry)
@@ -455,7 +504,7 @@ fn should_refuse_a_proof_of_possession_in_any_but_its_one_secp256k1_form() {
 #[test]
 fn should_verify_an_asset_lock_signature_with_the_compressed_key_of_its_hash() {
     let hash = key_hash(0x11);
-    let signature = secp_sign(0x11, SIGNED_PART, 0);
+    let signature = secp_sign(0x11, SLOT_ZERO, 0);
     assert!(verify_asset_lock_key_entry(SIGNED_PART, &hash, &signature).is_ok());
 
     // Another asset lock key, and the hash of the uncompressed form of the signing key.
@@ -489,7 +538,7 @@ fn verify_slot(
     slot: &AddressSlot,
     witness: &AddressWitness,
 ) -> Result<(), ProtocolError> {
-    verify_address_entry(signed_part, address, slot, witness, None, version())
+    verify_address_entry(signed_part, 0, address, slot, witness, None, version())
 }
 
 fn p2pkh_witness(signature: Vec<u8>) -> AddressWitness {
@@ -501,7 +550,7 @@ fn p2pkh_witness(signature: Vec<u8>) -> AddressWitness {
 #[test]
 fn should_verify_a_p2pkh_slot_by_recovering_the_key_of_its_hash() {
     let address = PlatformAddress::P2pkh(key_hash(0x13));
-    let signature = secp_sign(0x13, SIGNED_PART, 0);
+    let signature = secp_sign(0x13, SLOT_ZERO, 0);
     let verify = |part: &[u8], address: &PlatformAddress, signature: Vec<u8>| {
         verify_slot(
             part,
@@ -581,7 +630,7 @@ fn verify_p2sh_entry(
 fn sign_all(seeds: &[u8]) -> Vec<Vec<u8>> {
     seeds
         .iter()
-        .map(|&seed| secp_sign(seed, SIGNED_PART, 0))
+        .map(|&seed| secp_sign(seed, SLOT_ZERO, 0))
         .collect()
 }
 
@@ -601,7 +650,7 @@ fn should_reject_a_non_point_only_when_the_multisig_walk_reaches_it() {
         ));
     }
     let witness = AddressWitness::P2sh {
-        signatures: vec![secp_sign(0x22, SIGNED_PART, 0).into()],
+        signatures: vec![secp_sign(0x22, SLOT_ZERO, 0).into()],
         redeem_script: script.into(),
     };
     let error = verify_slot(
@@ -642,58 +691,37 @@ fn should_bound_the_walk_of_a_two_of_three_script_by_its_check_count() {
 }
 
 #[test]
-fn should_require_byte_identical_signatures_for_a_key_at_two_positions() {
-    let script = multisig_script(2, &[0x24, 0x24]);
+fn should_refuse_repeated_script_keys_only_in_split_form() {
+    let (k, l) = (0x25, 0x26);
+    let script = multisig_script(2, &[k, k, l]);
     let address = p2sh_address(&script);
-    let a = secp_sign(0x24, SIGNED_PART, 0);
-    let b = secp_sign(0x24, SIGNED_PART, 1);
-    assert_ne!(a, b);
-    // Each is a valid signature by the key on its own.
-    let single = multisig_script(1, &[0x24]);
-    for signature in [&a, &b] {
-        assert!(verify_p2sh_entry(
+    for signers in [[k, l], [k, k]] {
+        let signatures = sign_all(&signers);
+        let witness = AddressWitness::P2sh {
+            signatures: signatures.iter().cloned().map(BinaryData::new).collect(),
+            redeem_script: script.clone().into(),
+        };
+        for legacy in [PlatformVersion::get(15).unwrap(), version()] {
+            address
+                .verify_bytes_against_witness(&witness, None, SLOT_ZERO, legacy)
+                .unwrap();
+        }
+        assert!(!verify_p2sh_entry(
             SIGNED_PART,
-            &p2sh_address(&single),
-            &single,
-            1,
-            slice::from_ref(signature)
+            &address,
+            &script,
+            3,
+            &signatures
         ));
     }
-    let verify =
-        |signatures: &[Vec<u8>]| verify_p2sh_entry(SIGNED_PART, &address, &script, 2, signatures);
-    assert!(verify(&[a.clone(), a.clone()]));
-    assert!(verify(&[b.clone(), b.clone()]));
-    assert!(!verify(&[a.clone(), b.clone()]));
-    assert!(!verify(&[b, a]));
-}
-
-#[test]
-fn should_apply_the_repeated_key_rule_in_a_weighted_two_of_four_script() {
-    // Keys [K, K, L, M].
-    let (k, l, m) = (0x25, 0x26, 0x27);
-    let script = multisig_script(2, &[k, k, l, m]);
-    let address = p2sh_address(&script);
-    let a = secp_sign(k, SIGNED_PART, 0);
-    let b = secp_sign(k, SIGNED_PART, 1);
-    let by_l = secp_sign(l, SIGNED_PART, 0);
-    let by_m = secp_sign(m, SIGNED_PART, 0);
-    let verify = |checks: u8, signatures: &[&Vec<u8>]| {
-        let signatures: Vec<Vec<u8>> = signatures.iter().map(|s| (*s).clone()).collect();
-        verify_p2sh_entry(SIGNED_PART, &address, &script, checks, &signatures)
-    };
-    // K matched twice: identical signatures only.
-    for checks in [2, 3, 4] {
-        assert!(verify(checks, &[&a, &a]), "checks {checks}");
-        assert!(!verify(checks, &[&a, &b]), "checks {checks}");
-    }
-    // K and L: L sits at position three.
-    assert!(!verify(2, &[&a, &by_l]));
-    assert!(verify(3, &[&a, &by_l]));
-    assert!(verify(4, &[&b, &by_l]));
-    // K and M, and L and M: M sits at position four.
-    assert!(!verify(3, &[&a, &by_m]));
-    assert!(verify(4, &[&a, &by_m]));
-    assert!(verify(4, &[&by_l, &by_m]));
+    let script = multisig_script(1, &[k, l, l]);
+    assert!(!verify_p2sh_entry(
+        SIGNED_PART,
+        &p2sh_address(&script),
+        &script,
+        1,
+        &sign_all(&[k])
+    ));
 }
 
 #[test]
@@ -716,7 +744,7 @@ fn should_refuse_a_p2sh_entry_with_a_wrong_script_or_signature() {
         vec![high_s_twin(&s1), s2.clone()],
         vec![s1.clone(), high_s_twin(&s2)],
         vec![uncompressed_header_twin(&s1), s2.clone()],
-        vec![s1.clone(), secp_sign(0x2b, SIGNED_PART, 0)],
+        vec![s1.clone(), secp_sign(0x2b, SLOT_ZERO, 0)],
         // A placeholder in front of, between or instead of the signatures.
         vec![vec![], s1.clone(), s2.clone()],
         vec![vec![0], s2.clone()],
@@ -750,7 +778,7 @@ fn p2pqkh_key(key_type: KeyType, secret: &[u8]) -> AddressPublicKey {
 }
 
 fn p2pqkh_sign(key_type: KeyType, secret: &[u8], form: P2pqkhWitnessForm) -> Vec<u8> {
-    AddressPublicKey::sign_witness(key_type, secret, form, SIGNED_PART).expect("signs")
+    AddressPublicKey::sign_witness(key_type, secret, form, SLOT_ZERO).expect("signs")
 }
 
 fn carried(key_type: KeyType, public_key: &[u8], signature: &[u8]) -> AddressWitness {
@@ -826,7 +854,7 @@ fn should_verify_each_p2pqkh_form_under_its_own_context_string() {
         };
         let check_stored = |part: &[u8], signature: &[u8]| {
             let (slot, witness) = stored(key_type, signature);
-            verify_address_entry(part, &address, &slot, &witness, Some(&key), version()).is_ok()
+            verify_address_entry(part, 0, &address, &slot, &witness, Some(&key), version()).is_ok()
         };
 
         assert!(check_carried(SIGNED_PART, &carries), "{key_type}");
@@ -958,11 +986,19 @@ fn should_refuse_a_stored_key_slot_without_a_stored_key_of_the_declared_type() {
         P2pqkhWitnessForm::UsesStoredPublicKey,
     );
     let (slot, witness) = stored(ML_DSA_65, &uses);
-    let verify = |stored_key: Option<&AddressPublicKey>,
-                  slot: &AddressSlot,
-                  witness: &AddressWitness| {
-        verify_address_entry(SIGNED_PART, &address, slot, witness, stored_key, version()).is_ok()
-    };
+    let verify =
+        |stored_key: Option<&AddressPublicKey>, slot: &AddressSlot, witness: &AddressWitness| {
+            verify_address_entry(
+                SIGNED_PART,
+                0,
+                &address,
+                slot,
+                witness,
+                stored_key,
+                version(),
+            )
+            .is_ok()
+        };
     assert!(verify(Some(&key), &slot, &witness));
     // No key stored, another key stored, and a stored key of another type.
     assert!(!verify(None, &slot, &witness));
@@ -1011,7 +1047,7 @@ impl Member {
                     self.key_type,
                     &self.secret,
                     address_hash,
-                    SIGNED_PART,
+                    SLOT_ZERO,
                 )
                 .expect("signs")
                 .into(),
@@ -1242,6 +1278,7 @@ fn should_refuse_every_slot_kind_when_a_byte_of_the_signed_part_changes() {
                 Box::new(move |part| {
                     verify_proof_of_possession_entry(
                         part,
+                        0,
                         signer.key_type,
                         &signer.key_data,
                         &signer.entry,
@@ -1250,7 +1287,7 @@ fn should_refuse_every_slot_kind_when_a_byte_of_the_signed_part_changes() {
             ));
         }
     }
-    let asset_lock = secp_sign(0x51, SIGNED_PART, 0);
+    let asset_lock = secp_sign(0x51, SLOT_ZERO, 0);
     checks.push((
         "asset lock",
         Box::new(move |part| verify_asset_lock_key_entry(part, &key_hash(0x51), &asset_lock)),
@@ -1259,7 +1296,7 @@ fn should_refuse_every_slot_kind_when_a_byte_of_the_signed_part_changes() {
     let mut addresses: Vec<AddressCase> = vec![(
         PlatformAddress::P2pkh(key_hash(0x52)),
         AddressSlot::P2pkh,
-        p2pkh_witness(secp_sign(0x52, SIGNED_PART, 0)),
+        p2pkh_witness(secp_sign(0x52, SLOT_ZERO, 0)),
         None,
     )];
     let script = multisig_script(2, &[0x53, 0x54, 0x55]);
@@ -1317,6 +1354,7 @@ fn should_refuse_every_slot_kind_when_a_byte_of_the_signed_part_changes() {
             Box::new(move |part| {
                 verify_address_entry(
                     part,
+                    0,
                     &address,
                     &slot,
                     &witness,
@@ -1494,7 +1532,15 @@ fn should_verify_the_address_slots_of_a_decoded_split_transfer() {
         .inputs
         .keys()
         .zip(&transfer.input_witnesses)
-        .map(|(address, template)| sign_template(template, address, &members, &signed_part))
+        .enumerate()
+        .map(|(index, (address, template))| {
+            sign_template(
+                template,
+                address,
+                &members,
+                &slot_message(&signed_part, index).unwrap(),
+            )
+        })
         .collect();
     let signed: StateTransition = AddressFundsTransferTransition::V0(transfer).into();
 
@@ -1503,10 +1549,11 @@ fn should_verify_the_address_slots_of_a_decoded_split_transfer() {
     assert_eq!(decoded.signed_part, signed_part);
     let slots = address_slots(&decoded);
     assert_eq!(slots.len(), 4);
-    for (address, slot, witness) in &slots {
+    for (index, (address, slot, witness)) in slots.iter().enumerate() {
         assert!(
             verify_address_entry(
                 &decoded.signed_part,
+                index,
                 address,
                 slot,
                 witness,
@@ -1524,10 +1571,11 @@ fn should_verify_the_address_slots_of_a_decoded_split_transfer() {
         witness: None,
     });
     assert_eq!(pruned.signed_part, signed_part);
-    for (address, slot, witness) in &address_slots(&pruned) {
+    for (index, (address, slot, witness)) in address_slots(&pruned).iter().enumerate() {
         assert!(
             verify_address_entry(
                 &pruned.signed_part,
+                index,
                 address,
                 slot,
                 witness,

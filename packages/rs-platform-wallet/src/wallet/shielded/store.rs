@@ -42,8 +42,9 @@ pub struct ShieldedNote {
     ///
     /// This is an *observed at-or-before* bound (the tip the fetch was proven at), NOT the note's
     /// inclusion height, which the proof doesn't carry. It is a grouping key only — never surface
-    /// it as when the note was mined (scan-derived activity entries carry `block_height: None` for
-    /// exactly this reason).
+    /// it as when the note was mined. Scan-derived activity entries carry `block_height: None`
+    /// for exactly this reason, except a row dated by a sync's sighting: it takes this bound, as
+    /// a live row's confirmation does.
     pub block_height: u64,
     /// Whether the nullifier was seen on-chain (spent).
     pub is_spent: bool,
@@ -84,7 +85,7 @@ pub type StalePendingSpend = ([u8; 32], [u8; 32], Option<[u8; 32]>, Option<u64>)
 /// An unresolved signed transition and its durable retry guard: the signed transition bytes plus
 /// everything the sync-time re-drive needs to resolve the ambiguity actively — re-broadcast the
 /// transition ([`nullifiers`](Self::nullifiers) detect a landing, `anchor` feeds the prune
-/// backstop, `activity_id` links the UI row, `attempts` bounds the retries.
+/// backstop, `activity_id` links the UI row, `attempts` paces the retries).
 ///
 /// Identity-funded shields arm this record before broadcast and have no input nullifiers. Their
 /// guard survives even after rebroadcasting stops. Note spends arm it before their first dispatch
@@ -108,7 +109,9 @@ pub struct PendingRedrive {
     /// The signed state transition, platform-serialized byte-exact as
     /// originally broadcast.
     pub st_bytes: Vec<u8>,
-    /// Re-broadcast attempts made so far.
+    /// The re-broadcasts claimed so far, each counted durably before it is sent. A note spend's
+    /// are paced (`rebroadcast_pace`): past the first ones, one claim takes every sending the
+    /// chain's height allowed by then, so this can exceed the number of re-broadcasts.
     pub attempts: u32,
     /// A proved height at which [`Self::anchor`] was in Platform's recorded anchor set: the height
     /// of the set the spend's anchor was read from, or of a later set seen holding it
@@ -159,6 +162,9 @@ impl SpendContext {
             Kind::PrivateDocumentCreate { entry_count, .. } => {
                 (5, u32::try_from(entry_count).ok()?)
             }
+            Kind::PrivateDocumentCreateForTargets(targets) => {
+                (6, u32::try_from(targets.as_slice().len()).ok()?)
+            }
             Kind::TokenPurchase | Kind::TokenPoolSpend { .. } => return None,
         };
         let mut bytes = vec![0u8; Self::LEN];
@@ -168,16 +174,25 @@ impl SpendContext {
         bytes[9] = tag;
         bytes[10..14].copy_from_slice(&parameter.to_le_bytes());
         bytes[14..].copy_from_slice(&self.planned_fee.to_le_bytes());
-        // Only the document tag needs a second parameter. Keep the existing
+        // Only the document tags need more than one parameter. Keep the existing
         // records byte-for-byte compatible and reject truncated extensions.
-        if let Kind::PrivateDocumentCreate { entry_size, .. } = self.fee_kind {
-            bytes.extend_from_slice(&entry_size.to_le_bytes());
+        match self.fee_kind {
+            Kind::PrivateDocumentCreate { entry_size, .. } => {
+                bytes.extend_from_slice(&entry_size.to_le_bytes());
+            }
+            Kind::PrivateDocumentCreateForTargets(targets) => {
+                for (entry_count, entry_size) in targets.as_slice() {
+                    bytes.extend_from_slice(&entry_count.to_le_bytes());
+                    bytes.extend_from_slice(&entry_size.to_le_bytes());
+                }
+            }
+            _ => {}
         }
         Some(bytes)
     }
 
     pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        use super::note_selection::ShieldedFeeKind as Kind;
+        use super::note_selection::{PrivateDocumentTargetSizes, ShieldedFeeKind as Kind};
         if bytes.len() < Self::LEN || bytes[0] != Self::FORMAT {
             return None;
         }
@@ -187,6 +202,21 @@ impl SpendContext {
                 entry_count: usize::try_from(parameter).ok()?,
                 entry_size: u32::from_le_bytes(bytes[Self::LEN..].try_into().ok()?),
             },
+            6 => {
+                let (sizes, rest) = bytes[Self::LEN..].as_chunks::<8>();
+                if !rest.is_empty() || u32::try_from(sizes.len()) != Ok(parameter) {
+                    return None;
+                }
+                Kind::PrivateDocumentCreateForTargets(PrivateDocumentTargetSizes::new(
+                    sizes.iter().map(|size| {
+                        let [a, b, c, d, e, f, g, h] = *size;
+                        (
+                            u32::from_le_bytes([a, b, c, d]),
+                            u32::from_le_bytes([e, f, g, h]),
+                        )
+                    }),
+                )?)
+            }
             _ if bytes.len() != Self::LEN => return None,
             0 => Kind::Base,
             1 => Kind::Unshield,
@@ -239,6 +269,66 @@ impl PrivateContactPayment {
             account_reference: u32::from_le_bytes(bytes.get(64..)?.try_into().ok()?),
         })
     }
+}
+
+/// The DashPay contact request a saved spend pays for, kept with its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaidContactRequest {
+    /// A `privateContactRequest`, which the private payment journal keeps too.
+    Private(PrivateContactPayment),
+    /// A `privateContactRequestV2`, through a key exchange. Its record alone holds the two
+    /// identities: the entry it appends says whether it landed.
+    ThroughKeyExchange(ContactRequestPair),
+}
+
+/// The identity that sends a contact request and the one it is to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContactRequestPair {
+    /// The identity sending the request.
+    pub sender: [u8; 32],
+    /// The identity it is to.
+    pub recipient: [u8; 32],
+}
+
+impl PaidContactRequest {
+    /// The two kinds have different lengths, which tell them apart.
+    pub(super) fn to_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Private(payment) => payment.to_bytes().to_vec(),
+            Self::ThroughKeyExchange(pair) => [pair.sender, pair.recipient].concat(),
+        }
+    }
+
+    pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        match bytes.as_chunks::<32>() {
+            ([sender, recipient], []) => Some(Self::ThroughKeyExchange(ContactRequestPair {
+                sender: *sender,
+                recipient: *recipient,
+            })),
+            _ => PrivateContactPayment::from_bytes(bytes).map(Self::Private),
+        }
+    }
+
+    pub(super) fn journaled(self) -> Option<PrivateContactPayment> {
+        match self {
+            Self::Private(payment) => Some(payment),
+            Self::ThroughKeyExchange(_) => None,
+        }
+    }
+}
+
+/// The recipient of a shielded tip, staged with the saved record of the
+/// transfer that pays it ([`ShieldedStore::arm_tip_redrive`]): who pays it, for
+/// which normalized DPNS name, and the identity and address it pays. Built by
+/// the tip send only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TipStage {
+    /// The paying identity or account, as `tip_recipients::payer_key` keys it.
+    pub(crate) payer: Vec<u8>,
+    /// The normalized DPNS label of the name tipped.
+    pub(crate) label: String,
+    /// The identity id and the raw Orchard address the transfer pays.
+    pub(crate) recipient: ([u8; 32], [u8; 43]),
 }
 
 /// One private contact request payment the wallet may have broadcast, as the shielded store's
@@ -456,8 +546,23 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// error, rather than wrapping, saturating, or panicking.
     fn spendable_balance(&self, id: SubwalletId) -> Result<u64, Self::Error>;
 
+    /// The sum of `id`'s unspent notes a pending spend reserves, which [`Self::spendable_balance`]
+    /// leaves out. Rejects a sum past `u64::MAX` as that does.
+    fn reserved_balance(&self, id: SubwalletId) -> Result<u64, Self::Error>;
+
     /// Return all notes (spent and unspent) for `id`.
     fn get_all_notes(&self, id: SubwalletId) -> Result<Vec<ShieldedNote>, Self::Error>;
+
+    /// One past the highest position of any note `id` holds, spent or not (0 when it holds none).
+    /// Sync reads it every pass, so an implementation that can should not clone the notes.
+    fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .get_all_notes(id)?
+            .iter()
+            .map(|note| note.position.saturating_add(1))
+            .max()
+            .unwrap_or(0))
+    }
 
     /// Whether `id` holds a note with `nullifier` that is already marked
     /// spent.
@@ -587,6 +692,24 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// relaunches.
     fn arm_redrive(&mut self, id: SubwalletId, redrive: PendingRedrive) -> Result<(), Self::Error>;
 
+    /// [`Self::arm_redrive`] for a shielded transfer paying the tip `tip`, whose recipient is
+    /// staged with the record in one write that is durable once this returns. The staged
+    /// recipient is confirmed only once the transfer's own transition is proven executed:
+    /// [`Self::clear_redrive`], in the record's delete, by the send that saw it execute, a scan
+    /// that read its own action, or a chain confirmation. It is dropped, leaving the confirmed one,
+    /// once the transfer is proven unable to execute: [`Self::retire_undelivered_spend`],
+    /// [`Self::clear_unexecuted_redrive`], and [`Self::clear_pending`] /
+    /// [`Self::clear_pending_reserved_by`] while none of its notes is seen spent. A delete that
+    /// proves neither ([`Self::mark_spent`]: another transition may have spent the note) leaves it
+    /// undecided, read as possibly paid once its record is gone. A store that cannot keep the
+    /// recipient with the record fails, and the tip is refused before it is broadcast.
+    fn arm_tip_redrive(
+        &mut self,
+        id: SubwalletId,
+        redrive: PendingRedrive,
+        tip: &TipStage,
+    ) -> Result<(), Self::Error>;
+
     /// [`Self::arm_redrive`] for a spend paying for the DashPay private contact request `payment`,
     /// which is kept with the record and dropped with it, and the private payment journal's record
     /// of each entry the spend appends (`entries`, each with the hash of the whole entry), which
@@ -605,6 +728,23 @@ pub trait ShieldedStore: Send + Sync + 'static {
         anchor_height: u64,
         store_position: Option<u64>,
     ) -> Result<(), Self::Error>;
+
+    /// [`Self::arm_redrive`] for a spend paying for a DashPay contact request through a key exchange
+    /// from and to `pair`, which is kept with the record, in the same write, and dropped with it.
+    fn arm_key_exchange_request(
+        &mut self,
+        id: SubwalletId,
+        redrive: PendingRedrive,
+        pair: ContactRequestPair,
+    ) -> Result<(), Self::Error>;
+
+    /// The armed records of `wallet_id` that pay for a contact request through a key exchange, each
+    /// with its account and its pair ([`Self::arm_key_exchange_request`]). Fails when one that may be
+    /// such a record does not read.
+    fn key_exchange_request_redrives_for_wallet(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(u32, PendingRedrive, ContactRequestPair)>, Self::Error>;
 
     /// The armed records of `wallet_id` that pay for a private contact
     /// request, each with the request ([`Self::arm_private_contact_payment`]).
@@ -674,20 +814,38 @@ pub trait ShieldedStore: Send + Sync + 'static {
         wallet_id: WalletId,
     ) -> Result<Vec<(SubwalletId, PendingRedrive)>, Self::Error>;
 
-    /// Increment the attempt counter on `id`'s redrive keyed by `activity_id`, returning the new
-    /// count (`0` when no such record exists).
-    fn bump_redrive_attempts(
+    /// The attempt count ([`PendingRedrive::attempts`]) of `id`'s redrive keyed by `activity_id`,
+    /// read without copying the record, or `None` when there is no such record.
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32>;
+
+    /// Set the attempt count ([`PendingRedrive::attempts`]) of `id`'s redrive keyed by
+    /// `activity_id` to `attempts`, durably where the backend persists the record. Returns whether
+    /// there is such a record. The caller computes the count from the record under the same store
+    /// write lock.
+    fn set_redrive_attempts(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
-    ) -> Result<u32, Self::Error>;
+        attempts: u32,
+    ) -> Result<bool, Self::Error>;
 
-    /// Drop the redrive record keyed by `activity_id` — the spend resolved (landed, definitively
-    /// rejected, or released by the anchor-prune backstop). Implementations also drop the record
-    /// implicitly when [`Self::mark_spent`] or [`Self::clear_pending`] resolves one of its
-    /// nullifiers, since a transition lands or dies atomically for all of its nullifiers.
+    /// Drop the redrive record keyed by `activity_id`: the spend executed (it was seen on chain).
+    /// A tip recipient staged with it is confirmed in the same write
+    /// ([`Self::arm_tip_redrive`]). Implementations also drop the record implicitly when
+    /// [`Self::mark_spent`] or [`Self::clear_pending`] resolves one of its nullifiers, since a
+    /// transition lands or dies atomically for all of its nullifiers.
     fn clear_redrive(&mut self, id: SubwalletId, activity_id: &[u8; 32])
         -> Result<(), Self::Error>;
+
+    /// Drop the redrive record keyed by `activity_id` of a spend proven unable to execute (another
+    /// transition spent one of its notes). A tip recipient staged with it is dropped in the same
+    /// write, even when the record was already gone, leaving the confirmed one as it was
+    /// ([`Self::arm_tip_redrive`]).
+    fn clear_unexecuted_redrive(
+        &mut self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<(), Self::Error>;
 
     /// Record an outgoing (sent) note recovered via OVK for `id`.
     fn record_outgoing_note(
@@ -747,10 +905,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
 
     /// Generate a Merkle authentication path for `position` as of the checkpoint at `depth` (0 =
     /// current tree state, 1 = the previous checkpoint, and so on). Returns `Ok(None)` only when
-    /// the tree holds the position and no checkpoint at that depth covers it: the requested
-    /// checkpoint depth doesn't exist, or the position was appended after that checkpoint. A later
-    /// checkpoint covers it, so this is the case a sync resolves, and the spend path reports it as
-    /// retryable (`ShieldedMerkleWitnessUnavailable`).
+    /// no checkpoint at that depth covers the position: the requested checkpoint depth doesn't
+    /// exist, the position was appended after that checkpoint, or a restarted scan has not reached
+    /// it yet. A later checkpoint covers it, so this is the case a sync resolves, and the spend
+    /// path reports it as retryable (`ShieldedMerkleWitnessUnavailable`).
     ///
     /// Building a spend against an older-but-recorded checkpoint is how the wallet keeps its anchor
     /// consistent with a root Platform actually recorded: Platform records one anchor per block
@@ -782,6 +940,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Double-append corrupts the shardtree's internal nodes and makes per-position witnesses
     /// resolve against inconsistent roots ("Anchor not found in the recorded anchors tree" at spend
     /// time).
+    ///
+    /// It also bounds where a scan starts: a watermark may be ahead of the tree (restarting
+    /// the scan empties the tree, and a host can still hand back the watermark it stored), and a scan that
+    /// started there would append the commitments it fetched at the wrong positions.
     fn tree_size(&self) -> Result<u64, Self::Error>;
 
     /// Sync watermark for `id`: the count of note positions already scanned, i.e. the next global
@@ -802,8 +964,8 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Drop ALL in-memory per-subwallet state (decrypted notes, spent marks,
     /// `last_synced_note_index`, nullifier checkpoints, pending reservations) for every subwallet
     /// belonging to `wallet_id`. The shared commitment tree is left untouched — it's a chain-wide
-    /// structure, not per-wallet. Used when a wallet is removed or its shielded binding is cleared
-    /// so a later re-bind resyncs from index 0 rather than resuming behind the stale watermark.
+    /// structure, not per-wallet. Used when a wallet is removed, so a
+    /// later re-bind syncs from index 0 rather than resuming behind the stale watermark.
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error>;
 
     /// Drop the account-scoped state and nullifier-backed redrives for exactly
@@ -811,13 +973,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// tree intact. Empty-nullifier identity-debit guards are wallet-wide and
     /// survive until authenticated resolution or an explicit wallet purge.
     fn purge_subwallet(&mut self, id: SubwalletId) -> Result<(), Self::Error>;
-
-    /// Drop ALL in-memory per-subwallet state for every subwallet of every wallet. The shared
-    /// commitment tree is left untouched. Used by `NetworkShieldedCoordinator::clear()`.
-    fn purge_all_subwallets(&mut self) -> Result<(), Self::Error>;
-
-    /// Empty the shared commitment tree back to zero leaves.
-    fn reset_commitment_tree(&mut self) -> Result<(), Self::Error>;
 }
 
 /// In-flight-spend bookkeeping for a single reserved nullifier.
@@ -851,6 +1006,9 @@ pub(super) struct SubwalletState {
     pub last_synced_index: u64,
     /// Session-only provenance; durable watermarks are still ordinary u64 rows.
     pub last_scanned_index: Option<u64>,
+    /// Whether a completed scan or a restored sync state set
+    /// `last_scanned_index`. Only a purge of the state removes it.
+    pub completed_a_scan: bool,
     pub balance_source: ShieldedBalanceSource,
     /// Nullifiers of notes currently being spent in an in-flight transition, mapped to the
     /// [`PendingSpend`] bookkeeping the sync reconcile needs. Excluded from `unspent_notes()` so
@@ -895,23 +1053,42 @@ impl SubwalletState {
         self.notes.push(note.clone());
     }
 
-    fn unspent_notes_iter(&self) -> impl Iterator<Item = &ShieldedNote> {
-        self.notes
-            .iter()
-            .filter(|note| !note.is_spent && !self.pending_nullifiers.contains_key(&note.nullifier))
+    /// The unspent notes a pending spend reserves (`reserved`), or the ones free to select. The
+    /// one place that tells them apart: every unspent note is in exactly one of the two.
+    fn unspent_notes_where(&self, reserved: bool) -> impl Iterator<Item = &ShieldedNote> {
+        self.notes.iter().filter(move |note| {
+            !note.is_spent && self.pending_nullifiers.contains_key(&note.nullifier) == reserved
+        })
+    }
+
+    fn unspent_credits_where(&self, reserved: bool) -> Option<u64> {
+        self.unspent_notes_where(reserved)
+            .try_fold(0u64, |total, note| total.checked_add(note.value))
     }
 
     pub(super) fn unspent_notes(&self) -> Vec<ShieldedNote> {
-        self.unspent_notes_iter().cloned().collect()
+        self.unspent_notes_where(false).cloned().collect()
     }
 
     pub(super) fn spendable_balance(&self) -> Option<u64> {
-        self.unspent_notes_iter()
-            .try_fold(0u64, |total, note| total.checked_add(note.value))
+        self.unspent_credits_where(false)
+    }
+
+    pub(super) fn reserved_balance(&self) -> Option<u64> {
+        self.unspent_credits_where(true)
     }
 
     pub(super) fn all_notes(&self) -> Vec<ShieldedNote> {
         self.notes.clone()
+    }
+
+    /// One past the highest position of any held note (0 when none), without cloning the notes.
+    pub(super) fn held_notes_end(&self) -> u64 {
+        self.notes
+            .iter()
+            .map(|note| note.position.saturating_add(1))
+            .max()
+            .unwrap_or(0)
     }
 
     pub(super) fn note(&self, nullifier: &[u8; 32]) -> Option<&ShieldedNote> {
@@ -1093,14 +1270,11 @@ impl SubwalletState {
         self.redrives.get(activity_id).map(|r| r.attempts)
     }
 
-    pub(super) fn bump_redrive_attempts(&mut self, activity_id: &[u8; 32]) -> u32 {
+    pub(super) fn set_redrive_attempts(&mut self, activity_id: &[u8; 32], attempts: u32) -> bool {
         self.redrives
             .get_mut(activity_id)
-            .map(|r| {
-                r.attempts = r.attempts.saturating_add(1);
-                r.attempts
-            })
-            .unwrap_or(0)
+            .map(|redrive| redrive.attempts = attempts)
+            .is_some()
     }
 
     pub(super) fn clear_redrive(&mut self, activity_id: &[u8; 32]) {
@@ -1172,7 +1346,7 @@ pub struct InMemoryShieldedStore {
     marked_positions: Vec<bool>,
     checkpoints: Vec<u32>,
     anchor: [u8; 32],
-    private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), PrivateContactPayment>,
+    paid_contact_requests: BTreeMap<(SubwalletId, [u8; 32]), PaidContactRequest>,
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
     private_payment_journals: BTreeSet<WalletId>,
 }
@@ -1212,12 +1386,26 @@ impl ShieldedStore for InMemoryShieldedStore {
             .ok_or_else(|| InMemoryStoreError("spendable shielded balance exceeds u64".to_string()))
     }
 
+    fn reserved_balance(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        self.subwallets
+            .get(&id)
+            .map_or(Some(0), SubwalletState::reserved_balance)
+            .ok_or_else(|| InMemoryStoreError("reserved shielded balance exceeds u64".to_string()))
+    }
+
     fn get_all_notes(&self, id: SubwalletId) -> Result<Vec<ShieldedNote>, Self::Error> {
         Ok(self
             .subwallets
             .get(&id)
             .map(SubwalletState::all_notes)
             .unwrap_or_default())
+    }
+
+    fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .subwallets
+            .get(&id)
+            .map_or(0, SubwalletState::held_notes_end))
     }
 
     fn is_note_spent(&self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
@@ -1328,10 +1516,22 @@ impl ShieldedStore for InMemoryShieldedStore {
     }
 
     fn arm_redrive(&mut self, id: SubwalletId, redrive: PendingRedrive) -> Result<(), Self::Error> {
-        self.private_contact_payments
+        self.paid_contact_requests
             .remove(&(id, redrive.activity_id));
         self.subwallets.entry(id).or_default().arm_redrive(redrive);
         Ok(())
+    }
+
+    /// Keeps no tip recipients, so a tip is refused before it is broadcast.
+    fn arm_tip_redrive(
+        &mut self,
+        _id: SubwalletId,
+        _redrive: PendingRedrive,
+        _tip: &TipStage,
+    ) -> Result<(), Self::Error> {
+        Err(InMemoryStoreError(
+            "the in-memory store keeps no tip recipients".to_string(),
+        ))
     }
 
     fn arm_private_contact_payment(
@@ -1367,10 +1567,44 @@ impl ShieldedStore for InMemoryShieldedStore {
                 },
             );
         }
-        self.private_contact_payments
-            .insert((id, redrive.activity_id), payment);
+        self.paid_contact_requests.insert(
+            (id, redrive.activity_id),
+            PaidContactRequest::Private(payment),
+        );
         self.subwallets.entry(id).or_default().arm_redrive(redrive);
         Ok(())
+    }
+
+    fn arm_key_exchange_request(
+        &mut self,
+        id: SubwalletId,
+        redrive: PendingRedrive,
+        pair: ContactRequestPair,
+    ) -> Result<(), Self::Error> {
+        self.paid_contact_requests.insert(
+            (id, redrive.activity_id),
+            PaidContactRequest::ThroughKeyExchange(pair),
+        );
+        self.subwallets.entry(id).or_default().arm_redrive(redrive);
+        Ok(())
+    }
+
+    fn key_exchange_request_redrives_for_wallet(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(u32, PendingRedrive, ContactRequestPair)>, Self::Error> {
+        Ok(self
+            .pending_redrives_for_wallet(wallet_id)?
+            .into_iter()
+            .filter_map(|(id, redrive)| {
+                match self.paid_contact_requests.get(&(id, redrive.activity_id)) {
+                    Some(PaidContactRequest::ThroughKeyExchange(pair)) => {
+                        Some((id.account_index, redrive, *pair))
+                    }
+                    Some(PaidContactRequest::Private(_)) | None => None,
+                }
+            })
+            .collect())
     }
 
     fn private_contact_redrives_for_wallet(
@@ -1381,9 +1615,10 @@ impl ShieldedStore for InMemoryShieldedStore {
             .pending_redrives_for_wallet(wallet_id)?
             .into_iter()
             .filter_map(|(id, redrive)| {
-                self.private_contact_payments
+                self.paid_contact_requests
                     .get(&(id, redrive.activity_id))
-                    .map(|payment| (redrive, *payment))
+                    .and_then(|paid| paid.journaled())
+                    .map(|payment| (redrive, payment))
             })
             .collect())
     }
@@ -1453,7 +1688,7 @@ impl ShieldedStore for InMemoryShieldedStore {
             return Ok(false);
         };
         subwallet.clear_redrive(activity_id);
-        self.private_contact_payments.remove(&(id, *activity_id));
+        self.paid_contact_requests.remove(&(id, *activity_id));
         for commitment in commitments {
             self.private_payment_journal
                 .remove(&(id.wallet_id, *commitment));
@@ -1486,16 +1721,22 @@ impl ShieldedStore for InMemoryShieldedStore {
             .collect())
     }
 
-    fn bump_redrive_attempts(
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32> {
+        self.subwallets
+            .get(&id)
+            .and_then(|sw| sw.redrive_attempts(activity_id))
+    }
+
+    fn set_redrive_attempts(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
-    ) -> Result<u32, Self::Error> {
+        attempts: u32,
+    ) -> Result<bool, Self::Error> {
         Ok(self
             .subwallets
             .get_mut(&id)
-            .map(|sw| sw.bump_redrive_attempts(activity_id))
-            .unwrap_or(0))
+            .is_some_and(|sw| sw.set_redrive_attempts(activity_id, attempts)))
     }
 
     fn clear_redrive(
@@ -1507,6 +1748,14 @@ impl ShieldedStore for InMemoryShieldedStore {
             sw.clear_redrive(activity_id);
         }
         Ok(())
+    }
+
+    fn clear_unexecuted_redrive(
+        &mut self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<(), Self::Error> {
+        self.clear_redrive(id, activity_id)
     }
 
     fn record_outgoing_note(
@@ -1625,13 +1874,14 @@ impl ShieldedStore for InMemoryShieldedStore {
         let state = self.subwallets.entry(id).or_default();
         state.last_synced_index = index;
         state.last_scanned_index = Some(index);
+        state.completed_a_scan = true;
         state.balance_source = ShieldedBalanceSource::ScannedThisSession;
         Ok(())
     }
 
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error> {
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
-        self.private_contact_payments
+        self.paid_contact_requests
             .retain(|(id, _), _| id.wallet_id != wallet_id);
         Ok(())
     }
@@ -1649,20 +1899,6 @@ impl ShieldedStore for InMemoryShieldedStore {
                 retained.arm_redrive(redrive);
             }
         }
-        Ok(())
-    }
-
-    fn purge_all_subwallets(&mut self) -> Result<(), Self::Error> {
-        self.subwallets.clear();
-        self.private_contact_payments.clear();
-        Ok(())
-    }
-
-    fn reset_commitment_tree(&mut self) -> Result<(), Self::Error> {
-        self.commitments.clear();
-        self.marked_positions.clear();
-        self.checkpoints.clear();
-        self.anchor = [0u8; 32];
         Ok(())
     }
 }

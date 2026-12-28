@@ -1,4 +1,11 @@
+use super::super::rebroadcast_pace::{claim_next_rebroadcast, rebroadcasts_allowed};
 use super::*;
+use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::ConsensusError;
+use dpp::data_contracts::SystemDataContract;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use dpp::util::hash::hash_single;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: ShieldedStore>(
@@ -11,10 +18,12 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
     execution: Option<ExecutionAmounts>,
     operation: &'static str,
 ) -> WalletResult<()> {
-    let proved_failed =
+    let confirmed =
         confirm_unless_proved_failed(store, persister, wallet_id, id, pending_entry, execution)
             .await;
-    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
+    if let Err(e) =
+        finalize_pending(store, persister, wallet_id, id, selected_notes, confirmed).await
+    {
         warn!(
             account = id.account_index,
             operation,
@@ -23,7 +32,7 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
              on next sync"
         );
     }
-    if proved_failed {
+    if confirmed == ActivityWrite::ProvedFailed {
         warn!(
             account = id.account_index,
             operation,
@@ -35,13 +44,70 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
     Ok(())
 }
 
+/// The bookkeeping of a shielded transfer whose own transition executed (its
+/// result was proved): a tip's recipient is confirmed in the write that
+/// deletes the transfer's record ([`ShieldedStore::clear_redrive`]), before
+/// the notes are marked spent, which would delete the record without deciding
+/// the tip; then the notes are marked spent ([`finalize_pending`]). Each
+/// failure is logged: the tip's settle confirms its recipient again, and the
+/// next sync marks the notes. The record stays when `confirmed` says the
+/// transfer's row did not reach the host, as [`finalize_pending`] keeps it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+    selected_notes: &[ShieldedNote],
+    confirmed: ActivityWrite,
+    tip: Option<&TipStage>,
+) {
+    let settled_entry = pending_entry
+        .as_ref()
+        .filter(|_| confirmed != ActivityWrite::NotRecorded);
+    if let (Some(_), Some(entry)) = (tip, settled_entry) {
+        if let Err(e) = store.write().await.clear_redrive(id, &entry.id) {
+            warn!(
+                account = id.account_index,
+                activity_id = %hex::encode(entry.id),
+                error = %e,
+                "a sent tip's record was not settled with its recipient"
+            );
+        }
+    }
+    if let Err(e) =
+        finalize_pending(store, persister, wallet_id, id, selected_notes, confirmed).await
+    {
+        warn!(
+            account = id.account_index,
+            error = %e,
+            "Shielded transfer broadcast succeeded but local spent-state update failed; will \
+             heal on next sync"
+        );
+    }
+}
+
+/// Mark an executed spend's notes spent, which drops its saved record, once `confirmed` says its
+/// Confirmed row reached the host. While it did not, the record and the reservations stay for the
+/// next scan to settle: without them a restart finds the host's Pending row with no record, and
+/// the sync pass could fail the row of a spend that executed.
 pub(super) async fn finalize_pending<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
     notes: &[ShieldedNote],
+    confirmed: ActivityWrite,
 ) -> WalletResult<()> {
+    if confirmed == ActivityWrite::NotRecorded {
+        warn!(
+            account = id.account_index,
+            "an executed spend's row did not reach the host; its saved record is kept until the \
+             next scan settles it"
+        );
+        return Ok(());
+    }
     mark_notes_spent(store, persister, wallet_id, id, notes).await
 }
 
@@ -70,19 +136,87 @@ pub(super) async fn arm_pending_release<S: ShieldedStore>(
     Ok(true)
 }
 
-pub(in crate::wallet::shielded) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
+/// Save a note spend's record, then hand its Pending row to the host: the one place a note
+/// spend's row reaches the persister. The note reservations take the spend's anchor
+/// ([`arm_pending_release`]), the record is saved durably ([`arm_redrive_with_context`]), and
+/// only then is the row queued, under a read guard downgraded from the write guard the record was
+/// saved under, so no writer gets in between: a settlement or the sync pass's sweep that drops the
+/// record and fails the row writes the store after the Pending row reached the host, so the host
+/// takes the rows in the store's order. A stop at any point before leaves no Pending row on the
+/// host, only the in-memory one, which the sync pass fails once nothing holds its notes; a stop
+/// after it leaves a record that rehydrates and resolves the row.
+/// Returns whether the reservations took the anchor.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn arm_spend_record<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+    anchor: [u8; 32],
+    anchor_height: u64,
+    notes: &[ShieldedNote],
+    state_transition: &StateTransition,
+    operation: &'static str,
+    tip: Option<&TipStage>,
+    private_contact: Option<PaidContactRequest>,
+    payment_started: Option<&PaymentStarted>,
+    context: Option<SpendContext>,
+) -> WalletResult<bool> {
+    let anchored =
+        arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
+    let saved = arm_redrive_with_context(
+        store,
+        id,
+        pending_entry.as_ref().map(|entry| entry.id),
+        anchor,
+        notes.iter().map(|note| note.nullifier).collect(),
+        state_transition,
+        operation,
+        tip,
+        private_contact,
+        payment_started,
+        anchor_height,
+        context,
+    )
+    .await?;
+    // Writers wait while the host persists, which keeps the order. A reader gets in as long as no
+    // writer is waiting.
+    let _saved = saved.downgrade();
+    queue_pending_row(persister, id, pending_entry);
+    Ok(anchored)
+}
 
 pub(super) struct ProvedSpend {
     pub(super) proof: StateTransitionProofResult,
     pub(super) metadata: ResponseMetadata,
     pub(super) execution: Option<ExecutionAmounts>,
+    /// The [`ShieldedActivityEntry::id`] of the history row this spend was recorded under.
+    pub(super) activity_id: [u8; 32],
 }
 
+/// The id of the activity row that keys a spend's record. A spend without one is refused before
+/// it is broadcast.
+fn recorded_activity_id(
+    activity_id: Option<[u8; 32]>,
+    operation: &'static str,
+) -> WalletResult<[u8; 32]> {
+    activity_id.ok_or_else(|| {
+        PlatformWalletError::ShieldedBuildError(format!(
+            "{operation}: no activity entry keys the record of this spend, so it is not \
+             broadcast"
+        ))
+    })
+}
+
+/// `tip`, for a shielded transfer that pays a tip, is staged with the record
+/// ([`ShieldedStore::arm_tip_redrive`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     dispatch_check: &DispatchCheck<'_>,
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -92,9 +226,14 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
+    tip: Option<&TipStage>,
 ) -> Result<ProvedSpend, SpendFailure> {
+    let activity_id =
+        recorded_activity_id(pending_entry.as_ref().map(|entry| entry.id), operation)?;
     let (proof, metadata) = save_spend_then_broadcast(
         store,
+        persister,
+        dispatch.map(SpendDispatch::of_credit_spend),
         id,
         pending_entry,
         anchor,
@@ -103,6 +242,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
         reservation,
         state_transition,
         operation,
+        tip,
         Some(dispatch_check.spend_context()),
         || dispatch_check.ensure_holds(),
         || {
@@ -118,12 +258,21 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
         proof,
         metadata,
         execution,
+        activity_id,
     })
 }
 
+/// A tip's recipient (`tip`) is staged with the record, in the same write
+/// ([`ShieldedStore::arm_tip_redrive`]).
+///
+/// The host's hook, when `dispatch` gives one, is awaited once the record is saved and the notes
+/// are handed over to it, and before the broadcast ([`await_dispatch`]). Nothing is awaited
+/// between the save and the hand-over.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    dispatch: Option<SpendDispatch<'_>>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -132,6 +281,7 @@ pub(super) async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     reservation: &mut NoteReservation<S>,
     state_transition: &StateTransition,
     operation: &'static str,
+    tip: Option<&TipStage>,
     context: Option<SpendContext>,
     still_dispatchable: R,
     broadcast: B,
@@ -142,18 +292,19 @@ where
     B: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, SpendFailure>>,
 {
-    arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
-    arm_redrive_with_context(
+    arm_spend_record(
         store,
+        persister,
         id,
-        pending_entry.as_ref().map(|entry| entry.id),
+        pending_entry,
         anchor,
-        notes.iter().map(|note| note.nullifier).collect(),
+        anchor_height,
+        notes,
         state_transition,
         operation,
+        tip,
         None,
         None,
-        anchor_height,
         context,
     )
     .await?;
@@ -164,7 +315,52 @@ where
         });
     }
     reservation.hand_over();
+    if let Some(dispatch) = dispatch {
+        let activity_id = pending_entry.as_ref().map(|entry| entry.id);
+        await_dispatch(dispatch, id, activity_id, anchor, notes, state_transition).await?;
+    }
     broadcast().await
+}
+
+/// Show the host's hook the spend `state_transition`, whose record is saved under `activity_id`,
+/// and wait for its answer ([`ShieldedDispatch`]). A refusal, or a spend the hook cannot be shown,
+/// is a failure that never left the wallet ([`SpendFailure::never_delivered`]): the caller retires
+/// the record and releases the notes.
+pub(in crate::wallet::shielded) async fn await_dispatch(
+    SpendDispatch { hook, token_notes }: SpendDispatch<'_>,
+    id: SubwalletId,
+    activity_id: Option<[u8; 32]>,
+    anchor: [u8; 32],
+    notes: &[ShieldedNote],
+    state_transition: &StateTransition,
+) -> Result<(), SpendFailure> {
+    let payload = activity_id
+        .ok_or_else(|| "no activity entry keys its record".to_owned())
+        .and_then(|activity_id| {
+            ShieldedDispatchPayload::of(
+                id,
+                activity_id,
+                anchor,
+                notes,
+                token_notes,
+                state_transition,
+            )
+        });
+    let answer = match payload {
+        Ok(payload) => hook.dispatch(payload).await.map_err(|refusal| {
+            PlatformWalletError::ShieldedDispatchRefused {
+                reason: refusal.reason,
+            }
+        }),
+        Err(reason) => Err(PlatformWalletError::ShieldedBuildError(format!(
+            "the spend could not be shown to the host's hook: {reason}"
+        ))
+        .before_dispatch()),
+    };
+    answer.map_err(|error| SpendFailure {
+        error,
+        never_delivered: true,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,6 +393,7 @@ pub(super) async fn settle_failed_spend<S: ShieldedStore>(
                     "its broadcast was refused before delivery ({error}), but its saved \
                      transition was claimed for a re-broadcast or could not be retired"
                 ),
+                refusal: None,
             };
         }
         record_activity_status(
@@ -226,6 +423,7 @@ pub(super) async fn settle_failed_spend<S: ShieldedStore>(
                 PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation,
                     reason: other.to_string(),
+                    refusal: None,
                 }
             }
         };
@@ -254,7 +452,7 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     nullifiers: Vec<[u8; 32]>,
     state_transition: &StateTransition,
     operation: &'static str,
-    private_contact: Option<PrivateContactPayment>,
+    private_contact: Option<PaidContactRequest>,
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
 ) -> WalletResult<()> {
@@ -266,53 +464,84 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
         nullifiers,
         state_transition,
         operation,
+        None,
         private_contact,
         payment_started,
         anchor_recorded_at,
         None,
     )
     .await
+    .map(drop)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
+/// [`arm_redrive_with_context`] for a shielded transfer `state_transition` of
+/// `id` paying the tip `tip`, keyed by `activity_id`.
+#[cfg(test)]
+pub(crate) async fn arm_tip_redrive_before_broadcast<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
+    id: SubwalletId,
+    activity_id: [u8; 32],
+    nullifiers: Vec<[u8; 32]>,
+    state_transition: &StateTransition,
+    tip: &TipStage,
+) -> WalletResult<()> {
+    arm_redrive_with_context(
+        store,
+        id,
+        Some(activity_id),
+        [0; 32],
+        nullifiers,
+        state_transition,
+        "transfer",
+        Some(tip),
+        None,
+        None,
+        0,
+        None,
+    )
+    .await
+    .map(drop)
+}
+
+/// A transfer paying a tip stages its recipient `tip` in the record's write
+/// ([`ShieldedStore::arm_tip_redrive`]); a spend pays a private contact
+/// request or a tip, never both.
+///
+/// Returns the store write guard the record was saved under, so a caller can hand the spend's
+/// row to the host before any other writer sees the record.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
+    store: &'a Arc<RwLock<S>>,
     id: SubwalletId,
     activity_id: Option<[u8; 32]>,
     anchor: [u8; 32],
     nullifiers: Vec<[u8; 32]>,
     state_transition: &StateTransition,
     operation: &'static str,
-    private_contact: Option<PrivateContactPayment>,
+    tip: Option<&TipStage>,
+    private_contact: Option<PaidContactRequest>,
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
     spend_context: Option<SpendContext>,
-) -> WalletResult<()> {
+) -> WalletResult<tokio::sync::RwLockWriteGuard<'a, S>> {
     use dpp::serialization::PlatformSerializable;
 
-    let activity_id = activity_id.ok_or_else(|| {
-        PlatformWalletError::ShieldedBuildError(format!(
-            "{operation}: no activity entry keys the record of this spend, so it is not \
-             broadcast"
-        ))
-    })?;
+    let activity_id = recorded_activity_id(activity_id, operation)?;
     let st_bytes = state_transition.serialize_to_bytes().map_err(|e| {
         PlatformWalletError::ShieldedBuildError(format!(
             "{operation}: the transition does not serialize for its record, so it is not \
              broadcast: {e}"
         ))
     })?;
-    let journal = match private_contact {
-        Some(payment) => Some((
-            payment,
-            private_document_entries(state_transition).ok_or_else(|| {
+    let journaled = match private_contact {
+        Some(PaidContactRequest::Private(_)) => private_document_entries(state_transition)
+            .ok_or_else(|| {
                 PlatformWalletError::ShieldedBuildError(format!(
                     "{operation}: the entries this private contact request payment appends do \
                      not read, so it is not broadcast"
                 ))
             })?,
-        )),
-        None => None,
+        Some(PaidContactRequest::ThroughKeyExchange(_)) | None => Vec::new(),
     };
     let redrive = PendingRedrive {
         activity_id,
@@ -326,16 +555,26 @@ pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
         anchor_height: Some(anchor_recorded_at),
     };
     let mut store = store.write().await;
-    match journal {
-        Some((payment, entries)) => store.arm_private_contact_payment(
+    match (private_contact, tip) {
+        (Some(PaidContactRequest::Private(payment)), None) => store.arm_private_contact_payment(
             id,
             redrive,
             payment,
-            &entries,
+            &journaled,
             anchor_recorded_at,
             payment_started.and_then(PaymentStarted::store_position),
         ),
-        None => store.arm_redrive(id, redrive),
+        (Some(PaidContactRequest::ThroughKeyExchange(pair)), None) => {
+            store.arm_key_exchange_request(id, redrive, pair)
+        }
+        (None, Some(tip)) => store.arm_tip_redrive(id, redrive, tip),
+        (None, None) => store.arm_redrive(id, redrive),
+        (Some(_), Some(_)) => {
+            return Err(PlatformWalletError::ShieldedBuildError(format!(
+                "{operation}: a spend pays a private contact request or a tip, not both, so it \
+                 is not broadcast"
+            )))
+        }
     }
     .map_err(|e| {
         PlatformWalletError::ShieldedStoreError(format!(
@@ -346,7 +585,7 @@ pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
     if let Some(payment_started) = payment_started {
         payment_started.mark();
     }
-    Ok(())
+    Ok(store)
 }
 
 pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
@@ -354,6 +593,9 @@ pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
     persister: &WalletPersister,
     wallet_id: WalletId,
 ) {
+    if !persister.settled_or_logged() {
+        return;
+    }
     let mut kept = Vec::new();
     let mut discharged = Vec::new();
     for commitment in persister.take_read_back_private_entries() {
@@ -375,6 +617,27 @@ pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
     }
 }
 
+/// The entries `transition` appends to DashPay's private contact request type, in the order it
+/// appends them: the ones a private contact request payment is journaled for. A transition may
+/// append to other stores too, and nothing ever reads those entries back from DashPay's, so a
+/// record kept for one would never be discharged.
+fn private_contact_request_entries(
+    transition: &PrivateDocumentCreateFromShieldedPoolTransition,
+) -> Vec<&BinaryData> {
+    transition
+        .targets()
+        .into_iter()
+        .filter(|target| {
+            target.data_contract_id == SystemDataContract::Dashpay.id()
+                && target.document_type_name == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+        })
+        .flat_map(|target| target.entries.iter())
+        .collect()
+}
+
+/// The journal's entries of a private contact request payment
+/// ([`private_contact_request_entries`]), or `None` when `state_transition` carries none or one
+/// too short to hold its commitment.
 pub(crate) fn private_document_entries(
     state_transition: &StateTransition,
 ) -> Option<Vec<PrivatePaymentEntry>> {
@@ -386,7 +649,7 @@ pub(crate) fn private_document_entries(
     Some(
         commitments
             .into_iter()
-            .zip(transition.entries())
+            .zip(private_contact_request_entries(transition))
             .map(|(commitment, entry)| PrivatePaymentEntry {
                 commitment,
                 entry_hash: Sha256::digest(entry.as_slice()).into(),
@@ -395,6 +658,7 @@ pub(crate) fn private_document_entries(
     )
 }
 
+/// The commitments of [`private_document_entries`].
 pub(crate) fn private_document_commitments(
     state_transition: &StateTransition,
 ) -> Option<Vec<[u8; 32]>> {
@@ -402,12 +666,12 @@ pub(crate) fn private_document_commitments(
     else {
         return None;
     };
-    if transition.entries().is_empty() {
+    let entries = private_contact_request_entries(transition);
+    if entries.is_empty() {
         return None;
     }
-    transition
-        .entries()
-        .iter()
+    entries
+        .into_iter()
         .map(|entry| {
             entry
                 .as_slice()
@@ -423,7 +687,6 @@ pub(crate) fn private_document_commitments(
 /// the notes spent), never a failure.
 pub(super) fn is_nullifier_already_spent(e: &dash_sdk::Error) -> bool {
     use dpp::consensus::state::state_error::StateError;
-    use dpp::consensus::ConsensusError;
 
     let consensus: Option<&ConsensusError> = match e {
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(c)) => Some(c),
@@ -464,46 +727,106 @@ pub(super) fn classify_redrive_broadcast(
     }
 }
 
-async fn bump_redrive_attempts_logged<S: ShieldedStore>(
+/// Count one more re-broadcast of the identity-funded shield recorded under `activity_id`. The
+/// count bounds nothing: these are sent on every pass.
+async fn count_identity_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     activity_id: &[u8; 32],
-) -> u32 {
-    match store.write().await.bump_redrive_attempts(id, activity_id) {
-        Ok(attempts) => attempts,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "redrive: failed to persist the attempt counter; the attempt will be \
-                 retried on the next pass"
+) {
+    let mut store = store.write().await;
+    let Some(attempts) = store.redrive_attempts(id, activity_id) else {
+        return;
+    };
+    if let Err(e) = store.set_redrive_attempts(id, activity_id, attempts.saturating_add(1)) {
+        warn!(
+            error = %e,
+            "identity redrive: failed to persist the attempt counter"
+        );
+    }
+}
+
+/// What became of asking the host's hook to admit a re-broadcast ([`admit_re_broadcast`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::wallet::shielded) enum ReBroadcastAnswer {
+    /// The record may be claimed and sent.
+    Admitted,
+    /// The record is kept as it is for a later pass.
+    Refused,
+    /// The pass was stopped meanwhile: it sends nothing more, whatever the hook answered.
+    Stopped,
+}
+
+/// Ask the host's `hook` to admit a re-broadcast of `st_bytes`, the saved spend of `id` recorded
+/// under `activity_id` ([`ShieldedDispatch::admit`]). Await it with no store guard held. A stop of
+/// the pass (`cancel`) drops an answer still awaited, so a slow host cannot hold up a shutdown.
+pub(in crate::wallet::shielded) async fn admit_re_broadcast(
+    hook: &dyn ShieldedDispatch,
+    id: SubwalletId,
+    activity_id: [u8; 32],
+    st_bytes: &[u8],
+    cancel: &CancellationToken,
+) -> ReBroadcastAnswer {
+    let admitted = cancel
+        .run_until_cancelled(hook.admit(
+            id.wallet_id,
+            id.account_index,
+            activity_id,
+            hash_single(st_bytes),
+        ))
+        .await;
+    match admitted {
+        Some(Err(refused)) if !cancel.is_cancelled() => {
+            debug!(
+                reason = %refused,
+                "redrive: the host's hook did not admit the re-broadcast; kept for a later pass"
             );
-            0
+            ReBroadcastAnswer::Refused
+        }
+        Some(Ok(())) if !cancel.is_cancelled() => ReBroadcastAnswer::Admitted,
+        _ => {
+            debug!("redrive: pass cancelled while the host's hook was asked");
+            ReBroadcastAnswer::Stopped
         }
     }
+}
+
+/// The attempt count of `redrive` once one more re-broadcast is claimed at `proven_height`, a
+/// proved height of the chain, or `None` while its pace leaves none
+/// ([`rebroadcasts_allowed`]).
+fn next_redrive_attempt(redrive: &PendingRedrive, proven_height: u64) -> Option<u32> {
+    claim_next_rebroadcast(
+        u64::from(redrive.attempts),
+        rebroadcasts_allowed(redrive.anchor_height, proven_height),
+    )
+    .map(|attempts| u32::try_from(attempts).unwrap_or(u32::MAX))
 }
 
 /// Claim one re-broadcast of `redrive`, durably, from the record as it is now, under the store
 /// write lock a never-delivered spend's retirement takes
 /// ([`ShieldedStore::retire_undelivered_spend`]): the attempt is counted before the broadcast
 /// starts, so a retirement after the claim sees it and refuses. A record retired, armed again with
-/// other bytes, or out of attempts since `redrive` was read is not claimed, and not broadcast.
-/// Returns the attempt count, or `None` when nothing was claimed: a counter that fails to persist
-/// claims nothing.
+/// other bytes, or with no attempt left at `proven_height` ([`next_redrive_attempt`]) since
+/// `redrive` was read is not claimed, and not broadcast. Returns the attempt count, or `None` when
+/// nothing was claimed: a counter that fails to persist claims nothing.
 async fn claim_redrive_attempt<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     redrive: &PendingRedrive,
+    proven_height: u64,
 ) -> Option<u32> {
     let mut store = store.write().await;
     let live = store.pending_redrives(id).ok().and_then(|current| {
-        current.into_iter().find(|record| {
-            record.activity_id == redrive.activity_id
-                && record.st_bytes == redrive.st_bytes
-                && record.attempts < MAX_REDRIVE_ATTEMPTS
+        current.into_iter().find_map(|record| {
+            if record.activity_id != redrive.activity_id || record.st_bytes != redrive.st_bytes {
+                return None;
+            }
+            let attempts = next_redrive_attempt(&record, proven_height)?;
+            Some((record, attempts))
         })
     });
-    let Some(live) = live else {
+    let Some((live, attempts)) = live else {
         debug!("redrive: the record was retired or changed since it was read; not re-broadcast");
         return None;
     };
@@ -517,9 +840,9 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
             return None;
         }
     }
-    match store.bump_redrive_attempts(id, &redrive.activity_id) {
-        Ok(attempts) if attempts > 0 => Some(attempts),
-        Ok(_) => None,
+    match store.set_redrive_attempts(id, &redrive.activity_id, attempts) {
+        Ok(true) => Some(attempts),
+        Ok(false) => None,
         Err(e) => {
             warn!(
                 error = %e,
@@ -533,7 +856,7 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
 
 /// Re-broadcast every unresolved ShieldFromIdentity transition for `wallet_id`. These records have
 /// no nullifiers or spending anchor, so they must not depend on the note-spend stranded-release
-/// pass. Exact-byte retries remain safe even after the ordinary spend attempt budget is exhausted:
+/// pass. Exact-byte retries on every pass are safe, without the pace note spends keep:
 /// the fixed identity nonce prevents the same transition from debiting twice, while continuing
 /// retries lets a wallet recover after switching away from a failing endpoint.
 pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: ShieldedStore>(
@@ -654,19 +977,27 @@ pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: Shi
         if let Err(e) = state_transition.broadcast(sdk, None).await {
             debug!(error = %e, "identity redrive: original payment remains pending");
         }
-        bump_redrive_attempts_logged(store, id, &redrive.activity_id).await;
+        count_identity_redrive(store, id, &redrive.activity_id).await;
     }
 }
 
-/// After spent-note reconciliation, relay identical saved bytes only within the attempt budget
-/// and recorded anchor set. Count accepted and inconclusive attempts; an already-spent nullifier
+/// After spent-note reconciliation, relay identical saved bytes while `recorded`, the recorded
+/// anchor set proved at `proven_height`, holds their anchor: on the first few passes, then once per
+/// stretch of blocks ([`rebroadcasts_allowed`]), so that a spend refused for a reason that ends
+/// later still lands. Every attempt counts, whatever the node answers; an already-spent nullifier
 /// awaits the next scan. Another node's refusal cannot disprove earlier delivery. Neither pruning
-/// nor exhaustion releases notes here: the prune backstop owns release.
+/// nor a refusal releases notes here: the prune backstop owns release.
+///
+/// With a host hook set (`dispatch`), each re-broadcast first awaits [`ShieldedDispatch::admit`],
+/// with no store guard held, before its attempt is claimed. A refusal skips the record for this
+/// pass: it stays saved, its attempt count is unchanged and its notes stay reserved.
 pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     id: SubwalletId,
     recorded: &std::collections::HashSet<[u8; 32]>,
+    proven_height: u64,
     cancel: &CancellationToken,
 ) {
     use dpp::serialization::PlatformDeserializableTrusted;
@@ -689,7 +1020,9 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
         if redrive.nullifiers.is_empty() {
             continue;
         }
-        if !recorded.contains(&redrive.anchor) || redrive.attempts >= MAX_REDRIVE_ATTEMPTS {
+        if !recorded.contains(&redrive.anchor)
+            || next_redrive_attempt(&redrive, proven_height).is_none()
+        {
             continue;
         }
         if let Some(context) = &redrive.spend_context {
@@ -752,7 +1085,16 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
                 Some(Ok(())) => {}
             }
         }
-        let Some(attempts) = claim_redrive_attempt(sdk, store, id, &redrive).await else {
+        if let Some(hook) = dispatch {
+            match admit_re_broadcast(hook, id, redrive.activity_id, &redrive.st_bytes, cancel).await
+            {
+                ReBroadcastAnswer::Admitted => {}
+                ReBroadcastAnswer::Refused => continue,
+                ReBroadcastAnswer::Stopped => return,
+            }
+        }
+        let Some(attempts) = claim_redrive_attempt(sdk, store, id, &redrive, proven_height).await
+        else {
             continue;
         };
         let broadcast_result = match broadcast_tracking_delivery_checked(sdk, &st, None, || {
@@ -771,6 +1113,7 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             }
         })
         .await
+        .map(|broadcast| broadcast.delivery)
         {
             Ok(BroadcastDelivery::Admitted) => Ok(()),
             Ok(BroadcastDelivery::MaybeDelivered(e) | BroadcastDelivery::NeverDelivered(e)) => {
@@ -796,19 +1139,19 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             RedriveBroadcastOutcome::Accepted => {
                 info!(
                     attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
+                    proven_height,
                     "redrive: re-broadcast accepted; the next scan detects the landing"
                 );
             }
             RedriveBroadcastOutcome::AlreadyExecuted => {
                 // Success signal, but the attempt still counts: the scan
                 // normally confirms the landing and drops the record, and
-                // if it lags, this arm must not re-broadcast unboundedly
-                // on every pass. The cap parks the record for the scan /
-                // prune passes to settle.
+                // if it lags, this arm must not re-broadcast on every pass.
+                // The pace leaves the record to the scan / prune passes to
+                // settle.
                 info!(
                     attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
+                    proven_height,
                     "redrive: transition already executed on-chain; the next scan confirms \
                      the notes spent"
                 );
@@ -816,7 +1159,7 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             RedriveBroadcastOutcome::Inconclusive => {
                 debug!(
                     attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
+                    proven_height,
                     error = %err_display,
                     "redrive: re-broadcast inconclusive"
                 );
@@ -839,12 +1182,15 @@ pub(in crate::wallet::shielded) enum SpendResultWait {
 }
 
 /// A failed note-consuming spend: the error it reports, and whether its transition never left the
-/// wallet. Every failure before the broadcast, and every one after a dispatch that may have reached
-/// a node, is built from its error alone ([`From`]), with `never_delivered` false.
+/// wallet. Every failure before the broadcast, except a refusal by the host's hook or a failure to
+/// reach it, and every one after a dispatch that may have reached a node, is built from its error
+/// alone ([`From`]), with `never_delivered` false.
 pub(in crate::wallet::shielded) struct SpendFailure {
     pub(in crate::wallet::shielded) error: PlatformWalletError,
-    /// The broadcast proved nothing was delivered ([`BroadcastDelivery::NeverDelivered`]): nothing
-    /// holds the transition's bytes but the wallet, so it can never execute.
+    /// Nothing holds the transition's bytes but the wallet, so the spend can execute only if the
+    /// wallet sends it: the broadcast proved nothing was delivered
+    /// ([`BroadcastDelivery::NeverDelivered`]), or the host's hook refused the spend before its
+    /// broadcast ([`await_dispatch`]).
     pub(in crate::wallet::shielded) never_delivered: bool,
 }
 
@@ -861,6 +1207,9 @@ impl From<PlatformWalletError> for SpendFailure {
 /// saved spend and releases its notes. Once a send might have reached a node, even a later
 /// rejection or consensus wait error leaves the spend unconfirmed. Keep reservations and the
 /// saved transition for scan, redrive or anchor pruning.
+///
+/// A refusal of the only dispatch ends the call without the result wait and is reported with its
+/// consensus error ([`TrackedBroadcast::refusal`]).
 pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
@@ -868,11 +1217,11 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
     wait: SpendResultWait,
     still_dispatchable: impl FnMut() -> WalletResult<()>,
 ) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    let delivery =
+    let TrackedBroadcast { delivery, refusal } =
         match broadcast_tracking_delivery_checked(sdk, state_transition, None, still_dispatchable)
             .await
         {
-            Ok(delivery) => delivery,
+            Ok(broadcast) => broadcast,
             Err(stopped) if !stopped.may_have_been_delivered => {
                 return Err(SpendFailure {
                     error: stopped.error,
@@ -894,12 +1243,13 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
                              holds ({}), and an earlier one may have been delivered",
                             stopped.error
                         ),
+                        refusal: None,
                     },
                 ));
             }
         };
-    match delivery {
-        BroadcastDelivery::Admitted => {}
+    let broadcast_answer = match delivery {
+        BroadcastDelivery::Admitted => None,
         BroadcastDelivery::NeverDelivered(e) => {
             return Err(SpendFailure {
                 error: definite_broadcast_failure(&e),
@@ -907,14 +1257,31 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
             });
         }
         BroadcastDelivery::MaybeDelivered(e) => {
+            if let Some(refusal) = refusal {
+                warn!(
+                    operation,
+                    code = refusal.code(),
+                    error = %refusal,
+                    "Shielded spend refused by the node it was sent to; leaving the note \
+                     reservations in place"
+                );
+                return Err(SpendFailure::from(
+                    PlatformWalletError::ShieldedSpendUnconfirmed {
+                        operation,
+                        reason: node_refusal_reason(&refusal, &refusal),
+                        refusal: Some(refusal),
+                    },
+                ));
+            }
             warn!(
                 operation,
                 error = %e,
                 "Shielded spend broadcast may have been delivered; falling through to the \
                  result wait"
             );
+            Some(e)
         }
-    }
+    };
 
     let waited = match wait {
         SpendResultWait::ExecutionProved => {
@@ -929,8 +1296,18 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
         }
     };
     waited
-        .map_err(|wait_err| classify_spend_wait_failure(operation, &wait_err))
+        .map_err(|wait_err| {
+            classify_spend_wait_failure(operation, &wait_err, broadcast_answer.as_ref())
+        })
         .map_err(SpendFailure::from)
+}
+
+/// The `reason` of an unconfirmed outcome a node's `refusal` explains, `detail` wording it.
+pub(super) fn node_refusal_reason(refusal: &ConsensusError, detail: impl Display) -> String {
+    format!(
+        "the node it was sent to refused it (consensus error {}): {detail}",
+        refusal.code()
+    )
 }
 
 /// The error a spend whose transition never left the wallet ([`BroadcastDelivery::NeverDelivered`],
@@ -941,9 +1318,11 @@ pub(super) fn definite_broadcast_failure(e: &dash_sdk::Error) -> PlatformWalletE
     PlatformWalletError::ShieldedBroadcastFailed(e.to_string())
 }
 
+/// `broadcast_answer` is what the last dispatch answered when none was admitted.
 pub(super) fn classify_spend_wait_failure(
     operation: &'static str,
     wait_err: &dash_sdk::Error,
+    broadcast_answer: Option<&dash_sdk::Error>,
 ) -> PlatformWalletError {
     warn!(
         operation,
@@ -954,6 +1333,10 @@ pub(super) fn classify_spend_wait_failure(
     );
     PlatformWalletError::ShieldedSpendUnconfirmed {
         operation,
-        reason: wait_err.to_string(),
+        reason: match broadcast_answer {
+            Some(answer) => format!("{wait_err}; its broadcast answered: {answer}"),
+            None => wait_err.to_string(),
+        },
+        refusal: None,
     }
 }

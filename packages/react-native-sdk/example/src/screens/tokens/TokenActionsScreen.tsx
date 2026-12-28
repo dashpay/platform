@@ -4,8 +4,8 @@
  * has its own. Opened from a token's detail (its contract and position
  * filled in) or from a proposal to co-sign (its group action and values
  * filled in). After a transfer, mint or burn, the proved balances it
- * returned fill `persistProvenTokenBalances` (iOS), as SwiftExampleApp
- * stores them.
+ * returned fill `persistProvenTokenBalances`, as SwiftExampleApp stores
+ * them.
  */
 import React, { useState } from 'react';
 import {
@@ -277,7 +277,7 @@ export function TokenActionsScreen({ params }: ScreenProps) {
 
       <Action
         call="tokenSetPriceTiers"
-        note="iOS only. Tiers as minimum:price pairs, comma-separated."
+        note="Tiers as minimum:price pairs, comma-separated."
         run={() =>
           tokenSetPriceTiers(managerId, walletId, {
             ...targetOf(target),
@@ -323,7 +323,7 @@ export function TokenActionsScreen({ params }: ScreenProps) {
 
       <Action
         call="persistProvenTokenBalances"
-        note="iOS only. Uses managerId. Filled with the balances of the last transfer, mint or burn."
+        note="Uses managerId. Filled with the balances of the last transfer, mint or burn."
         run={() =>
           persistProvenTokenBalances(managerId, {
             contractId: target.contractId,

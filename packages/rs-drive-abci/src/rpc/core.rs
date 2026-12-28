@@ -246,8 +246,9 @@ pub struct DefaultCoreRPC {
     /// `None` when a second connection could not be opened.
     prefetcher: Option<CorePrefetcher>,
     /// Calls that can do without the answer, each on a connection of its own and given up after
-    /// [`BOUNDED_CORE_CALL_DEADLINE`].
-    bounded: Client,
+    /// [`BOUNDED_CORE_CALL_DEADLINE`]. `None` over a client the caller built, which then makes
+    /// these calls too.
+    bounded: Option<Client>,
 }
 
 /// How long a call that can do without the answer waits for Core's whole answer. Core answers
@@ -362,8 +363,22 @@ impl DefaultCoreRPC {
         Ok(DefaultCoreRPC {
             inner,
             prefetcher,
-            bounded: Client::from_jsonrpc(JsonRpcClient::with_transport(bounded_transport)),
+            bounded: Some(Client::from_jsonrpc(JsonRpcClient::with_transport(
+                bounded_transport,
+            ))),
         })
+    }
+
+    /// Create new instance over a client the caller built, with no speculative fetcher and no
+    /// connection with a deadline: every request then goes through that client, in the order
+    /// block execution makes it.
+    #[cfg(feature = "replay")]
+    pub fn with_client(inner: Client) -> Self {
+        DefaultCoreRPC {
+            inner,
+            prefetcher: None,
+            bounded: None,
+        }
     }
 
     /// The serialized coinbase of the block at `height`, `None` for a coinbase without a payload.
@@ -509,6 +524,8 @@ impl CoreRPCLike for DefaultCoreRPC {
         hash: &QuorumHash,
     ) -> Result<QuorumInfoResult, Error> {
         self.bounded
+            .as_ref()
+            .unwrap_or(&self.inner)
             .get_quorum_info_reversed(quorum_type, hash, None)
     }
 
@@ -1332,11 +1349,11 @@ mod tests {
                     requests: Arc::clone(&inner_requests),
                 })),
                 prefetcher: None,
-                bounded: Client::from_jsonrpc(jsonrpc::Client::with_transport(
+                bounded: Some(Client::from_jsonrpc(jsonrpc::Client::with_transport(
                     UnansweredTransport {
                         requests: Arc::clone(&bounded_requests),
                     },
-                )),
+                ))),
             };
 
             let answer = core_rpc.get_quorum_info_within_deadline(
@@ -1458,7 +1475,9 @@ mod tests {
             let core_rpc = DefaultCoreRPC {
                 inner: Client::from_jsonrpc(jsonrpc::Client::with_transport(transport)),
                 prefetcher: None,
-                bounded: Client::from_jsonrpc(jsonrpc::Client::with_transport(bounded_transport)),
+                bounded: Some(Client::from_jsonrpc(jsonrpc::Client::with_transport(
+                    bounded_transport,
+                ))),
             };
             (core_rpc, requests)
         }

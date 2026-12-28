@@ -85,6 +85,7 @@ impl Drive {
                 &clauses_for_value,
                 &sum_property,
                 resolved_time_ranges,
+                platform_version,
             )
             .ok_or_else(|| {
                 Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(

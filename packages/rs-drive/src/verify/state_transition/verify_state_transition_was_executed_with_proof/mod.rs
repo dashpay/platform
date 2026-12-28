@@ -29,9 +29,11 @@ impl Drive {
     /// families whose proof format cannot establish request-specific
     /// completion (balance top-ups, credit transfers and withdrawals,
     /// address funds movements, shields, no-history token
-    /// burn/mint/transfer, contract updates, and contract creates carrying
+    /// burn/mint/transfer, contract updates, contract creates carrying
     /// typed definitions, which a create of the same id carrying schemas
-    /// before protocol version 16 leaves the same contract as), the proof
+    /// before protocol version 16 leaves the same contract as, and from
+    /// protocol version 16 document deletes, whose proof is the document's
+    /// absence, whatever removed it and whether it ever existed), the proof
     /// only authenticates the affected keys'
     /// state at the committed block, and the outcome is
     /// [`StateTransitionProofOutcome::AffectedState`]: a height-pinned
@@ -154,8 +156,10 @@ impl Drive {
             // taken from the proof, a document older than the revision a transfer, a price update
             // or a purchase gave it is refused, the document each write leaves at its revision,
             // its `$editorId` included, is checked, and every write but a create is proved as the
-            // affected state only. A V1 batch of several items, when the producer proves one,
-            // is verified as the final state each item leaves. On every document type, the
+            // affected state only. A delete on any document type is proved as the affected state
+            // only: its proof is the document's absence, which does not say what removed it. A V1
+            // batch of several items, when the producer proves one, is verified as the final state
+            // each item leaves. On every document type, the
             // document any other create or replace describes is compared with the proved one as
             // the type stores each property, so an integer a `number` property stores as the
             // same float matches it and a negative zero does not match zero
@@ -728,21 +732,17 @@ mod tests {
         assert!(!Drive::state_transition_may_have_merged_proof(&v0_two_item));
 
         let latest = PlatformVersion::latest();
-        let mut active_producer = latest.clone();
-        active_producer
-            .system_limits
-            .max_transitions_in_documents_batch = 10;
+        let mut capped = latest.clone();
+        capped.system_limits.max_transitions_in_documents_batch = 1;
 
         // Active producer + latest verifier (gen 2) selects merged proof
-        assert!(Drive::state_transition_expects_merged_proof(
-            &multi_item,
-            &active_producer,
-            latest
-        )
-        .expect("known versions"));
+        assert!(
+            Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+                .expect("known versions")
+        );
         // Cap = 1 keeps singleton layout
         assert!(
-            !Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+            !Drive::state_transition_expects_merged_proof(&multi_item, &capped, latest)
                 .expect("known versions")
         );
         // Older verifier generation (0 or 1) keeps singleton layout
@@ -756,7 +756,7 @@ mod tests {
                 .verify_state_transition_was_executed_with_proof = old_gen;
             assert!(!Drive::state_transition_expects_merged_proof(
                 &multi_item,
-                &active_producer,
+                latest,
                 &old_verifier,
             )
             .expect("old verifier generation"));
@@ -772,7 +772,7 @@ mod tests {
         assert!(matches!(
             Drive::state_transition_expects_merged_proof(
                 &multi_item,
-                &active_producer,
+                latest,
                 &unknown_verifier,
             ),
             Err(Error::Drive(DriveError::UnknownVersionMismatch {
@@ -782,7 +782,7 @@ mod tests {
             })) if method == "verify_state_transition_was_executed_with_proof"
         ));
         // Unknown multi-item prover generation is rejected via merged_batch
-        let mut unknown_prover = active_producer;
+        let mut unknown_prover = latest.clone();
         unknown_prover
             .drive
             .methods

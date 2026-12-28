@@ -425,7 +425,7 @@ async fn run() -> Result<(), String> {
     // type the signer cannot use, so the identity we register is fully usable.
     let mut rng = StdRng::from_entropy();
     let mut attempts = 0usize;
-    let (identity, key_material): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) = loop {
+    let (identity, key_material) = loop {
         attempts += 1;
         let generated: (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
             Identity::random_identity_with_main_keys_with_private_key(
@@ -440,7 +440,8 @@ async fn run() -> Result<(), String> {
             .values()
             .all(|pk| key_type_is_signable(pk.key_type()))
         {
-            break generated;
+            let (identity, keys) = generated;
+            break (identity, with_private_key_bytes(keys));
         }
         if attempts >= MAX_KEY_GEN_ATTEMPTS {
             return Err(format!(
@@ -458,7 +459,7 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
     // From protocol version 16 a new identity cannot be registered with classical keys: the
-    // keys generated above are replaced, one for one, by ML_DSA_65 keys where the network
+    // keys generated above are replaced, one for one, by post-quantum keys where the network
     // refuses them.
     let (identity, key_material) =
         with_keys_the_network_accepts(identity, key_material, &mut rng, network_platform_version)
@@ -697,7 +698,9 @@ async fn run() -> Result<(), String> {
 
     // --- Register the identity ---
     let mut signer = SimpleSigner::default();
-    signer.add_identity_public_keys(key_material.iter().cloned());
+    for (key, private_key) in &key_material {
+        signer.add_identity_public_key(key.clone(), private_key);
+    }
 
     let reg_started = Instant::now();
     let registered = identity
@@ -830,12 +833,20 @@ fn keys_network_accepts(
     }
 }
 
-/// The keys of an identity, each with its 32 byte private key.
-type IdentityKeys = Vec<(IdentityPublicKey, [u8; 32])>;
+/// The keys of an identity, each with its private key.
+type IdentityKeys = Vec<(IdentityPublicKey, Vec<u8>)>;
+
+/// Generated keys, whose private keys are all 32 bytes, as [`IdentityKeys`].
+fn with_private_key_bytes(keys: Vec<(IdentityPublicKey, [u8; 32])>) -> IdentityKeys {
+    keys.into_iter()
+        .map(|(key, private_key)| (key, private_key.to_vec()))
+        .collect()
+}
 
 /// Replaces each key of `identity` that `platform_version` lets no transition add, a
-/// classical key from protocol version 16, with an ML_DSA_65 key of the same id, purpose and
-/// security level, whose private key is its 32 byte seed. A secp256k1 key for ENCRYPTION or
+/// classical key from protocol version 16, with a post-quantum key of the same id, purpose and
+/// security level: an ML_DSA_65_ECDSA_P384 key at MASTER, whose private key is 80 bytes, and an
+/// ML_DSA_65 key elsewhere, whose private key is its 32 byte seed. A secp256k1 key for ENCRYPTION or
 /// DECRYPTION is kept: a signing key cannot serve those purposes, and the version admits it.
 /// Before protocol version 16 the keys are given back as they are.
 fn with_keys_the_network_accepts(
@@ -853,16 +864,21 @@ fn with_keys_the_network_accepts(
             accepted.push((key, secret));
             continue;
         }
-        let replacement = IdentityPublicKey::random_key_with_known_attributes(
+        let key_type = if key.security_level() == SecurityLevel::MASTER {
+            KeyType::ML_DSA_65_ECDSA_P384
+        } else {
+            KeyType::ML_DSA_65
+        };
+        let replacement = IdentityPublicKey::random_key_with_private_key_bytes(
             key.id(),
             rng,
             key.purpose(),
             key.security_level(),
-            KeyType::ML_DSA_65,
+            key_type,
             key.contract_bounds().cloned(),
             platform_version,
         )
-        .map_err(|e| format!("failed to generate an ML_DSA_65 key: {e}"))?;
+        .map_err(|e| format!("failed to generate an {key_type} key: {e}"))?;
         accepted.push(replacement);
     }
     identity.set_public_keys(
@@ -875,24 +891,34 @@ fn with_keys_the_network_accepts(
 }
 
 /// The credentials file line of an identity key: `IDENTITY_KEY_<id>_SEED_HEX` for an
-/// ML_DSA_65 key, whose 32 bytes are a seed and no secp256k1 private key, and
-/// `IDENTITY_KEY_<id>_WIF` for every other, as it was before there were ML_DSA_65 keys.
+/// ML_DSA_65 key, whose 32 bytes are a seed and no secp256k1 private key,
+/// `IDENTITY_KEY_<id>_PRIVATE_KEY_HEX` for an ML_DSA_65_ECDSA_P384 key, as `add-key` of
+/// `protocol-16-features` writes one, and `IDENTITY_KEY_<id>_WIF` for every other, as it was
+/// before there were post-quantum keys.
 fn identity_key_credential(
     key: &IdentityPublicKey,
-    secret: &[u8; 32],
+    secret: &[u8],
     network: Network,
 ) -> Result<(String, String), String> {
-    if key.key_type() == KeyType::ML_DSA_65 {
-        Ok((
-            format!("IDENTITY_KEY_{}_SEED_HEX", key.id()),
+    let hex_suffix = match key.key_type() {
+        KeyType::ML_DSA_65 => Some("SEED_HEX"),
+        KeyType::ML_DSA_65_ECDSA_P384 => Some("PRIVATE_KEY_HEX"),
+        _ => None,
+    };
+    if let Some(suffix) = hex_suffix {
+        return Ok((
+            format!("IDENTITY_KEY_{}_{suffix}", key.id()),
             hex::encode(secret),
-        ))
-    } else {
-        let wif = PrivateKey::from_byte_array(secret, network)
-            .map(|k| k.to_wif())
-            .map_err(|e| format!("failed to encode identity key {} as WIF: {e}", key.id()))?;
-        Ok((format!("IDENTITY_KEY_{}_WIF", key.id()), wif))
+        ));
     }
+    let not_a_wif = |e: String| format!("failed to encode identity key {} as WIF: {e}", key.id());
+    let secret: &[u8; 32] = secret
+        .try_into()
+        .map_err(|_| not_a_wif(format!("its private key is {} bytes", secret.len())))?;
+    let wif = PrivateKey::from_byte_array(secret, network)
+        .map(|k| k.to_wif())
+        .map_err(|e| not_a_wif(e.to_string()))?;
+    Ok((format!("IDENTITY_KEY_{}_WIF", key.id()), wif))
 }
 
 /// Build an unsigned asset-lock funding transaction: select faucet
@@ -990,7 +1016,7 @@ fn build_asset_lock_transaction(
 /// matching private key from the generated key material.
 fn find_critical_auth_key(
     identity: &Identity,
-    key_material: &[(IdentityPublicKey, [u8; 32])],
+    key_material: &[(IdentityPublicKey, Vec<u8>)],
 ) -> Option<(IdentityPublicKey, [u8; 32])> {
     let public_key = identity.get_first_public_key_matching(
         Purpose::AUTHENTICATION,
@@ -1001,7 +1027,7 @@ fn find_critical_auth_key(
     key_material
         .iter()
         .find(|(pk, _)| pk.id() == public_key.id())
-        .map(|(pk, secret)| (pk.clone(), *secret))
+        .and_then(|(pk, secret)| Some((pk.clone(), secret.as_slice().try_into().ok()?)))
 }
 
 #[cfg(test)]
@@ -1016,6 +1042,7 @@ mod tests {
         let (identity, key_material): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
             Identity::random_identity_with_main_keys_with_private_key(3, &mut rng, version_15)
                 .expect("expected an identity");
+        let key_material = with_private_key_bytes(key_material);
         // The keys as generated are refused at 16 and accepted at 15
         assert!(keys_network_accepts(&identity, version_15).is_ok());
         assert!(keys_network_accepts(&identity, version_16).is_err());
@@ -1031,7 +1058,8 @@ mod tests {
         assert_eq!(unchanged, identity);
         assert_eq!(unchanged_material, key_material);
 
-        // At 16 each key is an ML_DSA_65 key of the same id, purpose and security level,
+        // At 16 the master key is an ML_DSA_65_ECDSA_P384 key and every other an ML_DSA_65
+        // key, each of the same id, purpose and security level,
         // the network accepts the identity, and the identity holds the keys the private
         // keys are of
         let (replaced, replaced_material) =
@@ -1041,13 +1069,19 @@ mod tests {
         assert_eq!(replaced.public_keys().len(), identity.public_keys().len());
         for (id, before) in identity.public_keys() {
             let after = &replaced.public_keys()[id];
-            assert_eq!(after.key_type(), KeyType::ML_DSA_65);
+            let key_type = if before.security_level() == SecurityLevel::MASTER {
+                KeyType::ML_DSA_65_ECDSA_P384
+            } else {
+                KeyType::ML_DSA_65
+            };
+            assert_eq!(after.key_type(), key_type);
             assert_eq!(after.purpose(), before.purpose());
             assert_eq!(after.security_level(), before.security_level());
         }
         for (key, secret) in &replaced_material {
             assert_eq!(&replaced.public_keys()[&key.id()], key);
-            let public_key = KeyType::ML_DSA_65
+            let public_key = key
+                .key_type()
                 .public_key_data_from_private_key_slice(secret, Network::Regtest)
                 .expect("expected the public key of the seed");
             assert_eq!(key.data().as_slice(), public_key.as_slice());
@@ -1055,15 +1089,16 @@ mod tests {
     }
 
     #[test]
-    fn should_write_a_seed_for_an_ml_dsa_65_key_and_a_wif_for_any_other() {
+    fn should_write_hex_for_a_post_quantum_key_and_a_wif_for_any_other() {
         let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
         let mut rng = StdRng::seed_from_u64(17);
         for (key_type, suffix) in [
             (KeyType::ECDSA_SECP256K1, "WIF"),
             (KeyType::ECDSA_HASH160, "WIF"),
             (KeyType::ML_DSA_65, "SEED_HEX"),
+            (KeyType::ML_DSA_65_ECDSA_P384, "PRIVATE_KEY_HEX"),
         ] {
-            let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
+            let (key, secret) = IdentityPublicKey::random_key_with_private_key_bytes(
                 7,
                 &mut rng,
                 Purpose::AUTHENTICATION,
@@ -1076,7 +1111,7 @@ mod tests {
             let (name, value) =
                 identity_key_credential(&key, &secret, Network::Regtest).expect("expected a line");
             assert_eq!(name, format!("IDENTITY_KEY_7_{suffix}"));
-            if key_type != KeyType::ML_DSA_65 {
+            if suffix == "WIF" {
                 assert_eq!(
                     PrivateKey::from_wif(&value)
                         .expect("expected a WIF")
@@ -1256,6 +1291,7 @@ mod tests {
                 platform_version,
             )
             .expect("generate identity");
+        let key_material = with_private_key_bytes(key_material);
 
         let (pk, secret) = find_critical_auth_key(&identity, &key_material)
             .expect("a 3-key identity must expose a CRITICAL AUTHENTICATION ECDSA key");
@@ -1268,8 +1304,8 @@ mod tests {
         let expected = key_material
             .iter()
             .find(|(k, _)| k.id() == pk.id())
-            .map(|(_, s)| *s)
+            .map(|(_, s)| s.clone())
             .unwrap();
-        assert_eq!(secret, expected);
+        assert_eq!(secret.as_slice(), expected);
     }
 }

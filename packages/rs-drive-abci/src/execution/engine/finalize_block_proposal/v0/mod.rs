@@ -96,7 +96,7 @@ where
             .calculate_msg_hash(&self.config.abci.chain_id, height as i64, round as i32)
             .map_err(AbciError::from)?
             .try_into()
-            .expect("invalid sha256 length");
+            .expect("a message hash is a SHA-256 digest, which has 32 bytes");
 
         #[cfg(debug_assertions)]
         phases.end_phase("calculate_block_id_hash");
@@ -151,11 +151,11 @@ where
             block_execution_context.unsigned_withdrawal_transactions();
 
         let Some(transaction_to_extension_matches) = expected_withdrawal_transactions
-            .verify_and_match_with_vote_extensions(&commit_info.threshold_vote_extensions)
+            .verify_and_match_with_vote_extensions(&commit_info.threshold_vote_extensions)?
         else {
             validation_result.add_error(AbciError::VoteExtensionMismatchReceived {
                 got: commit_info.threshold_vote_extensions,
-                expected: (&expected_withdrawal_transactions.clone()).into(),
+                expected: expected_withdrawal_transactions.try_into()?,
             });
 
             return Ok(validation_result.into());

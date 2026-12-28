@@ -52,13 +52,20 @@ where
 {
     app.start_transaction();
 
-    let transaction_guard = app.transaction().read().unwrap();
+    let transaction_guard = app
+        .transaction()
+        .read()
+        .expect("poisoned only after a panic, which stops the node");
     let transaction = transaction_guard
         .as_ref()
-        .expect("transaction must be started");
+        .expect("start_transaction just above sets the transaction");
 
     // We need to drop the block execution context just in case init chain had already been called
-    let block_context = app.block_execution_context().write().unwrap().take(); //drop the block execution context
+    let block_context = app
+        .block_execution_context()
+        .write()
+        .expect("poisoned only after a panic, which stops the node")
+        .take(); //drop the block execution context
     if block_context.is_some() {
         tracing::warn!("block context was present during init chain, dropping it");
     }

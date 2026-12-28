@@ -4,7 +4,10 @@
 // Production (wallet-signed) UI for ADDR-04 and ADDR-05: withdraw a
 // Platform payment account's credits back to a Core L1 address. Mirrors
 // `FundFromAssetLockPlatformAddressView`'s shape and drives
-// `ManagedPlatformAddressWallet.withdraw(...)` with a `KeychainSigner`.
+// `ManagedPlatformAddressWallet.withdrawWithP2pqkh(...)` with a
+// `KeychainSigner`: Rust draws from the account's post-quantum (P2PQKH)
+// addresses as well as its P2PKH ones, and refuses a fee above the one
+// this sheet showed.
 //
 // With the amount field empty the FULL funded balance of the account is
 // withdrawn (ADDR-04). With an amount entered, exactly that amount is
@@ -107,6 +110,14 @@ struct WithdrawPlatformAddressView: View {
     /// reason before the fresh result lands.
     @State private var isCheckingPreflight: Bool = false
 
+    /// The request `preflight` was asked for. The fee it shows is passed on
+    /// as the withdrawal's limit only for this request.
+    @State private var preflightRequest: WithdrawRequest? = nil
+
+    /// The wallet's P2PQKH address records as Rust holds them, for the
+    /// balances shown. Read on appear, after a sync and after a withdrawal.
+    @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
+
     // MARK: - Core readiness
 
     /// nil = not yet checked, true/false = Core wallet usable.
@@ -116,6 +127,12 @@ struct WithdrawPlatformAddressView: View {
     // MARK: - Submit state
 
     @State private var submitError: SubmitError? = nil
+    /// A failed withdrawal as Rust classed it. While it says the payment may
+    /// have gone through, the form offers no second withdrawal.
+    @State private var paymentFailure: PaymentFailure? = nil
+    /// Shown after Rust refused a withdrawal whose fee rose above the one
+    /// this sheet showed; the preflight then runs again for the new fee.
+    @State private var feeNotice: String? = nil
     @State private var isSubmitting = false
     @State private var didSucceed = false
     /// Non-fatal caveat shown on the success screen when the withdrawal
@@ -162,6 +179,12 @@ struct WithdrawPlatformAddressView: View {
                     destinationSection
                     feeSection
                     summarySection
+                    if let feeNotice {
+                        feeNoticeSection(feeNotice)
+                    }
+                    if let paymentFailure {
+                        paymentFailureSection(paymentFailure)
+                    }
                     if canSubmit {
                         submitSection
                     }
@@ -185,6 +208,7 @@ struct WithdrawPlatformAddressView: View {
             .onAppear {
                 checkCoreReady()
                 resolveMinInputAmount()
+                reloadPostQuantumRecords()
                 autoSelectDefaults()
                 // `autoSelectDefaults()` may have just picked the source
                 // account, so run the preflight after it.
@@ -200,15 +224,23 @@ struct WithdrawPlatformAddressView: View {
             // runs off the main actor and is cancel-on-change: each call cancels
             // the previous one so a slow response can't clobber a newer input.
             .onChange(of: sourceAccountIndex) { _, _ in
+                clearSettledFailure()
                 recomputePreflight()
             }
             .onChange(of: coreFeePerByte) { _, _ in
+                clearSettledFailure()
                 recomputePreflight()
             }
             .onChange(of: amountDash) { _, _ in
+                clearSettledFailure()
                 // Typing changes the amount once per key; wait for it to
                 // settle so each keystroke is not its own proof query.
                 recomputePreflight(afterTypingSettles: true)
+            }
+            .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
+                // A sync may have changed what the P2PQKH addresses hold.
+                guard event?.result(for: wallet.walletId)?.success == true else { return }
+                reloadPostQuantumRecords()
             }
             .onDisappear {
                 // Tear down any in-flight preflight when the sheet closes so a
@@ -278,7 +310,7 @@ struct WithdrawPlatformAddressView: View {
         } header: {
             Text("Source Account")
         } footer: {
-            Text("Credits are withdrawn from this account's addresses.")
+            Text("Credits are withdrawn from this account's addresses, post-quantum ones included.")
         }
     }
 
@@ -296,12 +328,17 @@ struct WithdrawPlatformAddressView: View {
                 // rate. An empty field stays the separate full-balance
                 // withdrawal, which spends every address.
                 Button("Max") {
-                    if let maximum = preflight?.maxWithdrawable {
+                    // Rust's maximum for an amount, when the last answer has
+                    // one; otherwise the empty field, which asks Rust for
+                    // the whole balance.
+                    if let maximum = shownMaxWithdrawable {
                         amountDash = KeyLimitsFormatting.dashNumber(maximum)
+                    } else {
+                        amountDash = ""
                     }
                 }
                     .buttonStyle(.borderless)
-                    .disabled(isSubmitting || preflight?.maxWithdrawable == nil)
+                    .disabled(isSubmitting || (shownMaxWithdrawable == nil && amountDash.isEmpty))
                     .accessibilityIdentifier("withdrawPlatform.maxButton")
             }
             if case .invalid = amountInput {
@@ -313,7 +350,7 @@ struct WithdrawPlatformAddressView: View {
         } header: {
             Text("Amount")
         } footer: {
-            Text("Leave empty, or tap Max, to withdraw the full balance. With an amount, the wallet chooses which addresses to draw from.")
+            Text("Leave empty to withdraw the full balance. With an amount, the wallet chooses which addresses to draw from, and Max fills in the largest amount it can pay.")
         }
     }
 
@@ -385,15 +422,10 @@ struct WithdrawPlatformAddressView: View {
     @ViewBuilder
     private var summarySection: some View {
         Section {
-            // Account balance (dust-filtered, the spendable rows). Kept as
+            // Account balance over both address types. Kept as
             // context, but the authoritative payout figure is the preflight's
             // net below.
-            HStack {
-                Label("Account Balance", systemImage: "creditcard")
-                Spacer()
-                Text(formatCredits(selectedSourceAccountCredits))
-                    .foregroundColor(.secondary)
-            }
+            accountBalanceRows
 
             if isCheckingPreflight {
                 // A preflight query is in flight (it reads on-chain balances
@@ -451,6 +483,54 @@ struct WithdrawPlatformAddressView: View {
             Text("Summary")
         } footer: {
             Text("The platform-side fee is deducted from these inputs. The amount sent to Core is converted to duffs and paid out on L1; from protocol version 14 the Core fee at \(coreFeePerByte) duffs/byte comes out of it.")
+        }
+    }
+
+    /// The selected account's credits over both address types, and the
+    /// post-quantum part of them when it holds any.
+    @ViewBuilder
+    private var accountBalanceRows: some View {
+        HStack {
+            Label("Account Balance", systemImage: "creditcard")
+            Spacer()
+            Text(formatCredits(selectedSourceAccountCredits))
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("withdrawPlatform.accountBalance")
+        }
+        if selectedSourcePostQuantumCredits > 0 {
+            HStack {
+                Label("Post-Quantum Part", systemImage: "lock.shield")
+                Spacer()
+                Text(formatCredits(selectedSourcePostQuantumCredits))
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("withdrawPlatform.postQuantumCredits")
+            }
+        }
+    }
+
+    private func feeNoticeSection(_ notice: String) -> some View {
+        Section {
+            Label(notice, systemImage: "exclamationmark.circle.fill")
+                .font(.callout)
+                .foregroundColor(.orange)
+                .accessibilityIdentifier("withdrawPlatform.feeChangedNotice")
+        }
+    }
+
+    private func paymentFailureSection(_ failure: PaymentFailure) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(failure.title, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundColor(failure.holdsSlot ? .orange : .red)
+                    .font(.headline)
+                Text(failure.message)
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityIdentifier("withdrawPlatform.paymentFailure")
+            ReleasePaymentHoldButton(failure: failure) {
+                paymentFailure = nil
+            }
         }
     }
 
@@ -535,53 +615,99 @@ struct WithdrawPlatformAddressView: View {
     private struct PlatformAccountOption {
         let accountIndex: UInt32
         let totalCredits: UInt64
+        /// The part of `totalCredits` proven on P2PQKH addresses.
+        let postQuantumCredits: UInt64
     }
 
-    /// Source accounts: only DIP-17 PlatformPayment (`accountType == 14`)
-    /// accounts on the **default key class** (`keyClass == 0`). The Rust
-    /// `platform-wallet` crate resolves the withdraw source via
-    /// `platform_payment_managed_account_at_index(account_index)` = key
-    /// class 0, so a key-class-other account at the same index would never
-    /// be the spent source. Mirrors `TransferPlatformAddressView`.
+    /// What `preflight` is asked for: the account, the amount field and the
+    /// Core fee rate.
+    private struct WithdrawRequest: Equatable {
+        let accountIndex: UInt32
+        let amount: AmountInput
+        let coreFeePerByte: UInt32
+    }
+
+    /// Source accounts: the DIP-17 PlatformPayment (`accountType == 14`)
+    /// accounts on the **default key class** (`keyClass == 0`), which is the
+    /// account Rust resolves the withdraw source to, and any account the
+    /// wallet holds P2PQKH addresses in.
     ///
-    /// The displayed per-account balance sums only addresses whose parent
-    /// account is key class 0 (`account?.keyClass == 0`) AND whose balance
-    /// clears the chain's per-input minimum (`balance >= threshold`). The
-    /// Rust withdraw selector keeps only inputs that reach
-    /// `min_input_amount` and withdraws that *withdrawable* balance (dropping
-    /// sub-minimum dust, or failing with `OnlyDustInputs` if none clear it),
-    /// so this is the figure actually paid out. Summing every key-class-0
-    /// row regardless of key class or balance would inflate the total and
-    /// let `canSubmit` enable a withdrawal Rust then refuses as dust-only.
+    /// The balance shown counts both address types (`OwnPlatformFunds`).
+    /// The classical part sums the account's P2PKH rows that clear the
+    /// chain's per-input minimum (`balance >= threshold`), since Rust drops
+    /// the rows below it; the post-quantum part is what the last proofs
+    /// showed. It is for display and for the default selection only: what
+    /// can be withdrawn is the preflight's answer.
     private var platformAccountOptions: [PlatformAccountOption] {
-        // Withdrawable threshold: an address can only be a withdrawal input
-        // if its balance reaches the chain's `min_input_amount`. When the
-        // floor hasn't resolved yet (`nil`), `UInt64.max` makes every row
-        // dust so the withdrawable total is 0 and the submit gate stays
-        // closed — we never count an unknown-floor balance as withdrawable.
-        // See the `minInputAmount` doc comment for why we don't fall back to
-        // a numeric default.
+        // With the floor unresolved (`nil`) no classical row is counted: an
+        // unknown floor is not a numeric default.
         let threshold = minInputAmount ?? UInt64.max
-        let accounts = allAccounts
-            .filter { $0.wallet.walletId == wallet.walletId }
-            .filter { $0.accountType == 14 && $0.keyClass == 0 }
-            .sorted { $0.accountIndex < $1.accountIndex }
-        return accounts.map { acct in
-            let total = allPlatformAddresses
-                .filter {
-                    $0.walletId == wallet.walletId
-                        && $0.accountIndex == acct.accountIndex
-                        && $0.account?.keyClass == 0
-                        && $0.balance >= threshold
-                }
-                .reduce(into: UInt64(0)) { acc, addr in acc &+= addr.balance }
-            return PlatformAccountOption(accountIndex: acct.accountIndex, totalCredits: total)
+        let accountIndexes = Set(
+            allAccounts
+                .filter { $0.wallet.walletId == wallet.walletId }
+                .filter { $0.accountType == 14 && $0.keyClass == 0 }
+                .map(\.accountIndex)
+        )
+        let classical: [OwnPlatformFunds.Entry] = allPlatformAddresses
+            .filter {
+                $0.walletId == wallet.walletId
+                    && accountIndexes.contains($0.accountIndex)
+                    && $0.account?.keyClass == 0
+                    && $0.balance >= threshold
+            }
+            .map { (accountIndex: $0.accountIndex, credits: $0.balance) }
+        let funds = OwnPlatformFunds.byAccount(
+            classical: classical,
+            postQuantum: OwnPlatformFunds.postQuantumEntries(postQuantumRecords)
+        )
+        return accountIndexes.union(funds.keys).sorted().map { accountIndex in
+            PlatformAccountOption(
+                accountIndex: accountIndex,
+                totalCredits: funds[accountIndex]?.total ?? 0,
+                postQuantumCredits: funds[accountIndex]?.postQuantum ?? 0
+            )
         }
     }
 
     private var selectedSourceAccountCredits: UInt64 {
         guard let idx = sourceAccountIndex else { return 0 }
         return platformAccountOptions.first(where: { $0.accountIndex == idx })?.totalCredits ?? 0
+    }
+
+    private var selectedSourcePostQuantumCredits: UInt64 {
+        guard let idx = sourceAccountIndex else { return 0 }
+        return platformAccountOptions.first(where: { $0.accountIndex == idx })?.postQuantumCredits ?? 0
+    }
+
+    /// The request the form states now, `nil` without a source account or
+    /// with an amount that is not one.
+    private var currentRequest: WithdrawRequest? {
+        guard let accountIndex = sourceAccountIndex else { return nil }
+        let amount = amountInput
+        guard amount != .invalid else { return nil }
+        return WithdrawRequest(accountIndex: accountIndex, amount: amount, coreFeePerByte: coreFeePerByte)
+    }
+
+    /// The last preflight with the request it answered. Its fee is the
+    /// withdrawal's limit for that request alone.
+    /// Rust's maximum for the account and fee rate the form shows now;
+    /// `nil` while the last answer is for another account or rate.
+    private var shownMaxWithdrawable: UInt64? {
+        guard let preflight, let preflightRequest, let currentRequest,
+              preflightRequest.accountIndex == currentRequest.accountIndex,
+              preflightRequest.coreFeePerByte == currentRequest.coreFeePerByte
+        else { return nil }
+        return preflight.maxWithdrawable
+    }
+
+    private var review: PlatformSpendReview<WithdrawRequest>? {
+        guard let preflight, let preflightRequest else { return nil }
+        return PlatformSpendReview(
+            request: preflightRequest,
+            canSpend: preflight.canWithdraw,
+            feeCredits: preflight.estimatedFee,
+            reason: preflight.reason
+        )
     }
 
     /// The fee rate to submit. The picker constrains `coreFeePerByte` to a
@@ -645,6 +771,12 @@ struct WithdrawPlatformAddressView: View {
             // An unresolved or thrown preflight (`nil`) keeps the gate closed,
             // so we never *under*-gate.
             preflight?.canWithdraw == true,
+            // The fee shown must be the one of the request as it stands: it
+            // is the limit the withdrawal is given.
+            review?.feeLimit(for: currentRequest) != nil,
+            // A withdrawal that may have gone through is never offered again
+            // from this form.
+            PaymentFailure.permitsFreshPayment(after: paymentFailure),
             parsedFeePerByte != nil,
             let addr = resolvedCoreAddress, !addr.isEmpty
         else { return false }
@@ -763,29 +895,21 @@ struct WithdrawPlatformAddressView: View {
         // Cancel any in-flight query so its result can't land after ours.
         preflightTask?.cancel()
 
-        guard let idx = sourceAccountIndex else {
+        // No source account, or an amount that is not one (the amount
+        // section says why): nothing to ask Rust about.
+        guard let request = currentRequest,
+            let managedHolder = walletManager.wallet(for: wallet.walletId)
+        else {
             preflightTask = nil
             isCheckingPreflight = false
             preflight = nil
-            return
-        }
-        guard let managedHolder = walletManager.wallet(for: wallet.walletId) else {
-            preflightTask = nil
-            isCheckingPreflight = false
-            preflight = nil
-            return
-        }
-
-        let amount = amountInput
-        if amount == .invalid {
-            // Nothing to ask Rust about; the amount section says why.
-            preflightTask = nil
-            isCheckingPreflight = false
-            preflight = nil
+            preflightRequest = nil
             return
         }
 
-        let fee = coreFeePerByte
+        // The signer the withdrawal will be given: Rust asks it which P2PKH
+        // addresses it can sign for.
+        let signer = makeSigner()
         isCheckingPreflight = true
         preflightTask = Task { @MainActor in
             if afterTypingSettles {
@@ -796,9 +920,7 @@ struct WithdrawPlatformAddressView: View {
             let result: ManagedPlatformAddressWallet.WithdrawalPreflight?
             do {
                 let addressWallet = try managedHolder.platformAddressWallet()
-                result = try await Self.runPreflight(
-                    addressWallet, accountIndex: idx, amount: amount, coreFeePerByte: fee
-                )
+                result = try await Self.runPreflight(addressWallet, request: request, signer: signer)
             } catch {
                 // Structural failure (bad handle / missing account): leave
                 // submit disabled (don't under-gate). Transient network/proof
@@ -810,29 +932,55 @@ struct WithdrawPlatformAddressView: View {
             // result so it can't clobber the fresher one still in flight.
             guard !Task.isCancelled else { return }
             preflight = result
+            preflightRequest = result == nil ? nil : request
             isCheckingPreflight = false
         }
     }
 
     /// The Rust preflight for what the amount field asks for: the full
-    /// balance, or a requested amount.
+    /// balance, or a requested amount, with the addresses of both types
+    /// counted. No mnemonic is read.
     private static func runPreflight(
         _ addressWallet: ManagedPlatformAddressWallet,
-        accountIndex: UInt32,
-        amount: AmountInput,
-        coreFeePerByte: UInt32
+        request: WithdrawRequest,
+        signer: KeychainSigner
     ) async throws -> ManagedPlatformAddressWallet.WithdrawalPreflight {
-        if case .credits(let credits) = amount {
-            return try await addressWallet.preflightWithdrawal(
-                accountIndex: accountIndex,
+        if case .credits(let credits) = request.amount {
+            return try await addressWallet.preflightWithdrawalWithP2pqkh(
+                accountIndex: request.accountIndex,
                 amountCredits: credits,
-                coreFeePerByte: coreFeePerByte
+                coreFeePerByte: request.coreFeePerByte,
+                signer: signer
             )
         }
-        return try await addressWallet.preflightWithdrawal(
-            accountIndex: accountIndex,
-            coreFeePerByte: coreFeePerByte
+        return try await addressWallet.preflightWithdrawalWithP2pqkh(
+            accountIndex: request.accountIndex,
+            coreFeePerByte: request.coreFeePerByte,
+            signer: signer
         )
+    }
+
+    private func makeSigner() -> KeychainSigner {
+        KeychainSigner(
+            modelContainer: modelContext.container,
+            network: wallet.network ?? platformState.currentNetwork
+        )
+    }
+
+    /// Read the wallet's P2PQKH records again for the balances shown. No
+    /// network call and no mnemonic.
+    private func reloadPostQuantumRecords() {
+        postQuantumRecords = OwnPlatformFunds.postQuantumRecords(
+            walletManager: walletManager, walletId: wallet.walletId)
+    }
+
+    /// A refusal with nothing sent spoke for the request as it was; it goes
+    /// once the request changes. One that may have gone through stays.
+    private func clearSettledFailure() {
+        feeNotice = nil
+        if let failure = paymentFailure, !failure.holdsSlot {
+            paymentFailure = nil
+        }
     }
 
     /// Resolve a Core receive address for the "My Wallet" destination and
@@ -863,13 +1011,17 @@ struct WithdrawPlatformAddressView: View {
 
     private func submit() {
         guard !isSubmitting else { return }
+        guard PaymentFailure.permitsFreshPayment(after: paymentFailure) else { return }
+        Keyboard.close()
         guard
-            let sourceAccount = sourceAccountIndex,
-            let feePerByte = parsedFeePerByte,
-            let coreAddress = resolvedCoreAddress
+            parsedFeePerByte != nil,
+            let coreAddress = resolvedCoreAddress,
+            let request = currentRequest,
+            let confirmed = preflight,
+            // The fee the user saw for this request; Rust refuses a
+            // withdrawal that would keep more.
+            let feeLimit = review?.feeLimit(for: request)
         else { return }
-        let amount = amountInput
-        guard amount != .invalid else { return }
 
         let managedHolder = walletManager.wallet(for: wallet.walletId)
         guard let managedHolder else {
@@ -884,55 +1036,53 @@ struct WithdrawPlatformAddressView: View {
             return
         }
 
-        let signer = KeychainSigner(modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
+        let signer = makeSigner()
 
         isSubmitting = true
+        paymentFailure = nil
+        feeNotice = nil
         Task {
             defer { isSubmitting = false }
+            // Consent guard: the figures on this sheet come from the last
+            // `preflight`, but balances can change while the sheet is open
+            // (the background address sync), and the withdrawal re-plans
+            // against CURRENT balances. Re-run the same Rust preflight now
+            // and require it to match what the user confirmed; on drift,
+            // refresh the display and block instead of withdrawing an amount
+            // the user never saw. Nothing is signed here, so a failure of
+            // this step is not a failed payment.
+            let latest: ManagedPlatformAddressWallet.WithdrawalPreflight
             do {
-                // Consent guard: the figures on this sheet come from the
-                // last `preflight`, but balances can change while the sheet
-                // is open (the background address sync), and `withdraw`
-                // below re-plans against CURRENT balances. Re-run the same Rust preflight now and require
-                // it to match what the user confirmed; on drift, refresh
-                // the display and block instead of withdrawing an amount
-                // the user never saw.
-                let confirmed = preflight
-                let latest = try await Self.runPreflight(
-                    addressWallet,
-                    accountIndex: sourceAccount,
-                    amount: amount,
-                    coreFeePerByte: feePerByte
-                )
-                guard let confirmed,
-                    latest.canWithdraw,
-                    latest.netWithdrawable == confirmed.netWithdrawable,
-                    latest.estimatedFee == confirmed.estimatedFee
-                else {
+                latest = try await Self.runPreflight(addressWallet, request: request, signer: signer)
+            } catch {
+                submitError = SubmitError(message: PlatformRefusalText.describe(error))
+                return
+            }
+            guard latest.canWithdraw,
+                latest.netWithdrawable == confirmed.netWithdrawable,
+                latest.estimatedFee == confirmed.estimatedFee
+            else {
+                // The pickers stay live while this runs: keep the figures
+                // only if they are still for what the form asks.
+                if request == currentRequest {
+                    preflightTask?.cancel()
                     preflight = latest
-                    submitError = SubmitError(
-                        message: "The withdrawable balance changed while this sheet was open. "
-                            + "Review the updated amount, then tap Withdraw again."
-                    )
-                    return
+                    preflightRequest = request
                 }
-                let updated: [ManagedPlatformAddressWallet.UpdatedBalance]
-                if case .credits(let credits) = amount {
-                    updated = try await addressWallet.withdraw(
-                        accountIndex: sourceAccount,
-                        coreAddress: coreAddress,
-                        amountCredits: credits,
-                        coreFeePerByte: feePerByte,
-                        signer: signer
-                    )
-                } else {
-                    updated = try await addressWallet.withdraw(
-                        accountIndex: sourceAccount,
-                        coreAddress: coreAddress,
-                        coreFeePerByte: feePerByte,
-                        signer: signer
-                    )
-                }
+                submitError = SubmitError(
+                    message: "The withdrawable balance changed while this sheet was open. "
+                        + "Review the updated amount, then tap Withdraw again."
+                )
+                return
+            }
+            do {
+                let updated = try await Self.runWithdrawal(
+                    addressWallet,
+                    request: request,
+                    coreAddress: coreAddress,
+                    maxFeeCredits: feeLimit,
+                    signer: signer
+                )
                 // The withdrawal has ALREADY succeeded on-chain here.
                 // Persist the drained balances Rust just reported BEFORE
                 // the resync so SwiftData stops showing the consumed
@@ -952,11 +1102,57 @@ struct WithdrawPlatformAddressView: View {
                         + "couldn't be updated — they'll refresh on the next "
                         + "sync: \(error.localizedDescription)"
                 }
+                // `updated` never names a P2PQKH address; read those again.
+                reloadPostQuantumRecords()
                 await platformBalanceSyncService.performSync()
+                reloadPostQuantumRecords()
                 didSucceed = true
             } catch {
-                submitError = SubmitError(message: error.localizedDescription)
+                showWithdrawalFailure(error)
             }
+        }
+    }
+
+    /// The withdrawal the request asks for, refused by Rust when its fee
+    /// would be above `maxFeeCredits`.
+    private static func runWithdrawal(
+        _ addressWallet: ManagedPlatformAddressWallet,
+        request: WithdrawRequest,
+        coreAddress: String,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner
+    ) async throws -> [ManagedPlatformAddressWallet.UpdatedBalance] {
+        if case .credits(let credits) = request.amount {
+            return try await addressWallet.withdrawWithP2pqkh(
+                accountIndex: request.accountIndex,
+                coreAddress: coreAddress,
+                amountCredits: credits,
+                coreFeePerByte: request.coreFeePerByte,
+                maxFeeCredits: maxFeeCredits,
+                signer: signer
+            )
+        }
+        return try await addressWallet.withdrawWithP2pqkh(
+            accountIndex: request.accountIndex,
+            coreAddress: coreAddress,
+            coreFeePerByte: request.coreFeePerByte,
+            maxFeeCredits: maxFeeCredits,
+            signer: signer
+        )
+    }
+
+    /// Present a failed withdrawal. A fee above the limit sent nothing: say
+    /// so and ask Rust for the fee again, for the user to confirm. Any other
+    /// SDK error is shown by Rust's payment class, which also decides
+    /// whether the form may withdraw again.
+    private func showWithdrawalFailure(_ error: Error) {
+        if PlatformSpendRefusal.isFeeAboveLimit(error) {
+            feeNotice = PlatformRefusalText.describe(error)
+            recomputePreflight()
+        } else if let classified = PaymentFailure.ofPayment(error) {
+            paymentFailure = classified
+        } else {
+            submitError = SubmitError(message: PlatformRefusalText.describe(error))
         }
     }
 

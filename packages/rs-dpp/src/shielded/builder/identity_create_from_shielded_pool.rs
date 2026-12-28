@@ -123,6 +123,9 @@ where
     P: OrchardProver,
     S: Signer<IdentityPublicKey>,
 {
+    for (key, _) in &public_keys {
+        IdentityPublicKeyInCreation::refuse_disabled(key)?;
+    }
     // Build the in-creation key list (transition order) up front — it is bound, together with the
     // id and the denomination, into the Orchard sighash.
     let in_creation_keys: Vec<IdentityPublicKeyInCreation> =
@@ -255,7 +258,7 @@ where
 /// The new identity's id is derived from the bundle's action nullifiers, which are fixed once
 /// the bundle is built, so the transition is complete before anything is signed. The bundle
 /// signs the split sighash of its slot, which binds the id, the denomination, the failure
-/// address and every key; `identity_signer` then signs the signed part as the proof of
+/// address and every key; `identity_signer` then signs its slot message as the proof of
 /// possession of each key whose type is unique to its identity, asked with
 /// `IdentityPublicKey::from(key)`. Any other key carries no signature. Returns the pair together
 /// with the predicted fee; the id is the one the transaction's content derives. The split form
@@ -451,6 +454,7 @@ fn identity_create_amounts(
 mod tests {
     use super::*;
     use crate::address_funds::AddressWitness;
+    use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use crate::identity::{KeyType, Purpose, SecurityLevel};
     use crate::shielded::builder::test_helpers::{
@@ -592,6 +596,43 @@ mod tests {
                 result.expect("a version 1 key without limits must build");
             }
         }
+    }
+
+    /// The in-creation form a caller pairs a disabled key with cannot say that it is disabled.
+    #[tokio::test]
+    async fn should_refuse_a_disabled_key_before_proving() {
+        let sk = SpendingKey::from_bytes([42u8; 32]).expect("valid spending key");
+        let spend = test_spendable_note(12_000_000_000);
+        let anchor = spend
+            .merkle_path
+            .root(ExtractedNoteCommitment::from(spend.note.commitment()));
+        let mut disabled = version_1_key_pair(1, None, None);
+        disabled.0.set_disabled_at(1);
+
+        let result = build_identity_create_from_shielded_pool_transition(
+            vec![key_pair(0), disabled],
+            DENOMINATION,
+            PlatformAddress::P2pkh([0u8; 20]),
+            vec![spend],
+            &test_orchard_address(),
+            &FullViewingKey::from(&sk),
+            &SpendAuthorizingKey::from(&sk),
+            anchor,
+            &TestProver,
+            &DummySigner,
+            [0u8; 36],
+            PlatformVersion::latest(),
+        )
+        .await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ProtocolError::PublicKeyIsDisabledError(error)) if error.public_key_id() == 1
+            ),
+            "{:?}",
+            result.map(|_| "a built transition")
+        );
     }
 
     /// The padded-bundle regression test for the dummy-nullifier bug: a SINGLE-spend bundle is

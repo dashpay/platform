@@ -1,5 +1,6 @@
 import { Parser } from '@oclif/core';
 import { Listr } from 'listr2';
+import HomeDir from '../../../../src/config/HomeDir.js';
 import GroupRestartCommand from '../../../../src/commands/group/restart.js';
 import DockerCompose from '../../../../src/docker/DockerCompose.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
@@ -56,6 +57,20 @@ describe('Group restart command', () => {
     config.get.withArgs('platform.enable').returns(true);
     config.get.withArgs('platform.drive.abci.docker.build.enabled').returns(true);
   }
+
+  it('should refuse an incompatible prepared image before stopping the miner', async function test() {
+    configGroup = [configGroup[0]];
+    // A reset leaves the profile without an image record
+    configGroup[0].get.withArgs('core.local.chain.profile').returns('rotation');
+    configGroup[0].get.withArgs('core.local.chain.imageId').returns(null);
+    const pins = { core: { imageId: 'next' } };
+    dockerCompose.pullMissingImages.callsFake(async (_, { prepared }) => prepared.set(configGroup[0].getName(), pins));
+    dockerCompose.guardLocalCore = this.sinon.stub().rejects(new Error('incompatible'));
+    const error = await run().catch((e) => e);
+    expect(error.getError().message).to.equal('incompatible');
+    expect(dockerCompose.guardLocalCore).to.have.been.calledWithExactly(configGroup[0], pins);
+    expect(stopNodeTask).not.to.have.been.called();
+  });
 
   it('should not stop any node when a required image can not be pulled', async () => {
     dockerCompose.pullMissingImages
@@ -142,7 +157,9 @@ describe('Group restart command', () => {
   describe('with different local builds on two members', () => {
     const drive = 'drive:local';
     const helper = 'dashmate-helper:local';
-    const core = 'dashpay/dashd:23';
+    const core = 'example/core:test';
+    let homeDir;
+    afterEach(() => homeDir?.remove());
     let first;
     let last;
     let images;
@@ -152,6 +169,8 @@ describe('Group restart command', () => {
     beforeEach(function it() {
       this.sinon.stub(process, 'env').value({ ...process.env, DOCKER_DEFAULT_PLATFORM: '' });
       [first, last] = configGroup;
+      homeDir = HomeDir.createTemp();
+      configGroup.forEach((config) => { config.get.withArgs('network').returns('local'); });
       first.get.withArgs('dashmate.helper.docker.build.enabled').returns(true);
       buildDriveFromSources(last);
 
@@ -179,11 +198,20 @@ describe('Group restart command', () => {
               throw Object.assign(new Error('missing image'), { statusCode: 404 });
             }
             completedInspections.push(image);
+            return { Id: image, Os: 'linux', Architecture: 'arm64' };
           },
         }),
       };
       pull = this.sinon.stub().callsFake(async (image) => { images.add(image); });
-      dockerCompose = new DockerCompose(docker, null, null, null, (c) => services.get(c), pull);
+      docker.info = async () => ({ OSType: 'linux', Architecture: 'arm64' });
+      docker.modem = {
+        dial: (opts, cb) => docker.getImage(decodeURIComponent(opts.path.split('/')[2]))
+          .inspect().then((value) => cb(null, value), cb),
+      };
+      for (const list of services.values()) {
+        for (const [index, service] of list.entries()) { service.name = `service${index}`; }
+      }
+      dockerCompose = new DockerCompose(docker, null, homeDir, null, (c) => services.get(c), pull);
       this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
 
       buildServicesTask.withArgs(first).callsFake(async () => {

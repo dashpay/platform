@@ -100,6 +100,12 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   generation 2 converts them to JSON first. Every document gets the same verdict and,
 ///   refused, the same error; a value with no JSON form is refused with the error of the
 ///   conversion.
+/// - `methods.validate_new_contract_description`, 1 rather than 0: the length of a new
+///   contract's description is counted in characters, as an update counts it, rather than in
+///   bytes. The limits, 3 to 100, are the same.
+/// - `methods.validate_added_tokens`, `Some(0)` rather than `None`: the state validation of a
+///   contract update holds the tokens it adds to the rules of a new token, which basic
+///   structure 2 holds every token of the contract to.
 /// - `schema.parse_private_document` 1: the JSON source of a system contract and the
 ///   schema a client reads back can declare the same `private.buckets` as a typed definition.
 /// - `schema.integer_type_names`, `Some(0)` rather than `None`: an integer property names the
@@ -109,6 +115,14 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   inside it, and the document validator holds a value to its range. A contract a node
 ///   keeps as JSON schemas is still read with `"type": "integer"` and the type its bounds
 ///   give.
+/// - `document_type_versions.methods.fill_generated_properties`, `Some(1)` rather than
+///   `Some(0)`: the `generatedFrom` values the platform writes into a document that leaves them
+///   out take at most `max_document_generated_bytes` bytes together (65,535), each counted as
+///   the longer of itself and the text it is generated from. The total is
+///   known before any value is written, and a document over it is refused with nothing
+///   written (`DocumentGeneratedPropertiesTooLargeError`, 10435). A value the document sends
+///   is not counted, and a client setting the values of a document it is about to send is not
+///   limited.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -128,8 +142,12 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
     methods: DataContractMethodVersions {
         validate_update: 3,
         validate_gained_requirements: Some(1),
+        validate_distinct_index_properties: Some(0), // registration and update (note 50)
+        validate_added_tokens: Some(0), // an update holds the tokens it adds to the rules of a new token (note 56)
+        validate_other_contracts_named: Some(0), // registration and update (note 57)
         validate_compiled_size: 1,
         validate_document: 3,
+        validate_new_contract_description: 1,
         ..CONTRACT_VERSIONS_V7.methods
     },
     document_type_versions: DocumentTypeVersions {
@@ -155,6 +173,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         },
         methods: DocumentTypeMethodVersions {
             authorize_document_action: Some(0), // decides a document action under permissions
+            fill_generated_properties: Some(1), // changed: holds what the platform writes into one document to `max_document_generated_bytes`
             ..CONTRACT_VERSIONS_V7.document_type_versions.methods
         },
         ..CONTRACT_VERSIONS_V7.document_type_versions

@@ -473,7 +473,10 @@ struct PrivateDocumentEntryCreateView: View {
                 where SendViewModel.mayHaveGoneThrough(walletError) {
                 // Rust keeps the notes reserved until a shielded sync sees
                 // the transition: another tap would pay for a second entry.
-                outcome = .unconfirmed("The entry may have gone through; a shielded sync settles it. Do not create it again. Read Entries shows it once it is in the store.")
+                outcome = .unconfirmed(PlatformRefusalText.maybeSentMessage(
+                    "The entry may have gone through; a shielded sync settles it. Do not create it again. Read Entries shows it once it is in the store.",
+                    for: walletError
+                ))
                 heldAfterUnconfirmed = true
             } catch let walletError as PlatformWalletError {
                 switch walletError {

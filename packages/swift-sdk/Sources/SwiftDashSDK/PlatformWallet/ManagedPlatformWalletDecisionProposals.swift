@@ -23,8 +23,9 @@ extension ManagedPlatformWallet {
     /// rs-sdk builds the proposal; its create states the decision proposal
     /// fund (0.5 Dash), which the owner pays on top of the fees. The wallet
     /// signs with the owner's first AUTHENTICATION + ECDSA key at a security
-    /// level the `proposal` type accepts that `signer` holds. Platform judges
-    /// the text, the rule and the end date; nothing is checked here. A
+    /// level the `proposal` type accepts that `signer` holds. The wallet refuses
+    /// text or a rule outside the contract's limits before it signs, as not
+    /// sent, and Platform judges the end date; nothing is checked here. A
     /// network below protocol version 15 has no decision proposals, which is
     /// an error.
     ///

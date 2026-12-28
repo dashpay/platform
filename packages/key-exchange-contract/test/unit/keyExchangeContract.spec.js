@@ -15,7 +15,7 @@ describe('Key Exchange Contract', () => {
 
   it('should have only the private exchange type and no public indexes', () => {
     expect(Object.keys(schema)).to.deep.equal(['keyExchange']);
-    expect(schema.keyExchange.private).to.deep.equal({ entrySize: 5120, buckets: 256 });
+    expect(schema.keyExchange.private).to.deep.equal({ entrySize: 1371, buckets: 256 });
     expect(schema.keyExchange).not.to.have.property('indices');
     expect(schema.keyExchange.requiresIdentityDecryptionBoundedKey).to.equal(2);
     expect(schema.keyExchange.documentsMutable).to.equal(false);

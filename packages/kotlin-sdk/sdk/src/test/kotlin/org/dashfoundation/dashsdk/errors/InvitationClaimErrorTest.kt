@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** Codes 63-66 from the DashPay invitation claim (`rs-platform-wallet-ffi/src/error.rs`). */
+/** Codes 63-66 and 109 from the DashPay invitation claim (`rs-platform-wallet-ffi/src/error.rs`). */
 @RunWith(RobolectricTestRunner::class)
 class InvitationClaimErrorTest {
     @Test
@@ -52,6 +52,15 @@ class InvitationClaimErrorTest {
         assertTrue(refused is DashSdkError.PlatformWallet.AssetLockNotChainLocked)
         assertEquals(PaymentDelivery.MAYBE_SENT, refused.delivery)
         assertFalse(refused.isRetryable)
+
+        val tooSmall = map(109, """{"amountDuffs":300000,"requiredDuffs":465677}""", MAYBE_SENT)
+        assertTrue(tooSmall is DashSdkError.PlatformWallet.InvitationVoucherTooSmall)
+        tooSmall as DashSdkError.PlatformWallet.InvitationVoucherTooSmall
+        assertEquals(300_000uL, tooSmall.amountDuffs)
+        assertEquals(465_677uL, tooSmall.requiredDuffs)
+        assertEquals(PaymentDelivery.MAYBE_SENT, tooSmall.delivery)
+        assertFalse(tooSmall.isRetryable)
+        assertTrue(map(109, "{\"amountDuffs\":1}") is DashSdkError.PlatformWallet.Generic)
     }
 
     private companion object {

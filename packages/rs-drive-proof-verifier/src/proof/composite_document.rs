@@ -20,7 +20,7 @@
 //! node's unproven wire by the SDK if it chooses, but the canonical
 //! path proves.
 
-use crate::verify::{document_query_proof_bytes, verify_tenderdash_proof, MapProvedBudgetError};
+use crate::verify::{document_query_proof_bytes, verify_tenderdash_proof, MapClientRefusalError};
 use crate::{ContextProvider, Error, FromProof};
 use dapi_grpc::platform::v0::{GetDocumentsResponse, Proof, ResponseMetadata};
 use dapi_grpc::platform::VersionedGrpcResponse;
@@ -149,7 +149,7 @@ pub fn verify_composite_documents_proof(
             document_query_proof_bytes(proof, mtd, platform_version)?,
             platform_version,
         )
-        .map_proved_budget_error(proof, mtd, provider)?;
+        .map_client_refusal_error(proof, mtd, provider)?;
 
     verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 

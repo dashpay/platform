@@ -8,9 +8,18 @@ enum DashSdkMnemonicStorage: Equatable {
     case hostHeld
 }
 
+/// `DevnetOptions` of `src/types.ts`, as given: the Swift SDK checks the name
+/// and the URL.
+struct DashSdkDevnetOptions: Equatable, Sendable {
+    let name: String
+    /// `nil`: the Swift SDK's own URL for `name`, `SDK.devnetQuorumBaseURL(name:)`.
+    let quorumURL: String?
+}
+
 /// Converts checked argument values into the Swift SDK's types, and the SDK's
 /// results back into the shapes of `src/types.ts`: bytes as lowercase hex
-/// without `0x`, every 64-bit quantity as a decimal string, account numbers,
+/// without `0x` (a Core txid or block hash in display order, `displayHex`),
+/// every 64-bit quantity as a decimal string, account numbers,
 /// indexes, limits and page counts as numbers. The arguments' JavaScript
 /// types, hex and decimal strings are checked first, by `DashSdkArguments`.
 ///
@@ -25,9 +34,30 @@ enum DashSdkMarshal {
         switch text {
         case "mainnet": return .mainnet
         case "testnet": return .testnet
+        case "devnet": return .devnet
         default:
-            throw DashSdkBridgeError("\(name) must be \"mainnet\" or \"testnet\"")
+            throw DashSdkBridgeError("\(name) must be \"mainnet\", \"testnet\" or \"devnet\"")
         }
+    }
+
+    /// `OpenManagerOptions.devnet`: required for the devnet network, refused
+    /// for every other one. Same refusal text as the Android module.
+    static func devnet(_ options: DashSdkObject, network: Network) throws -> DashSdkDevnetOptions? {
+        let given = try options.optionalObject("devnet")
+        guard network == .devnet else {
+            if given != nil {
+                throw DashSdkBridgeError("\(options.name).devnet is only for network 'devnet'")
+            }
+            return nil
+        }
+        guard let given else {
+            throw DashSdkBridgeError(
+                "\(options.name).devnet is missing: network 'devnet' needs the devnet's name")
+        }
+        return DashSdkDevnetOptions(
+            name: try DashSdkSyncArguments.cString(try given.string("name"), "\(given.name).name"),
+            quorumURL: try DashSdkSyncArguments.cString(
+                try given.optionalString("quorumUrl"), "\(given.name).quorumUrl"))
     }
 
     /// `ContextProvider`; `nil` when the option was not given.
@@ -92,6 +122,49 @@ enum DashSdkMarshal {
         ids.map(hex)
     }
 
+    /// A Core outpoint as the SDKs store it: the txid in wire order, then the
+    /// output index as 4 little-endian bytes.
+    static let rawOutPointLength = 36
+
+    /// A Core hash the Swift SDK holds in wire order (a txid, a block hash)
+    /// as the hex block explorers, Dash Core and the DashPay payments list
+    /// show: its bytes reversed. Every Core txid and block hash the module
+    /// returns is written with this, so they all read in that one order.
+    static func displayHex(_ wire: Data) -> String {
+        hex(Data(wire.reversed()))
+    }
+
+    /// `displayHex` of `wire`, or `null` when there is none or it is empty
+    /// (a row that records no hash).
+    static func displayHexOrNull(_ wire: Data?) -> Any {
+        guard let wire, !wire.isEmpty else { return NSNull() }
+        return displayHex(wire)
+    }
+
+    /// A stored 36-byte outpoint (`rawOutPointLength`) as its txid in display
+    /// order and its output index. `name` names the value in the `bridge`
+    /// error a row of another length gets.
+    static func outPoint(_ raw: Data, _ name: String) throws -> (txid: String, vout: UInt32) {
+        guard raw.count == rawOutPointLength else {
+            throw DashSdkBridgeError("\(name) must be \(rawOutPointLength) bytes, got \(raw.count)")
+        }
+        // An array indexes from 0; a `Data` slice keeps its parent's indices.
+        let bytes = [UInt8](raw)
+        let at = DashSdkArguments.txidLength
+        let vout: UInt32 = UInt32(bytes[at])
+            | UInt32(bytes[at + 1]) << 8
+            | UInt32(bytes[at + 2]) << 16
+            | UInt32(bytes[at + 3]) << 24
+        return (txid: displayHex(Data(bytes[0..<at])), vout: vout)
+    }
+
+    /// A stored 36-byte outpoint as `<display-order txid>:<vout>`, the text
+    /// the SDKs key asset-lock rows by.
+    static func outPointHex(_ raw: Data, _ name: String) throws -> String {
+        let split = try outPoint(raw, name)
+        return "\(split.txid):\(split.vout)"
+    }
+
     static func decimal(_ value: UInt64) -> String {
         String(value)
     }
@@ -136,6 +209,7 @@ enum DashSdkMarshal {
                 return [
                     "account": NSNumber(value: number),
                     "spendableCredits": decimal(entry.spendableCredits),
+                    "reservedCredits": decimal(entry.reservedCredits),
                     "established": entry.established,
                     "lastScannedIndex": orNull(entry.lastScannedIndex.map(decimal)),
                     "source": balanceSource(entry.source),
@@ -144,6 +218,7 @@ enum DashSdkMarshal {
             return [
                 "kind": "ready",
                 "ordinarySpendableCredits": decimal(ready.ordinarySpendableCredits),
+                "ordinaryReservedCredits": decimal(ready.ordinaryReservedCredits),
                 "ordinaryBalanceEstablished": ready.ordinaryBalanceEstablished,
                 "accounts": accounts,
             ]
@@ -176,6 +251,8 @@ enum DashSdkMarshal {
             change = ["kind": "unchanged"]
         case .changed(let previous):
             change = ["kind": "changed", "previous": tipRecipient(previous)]
+        case .maybePaid(let recipient):
+            change = ["kind": "maybePaid", "recipient": tipRecipient(recipient)]
         }
         return [
             "recipient": tipRecipient(review.recipient),
@@ -207,7 +284,9 @@ enum DashSdkMarshal {
 
     /// `ShieldedActivityEntry`: one `PersistentShieldedActivity` row, its
     /// numbers unchanged. A fee or block height the row does not have, and an
-    /// empty identity, counterparty or memo, are `null`.
+    /// empty identity, counterparty or memo, are `null`. `memoText` is the
+    /// memo's text as the wallet reads it
+    /// (`PlatformWalletManager.shieldedMemoText`), `null` when it has none.
     static func activityEntry(_ row: PersistentShieldedActivity) -> [String: Any] {
         [
             "account": NSNumber(value: row.accountIndex),
@@ -222,6 +301,7 @@ enum DashSdkMarshal {
             "identityId": nonEmptyHex(row.identityId),
             "counterparty": nonEmptyHex(row.counterparty),
             "memo": nonEmptyHex(row.memo),
+            "memoText": orNull(PlatformWalletManager.shieldedMemoText(row.memo)),
         ]
     }
 

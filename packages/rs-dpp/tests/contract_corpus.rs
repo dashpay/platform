@@ -25,7 +25,7 @@ use dpp::serialization::{
     PlatformSerializable, PlatformSerializableWithPlatformVersion,
 };
 use dpp::version::PlatformVersion;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Loads a stored contract the way Drive does: trusted bytes, no full validation.
 fn load(contract: &CorpusContract, platform_version: &PlatformVersion) -> DataContract {
@@ -836,4 +836,41 @@ fn should_expand_every_corpus_contract_to_far_less_than_the_cap() {
         largest.1,
         largest.0
     );
+}
+
+/// No document type registered on mainnet or testnet names nearly as many other contracts in its
+/// references as `max_referenced_contracts_per_document`, so an update of any of them still
+/// registers at protocol version 16.
+#[test]
+fn should_name_fewer_other_contracts_than_the_limit_in_every_corpus_document_type() {
+    let platform_version = PlatformVersion::latest();
+    let limit = usize::from(
+        platform_version
+            .system_limits
+            .max_referenced_contracts_per_document
+            .expect("expected the latest version to limit the contracts a type names"),
+    );
+    let mut most = 0;
+    for contract in contracts() {
+        let loaded = load(&contract, platform_version);
+        for (name, document_type) in loaded.document_types() {
+            let named: BTreeSet<_> = document_type
+                .as_ref()
+                .reference_declarations()
+                .filter_map(|(_, reference)| reference.target())
+                .flat_map(|target| target.leaves())
+                .filter_map(|leaf| leaf.as_any_document_reference()?.contract_id)
+                .filter(|contract_id| *contract_id != loaded.id())
+                .collect();
+            assert!(
+                named.len() <= limit,
+                "{:?} contract {} type {name} names {} other contracts",
+                contract.network,
+                contract.id,
+                named.len()
+            );
+            most = most.max(named.len());
+        }
+    }
+    assert_eq!(most, 2);
 }

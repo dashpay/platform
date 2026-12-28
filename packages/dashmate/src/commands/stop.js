@@ -47,7 +47,7 @@ export default class StopCommand extends ConfigBaseCommand {
     const tasks = new Listr(
       [
         {
-          task: async () => stopNodeTask(config),
+          task: async () => stopNodeTask(config, { allowSidecarOnly: !isSafe }),
         },
       ],
       {

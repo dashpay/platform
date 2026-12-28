@@ -29,3 +29,21 @@ pub(super) fn written_in_the_owners_name<'a>(
         owner_id: Some(owner_id.to_buffer()),
     }
 }
+
+/// A replace or a price update of `document` signed by `signer_id`, written in its owner's name
+/// ([`written_in_the_owners_name`]).
+///
+/// The owner's own write names the owner the storage holder, whoever `storage_holder_id` says
+/// held the storage until then, as on a document type without permissions: the owner pays for
+/// the bytes it adds, so their refund is the owner's and not that of the contract owner who
+/// sponsored the document. A write by any other identity leaves the storage with whoever holds
+/// it.
+pub(super) fn signed_in_the_owners_name<'a>(
+    document: Document,
+    signer_id: Identifier,
+    storage_holder_id: Option<Identifier>,
+    epoch: &Epoch,
+) -> OwnedDocumentInfo<'a> {
+    let storage_holder_id = storage_holder_id.filter(|_| signer_id != document.owner_id());
+    written_in_the_owners_name(document, storage_holder_id, epoch)
+}

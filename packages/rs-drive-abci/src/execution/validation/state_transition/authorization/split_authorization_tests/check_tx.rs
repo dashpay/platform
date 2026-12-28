@@ -18,6 +18,7 @@ use crate::execution::validation::state_transition::test_helpers::{
 };
 use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::address_funds::AddressFundsFeeStrategyStep::{DeductFromInput, ReduceOutput};
 use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
@@ -108,7 +109,10 @@ async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition,
     (legacy, split, owner.identity.id(), key.id())
 }
 
-fn set_witness_limit(p: &Platform, max_witness_bytes: i64) {
+pub(in crate::execution::validation::state_transition) fn set_witness_limit(
+    p: &Platform,
+    max_witness_bytes: i64,
+) {
     let tx = p.drive.grove.start_transaction();
     p.store_consensus_params(
         &ConsensusParams {
@@ -145,7 +149,7 @@ async fn should_enforce_the_encoded_witness_entry_limit() {
 async fn should_retry_the_same_pair_after_activation_and_pause() {
     let mut p = platform();
     let (legacy, split, ..) = transfers(&mut p).await;
-    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+    for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
         unpaid(check(&p, &split, FirstTimeCheck, version));
         assert_eq!(check(&p, &legacy, FirstTimeCheck, version).code, 0);
     }
@@ -629,6 +633,26 @@ async fn should_recheck_asset_lock_consumption_and_refuse_bad_possession_proofs(
     )
     .unwrap();
     unpaid(check(&p, &raw, Recheck, VERSION));
+}
+
+#[tokio::test]
+async fn should_refuse_an_identity_create_with_an_expired_key_unpaid() {
+    let p = platform();
+    let last_block_time_ms = p.state.load().last_block_info().time_ms;
+    for (expires_at, expired) in [(last_block_time_ms, true), (last_block_time_ms + 1, false)] {
+        let st = create_expiring_at(902, KeyType::ML_DSA_65, Some(expires_at)).await;
+        let raw = RawStateTransition::split(&st, None, VERSION).unwrap();
+        for level in [FirstTimeCheck, Recheck] {
+            let response = check(&p, &raw, level, VERSION);
+            if expired {
+                // IdentityPublicKeyAlreadyExpiredError
+                assert_eq!(response.code, 40219);
+                unpaid(response);
+            } else {
+                assert_eq!(response.code, 0, "{}", response.info);
+            }
+        }
+    }
 }
 
 #[tokio::test]

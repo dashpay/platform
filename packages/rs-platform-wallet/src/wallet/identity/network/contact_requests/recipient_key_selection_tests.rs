@@ -1,5 +1,7 @@
 use super::*;
 use crate::test_support::prelude::*;
+use dpp::data_contracts::SystemDataContract;
+use dpp::identity::contract_bounds::ContractBounds;
 
 fn key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
     IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -125,4 +127,70 @@ fn own_key_selector_errors_when_only_encryption_key_is_disabled() {
 
     let err = select_own_encryption_key(&identity).unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
+}
+
+fn bound_key(id: u32, purpose: Purpose, bounds: ContractBounds) -> IdentityPublicKey {
+    let IdentityPublicKey::V0(mut key) = key(id, KeyType::ECDSA_SECP256K1, purpose) else {
+        panic!("the fixture builds a version 0 key");
+    };
+    key.contract_bounds = Some(bounds);
+    key.into()
+}
+
+fn another_contract() -> ContractBounds {
+    ContractBounds::SingleContract {
+        id: Identifier::from([0xCC; 32]),
+    }
+}
+
+/// A key bound to another contract, or to another document type of DashPay, is refused by the
+/// seal of a private request, so neither selector chooses it, also where it is the only one.
+#[test]
+fn should_refuse_an_identity_whose_only_keys_are_bound_elsewhere() {
+    let dashpay_profile = ContractBounds::SingleContractDocumentType {
+        id: SystemDataContract::Dashpay.id(),
+        document_type_name: "profile".to_string(),
+    };
+    for bounds in [another_contract(), dashpay_profile] {
+        let identity = identity_with_keys(vec![
+            bound_key(3, Purpose::ENCRYPTION, bounds.clone()),
+            bound_key(4, Purpose::DECRYPTION, bounds),
+        ]);
+        assert_matches!(
+            select_own_encryption_key(&identity),
+            Err(PlatformWalletError::InvalidIdentityData(_))
+        );
+        assert_matches!(
+            select_recipient_key_index(&identity),
+            Err(PlatformWalletError::InvalidIdentityData(_))
+        );
+    }
+}
+
+/// Beside a key bound elsewhere, a key bound to DashPay's contact requests, to DashPay as a
+/// whole or to nothing is the one chosen, also where the other comes first or is the preferred
+/// DECRYPTION key.
+#[test]
+fn should_pass_over_a_key_bound_elsewhere_for_one_a_contact_request_may_use() {
+    let dashpay = SystemDataContract::Dashpay.id();
+    for bounds in [
+        Some(ContractBounds::SingleContractDocumentType {
+            id: dashpay,
+            document_type_name: "contactRequest".to_string(),
+        }),
+        Some(ContractBounds::SingleContract { id: dashpay }),
+        None,
+    ] {
+        let usable = match bounds {
+            Some(bounds) => bound_key(5, Purpose::ENCRYPTION, bounds),
+            None => key(5, KeyType::ECDSA_SECP256K1, Purpose::ENCRYPTION),
+        };
+        let identity = identity_with_keys(vec![
+            bound_key(3, Purpose::ENCRYPTION, another_contract()),
+            bound_key(4, Purpose::DECRYPTION, another_contract()),
+            usable,
+        ]);
+        assert_eq!(select_own_encryption_key(&identity).unwrap().id(), 5);
+        assert_eq!(select_recipient_key_index(&identity).unwrap(), 5);
+    }
 }

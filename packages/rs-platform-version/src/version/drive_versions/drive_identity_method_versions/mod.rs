@@ -35,6 +35,10 @@ pub struct DriveIdentityWithdrawalMethodVersions {
     /// Sum what the queued and broadcast withdrawal transactions take out of Core's credit
     /// pool once mined. Exists from protocol version 14.
     pub fetch_in_flight_withdrawal_amount: OptionalFeatureVersion,
+    /// Remove what the withdrawal limits no longer read: expired withdrawal reservations and
+    /// credit inflows, and old Core credit pool balances. The last two subtrees exist from
+    /// protocol version 14.
+    pub remove_expired_withdrawal_limit_entries: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +65,7 @@ pub struct DriveIdentityWithdrawalTransactionQueueMethodVersions {
     pub dequeue_untied_withdrawal_transactions: FeatureVersion,
     pub remove_broadcasted_withdrawal_transactions_after_completion_operations: FeatureVersion,
     pub move_broadcasted_withdrawal_transactions_back_to_queue_operations: FeatureVersion,
+    pub has_queued_untied_withdrawal_transactions: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -194,6 +199,8 @@ pub struct DriveIdentityKeysBudgetMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveIdentityKeysFetchMethodVersions {
+    /// Resolve the payout key of a withdrawal without an output script.
+    pub fetch_withdrawal_destination_key: FeatureVersion,
     pub fetch_all_current_identity_keys: FeatureVersion,
     pub fetch_all_identity_keys: FeatureVersion,
     pub fetch_identities_all_keys: FeatureVersion,

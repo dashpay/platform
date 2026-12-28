@@ -1,7 +1,7 @@
 use crate::version::fee::document_reference::FeeDocumentReferenceVersion;
 
-/// Introduced with protocol version 14 (4.2), the first version that parses `chooseFirst`;
-/// every fee schedule references it, and none before 14 reads it.
+/// Every fee schedule includes these fields. Check tx uses the query allowance for creates
+/// from protocol version 12. Protocol version 14 is the first to parse `chooseFirst`.
 ///
 /// A competitor costs about 50,000 credits to read and hash for a commitment of a few
 /// fixed-size hashes (the document load and its index walk, plus a two-block double SHA-256),
@@ -35,10 +35,12 @@ use crate::version::fee::document_reference::FeeDocumentReferenceVersion;
 /// These are examples, not bounds: a transition's size caps the bytes it carries, and a stored
 /// document can take more than its transition did (a typed array stores every element at its
 /// full width). Check tx reserves 12,000,000 credits (0.00012 DASH), well above either, for
-/// each lookup query a create's references may make. It
-/// bounds the balance a signer is held to, not the gas the transition is counted as wanting,
-/// which check tx reports without it. The field is added in place: only check tx reads it, and
-/// no lookup parses before protocol version 14.
+/// each document read a reference can make by ID or by lookup on a create, or can repeat on a
+/// replace. The same allowance covers token references and potential removal record reads.
+/// From protocol version 12, when check tx skips state validation, it reserves one allowance
+/// per create for its by-id read or index-only probes. Check tx estimates contract fetches
+/// separately using the maximum stored contract size. These estimates count toward the
+/// payer's required balance and are excluded from reported gas. A block bills its actual reads.
 pub const FEE_DOCUMENT_REFERENCE_VERSION1: FeeDocumentReferenceVersion =
     FeeDocumentReferenceVersion {
         choose_first_credits_per_candidate: 100_000,

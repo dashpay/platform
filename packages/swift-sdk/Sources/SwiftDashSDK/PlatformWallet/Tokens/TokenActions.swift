@@ -257,10 +257,10 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// language code and its decimals. The change replaces all of them at
     /// once, so it carries the localizations that stay as well as the ones
     /// that change. Platform decides whether the signing identity may change
-    /// the conventions. On a configuration update at protocol version 16 it
-    /// does not check the names, the language codes or the decimals, which
-    /// it checks when a contract is created or updated as a whole: what is
-    /// sent here is what the token gets.
+    /// the conventions. From protocol version 16 it also refuses names,
+    /// language codes and decimals that a new token may not have. Earlier
+    /// versions do not check them on a configuration update: what is sent
+    /// here is what the token gets.
     case conventions(TokenConventions)
 
     /// FFI tag for `change_item_tag`. Must agree with the constants in
@@ -327,11 +327,10 @@ extension ManagedPlatformWallet {
     /// `contractId` from `identityId` to `recipient`.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
-    /// the wallet's key types, smallest signature first; a CRITICAL
-    /// TRANSFER key when no AUTHENTICATION key qualifies. The
-    /// `signingKeyId` argument is reserved for a future "explicit key
-    /// id" mode and is ignored by the current FFI.
+    /// is selected on the Rust side by the wallet's token key rule
+    /// (`token_resolve_signing_key` and `usable_signing_key` in
+    /// rs-platform-wallet). The `signingKeyId` argument is reserved for
+    /// a future "explicit key id" mode and is ignored by the current FFI.
     ///
     /// Lifetime contract: same as `createDataContract` — the
     /// `signer` instance MUST stay alive for the entire `await`.
@@ -392,11 +391,10 @@ extension ManagedPlatformWallet {
     /// group-action semantics.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
-    /// the wallet's key types, smallest signature first (a TRANSFER key
-    /// signs only a lone transfer or claim). The `signingKeyId`
-    /// argument is reserved for a future "explicit key id" mode and is
-    /// ignored by the current FFI.
+    /// is selected on the Rust side by the wallet's token key rule
+    /// (`token_resolve_signing_key` and `usable_signing_key` in
+    /// rs-platform-wallet). The `signingKeyId` argument is reserved for
+    /// a future "explicit key id" mode and is ignored by the current FFI.
     ///
     /// - Returns: The proof-verified post-burn balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a

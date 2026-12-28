@@ -14,6 +14,7 @@ use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, P
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Network, Utxo};
 use platform_wallet::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, CoreChangeSet, PersistenceError,
@@ -35,8 +36,8 @@ use rusqlite::limits::Limit;
 /// Real external-pool `AddressInfo`s for a wallet's Standard BIP44 account 0,
 /// sorted by derivation index — genuine scripts that round-trip.
 fn external_infos(seed_byte: u8) -> Vec<AddressInfo> {
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -896,8 +897,8 @@ fn distinct_dashpay_friends_do_not_collide_in_pool() {
 /// Reference: dashpay/platform#4113.
 #[test]
 fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0x33u8; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x33u8; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1023,8 +1024,8 @@ fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
 
 #[test]
 fn conflicting_typed_pool_key_is_rejected_and_original_survives_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xA1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xA1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1076,8 +1077,8 @@ fn conflicting_typed_pool_key_is_rejected_and_original_survives_load() {
 
 #[test]
 fn untyped_pool_key_cannot_overwrite_persisted_typed_key() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xA3; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xA3; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1196,8 +1197,8 @@ fn malformed_typed_pool_key_widths_are_rejected_before_insert() {
 fn should_reject_mismatched_pool_key_nullability_on_load() {
     for (case, clear_column) in ["key_type", "public_key"].into_iter().enumerate() {
         let seed = 0xB5 + case as u8;
-        let wallet = Wallet::from_seed_bytes(
-            [seed; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([seed; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1269,8 +1270,8 @@ fn should_reject_mismatched_pool_key_nullability_on_load() {
 
 #[test]
 fn identical_typed_pool_key_is_idempotent() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xB1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xB1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1310,8 +1311,8 @@ fn identical_typed_pool_key_is_idempotent() {
 
 #[test]
 fn typed_pool_key_at_fresh_index_succeeds() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xC1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xC1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1359,8 +1360,8 @@ fn typed_pool_key_at_fresh_index_succeeds() {
 
 #[test]
 fn should_restore_platform_node_entry_identical_to_registration() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xD1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xD1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1423,8 +1424,8 @@ fn should_restore_platform_node_entry_identical_to_registration() {
 
 #[test]
 fn should_reject_platform_node_row_with_ecdsa_key_type_on_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xD2; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xD2; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1476,8 +1477,8 @@ fn should_reject_platform_node_row_with_ecdsa_key_type_on_load() {
 
 #[test]
 fn should_reject_platform_node_row_with_short_eddsa_key_on_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xD3; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xD3; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1529,8 +1530,8 @@ fn should_reject_platform_node_row_with_short_eddsa_key_on_load() {
 
 #[test]
 fn should_restore_keyless_platform_node_row_address_only_on_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xD4; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xD4; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1610,8 +1611,8 @@ fn should_restore_keyless_platform_node_row_address_only_on_load() {
 #[test]
 fn should_reject_half_null_platform_node_row_on_load() {
     for (case, clear_column) in ["key_type", "public_key"].into_iter().enumerate() {
-        let wallet = Wallet::from_seed_bytes(
-            [0xD5 + case as u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0xD5 + case as u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1667,8 +1668,8 @@ fn should_reject_half_null_platform_node_row_on_load() {
 #[test]
 fn should_tolerate_undecodable_typed_platform_node_script_once() {
     for (case, used) in [false, true].into_iter().enumerate() {
-        let wallet = Wallet::from_seed_bytes(
-            [0xD8 + case as u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0xD8 + case as u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1745,8 +1746,8 @@ fn should_tolerate_undecodable_typed_platform_node_script_once() {
 
 #[test]
 fn should_restore_reserved_and_used_typed_platform_node_rows() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xDC; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xDC; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1869,14 +1870,14 @@ fn should_reject_platform_node_key_corruption_before_undecodable_script_toleranc
 
     for (case_idx, (label, sql, expected_reason)) in cases.into_iter().enumerate() {
         let seed = 0xE0 + case_idx as u8;
-        let sick_wallet = Wallet::from_seed_bytes(
-            [seed; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([seed; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [seed.wrapping_add(0x40); 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([seed.wrapping_add(0x40); 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1967,8 +1968,8 @@ fn should_reject_platform_node_key_corruption_before_undecodable_script_toleranc
 
     // A used row with both corruptions is tolerated at the used-script pass
     // under Recovery, then still isolated by platform-node key validation.
-    let used_wallet = Wallet::from_seed_bytes(
-        [0xE5; 64],
+    let used_wallet = Wallet::from_seed(
+        Seed::new([0xE5; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -2024,8 +2025,8 @@ fn should_reject_platform_node_key_corruption_before_undecodable_script_toleranc
 
 #[test]
 fn should_count_each_used_row_with_identical_undecodable_script() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xE6; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xE6; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -2102,8 +2103,8 @@ fn should_count_each_used_row_with_identical_undecodable_script() {
 fn should_preserve_key_validation_order_and_errors_per_account_type() {
     // 1. Platform-node row tagged ECDSA with 32 bytes: width check runs before curve check.
     {
-        let wallet = Wallet::from_seed_bytes(
-            [0xE7; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0xE7; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2157,8 +2158,8 @@ fn should_preserve_key_validation_order_and_errors_per_account_type() {
         .enumerate()
     {
         let seed = 0xE8 + case_idx as u8;
-        let wallet = Wallet::from_seed_bytes(
-            [seed; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([seed; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2250,8 +2251,8 @@ fn should_preserve_key_validation_order_and_errors_per_account_type() {
 
     // 3. Platform-node row with out-of-range key_type tag reports outside 0..=2.
     {
-        let wallet = Wallet::from_seed_bytes(
-            [0xE9; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0xE9; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2303,8 +2304,8 @@ fn should_preserve_key_validation_order_and_errors_per_account_type() {
 
     // 4. Non-platform account with out-of-range key_type reports account/type mismatch.
     {
-        let wallet = Wallet::from_seed_bytes(
-            [0xEA; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0xEA; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2375,8 +2376,8 @@ fn should_preserve_key_validation_order_and_errors_per_account_type() {
 
 #[test]
 fn should_report_invalid_column_type_for_text_platform_node_key() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xEB; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xEB; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -2424,8 +2425,8 @@ fn should_report_invalid_column_type_for_text_platform_node_key() {
 
 #[test]
 fn should_not_skip_unreadable_platform_node_script_when_used_is_two() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xEC; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xEC; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -2528,8 +2529,8 @@ fn should_not_skip_unreadable_platform_node_script_when_used_is_two() {
     // A standard BIP44 row with used = 2, an unreadable script, and no
     // reservation keeps the base `bool` skip: Strict loads cleanly and
     // Recovery records no extra degradation incident.
-    let std_wallet = Wallet::from_seed_bytes(
-        [0xEF; 64],
+    let std_wallet = Wallet::from_seed(
+        Seed::new([0xEF; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -2615,14 +2616,14 @@ fn should_not_skip_unreadable_platform_node_script_when_used_is_two() {
 
 #[test]
 fn should_isolate_standard_wallet_with_oversized_key_and_unreadable_script_under_recovery() {
-    let sick_wallet = Wallet::from_seed_bytes(
-        [0xF0; 64],
+    let sick_wallet = Wallet::from_seed(
+        Seed::new([0xF0; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
     .expect("sick wallet");
-    let healthy_wallet = Wallet::from_seed_bytes(
-        [0xF1; 64],
+    let healthy_wallet = Wallet::from_seed(
+        Seed::new([0xF1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -2754,14 +2755,14 @@ fn should_preserve_platform_node_validation_priority_across_rows() {
     //    a short EdDSA key: every typed row's structure/width is checked before
     //    any curve check, so the width error at index 1 must win.
     {
-        let sick_wallet = Wallet::from_seed_bytes(
-            [0xF2; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([0xF2; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [0xF3; 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([0xF3; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2861,14 +2862,14 @@ fn should_preserve_platform_node_validation_priority_across_rows() {
     //    ECDSA key: deferring the keyless script error must not disable the
     //    curve check on later typed rows, so the wrong-curve error must win.
     {
-        let sick_wallet = Wallet::from_seed_bytes(
-            [0xF4; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([0xF4; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [0xF5; 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([0xF5; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2970,14 +2971,14 @@ fn should_preserve_platform_node_validation_priority_across_rows() {
     //    the ordinary max-index `u32` cast keeps Phase 1a `BlobTooLarge` ahead
     //    of `IntegerRange`.
     {
-        let sick_wallet = Wallet::from_seed_bytes(
-            [0xFA; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([0xFA; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [0xFB; 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([0xFB; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3081,14 +3082,14 @@ fn should_preserve_platform_node_validation_priority_across_rows() {
     //    `u32::MAX`: typed validation must still run before the keyless row's
     //    index cast, so the wrong-curve error beats `IntegerRange`.
     {
-        let sick_wallet = Wallet::from_seed_bytes(
-            [0xFC; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([0xFC; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [0xFD; 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([0xFD; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3208,14 +3209,14 @@ fn should_validate_later_platform_node_key_before_earlier_undecodable_script() {
     ];
 
     for (label, row1_sql, expected_reason, expected_script_incidents) in cases {
-        let sick_wallet = Wallet::from_seed_bytes(
-            [0xED; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([0xED; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [0xEE; 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([0xEE; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3315,14 +3316,14 @@ fn should_recover_large_unreadable_keyless_platform_node_scripts_and_preserve_or
     // 1. Recovery restores healthy keyless + typed rows and counts each large
     //    unreadable keyless script without disrupting a healthy sibling wallet.
     {
-        let damaged_wallet = Wallet::from_seed_bytes(
-            [0xF6; 64],
+        let damaged_wallet = Wallet::from_seed(
+            Seed::new([0xF6; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("damaged wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [0xF7; 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([0xF7; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3418,14 +3419,14 @@ fn should_recover_large_unreadable_keyless_platform_node_scripts_and_preserve_or
     // 2. Large unreadable keyless scripts at indices 0..2 followed by a typed
     //    wrong-curve row at index 2 still report the typed wrong-curve error.
     {
-        let sick_wallet = Wallet::from_seed_bytes(
-            [0xF8; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([0xF8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [0xF9; 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([0xF9; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3532,14 +3533,14 @@ fn should_preserve_platform_node_max_index_and_pool_type_priority() {
         expected_kind: &'static str,
         check_err: impl FnOnce(&WalletStorageError),
     ) {
-        let sick_wallet = Wallet::from_seed_bytes(
-            [seed; 64],
+        let sick_wallet = Wallet::from_seed(
+            Seed::new([seed; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
         .expect("sick wallet");
-        let healthy_wallet = Wallet::from_seed_bytes(
-            [seed.wrapping_add(1); 64],
+        let healthy_wallet = Wallet::from_seed(
+            Seed::new([seed.wrapping_add(1); 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )

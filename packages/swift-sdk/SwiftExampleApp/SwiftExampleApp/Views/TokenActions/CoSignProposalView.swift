@@ -420,7 +420,7 @@ struct CoSignProposalView: View {
                     self.isSubmitting = false
                     self.submitMessage = .init(
                         title: "Co-sign failed",
-                        message: error.localizedDescription
+                        message: PlatformRefusalText.describe(error)
                     )
                     // Platform may have recorded the signature although the
                     // call failed here.
@@ -608,6 +608,7 @@ struct CoSignProposalView: View {
         if let reason = ContractDownloader.storeConfigUpdateOutcome(
             outcome,
             contractId: contractId,
+            network: identity.network,
             modelContext: modelContext
         ) {
             return "The change is applied, but the updated contract could not be saved on this "

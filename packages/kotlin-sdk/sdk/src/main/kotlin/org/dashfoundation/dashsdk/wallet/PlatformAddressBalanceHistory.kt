@@ -32,8 +32,9 @@ data class PlatformAddressBalanceHistory(
  * One balance change of a wallet address in Platform's recent zone. Port of Swift's
  * `BalanceHistoryEntry`.
  *
- * @property addressType 0 = P2PKH, 1 = P2SH.
- * @property hashHex lowercase hex of the 20-byte address hash.
+ * @property addressType 0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH.
+ * @property hashHex lowercase hex of the address hash: 20 bytes for P2PKH and P2SH, 32 for
+ *   P2PQKH and P2PQSH.
  * @property address the DIP-18 bech32m form of the address on the wallet's network, encoded
  *   by Rust.
  */
@@ -60,8 +61,9 @@ data class BalanceHistoryEntry(
  * One compacted balance change of a wallet address: a block range merged into one change.
  * Port of Swift's `CompactedBalanceHistoryEntry`.
  *
- * @property addressType 0 = P2PKH, 1 = P2SH.
- * @property hashHex lowercase hex of the 20-byte address hash.
+ * @property addressType 0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH.
+ * @property hashHex lowercase hex of the address hash: 20 bytes for P2PKH and P2SH, 32 for
+ *   P2PQKH and P2PQSH.
  * @property address the bech32m form of the address on the wallet's network, encoded by Rust.
  */
 data class CompactedBalanceHistoryEntry(
@@ -89,8 +91,9 @@ data class CompactedBalanceHistoryEntry(
 }
 
 /**
- * Balance changes of this wallet's platform addresses (every platform payment account): the
- * recent zone, and the compacted zone too when [includeCompacted] is set. Port of Swift's
+ * Balance changes of this wallet's platform addresses (every platform payment account, and its
+ * own post-quantum P2PQKH addresses): the recent zone, and the compacted zone too when
+ * [includeCompacted] is set. Port of Swift's
  * `ManagedPlatformAddressWallet.balanceHistory(includeCompacted:minProvedHeight:)`.
  *
  * [minProvedHeight] is the [PlatformAddressBalanceHistory.provedHeight] of the history already
@@ -135,8 +138,7 @@ internal fun decodePlatformAddressBalanceHistory(blob: ByteArray): PlatformAddre
     val provedHeight = reader.u64()
     val recent = List(reader.count()) {
         val blockHeight = reader.u64()
-        val addressType = reader.u8()
-        val hashHex = reader.fixed(20).toHexLower()
+        val (addressType, hashHex) = reader.typeAndHash()
         val address = reader.address()
         val kind = reader.u8()
         val credits = reader.u64()
@@ -150,8 +152,7 @@ internal fun decodePlatformAddressBalanceHistory(blob: ByteArray): PlatformAddre
     val compacted = List(reader.count()) {
         val start = reader.u64()
         val end = reader.u64()
-        val addressType = reader.u8()
-        val hashHex = reader.fixed(20).toHexLower()
+        val (addressType, hashHex) = reader.typeAndHash()
         val address = reader.address()
         val kind = reader.u8()
         val credits = reader.u64()
@@ -167,6 +168,13 @@ internal fun decodePlatformAddressBalanceHistory(blob: ByteArray): PlatformAddre
     }
     reader.finish()
     return PlatformAddressBalanceHistory(recent, compacted, provedHeight)
+}
+
+/** An entry's storage bytes split into the type byte and the hash, as Swift's `typeAndHash`. */
+private fun BlobReader.typeAndHash(): Pair<Int, String> {
+    val storage = bytes()
+    if (storage.isEmpty()) throw DashSdkError.SerializationError("Balance history entry without an address")
+    return (storage[0].toInt() and 0xFF) to storage.copyOfRange(1, storage.size).toHexLower()
 }
 
 private fun BlobReader.address(): String = str().ifEmpty {

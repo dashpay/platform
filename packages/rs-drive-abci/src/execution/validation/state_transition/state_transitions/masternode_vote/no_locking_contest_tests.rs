@@ -1596,6 +1596,22 @@ async fn should_award_a_winner_whose_time_range_bucket_has_expired() {
         winner(&platform, &contract, platform_version),
         Some(alice.0.id())
     );
+    // The end of that block drops the buckets that expired by then, the winner's among
+    // them, which its insert wrote no entry in.
+    let transaction = platform.drive.grove.start_transaction();
+    platform
+        .drain_expired_time_range_windows(
+            &BlockInfo::default_with_time(start + join_window),
+            &transaction,
+            platform_version,
+        )
+        .expect("expected the block end to remove expired windows");
+    platform
+        .drive
+        .grove
+        .commit_transaction(transaction)
+        .unwrap()
+        .expect("expected to commit the block end");
     // Nothing the block dropped was written again: all of it is reclaimed.
     let report = platform
         .drive

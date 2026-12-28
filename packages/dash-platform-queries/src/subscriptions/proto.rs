@@ -1,7 +1,7 @@
 //! Conversion between [`StateTransitionFilter`] and its wire message.
 
 use super::{
-    check_filter_count, missing_action, DocumentAction, DocumentActionMatch, DocumentFilter, Role,
+    check_filters, missing_action, DocumentAction, DocumentActionMatch, DocumentFilter, Role,
     StateTransitionFilter, SubscriptionFilterError,
 };
 use crate::documents::document_query::{
@@ -24,12 +24,13 @@ use dpp::prelude::Identifier;
 use drive::query::{ValueClause, WhereClause};
 
 /// Build a subscription request for `filters`, scanning from `from_block_height` (inclusive),
-/// or from after the current tip when `None`.
+/// or from after the current tip when `None`. Filters no node takes are refused with
+/// [`Error::InvalidRequest`]; the rules that need a filter's data contract are left to the node.
 pub fn subscribe_request(
     filters: &[StateTransitionFilter],
     from_block_height: Option<u64>,
 ) -> Result<SubscribeToEventsRequest, Error> {
-    check_filter_count(filters.len()).map_err(|e| Error::Config(e.to_string()))?;
+    check_filters(filters).map_err(|e| Error::InvalidRequest(e.to_string()))?;
     Ok(SubscribeToEventsRequest {
         version: Some(Version::V0(SubscribeToEventsRequestV0 {
             filters: filters
@@ -51,6 +52,12 @@ impl StateTransitionFilter {
             StateTransitionFilter::Addresses { addresses, role } => {
                 state_transition_filter::Filter::Addresses(proto::AddressFilter {
                     addresses: addresses.iter().map(PlatformAddress::to_bytes).collect(),
+                    role: role_to_proto(*role) as i32,
+                })
+            }
+            StateTransitionFilter::Identities { identity_ids, role } => {
+                state_transition_filter::Filter::Identities(proto::IdentityFilter {
+                    identity_ids: identity_ids.iter().map(Identifier::to_vec).collect(),
                     role: role_to_proto(*role) as i32,
                 })
             }
@@ -82,6 +89,16 @@ impl StateTransitionFilter {
                             PlatformAddress::from_bytes(bytes)
                                 .map_err(|e| invalid(format!("invalid platform address: {e}")))
                         })
+                        .collect::<Result<_, _>>()?,
+                    role: role_from_proto(filter.role).map_err(invalid)?,
+                }
+            }
+            state_transition_filter::Filter::Identities(filter) => {
+                StateTransitionFilter::Identities {
+                    identity_ids: filter
+                        .identity_ids
+                        .iter()
+                        .map(|bytes| identifier(bytes).map_err(invalid))
                         .collect::<Result<_, _>>()?,
                     role: role_from_proto(filter.role).map_err(invalid)?,
                 }
@@ -122,7 +139,7 @@ fn narrowed(value: &Value) -> Result<Value, Error> {
 /// form, and neither has a list or a map.
 fn narrowed_scalar(value: &Value) -> Result<Value, Error> {
     let too_wide = || {
-        Error::Config(format!(
+        Error::InvalidRequest(format!(
             "the clause value {value:?} does not fit 64 bits, so it cannot be sent"
         ))
     };
@@ -132,7 +149,7 @@ fn narrowed_scalar(value: &Value) -> Result<Value, Error> {
             .map(Value::I64)
             .or_else(|_| u64::try_from(*n).map(Value::U64))
             .map_err(|_| too_wide()),
-        Value::Array(_) | Value::Map(_) => Err(Error::Config(
+        Value::Array(_) | Value::Map(_) => Err(Error::InvalidRequest(
             "a clause value is a scalar or a flat list of scalars; a nested list or a map \
              cannot be sent"
                 .to_string(),
@@ -159,7 +176,7 @@ fn action_match_to_proto(
 ) -> Result<document_filter::ActionMatch, Error> {
     let action_kind = action
         .action
-        .ok_or_else(|| Error::Config("a document action match must name its action".to_string()))?;
+        .ok_or_else(|| Error::InvalidRequest(missing_action()))?;
     Ok(document_filter::ActionMatch {
         action: Some(action_to_proto(action_kind) as i32),
         new_document_where: where_clauses_to_proto(&action.new_document_where)?,

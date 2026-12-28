@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -1694,12 +1695,21 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
 
     // Another document may already hold the new value of one of the type's unique indexes.
     if document_type.indexes().values().any(|index| index.unique) {
-        let uniqueness = platform.drive.validate_moderated_document_uniqueness(
-            contract,
-            document_type,
-            &changed,
-            Some(&changed_fields),
-            tx,
+        let uniqueness = validate_uniqueness_with_fee(
+            platform.drive,
+            block_info,
+            execution_context,
+            |operations| {
+                platform.drive.validate_moderated_document_uniqueness(
+                    contract,
+                    document_type,
+                    &changed,
+                    Some(&changed_fields),
+                    tx,
+                    operations,
+                    platform_version,
+                )
+            },
             platform_version,
         )?;
         if !uniqueness.is_valid() {
@@ -1985,12 +1995,21 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
     // What the hash does not pin: another document may have taken a value of one of the
     // type's unique indexes while the document was gone, and would clash with it.
     if document_type.indexes().values().any(|index| index.unique) {
-        let uniqueness = platform.drive.validate_moderated_document_uniqueness(
-            contract,
-            document_type,
-            &document,
-            None,
-            tx,
+        let uniqueness = validate_uniqueness_with_fee(
+            platform.drive,
+            block_info,
+            execution_context,
+            |operations| {
+                platform.drive.validate_moderated_document_uniqueness(
+                    contract,
+                    document_type,
+                    &document,
+                    None,
+                    tx,
+                    operations,
+                    platform_version,
+                )
+            },
             platform_version,
         )?;
         if !uniqueness.is_valid() {

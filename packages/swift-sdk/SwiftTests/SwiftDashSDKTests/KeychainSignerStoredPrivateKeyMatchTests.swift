@@ -8,9 +8,9 @@ import XCTest
 /// `KeychainSigner.storedPrivateKeyMatch`, Rust's check of the private key
 /// stored on this device for one identity key (named by its identity and key
 /// id), made without signing, for every key type a private key belongs to
-/// (EdDSA, BLS, ML-KEM, ECDSA P-384 and ML-KEM-768 ECDH P-384 included, which
-/// the signer does not sign with, and ML-DSA-65 ECDSA P-384, which it does;
-/// their private keys are 32, 64, 48, 112 and 80 bytes); and
+/// (EdDSA, BLS, ML-KEM and ML-KEM-768 ECDH P-384 included, which the signer
+/// does not sign with, and ECDSA P-384 and ML-DSA-65 ECDSA P-384, which it
+/// does; their private keys are 32, 64, 112, 48 and 80 bytes); and
 /// `deleteStoredPrivateKeyThatDoesNotMatch`, which deletes only that key's own
 /// stored copy, only while Rust refuses it, and only that one Keychain item.
 @MainActor
@@ -201,6 +201,16 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         XCTAssertEqual(match(signer, .mlDsa65EcdsaP384, compositeData, keyId: 3), .matches)
         try storeItem(privateKey, keyType: .mlDsa65EcdsaP384, data: compositeData, keyId: 3, in: keychain)
         XCTAssertEqual(match(signer, .mlDsa65EcdsaP384, compositeData, keyId: 3), .doesNotMatch)
+
+        // The hash of that composite key takes the same 80 bytes.
+        let hashedData = try keyData(.mlDsa65EcdsaP384Hash256, privateKey: compositeKey)
+        XCTAssertEqual(hashedData.count, 32)
+        try insertRow(.mlDsa65EcdsaP384Hash256, data: hashedData, keyId: 5, identifier: account(5), in: container)
+        defer { keychain.deleteKeyData(identifier: account(5)) }
+        try storeItem(compositeKey, keyType: .mlDsa65EcdsaP384Hash256, data: hashedData, keyId: 5, in: keychain)
+        XCTAssertEqual(match(signer, .mlDsa65EcdsaP384Hash256, hashedData, keyId: 5), .matches)
+        try storeItem(privateKey, keyType: .mlDsa65EcdsaP384Hash256, data: hashedData, keyId: 5, in: keychain)
+        XCTAssertEqual(match(signer, .mlDsa65EcdsaP384Hash256, hashedData, keyId: 5), .doesNotMatch)
 
         let kemCompositeKey = Data(repeating: 0x21, count: 112)
         let kemCompositeData = try keyData(.mlKem768EcdhP384, privateKey: kemCompositeKey)

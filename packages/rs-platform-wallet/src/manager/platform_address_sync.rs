@@ -189,9 +189,13 @@ impl PlatformAddressSyncManager {
                     WalletSyncOutcome::Err(e.to_string())
                 }
             };
-            // After the pass, inside the sweep: a shutdown that waits for
-            // the sweep waits for this too.
-            wallet.settle_pending_operations().await;
+            // The resume loop looks at pending operations between passes.
+            // While it is not running (it could not start on the runtime
+            // the wallet was loaded on, or its thread did not start), a pass
+            // looks, as it did before the loop.
+            if !self.sync.worker_is_running(WalletWorker::PendingOperations) {
+                wallet.settle_open_operations().await;
+            }
             summary.wallet_results.insert(wallet_id, outcome);
         }
 
@@ -237,7 +241,7 @@ impl PlatformAddressSyncManager {
         let config = self.current_config();
         let synced = wallet.platform().sync_balances(config).await;
         // As after a pass of the loop, which may not be running.
-        wallet.settle_pending_operations().await;
+        wallet.settle_open_operations().await;
         synced
     }
 }

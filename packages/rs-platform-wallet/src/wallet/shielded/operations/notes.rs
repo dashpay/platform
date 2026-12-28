@@ -100,7 +100,7 @@ pub(super) async fn extract_spends_and_recorded_anchor<S: ShieldedStore>(
         .map(|(spends, anchor)| (spends, anchor, height))
 }
 
-pub(super) fn select_recorded_spends<S: ShieldedStore>(
+pub(in crate::wallet::shielded) fn select_recorded_spends<S: ShieldedStore>(
     store: &S,
     notes: &[ShieldedNote],
     recorded: &HashSet<[u8; 32]>,
@@ -358,6 +358,38 @@ pub(super) async fn reserve_notes_covering_at_most<'a, S: ShieldedStore>(
     .await
 }
 
+/// `error`, or [`PlatformWalletError::ShieldedBalanceHeld`] in its place when it says that `id`'s
+/// free notes do not cover a spend while pending spends hold others of its unspent notes in
+/// `store`: the credits are held, not gone.
+pub(super) fn name_held_credits<S: ShieldedStore>(
+    error: PlatformWalletError,
+    store: &S,
+    id: SubwalletId,
+) -> PlatformWalletError {
+    // A sum that cannot be read names nothing: the refusal stays as it is.
+    with_held_credits(error, store.reserved_balance(id).unwrap_or(0))
+}
+
+/// [`name_held_credits`] with the reserved amount `held` read already.
+pub(super) fn with_held_credits(error: PlatformWalletError, held: u64) -> PlatformWalletError {
+    let (available, required) = match &error {
+        PlatformWalletError::ShieldedInsufficientBalance {
+            available,
+            required,
+        } => (*available, Some(*required)),
+        PlatformWalletError::ShieldedNoUnspentNotes => (0, None),
+        _ => return error,
+    };
+    if held == 0 {
+        return error;
+    }
+    PlatformWalletError::ShieldedBalanceHeld {
+        available,
+        held,
+        required,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn reserve_notes_matching<'a, S: ShieldedStore>(
     network_version_gate: Option<&Arc<dash_sdk::Sdk>>,
@@ -391,7 +423,7 @@ pub(super) async fn reserve_notes_matching<'a, S: ShieldedStore>(
                     fresh_selection: None,
                 })
             }
-            other => other?,
+            other => other.map_err(|e| name_held_credits(e, &*guard, id))?,
         };
     if let Some((kind, expected)) = expected_plan {
         let (selected, _, exact_fee) = &selection;
@@ -580,7 +612,8 @@ pub(super) async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
         min_actions,
         keys.len(),
         platform_version,
-    )?
+    )
+    .map_err(|e| name_held_credits(e, &*guard, id))?
     .into_owned();
     let predicted_fee = if platform_version.dpp.methods.archive_fee.is_some() {
         let keys: Vec<_> = keys.iter().map(|(_, key)| key.clone()).collect();

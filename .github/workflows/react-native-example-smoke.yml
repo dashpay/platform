@@ -295,6 +295,18 @@ jobs:
             "$MAESTRO_DIR/maestro" check-syntax "$flow"
           done
 
+      # Before the native build, so a Mac that cannot install it fails in a
+      # minute. Not from Homebrew: the runner's user may not own it.
+      - name: Set up CocoaPods
+        working-directory: packages/react-native-sdk/example
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            POD_DIR="$(bash e2e/install-cocoapods.sh "$RUNNER_TEMP/cocoapods")"
+            echo "$POD_DIR" >> "$GITHUB_PATH"
+            export PATH="$POD_DIR:$PATH"
+          fi
+          pod --version
+
       # Inline, as in swift-sdk-build.yml: composite actions choose their own
       # shell and do not take the quoted script path above. No cargo cache:
       # the persistent runner keeps ~/.cargo between jobs.
@@ -345,13 +357,6 @@ jobs:
           # intermediates at a time, as swift-sdk-build.yml does.
           PRUNE_CARGO_TARGETS: '1'
         run: bash packages/swift-sdk/build_ios.sh --target sim --profile release
-
-      - name: Set up CocoaPods
-        run: |
-          if ! command -v pod >/dev/null 2>&1; then
-            brew install cocoapods
-          fi
-          pod --version
 
       - name: Vendor the Swift SDK and install the pods
         working-directory: packages/react-native-sdk/example

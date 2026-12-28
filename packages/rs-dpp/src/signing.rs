@@ -1,7 +1,5 @@
 #[cfg(feature = "bls-signatures")]
 use crate::bls::{self, Signature};
-#[cfg(feature = "message-signing")]
-use crate::identity::identity_public_key::ecdsa_p384_private_key;
 use crate::identity::KeyType;
 use crate::serialization::PlatformMessageSignable;
 #[cfg(feature = "message-signature-verification")]
@@ -205,6 +203,18 @@ impl PlatformMessageSignable for &[u8] {
                     SimpleConsensusValidationResult::default()
                 }
             }
+            // The hash of a composite key proves no possession, for the same reason.
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                if !signature.is_empty() {
+                    SimpleConsensusValidationResult::new_with_error(
+                        SignatureError::SignatureShouldNotBePresentError(
+                            SignatureShouldNotBePresentError::new("ml_dsa_65_ecdsa_p384_hash256 keys should not have a signature as that would reveal the public key".to_string()),
+                        ).into()
+                    )
+                } else {
+                    SimpleConsensusValidationResult::default()
+                }
+            }
             KeyType::ML_DSA_65_ECDSA_P384 => {
                 if let Err(e) = ml_dsa_65_ecdsa_p384::verify_data_signature(
                     signable_data,
@@ -254,7 +264,11 @@ impl PlatformMessageSignable for &[u8] {
             | KeyType::SLH_DSA_SHA2_128S
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ML_DSA_44
-            | KeyType::ML_DSA_65_ECDSA_P384 => key_type.sign_with_private_key(private_key, self),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                key_type.sign_with_private_key(private_key, self)
+            }
 
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
@@ -266,11 +280,6 @@ impl PlatformMessageSignable for &[u8] {
             | KeyType::ML_KEM_768_ECDH_P384 => Err(ProtocolError::InvalidSigningKeyTypeError(
                 format!("key type {} can not sign", key_type),
             )),
-
-            // The 48 byte scalar. Not in `KeyType::sign_with_private_key`, whose answer wallet
-            // and mobile signers take, as they do not sign the key type yet.
-            KeyType::ECDSA_P384 => ecdsa_p384::sign(self, ecdsa_p384_private_key(private_key)?)
-                .map_err(|e| ProtocolError::Generic(e.to_string())),
         }
     }
 }
@@ -583,6 +592,57 @@ mod tests {
             "{:?}",
             result.errors
         );
+    }
+
+    /// A message signed for an ML_DSA_65_ECDSA_P384_HASH256 key is the composite public key
+    /// followed by the signature. As a proof of possession of a key being added it is refused,
+    /// as it is for an ML_DSA_65_HASH256 key.
+    #[test]
+    fn should_sign_a_message_for_an_ml_dsa_65_ecdsa_p384_hash256_key_and_refuse_it_as_a_proof_of_possession(
+    ) {
+        let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+        let private_key = [5u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let key_data = ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&private_key)
+            .expect("expected the hash of the public key");
+        let message: &[u8] = b"the signable bytes of a transition";
+
+        let signature = message
+            .sign_by_private_key(&private_key, key_type, &NativeBlsModule)
+            .expect("expected to sign");
+        assert_eq!(
+            signature.len(),
+            ml_dsa_65_ecdsa_p384::SIGNATURE_WITH_PUBLIC_KEY_SIZE
+        );
+        assert_eq!(
+            ml_dsa_65_ecdsa_p384::verify_data_signature_with_public_key(
+                message, &signature, &key_data
+            ),
+            Ok(())
+        );
+
+        assert!(message
+            .verify_signature(key_type, &key_data, &[])
+            .is_valid());
+        let result = message.verify_signature(key_type, &key_data, &signature);
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::SignatureShouldNotBePresentError(_)
+                )]
+            ),
+            "{:?}",
+            result.errors
+        );
+
+        // The private key is 80 bytes, as for the full key.
+        assert!(matches!(
+            message.sign_by_private_key(&[5u8; 32], key_type, &NativeBlsModule),
+            Err(ProtocolError::PrivateKeyWrongSizeError {
+                expected: 80,
+                got: 32
+            })
+        ));
     }
 
     #[test]

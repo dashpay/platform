@@ -84,6 +84,19 @@ export function groupContactRequests(
   return groups;
 }
 
+/** `requests` with the ones of `senders` (lowercase) first. Among those, and among the others, the order stays. */
+export function fromCodeFirst(
+  requests: readonly ContactRow[],
+  senders: ReadonlySet<string>,
+): ContactRow[] {
+  const isFrom = ({ contactIdentityId }: ContactRow) =>
+    senders.has(contactIdentityId.toLowerCase());
+  return [
+    ...requests.filter(isFrom),
+    ...requests.filter(request => !isFrom(request)),
+  ];
+}
+
 /** Whether a contact matches the search text: its alias or id, ignoring case. */
 export function matchesSearch(contact: ContactRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
@@ -94,25 +107,6 @@ export function matchesSearch(contact: ContactRow, search: string): boolean {
     contact.contactIdentityId.toLowerCase().includes(needle) ||
     (contact.alias ?? '').toLowerCase().includes(needle)
   );
-}
-
-/**
- * The reclaim arguments of a stored invitation's 36-byte `rawOutPoint`: the
- * txid in wire order (its first 32 bytes, as hex) and the vout (its last 4
- * bytes, little-endian). `null` when the hex is not 36 bytes.
- */
-export function splitOutPoint(
-  rawOutPoint: string,
-): { outPointTxid: string; outPointVout: number } | null {
-  if (!/^[0-9a-fA-F]{72}$/.test(rawOutPoint)) {
-    return null;
-  }
-  const vout = rawOutPoint.slice(64);
-  let value = 0;
-  for (let index = 3; index >= 0; index -= 1) {
-    value = value * 256 + parseInt(vout.slice(index * 2, index * 2 + 2), 16);
-  }
-  return { outPointTxid: rawOutPoint.slice(0, 64).toLowerCase(), outPointVout: value };
 }
 
 /** Invitations newest first, as both reference apps list them. */

@@ -7,7 +7,8 @@
  *   outputs and subscriptions survive both. A screen that is popped (the
  *   back control) is unmounted.
  * - Only the top of the active tab's stack is shown; the others are hidden
- *   (`display: 'none'`).
+ *   (`display: 'none'`). A screen reads whether it is the one shown with
+ *   `useScreenShown`.
  *
  * testIDs: `tab-<tab>` (the bottom tab buttons), `home-<tab>` (a tab's home
  * list), `open-<screenKey>` (a home row), `screen-<screenKey>` (a pushed
@@ -26,7 +27,11 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { usePalette } from '../theme';
 import { homeOf, screenOf } from './registry';
 import { TABS } from './tabs';
+import { ScreenView } from './ScreenView';
 import type { ScreenParams, TabKey } from './types';
+import { IdText } from '../components/identified';
+
+export { useScreenShown } from './ScreenView';
 
 export interface Navigation {
   /** The tab shown. */
@@ -82,12 +87,21 @@ function entryOf(key: string) {
   return entry;
 }
 
-function TabHome({ tab, footer }: { tab: TabKey; footer?: ReactNode }) {
+function TabHome({
+  tab,
+  header,
+  footer,
+}: {
+  tab: TabKey;
+  header?: ReactNode;
+  footer?: ReactNode;
+}) {
   const palette = usePalette();
   const { push } = useNavigation();
   const sections = homeOf(tab);
   return (
     <>
+      {header}
       {sections.map(({ section, entries }) => (
         <View
           key={section}
@@ -126,8 +140,11 @@ function TabHome({ tab, footer }: { tab: TabKey; footer?: ReactNode }) {
 }
 
 export function Navigator({
+  homeHeaders = {},
   homeFooters = {},
 }: {
+  /** Shown above a tab's home list, for what a user must not miss. */
+  homeHeaders?: Partial<Record<TabKey, ReactNode>>;
   /** Shown below a tab's home list, for example the event log on Sync. */
   homeFooters?: Partial<Record<TabKey, ReactNode>>;
 }) {
@@ -219,12 +236,12 @@ export function Navigator({
             <Text style={{ color: palette.accent }}>{'< Back'}</Text>
           </Pressable>
         )}
-        <Text
+        <IdText
           testID="header-title"
           style={[styles.headerTitle, { color: palette.text }]}
         >
           {top === undefined ? tabTitle : entryOf(top.key).title}
-        </Text>
+        </IdText>
       </View>
       {TABS.map(({ key: tab }) => {
         const stack = state.stacks[tab];
@@ -237,23 +254,27 @@ export function Navigator({
               contentContainerStyle={styles.content}
               keyboardShouldPersistTaps="handled"
             >
-              <TabHome tab={tab} footer={homeFooters[tab]} />
+              <TabHome
+                tab={tab}
+                header={homeHeaders[tab]}
+                footer={homeFooters[tab]}
+              />
             </ScrollView>
             {stack.map((entry, index) => {
               const { Component } = entryOf(entry.key);
               return (
-                <ScrollView
+                <ScreenView
                   key={entry.id}
                   testID={`screen-${entry.key}`}
+                  isShown={shown && index === stack.length - 1}
                   style={[
                     styles.fill,
                     index === stack.length - 1 ? null : styles.hidden,
                   ]}
-                  contentContainerStyle={styles.content}
-                  keyboardShouldPersistTaps="handled"
+                  contentStyle={styles.content}
                 >
                   <Component params={entry.params} />
-                </ScrollView>
+                </ScreenView>
               );
             })}
           </View>

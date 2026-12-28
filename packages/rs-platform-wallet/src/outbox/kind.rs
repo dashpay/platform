@@ -6,19 +6,22 @@
 //! [`OperationKind`], and each of its two functions is a `match` with no
 //! wildcard arm, so a new kind does not compile until it has both.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use dpp::identity::KeyID;
 use dpp::prelude::{AddressNonce, Identifier};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use tokio::sync::RwLockReadGuard;
 
 use super::record::{OperationState, PendingOperation};
-use crate::changeset::PlatformWalletChangeSet;
+use crate::changeset::{PersistenceError, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::persister::{NotDurable, WalletPersister};
+use crate::wallet::asset_lock::unfinished::identity_id_of;
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::PlatformWallet;
 
 /// The kind of a pending operation, with what its handler needs to recognise
@@ -27,6 +30,10 @@ use crate::wallet::PlatformWallet;
 pub enum OperationKind {
     /// A top-up of an identity from Platform addresses.
     IdentityTopUpFromAddresses(AddressTopUp),
+    /// A withdrawal of an identity's credits to a Core address.
+    IdentityCreditWithdrawal(IdentityWithdrawal),
+    /// A registration of an identity paid by an asset lock.
+    IdentityCreateFromAssetLock(AssetLockIdentityCreate),
     /// A scripted kind for the tests of the engine and of its stores.
     #[cfg(any(test, feature = "test-utils"))]
     Probe(Probe),
@@ -40,13 +47,24 @@ pub struct Probe {
     pub attribution: Attribution,
     /// Whether applying an outcome stores a changeset.
     pub stores: bool,
+    /// Whether the operation takes a further attempt after its dispatch.
+    pub further_attempts: bool,
 }
+
+/// The bit of a stored probe's flags that says it stores a changeset.
+#[cfg(any(test, feature = "test-utils"))]
+const PROBE_STORES: u8 = 1;
+/// The bit of a stored probe's flags that says it takes further attempts.
+#[cfg(any(test, feature = "test-utils"))]
+const PROBE_FURTHER_ATTEMPTS: u8 = 2;
 
 /// The stored tag of [`OperationKind::Probe`]. Tags are never reused; real
 /// kinds start at 1.
 #[cfg(any(test, feature = "test-utils"))]
 const KIND_PROBE: u16 = 0;
-const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
+pub(super) const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
+pub(super) const KIND_IDENTITY_CREDIT_WITHDRAWAL: u16 = 2;
+pub(super) const KIND_IDENTITY_CREATE_FROM_ASSET_LOCK: u16 = 3;
 
 /// What a top-up of an identity from Platform addresses was signed over:
 /// what tells its own outcome from another transition's.
@@ -104,6 +122,142 @@ impl AddressTopUp {
     }
 }
 
+/// A withdrawal of an identity's credits to a Core address.
+///
+/// Only the identity is kept here. What tells the withdrawal's own outcome
+/// from another transition's (the nonce, the output script, the amount and
+/// the Core fee rate) is read from the signed bytes the record stores, so the
+/// record cannot disagree with what was signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityWithdrawal {
+    /// The identity the credits are withdrawn from.
+    pub identity_id: Identifier,
+}
+
+impl IdentityWithdrawal {
+    /// The stored payload: version 1, then the identity.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, identity_id) = payload.split_first()? else {
+            return None;
+        };
+        Some(Self {
+            identity_id: Identifier::from(<[u8; 32]>::try_from(identity_id).ok()?),
+        })
+    }
+}
+
+/// A registration of an identity paid by an asset lock.
+///
+/// The keys and the asset lock proof are not kept here: they are read from
+/// the signed bytes the record stores. Neither is the identity's id, which
+/// follows from the outpoint ([`Self::identity_id`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetLockIdentityCreate {
+    /// The credit output of the asset lock that pays.
+    pub out_point: OutPoint,
+    /// The wallet's identity slot the keys were derived at.
+    pub identity_index: u32,
+    /// What the lock was made for, which says who else can spend it.
+    pub origin: IdentityCreateOrigin,
+    /// The keys that were checked against the wallet's seed when they were
+    /// signed for. Applying the outcome after a restart has no seed to check
+    /// them against.
+    pub seed_verified: BTreeSet<KeyID>,
+}
+
+/// What the asset lock of an identity registration was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityCreateOrigin {
+    /// This wallet's own registration.
+    Registration,
+    /// An invitation this wallet made, and now takes back for an identity of
+    /// its own.
+    InvitationReclaim,
+    /// An invitation this wallet was given.
+    InvitationClaim,
+}
+
+impl IdentityCreateOrigin {
+    /// Whether someone without this wallet's seed can spend the lock too: the
+    /// key of an invitation's lock is in its link.
+    pub(crate) fn lock_key_is_shared(self) -> bool {
+        match self {
+            IdentityCreateOrigin::Registration => false,
+            IdentityCreateOrigin::InvitationReclaim | IdentityCreateOrigin::InvitationClaim => true,
+        }
+    }
+
+    fn tag(self) -> u8 {
+        match self {
+            IdentityCreateOrigin::Registration => 0,
+            IdentityCreateOrigin::InvitationReclaim => 1,
+            IdentityCreateOrigin::InvitationClaim => 2,
+        }
+    }
+
+    fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(IdentityCreateOrigin::Registration),
+            1 => Some(IdentityCreateOrigin::InvitationReclaim),
+            2 => Some(IdentityCreateOrigin::InvitationClaim),
+            _ => None,
+        }
+    }
+}
+
+impl AssetLockIdentityCreate {
+    /// The id of the identity the registration creates.
+    pub fn identity_id(&self) -> Identifier {
+        identity_id_of(&self.out_point)
+    }
+
+    /// The stored payload: version 1, the outpoint as
+    /// [`Gate::AssetLockOutPoint`](super::record::Gate::AssetLockOutPoint)
+    /// stores it, the slot, the origin, then the id of each key checked
+    /// against the seed, ascending.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(&<[u8; 36]>::from(self.out_point));
+        payload.extend_from_slice(&self.identity_index.to_le_bytes());
+        payload.push(self.origin.tag());
+        for key_id in &self.seed_verified {
+            payload.extend_from_slice(&key_id.to_le_bytes());
+        }
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, rest) = payload.split_first()? else {
+            return None;
+        };
+        let (out_point, rest) = rest.split_first_chunk::<36>()?;
+        let (identity_index, rest) = rest.split_first_chunk::<4>()?;
+        let (&origin, mut rest) = rest.split_first()?;
+        let mut seed_verified = BTreeSet::new();
+        while !rest.is_empty() {
+            let (key_id, others) = rest.split_first_chunk::<4>()?;
+            let key_id = KeyID::from_le_bytes(*key_id);
+            if seed_verified.last().is_some_and(|last| *last >= key_id) {
+                return None;
+            }
+            seed_verified.insert(key_id);
+            rest = others;
+        }
+        Some(Self {
+            out_point: OutPoint::from(*out_point),
+            identity_index: u32::from_le_bytes(*identity_index),
+            origin: IdentityCreateOrigin::from_tag(origin)?,
+            seed_verified,
+        })
+    }
+}
+
 /// What the engine found, which a kind is asked to read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Evidence<'a> {
@@ -140,6 +294,15 @@ pub enum Attribution {
     NotLanded,
     /// The kind cannot tell.
     Unknown,
+    /// Proved state shows the operation's input consumed, so it can no
+    /// longer execute, and nothing shows whether it was the operation that
+    /// consumed it: the input is one that others can spend too. What a kind
+    /// answers when the engine has no generic read of the input
+    /// ([`Evidence::NoGenericAnswer`]) and the kind read it itself.
+    InputConsumed {
+        /// The height by which the input was consumed.
+        by_height: u64,
+    },
 }
 
 /// The proof that an outcome is durably in the wallet's state, without which
@@ -152,20 +315,16 @@ pub enum Attribution {
 pub(crate) struct DurablyApplied(());
 
 impl DurablyApplied {
-    /// Store `changeset` durably through `persister`.
-    #[cfg_attr(
-        not(any(test, feature = "test-utils")),
-        expect(
-            dead_code,
-            reason = "the one kind writes through seams that store durably"
-        )
-    )]
+    /// Store `changeset`, which the wallet holds in memory already, through
+    /// `persister`. One refused for now is written before anything later of
+    /// the wallet ([`WalletPersister::store_or_owe`]), and is an error all the
+    /// same: until then it is not on disk.
     pub(crate) fn from_store(
         persister: &WalletPersister,
         changeset: PlatformWalletChangeSet,
     ) -> Result<Self, ApplyError> {
         persister
-            .store_durably(changeset)
+            .store_or_owe(changeset)
             .map(|()| Self(()))
             .map_err(ApplyError::NotDurable)
     }
@@ -182,11 +341,7 @@ impl DurablyApplied {
 pub(crate) enum ApplyError {
     /// The outcome is not known to be on disk.
     #[error("the outcome is not durably stored: {0}")]
-    #[cfg_attr(
-        not(any(test, feature = "test-utils")),
-        expect(dead_code, reason = "made by `DurablyApplied::from_store`")
-    )]
-    NotDurable(NotDurable),
+    NotDurable(PersistenceError),
     /// The wallet was removed, or re-created under its id, since the handle
     /// was taken.
     #[error("the wallet was removed before the outcome was applied")]
@@ -213,6 +368,8 @@ impl OperationKind {
     pub fn tag(&self) -> u16 {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_) => KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
+            OperationKind::IdentityCreditWithdrawal(_) => KIND_IDENTITY_CREDIT_WITHDRAWAL,
+            OperationKind::IdentityCreateFromAssetLock(_) => KIND_IDENTITY_CREATE_FROM_ASSET_LOCK,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => KIND_PROBE,
         }
@@ -222,14 +379,23 @@ impl OperationKind {
     pub fn payload(&self) -> Vec<u8> {
         match self {
             OperationKind::IdentityTopUpFromAddresses(top_up) => top_up.payload(),
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal.payload(),
+            OperationKind::IdentityCreateFromAssetLock(create) => create.payload(),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
                     Attribution::Landed { height } => (0u8, height),
                     Attribution::NotLanded => (1, 0),
                     Attribution::Unknown => (2, 0),
+                    Attribution::InputConsumed { by_height } => (3, by_height),
                 };
-                let mut payload = vec![1, attribution, u8::from(probe.stores)];
+                let flags = if probe.stores { PROBE_STORES } else { 0 }
+                    | if probe.further_attempts {
+                        PROBE_FURTHER_ATTEMPTS
+                    } else {
+                        0
+                    };
+                let mut payload = vec![1, attribution, flags];
                 payload.extend_from_slice(&height.to_le_bytes());
                 payload
             }
@@ -243,23 +409,52 @@ impl OperationKind {
             KIND_IDENTITY_TOP_UP_FROM_ADDRESSES => {
                 AddressTopUp::decode(payload).map(OperationKind::IdentityTopUpFromAddresses)
             }
+            KIND_IDENTITY_CREDIT_WITHDRAWAL => {
+                IdentityWithdrawal::decode(payload).map(OperationKind::IdentityCreditWithdrawal)
+            }
+            KIND_IDENTITY_CREATE_FROM_ASSET_LOCK => AssetLockIdentityCreate::decode(payload)
+                .map(OperationKind::IdentityCreateFromAssetLock),
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
-                let &[1, attribution, stores, ref height @ ..] = payload else {
+                let &[1, attribution, flags, ref height @ ..] = payload else {
                     return None;
                 };
+                if flags & !(PROBE_STORES | PROBE_FURTHER_ATTEMPTS) != 0 {
+                    return None;
+                }
                 let height = u64::from_le_bytes(<[u8; 8]>::try_from(height).ok()?);
                 Some(OperationKind::Probe(Probe {
                     attribution: match attribution {
                         0 => Attribution::Landed { height },
                         1 => Attribution::NotLanded,
                         2 => Attribution::Unknown,
+                        3 => Attribution::InputConsumed { by_height: height },
                         _ => return None,
                     },
-                    stores: stores != 0,
+                    stores: flags & PROBE_STORES != 0,
+                    further_attempts: flags & PROBE_FURTHER_ATTEMPTS != 0,
                 }))
             }
             _ => None,
+        }
+    }
+
+    /// Whether a dispatched operation may record mutually exclusive attempts.
+    /// [`PendingOperation::record_attempt`] checks the shared inputs. An
+    /// address top-up spends the same address nonces in either wire form.
+    ///
+    /// A paid failure of one attempt need not rule out the others: whether
+    /// it does follows from what they spend. While another may execute, the
+    /// operation stays open
+    /// ([`OperationState::AttemptFailedPaid`]), so a kind says nothing here
+    /// about which refusals its attempts share.
+    pub fn allows_further_attempts(&self) -> bool {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(_) => true,
+            OperationKind::IdentityCreditWithdrawal(_) => false,
+            OperationKind::IdentityCreateFromAssetLock(_) => false,
+            #[cfg(any(test, feature = "test-utils"))]
+            OperationKind::Probe(probe) => probe.further_attempts,
         }
     }
 
@@ -267,7 +462,7 @@ impl OperationKind {
     pub(crate) async fn attribute(
         &self,
         context: HandlerContext<'_>,
-        _record: &PendingOperation,
+        record: &PendingOperation,
         evidence: Evidence<'_>,
     ) -> Result<Attribution, PlatformWalletError> {
         match self {
@@ -277,6 +472,16 @@ impl OperationKind {
                     .attribute_address_top_up(top_up, evidence)
                     .await
             }
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => {
+                context
+                    .wallet
+                    .attribute_identity_withdrawal(withdrawal, record, evidence)
+                    .await
+            }
+            OperationKind::IdentityCreateFromAssetLock(create) => Ok(context
+                .wallet
+                .attribute_asset_lock_identity_create(create, record, evidence)
+                .await),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => Ok(probe.attribution),
         }
@@ -291,7 +496,7 @@ impl OperationKind {
     pub(crate) async fn apply(
         &self,
         context: HandlerContext<'_>,
-        _record: &PendingOperation,
+        record: &PendingOperation,
         outcome: &OperationState,
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
@@ -302,10 +507,22 @@ impl OperationKind {
                     .apply_address_top_up_outcome(top_up, outcome, lifecycle)
                     .await
             }
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => {
+                context
+                    .wallet
+                    .apply_identity_withdrawal_outcome(withdrawal, outcome, lifecycle)
+                    .await
+            }
+            OperationKind::IdentityCreateFromAssetLock(create) => {
+                context
+                    .wallet
+                    .apply_asset_lock_identity_create_outcome(create, record, outcome, lifecycle)
+                    .await
+            }
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 assert_eq!(
-                    &_record.state, outcome,
+                    &record.state, outcome,
                     "the record a handler applies shows the outcome"
                 );
                 if probe.stores {

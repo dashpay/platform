@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use crate::{Error, Sdk};
@@ -8,16 +9,47 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::validate_private_document_entry_size;
 use dpp::data_contract::DataContract;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, PartialIdentity};
+use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::StateTransition;
 
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract create.
+pub const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
+    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract update.
+pub const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
+
+/// The key of `identity` to sign a data contract create or update with, whose levels are
+/// `security_levels`: an enabled AUTHENTICATION key without contract bounds, of the weakest level
+/// that signs, then of the lowest id. Platform refuses one signed by a key with a budget or an
+/// expiry, so such a key is never returned.
+pub fn contract_write_signing_key<'a>(
+    identity: &'a Identity,
+    security_levels: &[SecurityLevel],
+) -> Option<&'a IdentityPublicKey> {
+    identity
+        .public_keys()
+        .values()
+        .filter(|key| {
+            key.purpose() == Purpose::AUTHENTICATION
+                && security_levels.contains(&key.security_level())
+                && key.key_type().signs_state_transitions()
+                && key.disabled_at().is_none()
+                && key.can_sign_non_batch()
+                && !key.has_limits()
+        })
+        .min_by_key(|key| (Reverse(key.security_level() as u8), key.id()))
+}
 
 /// Refuses `data_contract` when one of its private document types takes entries too small for
 /// its largest payload in the standard private document envelope, or has a property with no
@@ -108,12 +140,47 @@ impl<S: Signer<IdentityPublicKey>> PutContract<S> for DataContract {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<DataContract, Error> {
+        self.put_to_platform_and_wait_for_response_with_wait_result(
+            sdk,
+            identity_public_key,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`PutContract`] write that returns the stored contract with what its wait established.
+#[async_trait::async_trait]
+pub trait PutContractWithWaitResult<S: Signer<IdentityPublicKey>>: PutContract<S> {
+    /// [`PutContract::put_to_platform_and_wait_for_response`] that returns the contract with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PutContractWithWaitResult<S> for DataContract {
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error> {
         let state_transition =
             prepare_contract_state_transition(self, sdk, identity_public_key, signer, settings)
                 .await?;
 
         state_transition
-            .broadcast_and_wait_for_affected_state(sdk, settings)
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await
     }
 }
@@ -162,8 +229,15 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
-    use crate::sdk::put_test_support::PutFixture;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
+        PutFixture, StateBefore,
+    };
     use dapi_grpc::tonic::Status;
+    use dpp::state_transition::proof_result::{
+        EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    };
+    use drive::drive::RootTree;
 
     #[tokio::test]
     async fn should_wait_for_original_signed_transition_after_ambiguous_submission() {
@@ -230,6 +304,110 @@ mod submission_tests {
             .map(|_| ());
         fixture.assert_calls(&requests, 0, result).await;
     }
+
+    /// What the proof of the state before the create's block holds, as the reader reads a
+    /// contract create's keys: the contract's key under the contracts tree, which the reader
+    /// names `Other`, absent; and the owner's balance.
+    fn no_contract_before(contract: &DataContract) -> StateBefore {
+        StateBefore::with_owner_balance(StateTransitionProofResult::VerifiedStateEntries(vec![
+            StateEntry {
+                key: StateKey::Other {
+                    path: vec![vec![RootTree::DataContractDocuments as u8]],
+                    key: contract.id().to_vec(),
+                },
+                state: EntryState::Absent,
+            },
+        ]))
+    }
+
+    /// A fixture whose create of its contract is answered as a node that executed it answers
+    /// ([`expect_executed`]), carrying the state before the block when `with_state_before`.
+    async fn answered_create(with_state_before: bool) -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        let prepared = prepare_contract_state_transition(
+            &fixture.contract,
+            &fixture.sdk,
+            fixture.key.clone(),
+            &fixture.signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the create is prepared");
+        // A fresh nonce cache, so that the put prepares the same bytes again
+        fixture.sdk = PutFixture::new().await.sdk;
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        expect_executed(
+            &mut fixture.sdk,
+            &prepared,
+            StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedDataContract(fixture.contract.clone()),
+            ),
+            with_state_before.then(|| no_contract_before(&fixture.contract)),
+        )
+        .await;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn should_return_the_created_contract_with_the_state_before_its_block() {
+        let fixture = answered_create(true).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+        let fixture = answered_create(true).await;
+        let plain = fixture
+            .contract
+            .put_to_platform_and_wait_for_response(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, plain);
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(&waited, Some(no_contract_before(&fixture.contract)));
+        // The contract's key, absent before the create's block, read through the typed result
+        assert!(
+            matches!(
+                entries_before(&waited),
+                [StateEntry {
+                    state: EntryState::Absent,
+                    ..
+                }]
+            ),
+            "{:?}",
+            entries_before(&waited)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_no_state_before_the_block_of_a_contract_create_when_the_answer_has_none()
+    {
+        let fixture = answered_create(false).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(&waited, None);
+    }
 }
 
 #[cfg(test)]
@@ -238,12 +416,73 @@ mod tests {
     #[cfg(feature = "mocks")]
     use crate::sdk::put_test_support::PutFixture;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::v0::IdentityV0;
+    use dpp::identity::KeyType;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::{platform_value, Identifier};
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     #[cfg(feature = "mocks")]
     use std::sync::atomic::Ordering;
+
+    /// A key Platform refuses for a contract write is never given: not beside a usable one of a
+    /// higher id, and not when it is the only one.
+    #[test]
+    fn should_give_only_a_key_that_can_sign_a_contract_write() {
+        let key = |id, change: &dyn Fn(&mut IdentityPublicKeyV0)| {
+            let mut key = IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: vec![2; 33].into(),
+                disabled_at: None,
+            };
+            change(&mut key);
+            IdentityPublicKey::from(key)
+        };
+        let pick = |keys: Vec<IdentityPublicKey>| {
+            let identity = Identity::V0(IdentityV0 {
+                id: Identifier::from([1; 32]),
+                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+                balance: 0,
+                revision: 0,
+            });
+            contract_write_signing_key(&identity, &CONTRACT_UPDATE_SIGNING_LEVELS)
+                .map(|key| key.id())
+        };
+        let usable = || key(9, &|_| {});
+        let bounds = ContractBounds::SingleContract {
+            id: Identifier::from([3; 32]),
+        };
+        for (what, refused) in [
+            (
+                "bound",
+                key(1, &|key| key.contract_bounds = Some(bounds.clone())),
+            ),
+            ("disabled", key(1, &|key| key.disabled_at = Some(1))),
+            (
+                "no signing type",
+                key(1, &|key| key.key_type = KeyType::BIP13_SCRIPT_HASH),
+            ),
+            (
+                "another purpose",
+                key(1, &|key| key.purpose = Purpose::TRANSFER),
+            ),
+            (
+                "another level",
+                key(1, &|key| key.security_level = SecurityLevel::HIGH),
+            ),
+            ("a budget", key(1, &|_| {}).with_limits(Some(1_000), None)),
+        ] {
+            assert_eq!(pick(vec![refused.clone(), usable()]), Some(9), "{what}");
+            assert_eq!(pick(vec![refused]), None, "{what}");
+        }
+    }
 
     /// A contract with the private type `request` of `entry_size`-byte entries, whose largest
     /// payload is 8 + 69 = 77 bytes, so it needs 77 + 299 = 376; with `label`, an optional string

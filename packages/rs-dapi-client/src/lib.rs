@@ -116,6 +116,19 @@ pub trait CanRetry {
         false
     }
 
+    /// Returns true if the attempt ended without an answer from the node: no connection could
+    /// be made, the connection was lost, or no complete response arrived in time. The node
+    /// may be down, or the client may have lost its own network. Such a failure is held
+    /// against the node only when a node has answered since the last one of its kind; see
+    /// [update_address_ban_status].
+    ///
+    /// False for a failure the node answered with, and for one the client found in an answer.
+    /// An error that wraps the last error of a request that ran out of nodes or of retries
+    /// reads as that error does.
+    fn is_unanswered(&self) -> bool {
+        false
+    }
+
     /// Get boolean flag that indicates if the error is retryable.
     ///
     /// Deprecated in favor of [CanRetry::can_retry].

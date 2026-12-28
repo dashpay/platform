@@ -1436,6 +1436,9 @@ private func trackedAssetLockStatusLabel(_ tag: UInt8) -> String {
     case 2: return "InstantSendLocked"
     case 3: return "ChainLocked"
     case 4: return "Consumed"
+    case 5: return "RecoveredFromChain"
+    case 6: return "DrainCompleted"
+    case 7: return "Refunded"
     default: return "Unknown(\(tag))"
     }
 }

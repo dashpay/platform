@@ -63,24 +63,28 @@ use crate::consensus::basic::document::{
     BatchDocumentEraseError, BatchMintMissingRecipientError,
     ContestedDocumentsTemporarilyNotAllowedError, DataContractNotPresentError,
     DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError,
-    DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError,
-    DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError,
-    DocumentReferencePreimageInvalidError, DocumentTransitionsAreAbsentError,
-    DocumentTypePrivateError, DuplicateDocumentTransitionsWithIdsError,
-    DuplicateDocumentTransitionsWithIndicesError, DuplicatePrivateDocumentEntryError,
+    DocumentGeneratedPropertiesTooLargeError, DocumentPropertyConstraintViolatedError,
+    DocumentPropertyMaxBytesExceededError, DocumentPropertyNotDistinctError,
+    DocumentPropertyNotGeneratedError, DocumentReferencePreimageInvalidError,
+    DocumentTransitionsAreAbsentError, DocumentTypePrivateError,
+    DuplicateDocumentTransitionsWithIdsError, DuplicateDocumentTransitionsWithIndicesError,
+    DuplicatePrivateDocumentEntryError, DuplicatePrivateDocumentTargetError,
     InconsistentCompoundIndexDataError, InvalidDocumentTransitionActionError,
     InvalidDocumentTransitionIdError, InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
     InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentEntrySizeError,
-    MaxDocumentsTransitionsExceededError, MissingDataContractIdBasicError,
-    MissingDocumentTransitionActionError, MissingDocumentTransitionTypeError,
-    MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError,
-    MultipleBatchShieldedBundlesError, NonIncreasingBatchNonceError, NonceOutOfBoundsError,
+    InvalidPrivateDocumentTargetCountError, MaxDocumentsTransitionsExceededError,
+    MissingDataContractIdBasicError, MissingDocumentTransitionActionError,
+    MissingDocumentTransitionTypeError, MissingDocumentTypeError,
+    MissingPositionsInDocumentTypePropertiesError, MultipleBatchShieldedBundlesError,
+    NonIncreasingBatchNonceError, NonceOutOfBoundsError,
 };
 use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
+use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForMasterError;
 use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForPurposeError;
+use crate::consensus::basic::identity::TemporaryIdentityPublicKeyBudgetError;
 use crate::consensus::basic::identity::{
     DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError,
     DuplicatedIdentityPublicKeyBasicError, DuplicatedIdentityPublicKeyIdBasicError,
@@ -952,6 +956,29 @@ pub enum BasicError {
 
     #[error(transparent)]
     BatchMintMissingRecipientError(BatchMintMissingRecipientError),
+
+    // A temporary classical key added without a total budget, or with one above the most such
+    // a key may carry (protocol version 16).
+    #[error(transparent)]
+    TemporaryIdentityPublicKeyBudgetError(TemporaryIdentityPublicKeyBudgetError),
+
+    // A private document create of version 1 naming no target or too many, and one naming a
+    // store twice (protocol version 16).
+    #[error(transparent)]
+    InvalidPrivateDocumentTargetCountError(InvalidPrivateDocumentTargetCountError),
+
+    #[error(transparent)]
+    DuplicatePrivateDocumentTargetError(DuplicatePrivateDocumentTargetError),
+
+    // The `generatedFrom` properties a document leaves out take more text than the platform
+    // writes into one document (protocol version 16).
+    #[error(transparent)]
+    DocumentGeneratedPropertiesTooLargeError(DocumentGeneratedPropertiesTooLargeError),
+
+    // A key of a post-quantum key type added at MASTER, whose type may not be a master key
+    // (protocol version 16).
+    #[error(transparent)]
+    IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1303,6 +1330,45 @@ mod tests {
                 BatchMintMissingRecipientError::new(1)
             )),
             223
+        );
+        // A temporary classical key without a budget such a key may carry (protocol version
+        // 16).
+        assert_eq!(
+            discriminant_of(BasicError::TemporaryIdentityPublicKeyBudgetError(
+                TemporaryIdentityPublicKeyBudgetError::new(1, None, 2)
+            )),
+            224
+        );
+        // The targets of a private document create of version 1 (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidPrivateDocumentTargetCountError(
+                InvalidPrivateDocumentTargetCountError::new(5, 4)
+            )),
+            225
+        );
+        assert_eq!(
+            discriminant_of(BasicError::DuplicatePrivateDocumentTargetError(
+                DuplicatePrivateDocumentTargetError::new(0, 1)
+            )),
+            226
+        );
+        // The generated text the platform writes into one document (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DocumentGeneratedPropertiesTooLargeError(
+                DocumentGeneratedPropertiesTooLargeError::new(
+                    "note".to_string(),
+                    "lowerBody".to_string(),
+                    65_535
+                )
+            )),
+            227
+        );
+        // A key type that may not be a master key (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(
+                IdentityPublicKeyTypeNotAllowedForMasterError::new(1, KeyType::ML_DSA_65)
+            )),
+            228
         );
     }
 

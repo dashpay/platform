@@ -1409,6 +1409,118 @@ async fn should_fail_a_single_document_fetch_matching_several_without_banning_it
     }
 }
 
+/// [`signed_document_answer`] over a state holding a document written after an update gave
+/// `preorder` a required property that the contract of [`preorder_query`] does not know.
+fn signed_answer_of_an_updated_contract() -> GetDocumentsResponse {
+    GetDocumentsResponse::decode(
+        document_outcome_vector("pv14-updated-contract-documents-response.bin").as_slice(),
+    )
+    .unwrap()
+}
+
+/// `response` with a changed quorum signature.
+fn with_a_bad_signature(mut response: GetDocumentsResponse) -> GetDocumentsResponse {
+    let Some(DocumentsResponseVersion::V0(v0)) = &mut response.version else {
+        panic!("v0 response")
+    };
+    let Some(DocumentsResult::Proof(proof)) = &mut v0.result else {
+        panic!("proof")
+    };
+    let other = signed_document_answer();
+    let Ok(other) = other.proof() else {
+        panic!("proof")
+    };
+    proof.signature = other.signature.clone();
+    response
+}
+
+/// A document written after its contract was updated cannot be read with the contract from
+/// before, and every honest node proves it alike. The request fails at once, naming the
+/// contract to fetch again: no other node is asked and none is banned, so the client's other
+/// requests keep their nodes.
+#[tokio::test]
+async fn should_blame_the_outdated_contract_and_not_the_nodes_for_a_document_it_cannot_read() {
+    for path in [ProofPath::Network, ProofPath::Mock] {
+        let mut sdk = document_sdk(14, false, Some(tolerance_admitting_the_signed_answer()));
+        let (result, asked, bans) = fetch_documents_from(
+            &mut sdk,
+            path,
+            vec![
+                signed_answer_of_an_updated_contract(),
+                signed_answer_of_an_updated_contract(),
+            ],
+        )
+        .await;
+        let error = result.expect_err("the contract does not know the new property");
+        assert!(
+            matches!(
+                &error,
+                Error::StaleDataContract { contract_id }
+                    if *contract_id == DocumentOutcomeProvider::new(14).contract.id()
+            ),
+            "{path:?}: {error:?}"
+        );
+        assert!(!error.can_retry(), "{path:?}");
+        assert_eq!(asked, [0], "{path:?}: no other node is asked");
+        assert_eq!(bans, [0, 0], "{path:?}: no node is banned");
+        assert!(sdk.address_list().get_live_address().is_some(), "{path:?}");
+    }
+}
+
+/// A node cannot escape its ban by making up a document that looks newer than the client's
+/// contract: the quorum did not sign the state it claims, so the node is banned and the
+/// request moves to another one.
+#[tokio::test]
+async fn should_ban_a_node_that_makes_up_a_document_newer_than_the_contract() {
+    for path in [ProofPath::Network, ProofPath::Mock] {
+        let mut sdk = document_sdk(14, false, Some(tolerance_admitting_the_signed_answer()));
+        let (result, asked, bans) = fetch_documents_from(
+            &mut sdk,
+            path,
+            vec![
+                with_a_bad_signature(signed_answer_of_an_updated_contract()),
+                signed_document_answer(),
+            ],
+        )
+        .await;
+        assert!(
+            result.expect("the honest node answers").is_some(),
+            "{path:?}"
+        );
+        assert_eq!(
+            asked,
+            [0, 1],
+            "{path:?}: the request moves to the next node"
+        );
+        assert_eq!(bans, [1, 0], "{path:?}: only the forging node is banned");
+    }
+}
+
+/// An answer from a state the network has left behind is stale, whatever contract its
+/// documents need: its node is banned.
+#[tokio::test]
+async fn should_fail_a_stale_answer_as_stale_even_when_the_contract_cannot_read_it() {
+    for path in [ProofPath::Network, ProofPath::Mock] {
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_context_provider(DocumentOutcomeProvider::new(14))
+            .with_time_tolerance(Some(tolerance_admitting_the_signed_answer()))
+            .with_height_tolerance(Some(1))
+            .with_trusted_initial_height(100)
+            .with_initial_version(PlatformVersion::get(14).unwrap())
+            .build()
+            .unwrap();
+        let error = verify_document_answer(&sdk, path, signed_answer_of_an_updated_contract())
+            .await
+            .expect_err("the answer is from far below the SDK's height");
+        assert!(
+            matches!(error, Error::StaleNode(StaleNodeError::Height { .. })),
+            "{path:?}: {error:?}"
+        );
+        assert!(error.can_retry(), "{path:?}");
+    }
+}
+
 /// A verified result no node can return as the requested type ends the request only when
 /// its answer is fresh. A node far behind the network, or one replaying an old signed
 /// answer, may prove a state that has changed since: its answer fails as stale, so the

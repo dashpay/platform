@@ -111,6 +111,7 @@ pub(crate) mod gas_sponsorship_tests {
 
     mod archive_settlement;
     mod pv16;
+    mod refusal_cover;
 
     impl Sponsorship {
         /// A card game whose `card` creation and replacement offer `offered` for the gas, a contract owner
@@ -1722,7 +1723,7 @@ pub(crate) mod gas_sponsorship_tests {
             GasFeesPaidBy::PreferContractOwner,
         ] {
             // The gas estimated with the contract owner paying and no increase, read off the
-            // same creation on an identical chain: exactly what their balance has to hold
+            // same creation on an identical chain, is what the block requires.
             let probe = Sponsorship::new(
                 gas_fees_paid_by,
                 dash_to_credits!(0.1),
@@ -1744,12 +1745,28 @@ pub(crate) mod gas_sponsorship_tests {
             // A 100% increase doubles the processing fee, so the gas with it no longer fits
             assert!(estimated_fees.processing_fee > 0);
 
+            // Admission includes the create allowance. A block bills the actual read.
+            let allowance = probe
+                .platform_version
+                .fee_version
+                .document_reference
+                .lookup_query_credits_reserved;
+            let admission = Sponsorship::new(
+                gas_fees_paid_by,
+                unincreased_gas + allowance,
+                dash_to_credits!(1),
+                15,
+            );
+            let transition = admission
+                .card_creation_with_fee_increase(gas_fees_paid_by, 100)
+                .await;
+            assert_eq!(admission.check_tx(&transition), Vec::<u32>::new());
+
             let setup =
                 Sponsorship::new(gas_fees_paid_by, unincreased_gas, dash_to_credits!(1), 15);
             let transition = setup
                 .card_creation_with_fee_increase(gas_fees_paid_by, 100)
                 .await;
-            assert_eq!(setup.check_tx(&transition), Vec::<u32>::new());
 
             let tx = setup.platform.drive.grove.start_transaction();
             let result = setup.process(&transition, &tx);
@@ -1968,37 +1985,43 @@ pub(crate) mod gas_sponsorship_tests {
     async fn should_refund_the_contract_owner_in_full_when_the_user_replaces_a_sponsored_card() {
         // Writing the card at the user's own expense names the user, so the handover is full:
         // the contract owner gets back what they paid for and the user pays for the whole card.
-        let setup = Sponsorship::new(
-            GasFeesPaidBy::ContractOwner,
-            dash_to_credits!(0.1),
-            dash_to_credits!(0.1),
-            15,
-        );
-        setup.give_the_user_game_tokens(5);
-        let block = BlockInfo::default();
-        let creation = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
-        settle(&setup, &creation, &block, true);
+        // Protocol version 15 introduced the handover, and every later version keeps it.
+        for platform_version in [&PLATFORM_V15, PlatformVersion::latest()] {
+            let setup = Sponsorship::build(
+                platform_version,
+                GasFeesPaidBy::ContractOwner,
+                false,
+                dash_to_credits!(0.1),
+                dash_to_credits!(0.1),
+                15,
+                None,
+            );
+            setup.give_the_user_game_tokens(5);
+            let block = BlockInfo::default();
+            let creation = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
+            settle(&setup, &creation, &block, true);
 
-        let replacement = setup
-            .card_replacement_describing(2, 3, 200, GasFeesPaidBy::DocumentOwner)
-            .await;
-        let (refunded_to_user, refunded_to_contract_owner) =
-            settle(&setup, &replacement, &block, false);
-        assert_eq!(refunded_to_user, None);
-        assert!(refunded_to_contract_owner.is_some_and(|refund| refund > 0));
-        assert_eq!(setup.stored_card_storage_owner(), Some(setup.user.id()));
-        assert_eq!(
-            setup.stored_attack_index_reference_owner(),
-            Some(setup.user.id()),
-            "the index entries the replacement leaves unchanged are handed over too"
-        );
+            let replacement = setup
+                .card_replacement_describing(2, 3, 200, GasFeesPaidBy::DocumentOwner)
+                .await;
+            let (refunded_to_user, refunded_to_contract_owner) =
+                settle(&setup, &replacement, &block, false);
+            assert_eq!(refunded_to_user, None);
+            assert!(refunded_to_contract_owner.is_some_and(|refund| refund > 0));
+            assert_eq!(setup.stored_card_storage_owner(), Some(setup.user.id()));
+            assert_eq!(
+                setup.stored_attack_index_reference_owner(),
+                Some(setup.user.id()),
+                "the index entries the replacement leaves unchanged are handed over too"
+            );
 
-        let deletion = setup.card_deletion(4).await;
-        let (refunded_to_user, _) = settle(&setup, &deletion, &block, false);
-        assert!(
-            refunded_to_user.is_some_and(|refund| refund > 0),
-            "the user is refunded the card they paid for"
-        );
+            let deletion = setup.card_deletion(4).await;
+            let (refunded_to_user, _) = settle(&setup, &deletion, &block, false);
+            assert!(
+                refunded_to_user.is_some_and(|refund| refund > 0),
+                "the user is refunded the card they paid for"
+            );
+        }
     }
 
     #[tokio::test]

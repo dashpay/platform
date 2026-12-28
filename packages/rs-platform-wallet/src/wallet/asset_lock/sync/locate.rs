@@ -83,6 +83,7 @@ const LOCATE_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     ban_failed_address: None,
     ban_busy_address: None,
     max_decoding_message_size: None,
+    outside_active_set: None,
 };
 
 const BLOCK_REQUEST_SETTINGS: RequestSettings = RequestSettings {
@@ -92,6 +93,7 @@ const BLOCK_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     ban_failed_address: None,
     ban_busy_address: None,
     max_decoding_message_size: Some(4 << 20),
+    outside_active_set: None,
 };
 
 /// What DAPI reports about the block a transaction is in.

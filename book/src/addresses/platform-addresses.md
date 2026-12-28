@@ -148,7 +148,7 @@ A witness signs the transition's signable bytes as they are, with nothing hashed
 | `P2pqkh`, `store_public_key` true | `DASH_PLATFORM_ADDRESS_STORE_KEY` |
 | `P2pqkhStoredKey` | `DASH_PLATFORM_ADDRESS_STORED_KEY` |
 
-The context string does two things. An identity key of the same key pair signs under the empty context string (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`) or under `ML_DSA_65_HASH256`, so a signature made for an identity does not verify as a witness, and a witness does not verify as an identity's signature. And it binds the form: the witnesses of a transition are not part of its signable bytes, so whoever relays a transition can rewrite them. Without the binding a relayer could set `store_public_key` on a witness that did not ask and make the spender pay for storage. With it, a witness whose flag was changed, or that was rewritten from one form into another, does not verify.
+The context string does two things. An identity key of the same key pair signs under the empty context string (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`) or under the name of its hashed key type (`ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384_HASH256`), so a signature made for an identity does not verify as a witness, and a witness does not verify as an identity's signature. And it binds the form: the witnesses of a transition are not part of its signable bytes, so whoever relays a transition can rewrite them. Without the binding a relayer could set `store_public_key` on a witness that did not ask and make the spender pay for storage. With it, a witness whose flag was changed, or that was rewritten from one form into another, does not verify.
 
 For the composite key the context string is the `ctx` of the composite, which sits inside the message both halves sign (`M' = Prefix || Label || len(ctx) || ctx || SHA-512(signable bytes)`): the ML-DSA-65 half and the P-384 half are both bound to the form, so neither half of a witness can be taken from a witness of another form, from a signature made for a key set, or from an identity's signature.
 
@@ -189,7 +189,7 @@ A witness that carries its key is checked from the transition alone. One that le
 | Reading a stored key | `fetch_address_public_key_processing_cost`, 10,000 credits |
 | Asking for a key to be stored | the storage it takes, once, and the hash of the key to its address that Drive does before it writes, by its blocks again (155,100 credits for ML-DSA-65), on every request, also when the key is stored already |
 
-A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000; for the composite key they cost 660,100 and 510,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness.
+A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000; for the composite key they cost 660,100 and 510,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness. That is the rule for address witnesses only: from protocol version 16 the signature of an identity key pays for the hash of the signable bytes whatever its key type (see [Processing Fees](../fees/overview.md#processing-fees)).
 
 ### Emergency switches
 

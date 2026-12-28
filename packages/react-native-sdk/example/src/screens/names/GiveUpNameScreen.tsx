@@ -24,6 +24,7 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { setMainName, useMainName } from './state';
+import { IdText } from '../../components/identified';
 
 const METHODS: readonly DpnsNameGiveUpMethod[] = ['delete', 'tombstone'];
 
@@ -89,9 +90,9 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           }}
         />
         {clearsMain ? (
-          <Text testID="giveUpName-main-name-notice" style={{ color: palette.muted }}>
+          <IdText testID="giveUpName-main-name-notice" style={{ color: palette.muted }}>
             This is your main name. After you give it up, it is no longer shown as your main name.
-          </Text>
+          </IdText>
         ) : null}
       </Section>
 
@@ -109,9 +110,9 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
         }}
       >
         {choices === undefined ? null : (
-          <Text testID="giveUpName-choices" style={{ color: palette.text }}>
+          <IdText testID="giveUpName-choices" style={{ color: palette.text }}>
             {choicesText(choices)}
-          </Text>
+          </IdText>
         )}
       </Action>
 
@@ -155,9 +156,9 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           onChangeText={setExpectedDocumentId}
         />
         {methods.length === 0 ? (
-          <Text testID="giveUpDpnsName-no-method" style={{ color: palette.muted }}>
+          <IdText testID="giveUpDpnsName-no-method" style={{ color: palette.muted }}>
             The network accepts no way to give up this name.
-          </Text>
+          </IdText>
         ) : (
           <>
             <ChoiceField
@@ -175,9 +176,9 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           </>
         )}
         {givenUp ? (
-          <Text testID="giveUpName-done" style={{ color: palette.ok }}>
+          <IdText testID="giveUpName-done" style={{ color: palette.ok }}>
             Given up. The name leaves the identity's stored names when the SDK next refreshes them.
-          </Text>
+          </IdText>
         ) : null}
       </Action>
     </>

@@ -121,10 +121,11 @@ pub fn take_pwffi_error(env: &mut JNIEnv, mut result: PlatformWalletFFIResult) -
 /// message for the caller to free. The exception code is the result code
 /// shifted by [`PWFFI_CODE_OFFSET`]; the result's consensus rejection (code
 /// and kind, `0` when it carries none), its payment-delivery class, whether
-/// the wallet allows a retry and, under `LockHeld`, the held asset lock's
-/// outpoint as 36 raw bytes (`txid_le[32] || vout_le[4]`, `null` otherwise)
-/// go to the exception as well, so Kotlin reads them instead of deciding
-/// from the message or from lists of codes.
+/// the wallet allows a retry, under `LockHeld` the held asset lock's
+/// outpoint as 36 raw bytes (`txid_le[32] || vout_le[4]`, `null` otherwise),
+/// and whether hosts show it as Platform's refusal (`platform_refusal`) go to
+/// the exception as well, so Kotlin reads them instead of deciding from the
+/// message or from lists of codes.
 pub fn throw_pwffi_result(env: &mut JNIEnv, result: &PlatformWalletFFIResult) {
     let message = pwffi_message(result);
     let fallback = fallback_for(result.payment_delivery);
@@ -139,7 +140,9 @@ pub fn throw_pwffi_result(env: &mut JNIEnv, result: &PlatformWalletFFIResult) {
 /// left the wallet keeps its no-retry signal, and an unclassified failure (a
 /// read, a refusal at the boundary) stays unclassified instead of reading as
 /// a payment. Only a NOT_SENT refusal, which invites nothing either way,
-/// falls back to a plain `RuntimeException`.
+/// falls back to a plain `RuntimeException`. A prepared exception carries no
+/// consensus code, so it is never marked as Platform's refusal: a refusal
+/// that falls back keeps only its class, which is what holds the payment.
 fn fallback_for(delivery: PlatformWalletFFIPaymentDelivery) -> Fallback {
     match delivery {
         PlatformWalletFFIPaymentDelivery::MaybeSent
@@ -192,6 +195,14 @@ pub(crate) fn throw_recovery_input_error(env: &mut JNIEnv, message: &str) {
     debug_assert!(result.message.is_null());
 }
 
+/// The JNI descriptor of the Kotlin `DashSDKException` constructor a
+/// platform-wallet result is thrown through: code, message, consensus code,
+/// consensus kind, payment delivery, retryable, held asset lock (36 raw
+/// bytes or `null`), the Platform refusal marker and optional consensus detail. Kotlin's constructor
+/// `(Int, String, Int, Int, Int, Boolean, ByteArray?, Boolean, String?)` must keep
+/// this order; a mismatch fails only at runtime, in `FfiSmokeTest`.
+const CLASSIFIED_EXCEPTION_SIGNATURE: &str = "(ILjava/lang/String;IIIZ[BZLjava/lang/String;)V";
+
 fn build_classified_exception<'local>(
     env: &mut JNIEnv<'local>,
     code: jint,
@@ -202,13 +213,14 @@ fn build_classified_exception<'local>(
     let consensus_code = jint::try_from(result.consensus_code).unwrap_or(jint::MAX);
     let held_asset_lock = held_asset_lock_of(result);
     let jmsg = env.new_string(message)?;
+    let detail = java_detail(env, detail_text(result.consensus_detail()))?;
     let held = match &held_asset_lock {
         Some(bytes) => JObject::from(env.byte_array_from_slice(bytes)?),
         None => JObject::null(),
     };
     env.new_object(
         SDK_EXCEPTION_CLASS,
-        "(ILjava/lang/String;IIIZ[B)V",
+        CLASSIFIED_EXCEPTION_SIGNATURE,
         &[
             code.into(),
             (&jmsg).into(),
@@ -217,6 +229,9 @@ fn build_classified_exception<'local>(
             (result.payment_delivery as jint).into(),
             JValue::from(result.retryable),
             (&held).into(),
+            // Rust's marker, read as it is: Kotlin never derives it.
+            JValue::from(result.platform_refusal),
+            (&detail).into(),
         ],
     )
 }
@@ -466,14 +481,36 @@ pub static JVM: OnceLock<JavaVM> = OnceLock::new();
 /// JNI-internal name of the Kotlin exception type thrown for SDK errors.
 pub const SDK_EXCEPTION_CLASS: &str = "org/dashfoundation/dashsdk/ffi/DashSDKException";
 
+/// An unreadable optional detail must not replace the rejection.
+pub(crate) fn detail_text(detail: Option<&CStr>) -> Option<&str> {
+    detail?.to_str().ok()
+}
+
+fn java_detail<'local>(
+    env: &mut JNIEnv<'local>,
+    detail: Option<&str>,
+) -> jni::errors::Result<JObject<'local>> {
+    match detail {
+        Some(text) => Ok(JObject::from(env.new_string(text)?)),
+        None => Ok(JObject::null()),
+    }
+}
+
 /// Throw `DashSDKException(code, message)`; falls back to a plain
 /// `RuntimeException` if the class or constructor lookup fails (e.g. the
 /// library is loaded outside the Kotlin SDK).
 pub fn throw_sdk_exception(env: &mut JNIEnv, code: i32, message: &str) {
-    throw_sdk_exception_with(env, code, message, "(ILjava/lang/String;)V", &[]);
+    throw_built_sdk_exception(env, message, |env| {
+        let jmsg = env.new_string(message)?;
+        env.new_object(
+            SDK_EXCEPTION_CLASS,
+            "(ILjava/lang/String;)V",
+            &[code.into(), (&jmsg).into()],
+        )
+    });
 }
 
-/// Throw `DashSDKException(code, message, consensusCode, consensusKind)` for
+/// Throw `DashSDKException(code, message, consensusCode, consensusKind, consensusDetail)` for
 /// a failure that is a consensus rejection. `consensus_kind` is the
 /// discriminant of either FFI's kind (`PlatformWalletFFIConsensusErrorKind`
 /// or rs-sdk-ffi's `DashSDKConsensusErrorKind`, held equal by the drift guard
@@ -485,33 +522,25 @@ pub fn throw_sdk_consensus_exception(
     message: &str,
     consensus_code: u32,
     consensus_kind: jint,
+    detail: Option<&str>,
 ) {
     // Consensus codes top out in the 40000s, far inside a `jint`; one that
     // somehow is not goes out as `jint::MAX` rather than wrapping negative.
     let consensus_code = jint::try_from(consensus_code).unwrap_or(jint::MAX);
-    throw_sdk_exception_with(
-        env,
-        code,
-        message,
-        "(ILjava/lang/String;II)V",
-        &[consensus_code, consensus_kind],
-    );
-}
-
-/// Construct `DashSDKException` through the constructor `signature` names,
-/// passing `code`, `message` and then `extra`, and throw it.
-fn throw_sdk_exception_with(
-    env: &mut JNIEnv,
-    code: i32,
-    message: &str,
-    signature: &str,
-    extra: &[jint],
-) {
     throw_built_sdk_exception(env, message, |env| {
         let jmsg = env.new_string(message)?;
-        let mut args: Vec<JValue> = vec![code.into(), (&jmsg).into()];
-        args.extend(extra.iter().map(|value| JValue::from(*value)));
-        env.new_object(SDK_EXCEPTION_CLASS, signature, &args)
+        let detail = java_detail(env, detail)?;
+        env.new_object(
+            SDK_EXCEPTION_CLASS,
+            "(ILjava/lang/String;IILjava/lang/String;)V",
+            &[
+                code.into(),
+                (&jmsg).into(),
+                consensus_code.into(),
+                consensus_kind.into(),
+                (&detail).into(),
+            ],
+        )
     });
 }
 
@@ -801,14 +830,25 @@ pub fn guard<T>(env: &mut JNIEnv, default: T, f: impl FnOnce(&mut JNIEnv) -> T) 
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_utf16_strict, encode_c_string_strict, fallback_for, net_from_ord, Fallback,
-        JCStringError, JStringError, HANDBACK_PREPARED, UNCLASSIFIED_PREPARED,
+        decode_utf16_strict, detail_text, encode_c_string_strict, fallback_for, net_from_ord,
+        Fallback, JCStringError, JStringError, HANDBACK_MESSAGE, HANDBACK_PREPARED,
+        UNCLASSIFIED_MESSAGE, UNCLASSIFIED_PREPARED,
     };
     use platform_wallet_ffi::{
         platform_wallet_ffi_result_free, PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult,
         PlatformWalletFFIResultCode,
     };
     use rs_sdk_ffi::FFINetwork;
+
+    #[test]
+    fn should_pass_only_valid_utf8_detail_text() {
+        assert_eq!(detail_text(None), None);
+        assert_eq!(detail_text(Some(c"\xff")), None);
+        assert_eq!(
+            detail_text(Some(c"{\"action\":\"replace\"}")),
+            Some("{\"action\":\"replace\"}")
+        );
+    }
 
     #[test]
     fn should_keep_recovery_input_errors_classified_and_clear_the_owned_message() {
@@ -821,10 +861,34 @@ mod tests {
             PlatformWalletFFIPaymentDelivery::MaybeSent
         );
         assert!(!result.retryable);
+        assert!(!result.platform_refusal);
         assert!(!result.message.is_null());
         // SAFETY: the result owns this message and has not been freed.
         unsafe { platform_wallet_ffi_result_free(&mut result) };
         assert!(result.message.is_null());
+    }
+
+    /// The results the prepared fallbacks are built from carry no consensus
+    /// code, so neither is marked as Platform's refusal: the marker Kotlin
+    /// reads off a fallback is `false`, and the class alone holds the payment.
+    #[test]
+    fn should_prepare_fallbacks_that_are_not_marked_as_platform_s_refusal() {
+        let results = [
+            PlatformWalletFFIResult::handback_failure(
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                HANDBACK_MESSAGE,
+            ),
+            PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorUnknown,
+                UNCLASSIFIED_MESSAGE,
+            ),
+        ];
+        for mut result in results {
+            assert_eq!(result.consensus_code, 0);
+            assert!(!result.platform_refusal);
+            // SAFETY: the result owns its message; it is freed once, here.
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
     }
 
     /// Under heap pressure only a possibly sent payment falls back to the

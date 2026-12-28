@@ -1,22 +1,29 @@
 /**
  * DashPay > Your profile: create or update the session identity's profile
  * with its payment addresses (keep, set or remove each), refresh the
- * wallet's cached profiles, and the "Add me" auto-accept link, as the
- * reference apps' profile screens do.
+ * wallet's cached profiles, and the identity's contact code, as the reference
+ * apps' profile screens do.
  *
  * The address editor turns a typed address into the stored bytes with
  * `paymentAddressBytes` and puts them in the field of its kind; the profile
- * write sends each kind's action with those bytes. The reference apps' "use
- * this wallet's address" takes the shielded address from
- * `prepareShieldedIdentityAddress` (Wallets > Shielded) and the Core address
- * from the Core wallet (Wallets); paste either here.
+ * write sends each kind's action with those bytes. "Use this wallet's Core
+ * address", as in both apps, takes the wallet's next receive address
+ * (`nextCoreReceiveAddress`) and turns it into bytes the same way. That call
+ * advances the receive pool, so the address is asked for once per identity
+ * while the screen is open and used again for later presses. Changing the
+ * session's manager, wallet or identity puts every address back to `keep`, so
+ * an address set for one identity is never published for another. The identity's
+ * shielded address comes from `prepareShieldedIdentityAddress` (Wallets >
+ * Shielded); paste it here.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   buildAutoAcceptQr,
   createProfile,
+  nextCoreReceiveAddress,
   paymentAddressBytes,
   paymentAddressSupport,
+  showContactCode,
   syncProfiles,
   updateProfile,
 } from '@dashevo/react-native-sdk';
@@ -26,11 +33,16 @@ import type {
   PaymentAddressKind,
   PaymentAddressUpdate,
   ProfileUpdateArgs,
+  ShownContactCode,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
+import { useScoped } from '../../scoped';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
+import { Flow } from '../wallet/parts';
+import { ShownCode } from './ShownCode';
 
 const KINDS: readonly PaymentAddressKind[] = ['core', 'platform', 'shielded'];
 const ACTIONS = ['keep', 'set', 'remove'] as const;
@@ -41,8 +53,19 @@ function addressUpdate(action: AddressAction, bytes: string): PaymentAddressUpda
   return action === 'set' ? { action, bytes } : { action };
 }
 
+const KEEP_ALL: Record<PaymentAddressKind, AddressAction> = {
+  core: 'keep',
+  platform: 'keep',
+  shielded: 'keep',
+};
+const NO_BYTES: Record<PaymentAddressKind, string> = {
+  core: '',
+  platform: '',
+  shielded: '',
+};
+
 export function YourProfileScreen() {
-  const { managerId, walletId, identityId } = useSession();
+  const { managerId, walletId, identityId, managerNetworks } = useSession();
 
   const [support, setSupport] = useState<DashPayPaymentAddressSupport | null>(
     null,
@@ -56,18 +79,51 @@ export function YourProfileScreen() {
   const [publicMessage, setPublicMessage] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [avatarBytes, setAvatarBytes] = useState('');
-  const [actions, setActions] = useState<Record<PaymentAddressKind, AddressAction>>({
-    core: 'keep',
-    platform: 'keep',
-    shielded: 'keep',
-  });
-  const [bytes, setBytes] = useState<Record<PaymentAddressKind, string>>({
-    core: '',
-    platform: '',
-    shielded: '',
-  });
+  const [actions, setActions] = useState(KEEP_ALL);
+  const [bytes, setBytes] = useState(NO_BYTES);
 
   const [qrUsername, setQrUsername] = useState('');
+  const handles = `${managerId}\n${walletId}\n${identityId}`;
+  const [shownCode, setShownCode] = useScoped<ShownContactCode>(handles);
+
+  // The addresses are for the profile of these handles only.
+  const [addressesFor, setAddressesFor] = useState(handles);
+  if (addressesFor !== handles) {
+    setAddressesFor(handles);
+    setActions(KEEP_ALL);
+    setBytes(NO_BYTES);
+    setBytesText('');
+  }
+  // The handles as of the last render, read when an address arrives.
+  const currentHandles = useRef(handles);
+  currentHandles.current = handles;
+
+  // The Core address handed out per identity while this screen is open: each
+  // `nextCoreReceiveAddress` gives another one.
+  const coreAddresses = useRef<Record<string, Promise<string>>>({});
+
+  const takeWalletCoreAddress = async () => {
+    const network = managerNetworks[managerId] ?? bytesNetwork;
+    const asked =
+      coreAddresses.current[handles] ??
+      nextCoreReceiveAddress(managerId, walletId, 0);
+    coreAddresses.current[handles] = asked;
+    const address = await asked.catch(error => {
+      // A failed request gave no address: ask again on the next press.
+      delete coreAddresses.current[handles];
+      throw error;
+    });
+    const stored = await paymentAddressBytes('core', address, network);
+    if (currentHandles.current !== handles) {
+      throw new Error('the wallet or identity changed while the address was read: press again');
+    }
+    setBytesKind('core');
+    setBytesText(address);
+    setBytesNetwork(network);
+    setBytes(current => ({ ...current, core: stored }));
+    setActions(current => ({ ...current, core: 'set' }));
+    return address;
+  };
 
   const profileArgs = (): ProfileUpdateArgs =>
     withoutOmitted<ProfileUpdateArgs>({
@@ -100,7 +156,7 @@ export function YourProfileScreen() {
         note="Needs no manager. Puts the bytes in the field of the chosen kind and sets its action to set."
         run={() => paymentAddressBytes(bytesKind, bytesText, bytesNetwork)}
         onSuccess={value => {
-          if (typeof value === 'string') {
+          if (typeof value === 'string' && currentHandles.current === handles) {
             setBytes(current => ({ ...current, [bytesKind]: value }));
             setActions(current => ({ ...current, [bytesKind]: 'set' }));
           }
@@ -122,11 +178,22 @@ export function YourProfileScreen() {
         <ChoiceField
           testID="paymentAddressBytes-network"
           label="network"
-          options={['testnet', 'mainnet'] as const}
+          options={NETWORKS}
           value={bytesNetwork}
           onChange={setBytesNetwork}
         />
       </Action>
+
+      <Section
+        title="This wallet's Core address"
+        note="Uses managerId and walletId. Puts the next Core receive address in the core field below and sets its action to set. The SDK gives a new address each time it is asked, so one is taken per identity while this screen is open."
+      >
+        <Flow
+          name="profile-walletCoreAddress"
+          title="Use this wallet's Core address"
+          run={takeWalletCoreAddress}
+        />
+      </Section>
 
       <Section
         title="Profile"
@@ -202,17 +269,24 @@ export function YourProfileScreen() {
       />
 
       <Action
-        call="buildAutoAcceptQr"
-        note={'Uses managerId, walletId and identityId. The "Add me" link, valid for an hour: a contact request sent from it is accepted automatically. Show it as a QR code or share it.'}
-        run={() => buildAutoAcceptQr(managerId, walletId, identityId, qrUsername)}
+        call="showContactCode"
+        note="Uses managerId, walletId and identityId. The contact code this identity shows to be added as a contact, valid for an hour. Its QR code shows below."
+        run={() => showContactCode(managerId, walletId, identityId, qrUsername)}
+        onSuccess={setShownCode}
       >
         <TextField
-          testID="buildAutoAcceptQr-username-input"
+          testID="showContactCode-username-input"
           label="username (the identity's DPNS label; empty: resolved on the network)"
           value={qrUsername}
           onChangeText={setQrUsername}
         />
       </Action>
+      {shownCode === null ? null : <ShownCode shown={shownCode} />}
+      <Action
+        call="buildAutoAcceptQr"
+        note="The same with the username above, but gives the text of the code alone."
+        run={() => buildAutoAcceptQr(managerId, walletId, identityId, qrUsername)}
+      />
     </>
   );
 }

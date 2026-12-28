@@ -79,6 +79,27 @@ describe('identity keys', () => {
         .to.deep.equal(testnet);
     });
 
+    it('should derive the ML_DSA_65_ECDSA_P384_HASH256 key key-wallet derives', () => {
+      const privateKey = deriveHardenedIdentityPrivateKey(
+        seed,
+        'mainnet',
+        TYPES.ML_DSA_65_ECDSA_P384_HASH256,
+        0,
+        0,
+      );
+
+      expect(Buffer.from(privateKey).toString('hex')).to.equal(
+        '0cc92ec9e84604cc1e97922895f81490c3a0788045b2f51db80206afa73f7fc6'
+        + '93449d68b82f570afc151b81eae9f0eb6defe4b08084368c3e4b2d27cc09d3ea'
+        + '9a6dcad31ce7c825bc26a9c0212522f6',
+      );
+      expect(Buffer.from(
+        publicKeyDataFromPrivateKey(TYPES.ML_DSA_65_ECDSA_P384_HASH256, privateKey),
+      ).toString('hex')).to.equal(
+        '891a193b50a9cfe5a0593254265d5edca926fbaa91394df1674f3dfdc7b4cf45',
+      );
+    });
+
     it('should refuse a key type that is not derived in the hardened tree', () => {
       expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ECDSA_SECP256K1, 0, 0))
         .to.throw('ECDSA_SECP256K1 identity keys are not derived in the hardened tree');
@@ -140,6 +161,8 @@ describe('identity keys', () => {
     it('should give the protocol version each key type exists from', () => {
       expect(getKeyTypeInitialProtocolVersion(TYPES.ECDSA_SECP256K1)).to.equal(1);
       expect(getKeyTypeInitialProtocolVersion(TYPES.ML_DSA_65)).to.equal(16);
+      expect(TYPES.ML_DSA_65_ECDSA_P384_HASH256).to.equal(14);
+      expect(getKeyTypeInitialProtocolVersion(TYPES.ML_DSA_65_ECDSA_P384_HASH256)).to.equal(16);
     });
   });
 
@@ -151,14 +174,22 @@ describe('identity keys', () => {
       expect(isUniqueKeyType(TYPES.SLH_DSA_SHA2_128S)).to.equal(true);
       expect(isUniqueKeyType(TYPES.ECDSA_HASH160)).to.equal(false);
       expect(isUniqueKeyType(TYPES.ML_DSA_65_HASH256)).to.equal(false);
+      expect(isUniqueKeyType(TYPES.ML_DSA_65_ECDSA_P384_HASH256)).to.equal(false);
       expect(isUniqueKeyType(TYPES.ML_KEM_768)).to.equal(false);
       expect(isUniqueKeyType(TYPES.ML_KEM_768_ECDH_P384)).to.equal(false);
     });
   });
 
   describe('validateIdentityPublicKeysStructure', () => {
-    function keysOfType(keyType, securityLevels) {
+    // Keys of `otherKeyType`, but for a master key, which is an ML_DSA_65_ECDSA_P384 key unless
+    // `masterKeyType` says otherwise
+    function keysOfType(
+      otherKeyType,
+      securityLevels,
+      masterKeyType = TYPES.ML_DSA_65_ECDSA_P384,
+    ) {
       return securityLevels.map((securityLevel, keyId) => {
+        const keyType = securityLevel === SECURITY_LEVELS.MASTER ? masterKeyType : otherKeyType;
         const key = new IdentityPublicKey(1);
         key.setId(keyId);
         key.setType(keyType);
@@ -172,7 +203,7 @@ describe('identity keys', () => {
       });
     }
 
-    it('should admit the ML_DSA_65 keys an identity registers', () => {
+    it('should admit the keys an identity registers', () => {
       const keys = keysOfType(TYPES.ML_DSA_65, [
         SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH, SECURITY_LEVELS.CRITICAL,
       ]);
@@ -184,6 +215,26 @@ describe('identity keys', () => {
       );
 
       expect(result.isValid()).to.equal(true);
+    });
+
+    it('should refuse a master key that rests on ML-DSA alone', () => {
+      [TYPES.ML_DSA_65, TYPES.ML_DSA_65_HASH256, TYPES.ML_DSA_44].forEach((masterKeyType) => {
+        const keys = keysOfType(
+          TYPES.ML_DSA_65,
+          [SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH],
+          masterKeyType,
+        );
+
+        const result = validateIdentityPublicKeysStructure(
+          keys.map((key) => key.toBuffer()),
+          true,
+          getLatestProtocolVersion(),
+        );
+
+        expect(result.isValid()).to.equal(false);
+        expect(result.getFirstError().getCode()).to.equal(10543);
+        expect(result.getFirstError().message).to.include('MASTER');
+      });
     });
 
     it('should refuse a key that is not given serialized', () => {
@@ -223,6 +274,20 @@ describe('identity keys', () => {
 
       expect(result.isValid()).to.equal(false);
       expect(result.getFirstError().getCode()).to.equal(10517);
+    });
+
+    it('should refuse a disabled key', () => {
+      const keys = keysOfType(TYPES.ML_DSA_65, [SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH]);
+      keys[1].setDisabledAt(new Date());
+
+      const result = validateIdentityPublicKeysStructure(
+        keys.map((key) => key.toBuffer()),
+        true,
+        getLatestProtocolVersion(),
+      );
+
+      expect(result.isValid()).to.equal(false);
+      expect(result.getFirstError().getPublicKeyId()).to.equal(1);
     });
 
     it('should refuse a protocol version it does not know', () => {

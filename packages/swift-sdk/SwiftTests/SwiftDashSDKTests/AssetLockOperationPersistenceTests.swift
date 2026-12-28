@@ -122,6 +122,7 @@ final class AssetLockOperationPersistenceTests: XCTestCase {
         XCTAssertNil(rows.first?.operationId)
         XCTAssertNil(rows.first?.shieldedRecipientRaw43)
         XCTAssertNil(rows.first?.identityRecipient)
+        XCTAssertNil(rows.first?.platformAddressRecipients)
         XCTAssertEqual(rows.first?.amountDuffs, 1000)
         XCTAssertEqual(DashModelContainer.schema.version, Schema.Version(7, 0, 0))
     }

@@ -30,11 +30,26 @@ use crate::sdk::SDKWrapper;
 use crate::types::{DataContractHandle, SDKHandle};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 
+/// One where clause as the document query JSON writes it: `{field, operator, value}`. The
+/// event subscription filters read their clauses with it too, so both take the same JSON.
 #[derive(Debug, Deserialize)]
-struct WhereClauseJson {
+pub(crate) struct WhereClauseJson {
     field: String,
     operator: String,
     value: serde_json::Value,
+}
+
+impl WhereClauseJson {
+    /// The clause, its operator read by [`parse_where_operator`] and its value by
+    /// [`json_to_platform_value`].
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn into_where_clause(self) -> Result<WhereClause, FFIError> {
+        Ok(WhereClause {
+            field: self.field,
+            operator: parse_where_operator(&self.operator)?,
+            value: json_to_platform_value(self.value)?,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,7 +84,7 @@ struct DocumentCountResult {
 /// and lower-snake-case (`between_exclude_*`) aliases accepted as
 /// a convenience for callers that already normalize to those styles.
 #[allow(clippy::result_large_err)]
-fn parse_where_operator(op: &str) -> Result<WhereOperator, FFIError> {
+pub(crate) fn parse_where_operator(op: &str) -> Result<WhereOperator, FFIError> {
     match op {
         "=" | "==" | "equal" => Ok(WhereOperator::Equal),
         ">" | "gt" => Ok(WhereOperator::GreaterThan),
@@ -115,7 +130,7 @@ fn parse_order_direction(direction: &str) -> Result<bool, FFIError> {
 }
 
 #[allow(clippy::result_large_err)]
-fn json_to_platform_value(json: serde_json::Value) -> Result<Value, FFIError> {
+pub(crate) fn json_to_platform_value(json: serde_json::Value) -> Result<Value, FFIError> {
     match json {
         serde_json::Value::Null => Ok(Value::Null),
         serde_json::Value::Bool(b) => Ok(Value::Bool(b)),
@@ -201,13 +216,7 @@ pub(super) unsafe fn build_base_query(
                 .map_err(|e| FFIError::InternalError(format!("Invalid where JSON: {}", e)))?;
 
             for clause in clauses {
-                let operator = parse_where_operator(&clause.operator)?;
-                let value = json_to_platform_value(clause.value)?;
-                query = query.with_where(WhereClause {
-                    field: clause.field,
-                    operator,
-                    value,
-                });
+                query = query.with_where(clause.into_where_clause()?);
             }
         }
     }

@@ -229,6 +229,16 @@ enum DashSdkContractsMarshal {
         return NSNumber(value: Int64(value))
     }
 
+    /// `SavedDataContract`, read from the stored row.
+    static func savedContract(_ saved: SavedDataContract) -> [String: Any] {
+        [
+            "contractId": DashSdkMarshal.hex(saved.contract.id),
+            "name": saved.contract.name,
+            "version": optionalNumber(saved.contract.version),
+            "change": saved.change.rawValue,
+        ]
+    }
+
     static func withSerialization(json: String, serialization: Data?) -> [String: Any] {
         ["json": json, "serialization": serialization.map(DashSdkMarshal.hex) ?? NSNull()]
     }
