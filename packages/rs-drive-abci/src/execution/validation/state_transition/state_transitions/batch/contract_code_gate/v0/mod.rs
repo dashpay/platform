@@ -59,8 +59,8 @@ struct Gate<'a, 'db: 'a> {
 /// with a predicate, which is asked about the write. A guarded write is refused while the code of
 /// the contract is stopped, as nobody can be asked.
 ///
-/// The items are judged one by one in the state before the batch, as the native rules judge
-/// them. What a contract writes itself is not up to its own predicates: its code decided already,
+/// The items are judged one by one in the state the native rules judge them in: that after the
+/// items before, as a batch of several is applied item by item (`process_batch`). What a contract writes itself is not up to its own predicates: its code decided already,
 /// and cannot run again further up its own calls.
 pub(super) fn contract_code_gate_v0(
     mut validated: ConsensusValidationResult<StateTransitionAction>,

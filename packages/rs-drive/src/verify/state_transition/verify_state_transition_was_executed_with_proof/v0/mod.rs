@@ -8485,7 +8485,7 @@ mod tests {
         }
     }
 
-    // --- Batch V1 with two transitions returns InvalidTransition (too-many arm).
+    // Counts above the V1 cap must be refused before decoding the proof.
     #[test]
     fn verify_batch_v1_too_many_transitions_returns_error() {
         let platform_version = PlatformVersion::latest();
@@ -8513,7 +8513,13 @@ mod tests {
 
         let st = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
             owner_id: Default::default(),
-            transitions: vec![make_delete(1), make_delete(2)],
+            transitions: (1..=u64::from(
+                platform_version
+                    .system_limits
+                    .max_transitions_in_documents_batch,
+            ) + 1)
+                .map(make_delete)
+                .collect(),
             user_fee_increase: 0,
             signature_public_key_id: 0,
             signature: Default::default(),

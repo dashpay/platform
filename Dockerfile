@@ -436,6 +436,7 @@ COPY --parents \
     packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
@@ -583,6 +584,7 @@ COPY --parents \
     packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
@@ -730,6 +732,7 @@ COPY --parents \
     packages/rs-platform-wallet-ffi \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/rs-json-schema-compatibility-validator \
     # rs-sdk stack
     packages/rs-context-provider \
@@ -1075,6 +1078,7 @@ COPY --parents \
     packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
     packages/check-features \

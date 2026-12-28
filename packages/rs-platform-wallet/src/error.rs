@@ -2460,6 +2460,15 @@ pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool)
     (PaymentDelivery::MaybeSent, false)
 }
 
+/// The class of a confirmation of a shielded transfer proposal that did not get as far as its
+/// proposal: the wallet is not open, or does not hold the id. This confirmation sent nothing, but
+/// an earlier one of the same proposal may have, its answer lost with the process that waited for
+/// it, so it is [`PaymentDelivery::MaybeSent`]: anything less invites the host to quote and pay
+/// again. A boundary that cannot reach the wallet reports this class; it does not choose its own.
+pub fn proposal_confirmation_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
 pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
     match error {
         dash_sdk::Error::ProtocolVersionNotActive { .. } => PaymentDelivery::NotSent,

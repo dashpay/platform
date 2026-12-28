@@ -9,6 +9,7 @@ use std::sync::{
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
 use key_wallet::PlatformP2PKHAddress;
@@ -848,6 +849,21 @@ impl PlatformAddressWallet {
 }
 
 impl PlatformAddressWallet {
+    /// The next unused address of `account` for clear (transparent) Platform funds: what a host
+    /// shows to be paid on Platform, or passes as the destination of an unshield.
+    pub async fn next_unused_clear_funds_address(
+        &self,
+        account: u32,
+    ) -> WalletResult<PlatformAddress> {
+        let account = ChildIndex::new(account)
+            .map_err(|e| PlatformWalletError::InvalidParameter(format!("account: {e}")))?;
+        self.next_unused_receive_address(PlatformPaymentAccountKey {
+            account,
+            key_class: ChildIndex::ZERO,
+        })
+        .await
+    }
+
     /// Get the next unused platform payment receive address from the HD address pool for the given
     /// account key. Generates a new address if the pool is exhausted, maintaining the gap limit.
     ///
@@ -859,7 +875,7 @@ impl PlatformAddressWallet {
     /// `AddressPool::next_unused` — no seed access or caller-side derivation needed.
     pub async fn next_unused_receive_address(
         &self,
-        account_key: key_wallet::account::account_collection::PlatformPaymentAccountKey,
+        account_key: PlatformPaymentAccountKey,
     ) -> WalletResult<PlatformAddress> {
         let mut state = self.ledger.write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(format!(

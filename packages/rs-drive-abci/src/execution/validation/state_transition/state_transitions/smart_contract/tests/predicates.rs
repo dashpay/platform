@@ -3,10 +3,12 @@
 use super::tokens::identity;
 use super::*;
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::validation::state_transition::processor::v1::tests::signed_with;
+use crate::platform_types::state_transitions_processing_result::NotExecutedReason;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::document_methods::DocumentMethodsV0;
-use dpp::document::{Document, DocumentV0, DocumentV0Setters};
+use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
 use dpp::prelude::IdentityNonce;
 use dpp::smart_contract::abi::manifest::UpdatePolicy;
 use dpp::smart_contract::abi::predicate::DocumentAction;
@@ -17,6 +19,9 @@ use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::validation::ValidationResult;
+use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
+use drive::query::DriveDocumentQuery;
+use std::collections::BTreeSet;
 
 const IDENTITY_INSUFFICIENT_BALANCE: u32 = 40210;
 const SMART_CONTRACT_STOPPED: u32 = 41601;
@@ -137,6 +142,41 @@ impl World {
         (document, create)
     }
 
+    /// One batch of the items of several, in this order.
+    async fn batch(&self, batches: Vec<StateTransition>) -> StateTransition {
+        let mut batches = batches.into_iter().map(|batch| match batch {
+            StateTransition::Batch(BatchTransition::V1(batch)) => batch,
+            other => panic!("expected a batch, got {other:?}"),
+        });
+        let mut all = batches.next().expect("expected a batch");
+        all.transitions
+            .extend(batches.flat_map(|batch| batch.transitions));
+        let all = StateTransition::Batch(BatchTransition::V1(all));
+        signed_with(all, &self.user.signer, &self.user.key).await
+    }
+
+    /// The notes that are stored.
+    fn notes(&self) -> BTreeSet<Identifier> {
+        let document_type = self
+            .contract
+            .document_type_for_name(NOTE)
+            .expect("expected the document type");
+        self.platform
+            .drive
+            .query_documents(
+                DriveDocumentQuery::all_items_query(&self.contract, document_type, None),
+                None,
+                false,
+                None,
+                Some(PlatformVersion::latest().protocol_version),
+            )
+            .expect("expected to query the notes")
+            .documents_owned()
+            .into_iter()
+            .map(|note| note.id())
+            .collect()
+    }
+
     pub(super) async fn delete_note(&self, document: Document) -> StateTransition {
         BatchTransition::new_document_deletion_transition_from_document(
             document,
@@ -201,6 +241,83 @@ async fn should_let_a_predicate_refuse_a_write() {
     // Nothing guards a deletion.
     let delete = world.delete_note(note).await;
     world.succeed(vec![delete]);
+}
+
+/// The items of a batch are judged one after the other, and one refusal undoes them all.
+#[tokio::test]
+async fn should_ask_about_every_item_of_a_batch() {
+    let world = World::guarded(vec![
+        guard(DocumentAction::Create, "allow"),
+        guard(DocumentAction::Delete, "deny"),
+    ])
+    .await;
+    let unguarded = World::new().await;
+    // The texts are of one length, as an answer costs more the more it is shown.
+    let pay_for_two = async |world: &World| {
+        let (first, create_first) = world.create_note("first").await;
+        let (second, create_second) = world.create_note("other").await;
+        let before = world.balance(&world.user);
+        world.succeed(vec![world.batch(vec![create_first, create_second]).await]);
+        assert_eq!(world.notes(), [first.id(), second.id()].into());
+        (first, before - world.balance(&world.user))
+    };
+    let (first, asked_twice) = pay_for_two(&world).await;
+    let (_, asked_never) = pay_for_two(&unguarded).await;
+    let pay_for_one = async |world: &World| {
+        let (_, create) = world.create_note("third").await;
+        let before = world.balance(&world.user);
+        world.succeed(vec![create]);
+        before - world.balance(&world.user)
+    };
+    let answer = pay_for_one(&world).await - pay_for_one(&unguarded).await;
+    assert!(answer > 0);
+    assert_eq!(asked_twice - asked_never, 2 * answer);
+
+    let stored = world.notes();
+    let (_, create) = world.create_note("fourth").await;
+    let delete = world.delete_note(first).await;
+    let before = world.balance(&world.user);
+    let refused = world.process(world.batch(vec![create, delete]).await);
+    assert_paid_with_code(&refused, DOCUMENT_REFUSED_BY_CONTRACT);
+    assert_eq!(world.notes(), stored);
+    assert!(world.balance(&world.user) < before);
+}
+
+/// A block that has units left for the first item of a batch and not for the second does without
+/// the batch.
+#[tokio::test]
+async fn should_leave_out_a_batch_whose_last_item_a_block_has_no_units_for() {
+    let world = World::guarded(vec![guard(DocumentAction::Create, "allow")]).await;
+    let limits = &PlatformVersion::latest().system_limits.smart_contracts;
+    let limits = &limits.as_ref().expect("expected the limits").call;
+    let mut left = limits.max_units_per_block - 500_000;
+    let mut transitions = vec![];
+    while left > 0 {
+        let max_units = left.min(MAX_UNITS);
+        left -= max_units;
+        let call = SmartContractAction::Call(ContractMethodCall {
+            max_units,
+            ..run(&[Step::Spin])
+        });
+        transitions.push(world.act(&world.user, call).await);
+    }
+    let (_, first) = world.create_note("first").await;
+    let (_, second) = world.create_note("second").await;
+    let batch = world.batch(vec![first, second]).await;
+    transitions.push(batch.clone());
+    let results = world.block(transitions);
+    let last = results.last().expect("expected a result");
+    assert!(
+        matches!(
+            last,
+            StateTransitionExecutionResult::NotExecuted(NotExecutedReason::ContractUnitsExhausted)
+        ),
+        "{last:?}"
+    );
+    assert!(world.notes().is_empty());
+    // The next block has room for it.
+    world.succeed(vec![batch]);
+    assert_eq!(world.notes().len(), 2);
 }
 
 #[tokio::test]

@@ -415,11 +415,9 @@ impl Drive {
     /// counter at zero). The rule is per type, so it is conservative: two
     /// documents of different groups are refused too.
     ///
-    /// A documents batch carries one transition
-    /// (`max_transitions_in_documents_batch`) and only transitions write
-    /// indexOnly documents, so no consensus batch moves a counter twice; this
-    /// keeps it so for every caller of the batch methods, estimation
-    /// included. `apply_drive_operations` 1 and 2 (protocol versions 14 and 15) call it.
+    /// Through PV15 a documents batch holds one transition. PV16 applies
+    /// each atomic item in its own Drive batch, so later moves read the
+    /// updated counter. This guard covers direct callers and estimation.
     pub(crate) fn refuse_repeated_counter_moves(
         &self,
         operations: &[DriveOperation],
@@ -595,9 +593,9 @@ impl DriveOperation<'_> {
     /// These writes compute the new value from the one committed before the batch too, but a
     /// transfer writes two balances, a mint or a burn a balance and the supply, and a shield
     /// or an unshield a balance and the pool total, so they cannot be merged into operations
-    /// of their own kinds. No state transition makes two of them on one key: a batch carries
-    /// one transition, and each writes a key at most once. A batch that did would lose all but
-    /// the last write, so it is refused instead.
+    /// of their own kinds. Through PV15 a batch admits one item. PV16 applies each item
+    /// separately, so later items read the updated balance or supply. Within a single
+    /// Drive batch, repeated writes would still lose all but the last value.
     pub fn refuse_repeated_token_balance_writes(operations: &[Self]) -> Result<(), Error> {
         let mut written = BTreeSet::new();
         for key in operations.iter().flat_map(token_balance_writes) {

@@ -1606,11 +1606,7 @@ fn should_erase_identically_with_batch_consistency_checking_on() {
 /// Sibling deletes share the per-type lifecycle container even before it is committed.
 #[test]
 fn should_apply_two_deletes_sharing_a_new_container() {
-    assert_eq!(
-        latest().system_limits.max_transitions_in_documents_batch,
-        1,
-        "the cap is what keeps consensus away from this shape"
-    );
+    // Exercise a single Drive write directly. Atomic batches apply the deletes separately.
     use crate::util::batch::{DocumentOperationType, DriveOperation};
     use crate::util::object_size_info::{DataContractInfo, DocumentTypeInfo};
 

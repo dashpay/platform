@@ -8141,6 +8141,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "shielded-wallet-ffi"
+version = "5.2.0-dev.2"
+dependencies = [
+ "cbindgen",
+ "cesu8",
+ "dash-sdk",
+ "dashcore",
+ "dpp",
+ "futures",
+ "hex",
+ "jni 0.21.1",
+ "key-wallet",
+ "platform-wallet",
+ "platform-wallet-storage",
+ "rs-sdk-trusted-context-provider",
+ "secp256k1 0.33.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

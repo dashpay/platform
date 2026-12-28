@@ -5,17 +5,23 @@ transition. Platform executes the items in wire order. Each item reads the
 state left by the earlier items, so a later item sees their balance and
 document changes. A batch may carry at most one shielded bundle.
 
+Before block execution, CheckTx evaluates each item against committed state,
+so the mempool may refuse a batch if a later item depends on an earlier
+item's write.
+
 ## Atomic execution
 
 Drive runs the items in GroveDB undo scopes. Once every item succeeds, Drive
 keeps all the writes. If an item is refused after earlier items have run,
 Drive rewinds the trial, discarding the earlier items' writes before settling a
-paid refusal. The refusal can still debit fees and consume the first nonce in
-each affected contract's reserved range.
+paid refusal. Settlement charges fees and consumes only the first item's
+nonce, even when the batch spans several contracts. A paid refusal does
+not prove that any other contract's nonce advanced.
 
-`SystemLimits::max_transitions_in_documents_batch` sets the item cap to
-`1` while the multi-item executor is inactive. Platform refuses batches
-above the cap at admission.
+PV16 raises `SystemLimits::max_transitions_in_documents_batch` from one
+item in PV1–15 to ten items for V1 batches. V0 batches still take one item.
+Platform refuses batches above the cap at admission and limits paid
+rewinds to four per block.
 
 ## Fees and gas sponsorship
 
@@ -52,6 +58,12 @@ detail can carry a zero-based `item_index` in wire order. The receipt
 authenticates the result code, and the index is detail supplied by the node.
 
 ## SDKs and recovery
+
+The Rust SDK checks the batch size against its stored protocol version before
+reading contracts or reserving nonces. By default an unpinned SDK starts at PV14.
+If a batch is the first operation, call `sdk.refresh_protocol_version().await?`
+and check the returned version before building it. A verified response can
+advance the SDK to PV16. A pinned SDK keeps its configured version.
 
 | Surface | Batch workflow |
 | --- | --- |

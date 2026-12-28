@@ -7142,7 +7142,6 @@ mod commit_reveal_lookup_tests {
             assert_eq!(with - without, 2 * allowance, "{level:?}");
             assert_eq!(gas, gas_without);
         }
-        // The default tables allow only one transition in a batch.
-        assert!(!fixture.check_tx(&batch).is_empty());
+        assert!(fixture.check_tx(&batch).is_empty());
     }
 }
