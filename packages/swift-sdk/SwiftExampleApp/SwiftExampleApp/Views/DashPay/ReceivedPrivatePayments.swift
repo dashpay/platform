@@ -23,12 +23,21 @@ struct ReceivedPaymentsRead: Equatable {
         }
     }
 
-    /// Why the list says nothing of private payments yet, nil once it does.
+    /// Whether a payment can be missing from the page of a contact because the
+    /// wallet cannot name whose address it was paid to. The contact requests tell.
+    var missesAContact: Bool { received.map { $0.isEstablished && !$0.isEveryContactKnown } ?? false }
+
+    /// Whether the page of a contact has every private payment, so that it can say
+    /// that there is none.
+    var hasEveryPayment: Bool { received.map { $0.isEstablished && $0.isEveryContactKnown } ?? false }
+
+    /// What the page of a contact can miss of the private payments, nil when nothing is.
     var note: String? {
         if let failure { return "Private payments could not be read: \(failure)" }
         if received?.isEstablished == false {
             return "Private payments are not known yet. A shielded sync reads them."
         }
+        if missesAContact { return PrivatePaymentTexts.unknownContact }
         return nil
     }
 }
@@ -138,8 +147,47 @@ func contactPayments(
         .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
 }
 
+extension ReceivedShieldedPayments {
+    /// Whether the wallet left a payment out, of the list and of the sum of what
+    /// contacts paid: it cannot name its contact, and without the proof of the
+    /// account nothing else says that it is the identity's.
+    var leavesPaymentsOut: Bool { isEstablished && !isAccountProved && !isEveryContactKnown }
+}
+
+/// Offers the read of the contact requests, where it was not made or did not go to
+/// the end.
+struct ReadRequestsButton: View {
+    let identity: PersistentIdentity
+    let identifier: String
+
+    @EnvironmentObject private var walletManager: PlatformWalletManager
+    @ObservedObject private var reads = ContactRequestReads.shared
+
+    var body: some View {
+        if let read = reads.state(of: identity.persistentModelID).control(isListEmpty: true) {
+            Button(read) {
+                Task { await refreshContactRequests(of: identity, walletManager: walletManager) }
+            }
+            .font(.caption)
+            .accessibilityIdentifier(identifier)
+        }
+    }
+}
+
 /// The words about private payments that several screens use.
 enum PrivatePaymentTexts {
+    /// Shown where one can be missing because the wallet cannot name its contact.
+    static let unknownContact = "Private payments may be missing here: at least one arrived at an address this "
+        + "identity gave a contact, and the contact requests read so far do not say which."
+
+    /// What contacts paid privately and is not spent. Never less than it is without
+    /// saying so.
+    static func fromContacts(_ received: ReceivedShieldedPayments) -> String {
+        let credits = received.unspentFromContacts
+        guard received.isEstablished, !received.leavesPaymentsOut || credits > 0 else { return "Not known yet" }
+        return (received.leavesPaymentsOut ? "At least " : "") + formatCreditsAsDash(credits)
+    }
+
     static let needsOthers = "This is not more than the fee of a private payment, so it cannot be spent on "
         + "its own."
     static let sentPrivately = "Private payments you sent are listed in Shielded Activity only."

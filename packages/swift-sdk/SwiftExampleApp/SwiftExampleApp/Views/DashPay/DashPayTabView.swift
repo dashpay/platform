@@ -831,12 +831,19 @@ struct DashPayTabView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text(received.isEstablished
-                        ? formatCreditsAsDash(received.unspentFromContacts) : "Not known yet")
+                    Text(PrivatePaymentTexts.fromContacts(received))
                         .font(.caption)
                         .fontWeight(.medium)
                 }
                 .accessibilityIdentifier("dashpay.receivedPrivately")
+                if received.leavesPaymentsOut {
+                    Text(PrivatePaymentTexts.unknownContact)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("dashpay.receivedPrivately.note")
+                    ReadRequestsButton(
+                        identity: identity, identifier: "dashpay.receivedPrivately.readRequests")
+                }
             }
         }
         .padding(.horizontal)

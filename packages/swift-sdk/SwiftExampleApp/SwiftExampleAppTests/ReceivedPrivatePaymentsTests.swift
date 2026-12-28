@@ -23,11 +23,13 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
     }
 
     private func received(
-        _ payments: [ReceivedShieldedPayment] = [], isEstablished: Bool = true, movable: UInt64 = 0
+        _ payments: [ReceivedShieldedPayment] = [], isEstablished: Bool = true, isAccountProved: Bool = true,
+        isEveryContactKnown: Bool = true, movable: UInt64 = 0, unspentFromContacts: UInt64 = 0
     ) -> ReceivedShieldedPayments {
         ReceivedShieldedPayments(
-            isEstablished: isEstablished, isAccountProved: true, loneTransferFee: 150_000_000,
-            movableCredits: movable, unspentFromContacts: 0, payments: payments)
+            isEstablished: isEstablished, isAccountProved: isAccountProved,
+            isEveryContactKnown: isEveryContactKnown, loneTransferFee: 150_000_000, movableCredits: movable,
+            unspentFromContacts: unspentFromContacts, payments: payments)
     }
 
     private func corePayment(
@@ -75,6 +77,49 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         XCTAssertEqual(read.note?.hasPrefix("Private payments could not be read: "), true)
         read.apply(.success(received(isEstablished: false)))
         XCTAssertEqual(read.note, "Private payments are not known yet. A shielded sync reads them.")
+    }
+
+    /// After a restart the wallet does not know the addresses of earlier requests until
+    /// they are read. Without the seed's proof it leaves a payment to one of them out
+    /// altogether.
+    func testShouldNotHaveEveryPaymentOfAContactWhileTheContactOfOneIsNotKnown() {
+        func read(_ received: ReceivedShieldedPayments) -> ReceivedPaymentsRead {
+            var read = ReceivedPaymentsRead()
+            read.apply(.success(received))
+            return read
+        }
+        for unnamed in [
+            received([payment(13, .ofUnknownContact)], isEveryContactKnown: false),
+            received(isAccountProved: false, isEveryContactKnown: false),
+        ] {
+            XCTAssertEqual(
+                read(unnamed).note,
+                "Private payments may be missing here: at least one arrived at an address this identity gave a "
+                    + "contact, and the contact requests read so far do not say which.")
+            XCTAssertTrue(read(unnamed).missesAContact)
+            XCTAssertFalse(read(unnamed).hasEveryPayment)
+        }
+        let all = read(received(isAccountProved: false))
+        XCTAssertNil(all.note)
+        XCTAssertTrue(all.hasEveryPayment)
+        for unknown in [ReceivedPaymentsRead(), read(received(isEstablished: false))] {
+            XCTAssertFalse(unknown.hasEveryPayment)
+            XCTAssertFalse(unknown.missesAContact, "no read of the requests helps")
+        }
+    }
+
+    func testShouldNotGiveASumFromContactsAsAllOfItWhileAPaymentIsLeftOut() {
+        func text(_ credits: UInt64, proved: Bool, known: Bool, established: Bool = true) -> String {
+            PrivatePaymentTexts.fromContacts(received(
+                isEstablished: established, isAccountProved: proved, isEveryContactKnown: known,
+                unspentFromContacts: credits))
+        }
+        let sum = formatCreditsAsDash(123_000_000)
+        XCTAssertEqual(text(123_000_000, proved: false, known: false), "At least \(sum)")
+        XCTAssertEqual(text(0, proved: false, known: false), "Not known yet")
+        XCTAssertEqual(text(123_000_000, proved: true, known: false), sum, "a listed one is counted, known or not")
+        XCTAssertEqual(text(0, proved: false, known: true), formatCreditsAsDash(0))
+        XCTAssertEqual(text(0, proved: true, known: true, established: false), "Not known yet")
     }
 
     func testShouldNameWhoseAddressAReceivedRowWasPaidToAndNothingForAnotherRow() async throws {

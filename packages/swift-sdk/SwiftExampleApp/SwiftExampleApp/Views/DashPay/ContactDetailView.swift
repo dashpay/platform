@@ -428,9 +428,9 @@ struct ContactDetailView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                } else if receivedPrivately.received?.isEstablished != false {
-                    // Not said while the private ones are not known, which the
-                    // note below says
+                } else if receivedPrivately.hasEveryPayment {
+                    // Not said while a private one can be missing, which the note
+                    // below says
                     Text("No payments yet")
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -449,6 +449,10 @@ struct ContactDetailView: View {
                     .font(.caption)
                     .foregroundColor(receivedPrivately.failure == nil ? .secondary : .red)
                     .accessibilityIdentifier("dashpay.detail.privatePayments.note")
+            }
+            if receivedPrivately.missesAContact {
+                ReadRequestsButton(
+                    identity: identity, identifier: "dashpay.detail.privatePayments.readRequests")
             }
             // Also while the address was not read since the start: an earlier run
             // can have paid it
