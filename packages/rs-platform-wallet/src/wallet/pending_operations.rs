@@ -57,7 +57,10 @@ impl PlatformWallet {
     /// ([`PlatformWalletError::EarlierOperationUnattributed`]): it may have
     /// executed, and the caller is told so before the same payment is signed
     /// again. Its record is closed by then, so the same request made again
-    /// meets nothing and goes ahead. What this does not stop:
+    /// meets nothing and goes ahead. "Once" is once for each call that found
+    /// the record open: two calls for the same request that overlap both
+    /// list it, the second reads the state the first left, and each is
+    /// refused with nothing signed. What this does not stop:
     ///
     /// - another request that only shares a gate with the record: it is
     ///   another operation, and the gate is free once the record is closed;
