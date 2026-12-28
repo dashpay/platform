@@ -688,8 +688,22 @@ pub struct SystemLimits {
     /// can create in the grid's merged index structure, times its overlap
     /// factor. This gives cleanup capacity above the tree creation rate,
     /// including shared grids and deep suffixes. Each drop is O(1).
-    /// `None` disables cleanup on versions predating the `ttl` key.
+    /// `None` disables cleanup inside writes: on versions predating the `ttl` key, and
+    /// from protocol version 16, where the block end removes expired windows instead
+    /// (`max_time_range_ttl_drops_per_block`).
     pub min_time_range_ttl_drop_operations_per_write: Option<u16>,
+    /// The most work the block end spends on the expired windows of `timeRange` indexes
+    /// with a `ttl`, after the block's state transitions (`drain_expired_time_range_windows`
+    /// v0, protocol version 16): each tree it drops counts 1, and so does each entry of
+    /// the queue of windows it removes. What is left waits for the next block, oldest
+    /// first. Every tree and entry created from protocol version 16 prepaid its removal
+    /// (`FeeTimeRangeTtlVersion`). A drain also takes the expired trees of its grid made
+    /// before that version, which prepaid nothing, so the limit bounds that unpaid work
+    /// too, and with it a block's time.
+    ///
+    /// `None` on protocol versions where the event does not run: those predating the `ttl`
+    /// key, and 14 and 15, which remove expired windows inside writes.
+    pub max_time_range_ttl_drops_per_block: Option<u16>,
     /// Minimum time to live, in seconds, a document type may declare with its `ttl`
     /// keyword, enforced when a contract is registered or updated (full validation only,
     /// like `max_document_ttl_seconds`). A document the cleanup deletes before its writer
