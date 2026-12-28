@@ -166,7 +166,7 @@ impl BoundFixture {
     }
 }
 
-async fn unbound_fixture(
+pub(super) async fn unbound_fixture(
     contract_protocol_version: u32,
 ) -> (
     PlatformWallet,
@@ -591,17 +591,19 @@ async fn should_send_no_address_from_a_wallet_never_bound() {
     );
 }
 
-/// An identity registered while the app runs, after the bind at its start: its account is bound by
-/// its first request, as every bind does it, and the request carries the address.
+/// Identities registered while the app runs, after the bind at its start: the first request of one
+/// binds the accounts of all of them, as every bind does it, and the request carries the address.
 #[tokio::test]
 async fn should_give_the_address_of_an_identity_registered_after_the_bind() {
     let bound = bound_fixture(15).await;
     let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
-    let accounts =
-        [0, IDENTITY_INDEX, slot].map(|slot| shielded_identity_account_index(slot).unwrap());
-    let all = BTreeSet::from([0, accounts[1], accounts[2]]);
+    let (another, other_slot) = (Identifier::from([0x68; 32]), slot + 1);
+    let accounts = [IDENTITY_INDEX, slot, other_slot]
+        .map(|slot| shielded_identity_account_index(slot).unwrap());
+    let all: BTreeSet<u32> = std::iter::once(0).chain(accounts).collect();
     bound.register(new, slot, slot).await;
-    assert!(!bound.watched_accounts().await.contains(&accounts[2]));
+    bound.register(another, other_slot, other_slot).await;
+    assert!(!bound.watched_accounts().await.contains(&accounts[1]));
 
     let crypto = SlotProvider::new(&bound.seed, OnDerive::Answer);
     assert_eq!(
@@ -622,11 +624,16 @@ async fn should_give_the_address_of_an_identity_registered_after_the_bind() {
         .await
         .unwrap()
         .is_some());
-    assert_eq!(crypto.asked(), [vec![0, accounts[2]]]);
+    assert_eq!(
+        bound.send_address(&another, &crypto).await.unwrap(),
+        Some(bound.expected_address(&another, other_slot))
+    );
+    assert_eq!(crypto.asked(), [vec![0, accounts[1], accounts[2]]]);
 }
 
-/// Identities a restored wallet finds after its bind: the first request binds the accounts of all of
-/// them, and the wallet's next start binds them without the seed.
+/// Identities a restored wallet finds after its bind: the scan that finds them binds their accounts,
+/// so a request asks its provider for no viewing key, and the wallet's next start binds them without
+/// the seed.
 #[tokio::test]
 async fn should_give_the_address_of_an_identity_found_after_the_bind() {
     let bound = bound_fixture(15).await;
@@ -668,6 +675,11 @@ async fn should_give_the_address_of_an_identity_found_after_the_bind() {
         found
     );
 
+    let watched = bound.watched_accounts().await;
+    for slot in slots {
+        assert!(watched.contains(&shielded_identity_account_index(slot).unwrap()));
+    }
+
     let crypto = SlotProvider::new(&bound.seed, OnDerive::Answer);
     for (id, slot) in found.iter().zip(slots) {
         assert_eq!(
@@ -676,7 +688,7 @@ async fn should_give_the_address_of_an_identity_found_after_the_bind() {
             "slot {slot}"
         );
     }
-    assert_eq!(crypto.asked().len(), 1);
+    assert!(crypto.asked().is_empty());
 
     let wallet_id = bound.wallet.wallet_id();
     bound.persistence.serve_viewing_keys(

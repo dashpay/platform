@@ -20,7 +20,7 @@ use dpp::state_transition::StateTransition;
 
 use super::activity::compute_activity_id;
 use super::activity_recorder::visible_outputs;
-use super::balance::ShieldedLocalBalanceState;
+use super::balance::{ShieldedLocalAccountBalance, ShieldedLocalBalanceState};
 use super::file_store::FileBackedShieldedStore;
 use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
@@ -864,23 +864,39 @@ impl PlatformWallet {
             return Ok(ShieldedIdentityBalance::Unverified);
         };
         self.ensure_shielded_bound_on(coordinator)?;
-        let established = match coordinator.local_balance_snapshot(self.wallet_id()).await? {
-            ShieldedLocalBalanceState::Ready(snapshot) => snapshot
-                .accounts
-                .get(&account)
-                .filter(|balance| balance.is_established())
-                .map(|balance| balance.spendable_credits),
-            ShieldedLocalBalanceState::Unbound | ShieldedLocalBalanceState::RestoreIncomplete => {
-                None
-            }
-        };
+        let established = self
+            .established_shielded_account(coordinator, account)
+            .await?;
         if self.prepared_shielded_identity_account(identity_id).await != Some(account) {
             return Ok(ShieldedIdentityBalance::Unverified);
         }
         Ok(match established {
-            Some(credits) => ShieldedIdentityBalance::Available { account, credits },
+            Some(balance) => ShieldedIdentityBalance::Available {
+                account,
+                credits: balance.spendable_credits,
+            },
             None => ShieldedIdentityBalance::Unavailable { account },
         })
+    }
+
+    /// The local balance of `account` on `coordinator`, once its ledger is established
+    /// ([`ShieldedLocalAccountBalance::is_established`]).
+    pub(super) async fn established_shielded_account(
+        &self,
+        coordinator: &NetworkShieldedCoordinator,
+        account: u32,
+    ) -> WalletResult<Option<ShieldedLocalAccountBalance>> {
+        Ok(
+            match coordinator.local_balance_snapshot(self.wallet_id()).await? {
+                ShieldedLocalBalanceState::Ready(snapshot) => snapshot
+                    .accounts
+                    .get(&account)
+                    .filter(|balance| balance.is_established())
+                    .copied(),
+                ShieldedLocalBalanceState::Unbound
+                | ShieldedLocalBalanceState::RestoreIncomplete => None,
+            },
+        )
     }
 
     /// [`Self::shielded_identity_balance`] for a caller that must not wait (a screen refreshing a
