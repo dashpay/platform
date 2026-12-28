@@ -1,15 +1,12 @@
-use crate::drive::document::query::QueryDocumentsOutcomeV0Methods;
 use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
-use crate::query::{DriveDocumentQuery, WhereClause, WhereOperator};
 use crate::util::estimated_layers::EstimatedLayers;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::DocumentV0Getters;
 use dpp::identifier::Identifier;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
-use dpp::platform_value::Value;
 use grovedb::TransactionArg;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeMap;
@@ -33,6 +30,9 @@ impl Drive {
     ///   several, because each delete still sees the references of the others. Here each knows
     ///   the ones before it, and the last takes the trees with it. `update_contract` asks for
     ///   this from generation 4.
+    ///
+    /// The lookup of the existing keywords is charged for, which v0 leaves out: its processing
+    /// fee is one of the operations returned, whatever the update then writes.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_contract_keywords_operations_v1(
         &self,
@@ -51,27 +51,20 @@ impl Drive {
             .load_keyword_search(platform_version)?;
         let document_type = contract.document_type_for_name("contractKeywords")?;
 
-        let mut query = DriveDocumentQuery::all_items_query(&contract, document_type, None);
-        query.internal_clauses.equal_clauses.insert(
-            "contractId".to_string(),
-            WhereClause {
-                field: "contractId".to_string(),
-                operator: WhereOperator::Equal,
-                value: Value::Identifier(contract_id.to_buffer()),
-            },
-        );
-
-        // todo: deal with cost of this operation
-        let query_outcome = self.query_documents(
-            query,
-            Some(&block_info.epoch),
-            false,
+        // Kept apart from the operations the deletes are told of, which are writes
+        let mut lookup_operations: Vec<LowLevelDriveOperation> = vec![];
+        let existing_documents = self.fetch_contract_search_entries_operations(
+            &contract,
+            document_type,
+            contract_id,
+            block_info,
             transaction,
-            Some(platform_version.protocol_version),
+            &mut lookup_operations,
+            platform_version,
         )?;
 
         let mut existing: BTreeMap<String, Identifier> = BTreeMap::new();
-        for doc in query_outcome.documents_owned() {
+        for doc in existing_documents {
             let kw = doc.properties().get_string("keyword")?;
             existing.insert(kw, doc.id());
         }
@@ -117,6 +110,7 @@ impl Drive {
         }
 
         operations.append(&mut insert_operations);
+        operations.append(&mut lookup_operations);
 
         Ok(operations)
     }
@@ -132,6 +126,7 @@ mod tests {
     use crate::error::Error;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::fee::fee_result::FeeResult;
     use dpp::identifier::Identifier;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -337,11 +332,47 @@ mod tests {
         }
     }
 
+    /// The processing fee of looking up the keyword entries the search contract holds of
+    /// `contract_id`, as the state of `drive` is.
+    fn lookup_fee(
+        drive: &Drive,
+        contract_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> u64 {
+        let keyword_search =
+            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                .expect("load keyword_search");
+        let mut operations = vec![];
+        drive
+            .fetch_contract_search_entries_operations(
+                &keyword_search,
+                keyword_search
+                    .document_type_for_name("contractKeywords")
+                    .expect("the keyword document type"),
+                contract_id,
+                &BlockInfo::default(),
+                None,
+                &mut operations,
+                platform_version,
+            )
+            .expect("the entries are looked up");
+        drive
+            .calculate_fee(
+                None,
+                Some(operations),
+                &BlockInfo::default().epoch,
+                platform_version,
+            )
+            .expect("the fee is calculated")
+            .processing_fee
+    }
+
     /// Every update generation 0 can apply that leaves the contract a keyword leaves the same
-    /// state for the same fee, and is estimated the same. Both generations run under the latest
-    /// protocol version, so nothing but the keyword update differs.
+    /// state, and costs what it costs there plus the lookup of the existing keywords, which
+    /// generation 0 reads for nothing. The estimate gains the same. Both generations run under
+    /// the latest protocol version, so nothing but the keyword update differs.
     #[test]
-    fn should_write_and_charge_what_generation_0_does_for_updates_it_can_apply() {
+    fn should_write_what_generation_0_does_and_charge_the_lookup_on_top() {
         let latest = PlatformVersion::latest();
         let mut with_generation_0 = latest.clone();
         with_generation_0
@@ -363,6 +394,7 @@ mod tests {
         for (before, after) in updates {
             let run = |platform_version: &PlatformVersion| {
                 let drive = drive_with_keywords(before, platform_version);
+                let lookup_fee = lookup_fee(&drive, CONTRACT, platform_version);
                 let estimated = update(&drive, CONTRACT, after, false, platform_version)
                     .expect("the update is estimated");
                 let applied = update(&drive, CONTRACT, after, true, platform_version)
@@ -373,14 +405,54 @@ mod tests {
                     .root_hash(None, &platform_version.drive.grove_version)
                     .unwrap()
                     .expect("the root hash is read");
-                (estimated, applied, root_hash)
+                (estimated, applied, root_hash, lookup_fee)
             };
 
+            let (estimated, applied, root_hash, lookup_fee) = run(latest);
+            let (mut estimated_0, mut applied_0, root_hash_0, lookup_fee_0) =
+                run(&with_generation_0);
+            assert!(lookup_fee > 0, "the lookup of {before:?} costs nothing");
+            assert_eq!(lookup_fee, lookup_fee_0, "{before:?} to {after:?}");
+            estimated_0.processing_fee += lookup_fee;
+            applied_0.processing_fee += lookup_fee;
             assert_eq!(
-                run(latest),
-                run(&with_generation_0),
+                (estimated, applied, root_hash),
+                (estimated_0, applied_0, root_hash_0),
                 "{before:?} to {after:?}"
             );
+        }
+    }
+
+    /// An update of the keywords that changes none of them writes nothing, and costs the
+    /// lookup that tells so.
+    #[test]
+    fn should_charge_the_lookup_alone_for_an_update_that_writes_nothing() {
+        let platform_version = PlatformVersion::latest();
+        let unchanged: [&[&str]; 3] = [&[], &["alpha"], &["alpha", "bravo", "charlie"]];
+        for keywords in unchanged {
+            let drive = drive_with_keywords(keywords, platform_version);
+            let lookup_fee = lookup_fee(&drive, CONTRACT, platform_version);
+            assert!(lookup_fee > 0, "the lookup of {keywords:?} costs nothing");
+
+            for apply in [false, true] {
+                let fee = update(&drive, CONTRACT, keywords, apply, platform_version)
+                    .expect("the update is applied");
+
+                assert_eq!(
+                    fee,
+                    FeeResult {
+                        processing_fee: lookup_fee,
+                        ..Default::default()
+                    },
+                    "{keywords:?}, applied: {apply}"
+                );
+            }
+            let held: &[(Identifier, &[&str])] = if keywords.is_empty() {
+                &[]
+            } else {
+                &[(CONTRACT, keywords)]
+            };
+            assert_index_holds_exactly(&drive, held, platform_version);
         }
     }
 }

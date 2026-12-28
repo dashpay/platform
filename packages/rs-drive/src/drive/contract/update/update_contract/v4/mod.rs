@@ -58,7 +58,8 @@ impl Drive {
 
     /// The deletes of the entries the keyword search contract holds of `contract` though it
     /// lists no keywords, or has no description. Both are looked up in state, also for an
-    /// estimate, which then prices the deletes of the entries there are.
+    /// estimate, which then prices the deletes of the entries there are. The lookups are
+    /// charged for, also where they find nothing to delete.
     pub(in crate::drive::contract) fn delete_unlisted_search_entries_operations(
         &self,
         contract: &DataContract,
@@ -91,6 +92,51 @@ impl Drive {
                 transaction,
                 platform_version,
             )?);
+        }
+
+        Ok(operations)
+    }
+
+    /// What the estimate of an update adds to the registration it is priced as: the deletes
+    /// of [`Self::delete_unlisted_search_entries_operations`] with their lookups, and the
+    /// lookups an update makes of the entries of what `contract` lists, the one of
+    /// `update_contract_keywords_operations` 1 and the one of
+    /// `update_contract_description_operations` 1. A registration looks nothing up, so its
+    /// operations hold none of them.
+    pub(in crate::drive::contract) fn update_search_entries_estimate_operations(
+        &self,
+        contract: &DataContract,
+        block_info: &BlockInfo,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<LowLevelDriveOperation>, Error> {
+        let mut operations = self.delete_unlisted_search_entries_operations(
+            contract,
+            block_info,
+            estimated_costs_only_with_layer_info,
+            transaction,
+            platform_version,
+        )?;
+
+        let search_contract = self
+            .cache
+            .system_data_contracts
+            .load_keyword_search(platform_version)?;
+        let listed = [
+            (!contract.keywords().is_empty()).then_some("contractKeywords"),
+            contract.description().map(|_| "shortDescription"),
+        ];
+        for document_type_name in listed.into_iter().flatten() {
+            self.fetch_contract_search_entries_operations(
+                &search_contract,
+                search_contract.document_type_for_name(document_type_name)?,
+                contract.id(),
+                block_info,
+                transaction,
+                &mut operations,
+                platform_version,
+            )?;
         }
 
         Ok(operations)
@@ -372,11 +418,63 @@ mod tests {
         }
     }
 
-    /// The updates that reach this path with nothing to delete write and cost what they did
-    /// under generation 3: an ordinary update, a token configuration update, and the upgrade
-    /// of a system contract, also where the search contract is not in state.
+    /// The processing fee of looking up the entries of `document_types` the search contract
+    /// holds of `contract`, as the state of `drive` is.
+    fn lookup_fee(
+        drive: &Drive,
+        contract: &DataContract,
+        document_types: &[&str],
+        platform_version: &PlatformVersion,
+    ) -> u64 {
+        let search = load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+            .expect("load the keyword search contract");
+        let mut operations = vec![];
+        for document_type in document_types {
+            drive
+                .fetch_contract_search_entries_operations(
+                    &search,
+                    search
+                        .document_type_for_name(document_type)
+                        .expect("the document type"),
+                    contract.id(),
+                    &BlockInfo::default(),
+                    None,
+                    &mut operations,
+                    platform_version,
+                )
+                .expect("the entries are looked up");
+        }
+        drive
+            .calculate_fee(
+                None,
+                Some(operations),
+                &BlockInfo::default().epoch,
+                platform_version,
+            )
+            .expect("the fee is calculated")
+            .processing_fee
+    }
+
+    /// The document types an update of a contract listing `listing` looks up to delete the
+    /// entries of what it does not list.
+    fn unlisted((keywords, description): Listing) -> Vec<&'static str> {
+        let mut document_types = vec![];
+        if keywords.is_empty() {
+            document_types.push("contractKeywords");
+        }
+        if description.is_none() {
+            document_types.extend(["shortDescription", "fullDescription"]);
+        }
+        document_types
+    }
+
+    /// The updates that reach this path with nothing to delete write what they did under
+    /// generation 3, and cost what they did plus the lookups that find nothing: an ordinary
+    /// update, a token configuration update, and the upgrade of a system contract, also where
+    /// the search contract is not in state. The estimate is the same under both, as it prices
+    /// the lookups of an update whatever its generation.
     #[test]
-    fn should_change_nothing_for_an_update_without_entries_to_delete() {
+    fn should_charge_only_the_lookups_for_an_update_without_entries_to_delete() {
         let latest = PlatformVersion::latest();
         let generation_3 = latest_with_generation_3();
 
@@ -405,20 +503,22 @@ mod tests {
                 .expect("load the DashPay contract")
         };
 
-        let mut updates = vec![(true, token.clone(), token_updated)];
+        let mut updates = vec![(true, listing, token.clone(), token_updated)];
         for search_contract_in_state in [true, false] {
             updates.push((
                 search_contract_in_state,
+                NOTHING,
                 plain.clone(),
                 plain_updated.clone(),
             ));
             updates.push((
                 search_contract_in_state,
+                NOTHING,
                 dashpay(version_15),
                 dashpay(latest),
             ));
         }
-        for (search_contract_in_state, original, updated) in updates {
+        for (search_contract_in_state, listing, original, updated) in updates {
             let run = |platform_version: &PlatformVersion| {
                 let drive = if search_contract_in_state {
                     drive_with_search_contract(platform_version)
@@ -426,6 +526,7 @@ mod tests {
                     setup_drive_with_initial_state_structure(Some(platform_version))
                 };
                 apply(&drive, &original, true, platform_version);
+                let lookup_fee = lookup_fee(&drive, &updated, &unlisted(listing), platform_version);
                 let estimated = apply(&drive, &updated, false, platform_version);
                 let applied = apply(&drive, &updated, true, platform_version);
                 let root_hash = drive
@@ -433,9 +534,66 @@ mod tests {
                     .root_hash(None, &platform_version.drive.grove_version)
                     .unwrap()
                     .expect("the root hash is read");
-                (estimated, applied, root_hash)
+                (estimated, applied, root_hash, lookup_fee)
             };
-            assert_eq!(run(latest), run(&generation_3), "{:?}", updated.id());
+            let (estimated, applied, root_hash, lookup_fee) = run(latest);
+            let (estimated_3, mut applied_3, root_hash_3, lookup_fee_3) = run(&generation_3);
+            assert_eq!(lookup_fee, lookup_fee_3, "{:?}", updated.id());
+            assert_eq!(
+                lookup_fee > 0,
+                !unlisted(listing).is_empty(),
+                "{:?}",
+                updated.id()
+            );
+            applied_3.processing_fee += lookup_fee;
+            assert_eq!(
+                (estimated, applied, root_hash),
+                (estimated_3, applied_3, root_hash_3),
+                "{:?}",
+                updated.id()
+            );
+        }
+    }
+
+    /// The fee of an update holds the lookups of the search entries of its contract, one of the
+    /// keyword entries and one of the `shortDescription`, with one of the `fullDescription`
+    /// when the contract has no description, and the estimate holds the same: a contract whose
+    /// search entries take more to read pays that much more for an update that leaves them as
+    /// they are, and is estimated that much higher.
+    #[test]
+    fn should_charge_and_estimate_the_lookups_of_what_an_update_lists() {
+        let platform_version = PlatformVersion::latest();
+        let few: Listing = (&["alpha"], Some("what"));
+        let many: Listing = (
+            &["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"],
+            Some("what the contract is for, at some length"),
+        );
+        let run = |listing: Listing| {
+            let drive = drive_with_search_contract(platform_version);
+            let mut updated = contract(8, listing, platform_version);
+            apply(&drive, &updated, true, platform_version);
+            let lookup_fee = lookup_fee(
+                &drive,
+                &updated,
+                &["contractKeywords", "shortDescription"],
+                platform_version,
+            );
+            updated.increment_version();
+            let estimated = apply(&drive, &updated, false, platform_version);
+            let applied = apply(&drive, &updated, true, platform_version);
+            (estimated, applied, lookup_fee)
+        };
+        let (estimated_few, applied_few, lookup_fee_few) = run(few);
+        let (estimated_many, applied_many, lookup_fee_many) = run(many);
+
+        assert!(lookup_fee_many > lookup_fee_few);
+        // The contracts differ in what they list, which is stored with them, so the fees of
+        // their updates differ by more than the lookups
+        for (few, many) in [(applied_few, applied_many), (estimated_few, estimated_many)] {
+            assert!(
+                many.processing_fee >= few.processing_fee + lookup_fee_many - lookup_fee_few,
+                "{many:?} against {few:?}"
+            );
         }
     }
 
