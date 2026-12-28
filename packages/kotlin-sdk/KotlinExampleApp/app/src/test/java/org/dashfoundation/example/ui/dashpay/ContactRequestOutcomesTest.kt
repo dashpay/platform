@@ -870,6 +870,22 @@ class ContactRequestOutcomesTest {
         )
     }
 
+    /**
+     * A private send that found the earlier public request delivered sent and paid
+     * nothing: the app says the connection is public already, not that it failed.
+     */
+    @Test
+    fun shouldSayThatTheEarlierPublicRequestArrivedWhenAPrivateSendIsRefusedForIt() {
+        val refused = DashSdkError.PlatformWallet.PublicContactRequestAlreadyDelivered(
+            "raw",
+            DashSDKException(1131, "raw", null, paymentDelivery = PaymentDelivery.NOT_SENT),
+        )
+        assertEquals(
+            "Nothing was sent. ${ContactRequestSubmissionOutcome.PUBLIC_REQUEST_DELIVERED_MESSAGE}",
+            ContactRequestSubmissionOutcome.of(refused, sentOn = CLASSICAL).text(refused),
+        )
+    }
+
     /** A public request answered publicly costs an ordinary document fee, so nothing is said of one. */
     @Test
     fun shouldAcceptACollisionPubliclyWhenTheRequestIsPublicAndSendPrivatelyIsOff() {

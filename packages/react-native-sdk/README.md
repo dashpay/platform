@@ -965,6 +965,12 @@ settled yet. The held amount is not gone. `shieldedBalance` gives it as
 `ordinaryReservedCredits`, and per account as `reservedCredits`. A shielded sync
 settles the earlier payment. Never offer to pay that one again.
 
+`sendPrivateContactRequest` gives code 131 with `notSent` when a public request
+to the recipient was awaiting its outcome (code 76) and the wallet now finds it
+on Platform. The wallet records that request and signs and pays for nothing: the
+two identities are linked on chain already, which a private request cannot undo.
+Say so, and send again only when the user asks for a private request as well.
+
 The three calls also give code 71, which `delivery` tells apart. With `notSent`
 another private request to the contact is being sent, or may already be paid
 for: run `syncKeyExchangeContactRequests` before trying again. With `maybeSent`

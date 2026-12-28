@@ -2,7 +2,7 @@
 // SwiftExampleApp
 //
 // Wallet-scoped "Pending Platform Top Ups" surface that mirrors the
-// identity-side `PendingRegistrationsList` + `ResumableRegistrationsList`
+// identity-side `PendingRegistrationsList` + `UnfinishedAssetLocksList`
 // pair. Two distinct row sources are merged here:
 //
 //   1. In-flight controllers from `AddressFundFromAssetLockCoordinator` — the
@@ -261,8 +261,7 @@ struct PendingPlatformFundFromAssetLocksList: View {
 
     /// Funding-type + status predicate for this surface, extracted as a
     /// pure `static` (generic over `AssetLockResumeRow`) so it is
-    /// unit-testable without a SwiftData container — same shape as
-    /// `IdentitiesContentView.crossWalletResumableLocks`.
+    /// unit-testable without a SwiftData container.
     ///
     /// Admits BOTH top-up funding types:
     ///

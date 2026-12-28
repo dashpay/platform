@@ -293,6 +293,9 @@ extension PlatformWalletManager {
     /// back, or kept by the journal), or `.publicContactRequestUnconfirmed`
     /// when a public request to the pair awaits its outcome: in each case do
     /// not send again.
+    /// `.publicContactRequestAlreadyDelivered` when the wallet found that such
+    /// a public request had arrived: it recorded that one and paid for
+    /// nothing, and the same call, made again, sends a private request too.
     /// `.privateContactStoreNotRead` sent nothing; calling again continues
     /// the read. `.privateContactPaymentsNotRestored` and
     /// `.privateContactRecoveryUnsupported` refuse before the read.
