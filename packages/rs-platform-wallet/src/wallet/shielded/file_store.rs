@@ -657,6 +657,7 @@ impl FileBackedShieldedStore {
         let state = self.subwallets.get(&id);
         Ok(ShieldedLocalAccountBalance {
             spendable_credits: self.spendable_balance(id)?,
+            reserved_credits: self.reserved_balance(id)?,
             last_scanned_index: state.and_then(|state| state.last_scanned_index),
             source: state.map(|state| state.balance_source).unwrap_or_default(),
         })
@@ -1512,6 +1513,15 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_or(Some(0), SubwalletState::spendable_balance)
             .ok_or_else(|| {
                 FileShieldedStoreError::Storage("spendable shielded balance exceeds u64".into())
+            })
+    }
+
+    fn reserved_balance(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        self.subwallets
+            .get(&id)
+            .map_or(Some(0), SubwalletState::reserved_balance)
+            .ok_or_else(|| {
+                FileShieldedStoreError::Storage("reserved shielded balance exceeds u64".into())
             })
     }
 

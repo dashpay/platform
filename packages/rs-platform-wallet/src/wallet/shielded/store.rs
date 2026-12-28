@@ -544,6 +544,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// error, rather than wrapping, saturating, or panicking.
     fn spendable_balance(&self, id: SubwalletId) -> Result<u64, Self::Error>;
 
+    /// The sum of `id`'s unspent notes a pending spend reserves, which [`Self::spendable_balance`]
+    /// leaves out. Rejects a sum past `u64::MAX` as that does.
+    fn reserved_balance(&self, id: SubwalletId) -> Result<u64, Self::Error>;
+
     /// Return all notes (spent and unspent) for `id`.
     fn get_all_notes(&self, id: SubwalletId) -> Result<Vec<ShieldedNote>, Self::Error>;
 
@@ -1055,6 +1059,13 @@ impl SubwalletState {
             .try_fold(0u64, |total, note| total.checked_add(note.value))
     }
 
+    pub(super) fn reserved_balance(&self) -> Option<u64> {
+        self.notes
+            .iter()
+            .filter(|note| !note.is_spent && self.pending_nullifiers.contains_key(&note.nullifier))
+            .try_fold(0u64, |total, note| total.checked_add(note.value))
+    }
+
     pub(super) fn all_notes(&self) -> Vec<ShieldedNote> {
         self.notes.clone()
     }
@@ -1364,6 +1375,13 @@ impl ShieldedStore for InMemoryShieldedStore {
             .get(&id)
             .map_or(Some(0), SubwalletState::spendable_balance)
             .ok_or_else(|| InMemoryStoreError("spendable shielded balance exceeds u64".to_string()))
+    }
+
+    fn reserved_balance(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        self.subwallets
+            .get(&id)
+            .map_or(Some(0), SubwalletState::reserved_balance)
+            .ok_or_else(|| InMemoryStoreError("reserved shielded balance exceeds u64".to_string()))
     }
 
     fn get_all_notes(&self, id: SubwalletId) -> Result<Vec<ShieldedNote>, Self::Error> {

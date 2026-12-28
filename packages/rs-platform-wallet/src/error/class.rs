@@ -180,6 +180,9 @@ impl PlatformWalletError {
             | Self::SpvProcessRestartRequired(_)
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
+            // Another payment holds the notes: the same call meets the same refusal until a
+            // shielded sync settles it.
+            | Self::ShieldedBalanceHeld { .. }
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }

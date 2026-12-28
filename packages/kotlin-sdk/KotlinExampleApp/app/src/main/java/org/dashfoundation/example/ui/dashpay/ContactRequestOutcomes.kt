@@ -194,7 +194,11 @@ sealed interface ContactRequestSubmissionOutcome {
             "was sent, and nothing was paid."
 
         const val NO_SHIELDED_FUNDS_MESSAGE = "This wallet has no shielded funds to pay with. " +
-            "Shield some funds, or wait until pending ones settle, then try again."
+            "Shield some funds, then try again."
+
+        const val SHIELDED_BALANCE_HELD_MESSAGE = "Your free shielded funds do not cover this " +
+            "payment. Others are held by an earlier payment that is not settled yet. Let the " +
+            "shielded sync settle it, then try again."
 
         const val SHIELDED_BALANCE_NOT_KNOWN_MESSAGE = "This wallet's shielded balance has not " +
             "been read yet. Let the shielded sync finish, then try again."
@@ -313,6 +317,7 @@ sealed interface ContactRequestSubmissionOutcome {
                 Failed(RECOVERY_UNSUPPORTED_MESSAGE)
             is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion -> Failed(SDK_PINNED_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangePending -> KeyExchangePending
+            is DashSdkError.PlatformWallet.ShieldedBalanceHeld -> Failed(SHIELDED_BALANCE_HELD_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds -> Failed(NO_SHIELDED_FUNDS_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown ->
                 Failed(SHIELDED_BALANCE_NOT_KNOWN_MESSAGE)
