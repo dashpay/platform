@@ -271,11 +271,34 @@ async fn should_refuse_beside_a_recovered_lock_proved_to_hold_value() {
     assert_eq!(tracking.row().await.status, ChainLocked);
 }
 
-/// A wallet restored from its seed holds a recovered row for every registration and top-up it ever
-/// made, and nothing can settle them there.
+/// A wallet restored from its seed holds a recovered row for every bound top-up it ever made, and
+/// nothing can settle them there.
 #[tokio::test]
-async fn should_not_count_a_recovered_lock_on_a_network_that_does_not_serve_the_read() {
-    for funding_type in [IdentityRegistration, IdentityTopUpNotBound] {
+async fn should_not_count_a_recovered_bound_top_up_on_a_network_that_does_not_serve_the_read() {
+    let tracking = Tracking::lock_on(
+        test_sdks::sdk_pinned_at(15),
+        IdentityTopUp,
+        RecoveredFromChain,
+    )
+    .await;
+    tracking.hold(another_identity()).await;
+
+    assert_eq!(
+        tracking.refusal_of(top_up_of(&another_identity())).await,
+        None
+    );
+    assert_eq!(tracking.listed().await.len(), 1);
+}
+
+/// A lock sent from this device takes the recovered status when a ChainLock buries it before its
+/// proof is stored. A past one does not get here: its identity settles a registration, and an
+/// unbound top-up rebuilt from the chain records no recipient.
+#[tokio::test]
+async fn should_count_a_recovered_registration_or_unbound_top_up_on_a_network_without_the_read() {
+    for (funding_type, payment) in [
+        (IdentityRegistration, Registration),
+        (IdentityTopUpNotBound, top_up_of(&another_identity())),
+    ] {
         let tracking = Tracking::lock_on(
             test_sdks::sdk_pinned_at(15),
             funding_type,
@@ -284,10 +307,11 @@ async fn should_not_count_a_recovered_lock_on_a_network_that_does_not_serve_the_
         .await;
         tracking.record_recipient(another_identity().id()).await;
 
-        for payment in [Registration, top_up_of(&another_identity())] {
-            assert_eq!(tracking.refusal_of(payment).await, None, "{funding_type:?}");
-        }
-        assert_eq!(tracking.listed().await.len(), 1);
+        assert_eq!(
+            tracking.refusal_of(payment).await,
+            refused_without_a_resume(out_point()),
+            "{funding_type:?}"
+        );
     }
 }
 

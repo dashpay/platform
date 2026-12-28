@@ -81,9 +81,13 @@ impl IdentityWallet {
     /// not block. With `key_seed` the identity a used registration lock created is taken in; without
     /// it such a lock blocks, and its resume returns that identity. A lock that gave no answer
     /// blocks too, with one exception: a
-    /// [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) one on a network that does not
-    /// serve the read. A wallet restored from its seed holds one for every past registration and
-    /// top-up, and nothing could settle any of them there.
+    /// [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) lock of a bound top-up on a
+    /// network that does not serve the read. A wallet restored from its seed holds one for every
+    /// past top-up of that kind, and nothing could settle any of them there. One sent from this
+    /// device and interrupted before its proof looks the same, so until the network serves the read
+    /// it does not block either.
+    /// The other kinds need no exception: a used registration lock is settled by its identity,
+    /// which every network serves, and an unbound top-up rebuilt from the chain names no identity.
     ///
     /// A lock the user acknowledged ([`Self::acknowledge_unfinished_lock`]) is neither asked about
     /// nor counted.
@@ -129,7 +133,8 @@ impl IdentityWallet {
         locks.retain(|lock| {
             lock.is_for(payment)
                 && !lock.acknowledged
-                && !(lock.status == AssetLockStatus::RecoveredFromChain
+                && !(lock.funding_type == AssetLockFundingType::IdentityTopUp
+                    && lock.status == AssetLockStatus::RecoveredFromChain
                     && not_served.contains(&lock.out_point))
         });
         Ok(locks)
