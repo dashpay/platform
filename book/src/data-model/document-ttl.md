@@ -32,9 +32,17 @@ the document in place.
 - After each block's state transitions the platform deletes the expired documents, oldest
   first, at most `max_document_expirations_per_block` per block (128 at protocol version
   14), and no more than `max_document_expiration_weight_per_block` (1,024) in weight, where
-  a document weighs 1 plus the index levels of its type. The rest wait for the next block. A state transition in the block a document expires
-  in still sees it; a document can therefore outlive its expiry by the part of a block
+  a document weighs 1 plus the index levels of its type. From protocol version 18 on it weighs
+  1 plus the levels that it can have with its own values. The rest wait for the next block. A
+  state transition in the block a document expires in still sees it; a document can therefore outlive its expiry by the part of a block
   before the cleanup, and by more when a backlog builds.
+- From protocol version 18 on the documents of one batch that expire may weigh at most that
+  much together, or the batch is refused with `StateTransitionMaxExpiringWeightExceededError`
+  (10606). One document alone may weigh more. A property of an index is one level, once for
+  each overlapping window and for each value of an indexed list. So a batch of ten documents
+  always fits if the type has neither: ten indexes of ten properties are 100 levels. With two
+  indexes of ten properties in 20 overlapping windows, a document weighs 401, and a batch holds
+  two of them.
 - The expiry belongs to the document: it is its own `$createdAt` plus the type's `ttl`, both
   fixed, and the platform reads it from there. The expirations tree is only the index the
   cleanup finds documents through.

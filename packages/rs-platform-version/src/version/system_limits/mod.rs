@@ -723,6 +723,9 @@ pub struct SystemLimits {
     /// The cleanup stops before a document that would pass it, except the block's first, so
     /// the backlog always drains.
     ///
+    /// From protocol version 18 on it is also the most that the documents of one state transition
+    /// that expire may weigh together, if there are several.
+    ///
     /// 0 on protocol versions that predate document expiry, where the event does not run.
     pub max_document_expiration_weight_per_block: u32,
     /// The largest magnitude a summed property may admit on a document type with a

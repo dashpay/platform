@@ -1983,6 +1983,7 @@ mod tests {
     /// So do they delete documents that expire. A block goes through them in their order and ends before
     /// the first one that does not fit any more. Here orders bring one long batch in each turn, wherever it
     /// stands in its order, or one large document, and beside it as many usual ones as there is time for.
+    /// Whoever gives them different lifetimes can also choose which goes when.
     #[test]
     fn should_delete_documents_as_fast_as_they_can_come_to_expire() {
         let version = PlatformVersion::latest();
@@ -1992,20 +1993,42 @@ mod tests {
         // An index has ten properties at most.
         let most_levels = u32::from(limits.max_index_entries_per_document.unwrap()) * 10;
         let most = u32::try_from(most_weight(version)).unwrap();
-        let turns = 20;
-        let blocks = |large: u32, usual: u32, before: usize| {
-            let in_a_batch =
-                (most / (1 + large)).min(limits.max_transitions_in_documents_batch.into());
+        let orders = 20 * LONG_TURNS;
+        let in_a_batch = u32::from(limits.max_transitions_in_documents_batch);
+        let brought = |large: u32, usual: u32| {
+            let in_a_batch = (most / (1 + large)).min(in_a_batch);
             let batch =
                 vec![1 + large; count(costs.longest, large).min(in_a_batch).max(1) as usize];
-            let usual = vec![1 + usual; count(costs.limit, usual) as usize];
+            (batch, vec![1 + usual; count(costs.limit, usual) as usize])
+        };
+        let as_they_came = |large: u32, usual: u32, before: usize| {
+            let (batch, usual) = brought(large, usual);
             let (first, last) = usual.split_at(before.min(usual.len()));
             let order = |turn: u64| match turn {
                 0 => [first, &batch, last].concat(),
                 _ => usual.clone(),
             };
+            let heights = 0..orders;
+            heights
+                .flat_map(|height| order(height % LONG_TURNS))
+                .collect::<Vec<_>>()
+        };
+        // A usual one before each large one, so that the next large one does not fit any more.
+        let in_the_worst_order = |large: u32, usual: u32| {
+            let (batch, usual) = brought(large, usual);
+            let mut large = batch.repeat((orders / LONG_TURNS) as usize).into_iter();
+            let mut usual = usual.repeat(orders as usize).into_iter();
+            let mut documents = Vec::new();
+            while large.len() > 0 {
+                documents.extend(usual.next());
+                documents.extend(large.next());
+            }
+            documents.extend(usual);
+            documents
+        };
+        let blocks = |all: Vec<u32>| {
             let (mut blocks, mut weight, mut documents) = (1, 0, 0);
-            for one in (0..turns * LONG_TURNS).flat_map(|height| order(height % LONG_TURNS)) {
+            for one in all {
                 let is_full = documents == limits.max_document_expirations_per_block;
                 if documents > 0 && (is_full || weight + one > most) {
                     (blocks, weight, documents) = (blocks + 1, 0, 0);
@@ -2015,17 +2038,21 @@ mod tests {
             }
             blocks
         };
-        for large in (0..=most_levels).step_by(3) {
+        let as_large_as_fits = (1..=in_a_batch).map(|count| most / count - 1);
+        let mut longest = 0;
+        for large in (0..=most_levels).step_by(3).chain(as_large_as_fits) {
             for usual in [0, 1, 2, 5, 10, 30, 63, 128, 199] {
                 for before in [0, 1, 40, 91] {
-                    let blocks = blocks(large, usual, before);
-                    assert!(
-                        blocks <= turns * LONG_TURNS,
-                        "{blocks}: {large}, {usual}, {before}"
-                    );
+                    let blocks = blocks(as_they_came(large, usual, before));
+                    assert!(blocks <= orders, "{blocks}: {large}, {usual}, {before}");
                 }
+                let blocks = blocks(in_the_worst_order(large, usual));
+                assert!(blocks <= orders, "{blocks}: {large}, {usual}");
+                longest = longest.max(blocks);
             }
         }
+        // 7.7 blocks for eight orders.
+        assert_eq!(longest, 154);
     }
 
     #[test]

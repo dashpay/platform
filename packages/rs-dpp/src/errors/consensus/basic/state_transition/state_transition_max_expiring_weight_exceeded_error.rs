@@ -20,7 +20,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("The documents of the state transition that expire weigh {weight} together, and those of one may weigh no more than {max_weight}")]
+#[error("The documents of the state transition that expire weigh {weight} together, more than the {max_weight} that several in one state transition may weigh; send them in several")]
 #[platform_serialize(unversioned)]
 pub struct StateTransitionMaxExpiringWeightExceededError {
     /*
