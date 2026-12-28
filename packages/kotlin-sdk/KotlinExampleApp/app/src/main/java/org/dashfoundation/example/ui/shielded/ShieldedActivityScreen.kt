@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.shielded
 
+import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -45,6 +46,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.tokens.displayLabel
+import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -127,16 +129,27 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
     }
     LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch) {
         val activeManager = manager?.takeIf { hasShielded } ?: return@LaunchedEffect
+        val wallet = activeManager.wallet(walletId) ?: return@LaunchedEffect
         while (true) {
             try {
                 origins = privatePaymentOrigins(
-                    identities = identityLabels,
+                    // The stored rows label them, but a row can be another network's by now
+                    identities = wallet.inMemoryIdentityIds().associate {
+                        it.toHex() to (identityLabels[it.toHex()] ?: (Base58.encode(it).take(12) + "…"))
+                    },
                     read = { activeManager.receivedShieldedPayments(walletId, it) },
-                    contactName = { identity, contact -> container.contactNameInText(network, identity, contact) },
+                    contactName = { identity, contact ->
+                        container.contactNameInText(network, wallet, identity, contact)
+                    },
                 )
                 break
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: DashSdkError.PlatformWallet.ShieldedBalanceBusy) {
                 delay(BUSY_READ_RETRY_MS)
+            } catch (e: Exception) {
+                Log.w("Shielded", "Could not read whose addresses were paid", e)
+                break
             }
         }
     }

@@ -1,7 +1,9 @@
 package org.dashfoundation.example.ui.shielded
 
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
@@ -137,6 +139,33 @@ class ReceivedPrivatePaymentsTest {
         assertEquals("At the private address of alice", origins.of(row(KIND_RECEIVED, 14))?.text)
         assertNull(origins.of(row(KIND_RECEIVED, 99)))
         assertNull("a send's change", origins.of(row(kind = 3, 11)))
+    }
+
+    /** The same two identities can be contacts on two networks, with one alias on each. */
+    @Test
+    fun `should take the alias of a contact from the rows of the network alone`() {
+        fun row(network: Network, contact: ByteArray, alias: String?) = DashpayContactRequestEntity(
+            networkRaw = network.ffiValue,
+            ownerIdentityId = alice,
+            contactIdentityId = contact,
+            isOutgoing = false,
+            senderKeyIndex = 0,
+            recipientKeyIndex = 0,
+            accountReference = 0,
+            encryptedPublicKey = ByteArray(0),
+            coreHeightCreatedAt = 0,
+            createdAtMillis = 0,
+            contactAlias = alias,
+        )
+        val rows = listOf(
+            row(Network.DEVNET, bob, "devnet Bob"),
+            row(Network.TESTNET, carol, "Carol"),
+            row(Network.TESTNET, bob, null),
+            row(Network.TESTNET, bob, "Bob"),
+        )
+        assertEquals("Bob", contactAlias(rows, Network.TESTNET, bob))
+        assertEquals("devnet Bob", contactAlias(rows, Network.DEVNET, bob))
+        assertNull(contactAlias(rows, Network.MAINNET, bob))
     }
 
     @Test

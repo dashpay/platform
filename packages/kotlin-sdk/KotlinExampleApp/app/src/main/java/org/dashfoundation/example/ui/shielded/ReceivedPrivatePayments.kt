@@ -10,14 +10,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.example.di.AppContainer
 import org.dashfoundation.example.ui.dashpay.dashPayContactNameInText
+import org.dashfoundation.example.ui.dashpay.parseDashPayProfile
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -177,23 +180,43 @@ internal fun Map<String, PrivatePaymentOrigin>.of(row: ShieldedActivityEntity): 
         .firstNotNullOfOrNull { this[it.toByteArray().toHex()] }
 }
 
+/** The alias of [contactId] in [rows], the contact requests of one identity on every network. */
+internal fun contactAlias(rows: List<DashpayContactRequestEntity>, network: Network, contactId: ByteArray): String? =
+    rows.filter { it.networkRaw == network.ffiValue && it.contactIdentityId.contentEquals(contactId) }
+        .firstNotNullOfOrNull { it.contactAlias }
+
 /** `ShieldedActivityKind::Received`. */
 internal const val KIND_RECEIVED = 2
 
 private const val NOTE_COMMITMENT_BYTES = 32
 
-/** What the app calls the contact [contactId] of the identity [identityId] in a sentence. */
+/**
+ * What the app calls the contact [contactId] of the identity [identityId] of
+ * [wallet] in a sentence.
+ *
+ * The wallet, which belongs to one [network], says the name in the profile. The
+ * alias comes from the stored rows of that network, as the SDK has no read for it:
+ * the same two identities can be contacts on another network too.
+ */
 internal suspend fun AppContainer.contactNameInText(
     network: Network,
+    wallet: ManagedPlatformWallet,
     identityId: ByteArray,
     contactId: ByteArray,
 ): String {
-    val dao = database.dashpayDao()
+    val rows = database.dashpayDao().observeContactRequests(identityId).first()
+    val profile = try {
+        wallet.dashpay.getContactProfile(identityId, contactId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("Shielded", "Could not read the profile of a contact", e)
+        null
+    }
     return dashPayContactNameInText(
         contactId = contactId,
-        alias = dao.observeContactRequests(identityId).first()
-            .firstNotNullOfOrNull { row -> row.contactAlias.takeIf { row.contactIdentityId.contentEquals(contactId) } },
-        profileDisplayName = dao.observeContactProfile(identityId, contactId).first()?.displayName,
+        alias = contactAlias(rows, network, contactId),
+        profileDisplayName = parseDashPayProfile(profile)?.displayName,
         dpnsLabel = dashPayContactMetaStore.dpnsHint(network, identityId, contactId),
     )
 }
