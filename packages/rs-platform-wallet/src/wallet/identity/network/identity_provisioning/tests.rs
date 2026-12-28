@@ -250,10 +250,9 @@ async fn take_slot(
     tx_version: u16,
     identity_index: u32,
 ) -> WalletResult<()> {
-    let key_seed = || Ok(zeroize::Zeroizing::new(seed()));
     wallet
         .identity()
-        .take_slot_for_lock(&tracked_out_point(tx_version), identity_index, &key_seed)
+        .take_slot_for_lock(&tracked_out_point(tx_version), identity_index, &seed())
         .await
 }
 
@@ -301,11 +300,15 @@ async fn should_leave_a_rebuilt_lock_for_any_slot_when_the_one_asked_for_is_used
         .await;
     }
 
-    assert_eq!(provision(wallet.identity(), false).await, 3);
-    let held = wallet.identity().held_identity_slots();
-
-    // The last slot is one this network gives no answer about.
-    for (identity_index, answered) in [(0, true), (1, true), (2, true), (3, true), (99, false)] {
+    let identity = wallet.identity();
+    // The last slot is one this network gives no answer about. Slot 1 stays held, so that it is not
+    // offered again.
+    for (identity_index, answered, held) in [
+        (0, true, vec![]),
+        (1, true, vec![1]),
+        (2, true, vec![1]),
+        (99, false, vec![1]),
+    ] {
         let error = take_slot(&wallet, 11, identity_index).await.unwrap_err();
 
         assert_eq!(
@@ -313,9 +316,17 @@ async fn should_leave_a_rebuilt_lock_for_any_slot_when_the_one_asked_for_is_used
             answered,
             "slot {identity_index}: {error:?}"
         );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert_eq!(recorded_slot(&wallet, 11).await, UNKNOWN_REGISTRATION_SLOT);
-        assert_eq!(wallet.identity().held_identity_slots(), held);
+        assert_eq!(identity.held_identity_slots(), held);
     }
+
+    // A slot a new identity is provisioned at is not taken from it.
+    assert_eq!(provision(identity, false).await, 3);
+    let error = take_slot(&wallet, 11, 3).await.unwrap_err();
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
+    assert_eq!(identity.held_identity_slots(), vec![1, 3]);
+    assert_eq!(recorded_slot(&wallet, 11).await, UNKNOWN_REGISTRATION_SLOT);
 }
 
 /// Slots given back while other provisionings still hold theirs are taken again, lowest first,

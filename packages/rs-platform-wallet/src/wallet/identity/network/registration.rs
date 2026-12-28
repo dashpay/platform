@@ -315,9 +315,19 @@ impl IdentityWallet {
                             .await)
                     }
                 }
+                // Read once: a host may ask its user for it.
+                let seed = match key_seed() {
+                    Ok(seed) => seed,
+                    Err(error) => {
+                        return Err(self
+                            .asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await)
+                    }
+                };
                 match self
                     .refuse_keys_not_derived_at_slot(
-                        key_seed,
+                        &seed,
                         *out_point,
                         identity_index,
                         keys_map.values(),
@@ -358,7 +368,7 @@ impl IdentityWallet {
                 }
                 // Last of the checks, so that a refused resume leaves the lock for any slot.
                 if let Err(error) = self
-                    .take_slot_for_lock(out_point, identity_index, key_seed)
+                    .take_slot_for_lock(out_point, identity_index, &seed)
                     .await
                 {
                     return Err(self

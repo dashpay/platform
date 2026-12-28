@@ -1,5 +1,6 @@
 use super::*;
 use crate::broadcast_outcome::test_sdks;
+use crate::changeset::AssetLockChangeSet;
 use crate::seed_for_mnemonic;
 use crate::test_support::prelude::*;
 use crate::test_support::{
@@ -28,6 +29,7 @@ use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::identity::accessors::IdentitySettersV0;
 use std::convert::Infallible;
 use std::future::{ready, Ready};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use zeroize::Zeroizing;
 use AssetLockFundingType::{
@@ -190,6 +192,10 @@ impl Tracking {
             .info_mut(&self.wallet.wallet_id())
             .tracked_asset_locks
             .insert(row.out_point, row);
+    }
+
+    fn persister_of_the_wallet(&self) -> WalletPersister {
+        self.wallet.identity().persister.clone()
     }
 
     async fn record_slot(&self, identity_index: u32) {
@@ -1049,8 +1055,25 @@ async fn should_resume_a_registration_lock_whose_slot_is_not_known_at_the_slot_a
     .await;
     tracking.record_slot(UNKNOWN_REGISTRATION_SLOT).await;
     tracking.resumed_at = SLOT;
+    // As a chain event read before the resume, and stored after it, has the row.
+    let late = AssetLockChangeSet {
+        asset_locks: [(out_point(), (&tracking.row().await).into())].into(),
+        ..Default::default()
+    };
+    let seed_reads = AtomicUsize::new(0);
+    let key_seed = || {
+        seed_reads.fetch_add(1, Ordering::SeqCst);
+        wallet_seed()
+    };
 
-    let error = refused_registration(&tracking, Some(&wallet_seed)).await;
+    let error = refused_registration(&tracking, Some(&key_seed)).await;
+    tracking
+        .persister_of_the_wallet()
+        .store_or_owe(PlatformWalletChangeSet {
+            asset_locks: Some(late),
+            ..Default::default()
+        })
+        .unwrap();
 
     // Past every check of the lock: only the fixture's transaction, which has no payload to find
     // the lock's key by, ends it.
@@ -1058,6 +1081,7 @@ async fn should_resume_a_registration_lock_whose_slot_is_not_known_at_the_slot_a
         error.dispatched_source(),
         PlatformWalletError::AssetLockTransaction(_)
     );
+    assert_eq!(seed_reads.load(Ordering::SeqCst), 1);
     assert_eq!(tracking.row().await.identity_index, SLOT);
     let stored = tracking.persister.committed(&tracking.wallet.wallet_id());
     let stored_slots: Vec<_> = stored
@@ -1065,7 +1089,11 @@ async fn should_resume_a_registration_lock_whose_slot_is_not_known_at_the_slot_a
         .filter_map(|changes| changes.asset_locks.as_ref()?.asset_locks.get(&out_point()))
         .map(|lock| lock.identity_index)
         .collect();
-    assert_eq!(stored_slots.last(), Some(&SLOT));
+    // The first is the repair of the row's status, before the slot is taken; the last, the late one.
+    let (first, later) = stored_slots.split_first().unwrap();
+    assert_eq!(*first, UNKNOWN_REGISTRATION_SLOT);
+    assert!(later.len() >= 2, "{later:?}");
+    assert!(later.iter().all(|slot| *slot == SLOT), "{later:?}");
 }
 
 #[tokio::test]

@@ -28,7 +28,8 @@ pub const UNKNOWN_REGISTRATION_SLOT: u32 = u32::MAX;
 ///
 /// A lock recorded for slot 0 while another identity is there counts as unknown too: wallets
 /// restored before [`UNKNOWN_REGISTRATION_SLOT`] existed recorded 0 for every rebuilt lock, and
-/// Platform refuses a second registration of that slot's keys either way.
+/// Platform refuses a second registration of that slot's keys either way. Until a discovery scan
+/// found that identity such a row still counts as slot 0, and Platform refuses its resume.
 pub(crate) fn registration_slot(
     lock: &TrackedAssetLock,
     identities: &IdentityManager,
