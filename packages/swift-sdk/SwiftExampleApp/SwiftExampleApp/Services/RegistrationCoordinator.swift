@@ -140,7 +140,8 @@ final class RegistrationCoordinator: ObservableObject {
     /// failure that releases the slot (any `.notSent`), a resume only of the
     /// lock a held failure names, nothing after one that may have left. A
     /// refused one hands back the failed controller and never runs `body`
-    /// (`holdAgainst`).
+    /// (`holdAgainst`). A resume that runs replaces the failures that hold
+    /// its lock at another slot (`dropFailures`).
     func startRegistration(
         walletId: Data,
         identityIndex: UInt32,
@@ -173,6 +174,7 @@ final class RegistrationCoordinator: ObservableObject {
                 // again, for another funding source: that one gets its own
                 // controller below, whose steps are its source's.
                 guard existing.fundingKind == fundingKind else { break }
+                dropFailures(holding: resuming, of: walletId, except: key)
                 existing.enterPreparingKeys()
                 existing.submit(resuming: resuming, body: body)
                 scheduleRetentionSweep(key: key, controller: existing)
@@ -184,6 +186,7 @@ final class RegistrationCoordinator: ObservableObject {
             identityIndex: identityIndex,
             fundingKind: fundingKind
         )
+        dropFailures(holding: resuming, of: walletId, except: key)
         controllers[key] = controller
         phaseObservers[key] = controller.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -231,6 +234,20 @@ final class RegistrationCoordinator: ObservableObject {
         }
         remove(key)
         return true
+    }
+
+    /// Drops the failures that hold `lock` at another slot of the wallet, as
+    /// `lock` starts to be resumed at the slot `key`. Rust names another slot
+    /// for a lock rebuilt from the chain when Platform has an identity at the
+    /// one it was refused at. The new attempt holds the lock from here on,
+    /// and `dismiss` would keep the old one until the app restarts.
+    private func dropFailures(holding lock: AssetLockBuiltOutPoint?, of walletId: Data, except key: SlotKey) {
+        guard let lock else { return }
+        for (other, controller) in controllers where other != key && other.walletId == walletId {
+            if case .failed(let failure) = controller.phase, failure.heldLock == lock {
+                remove(other)
+            }
+        }
     }
 
     private func remove(_ key: SlotKey) {
