@@ -1837,6 +1837,22 @@ mod tests {
                         ))
                         .expect("the slot lookup");
                 }
+                for asked in dash_sdk::platform::identity_keys::hash_only_master_key_hashes(
+                    seed,
+                    dashcore::Network::Testnet,
+                    slot,
+                )
+                .expect("the hash-only master key hashes")
+                {
+                    let query = dash_sdk::platform::types::identity::NonUniquePublicKeyHashQuery {
+                        key_hash: asked.hash,
+                        after: None,
+                    };
+                    let none: Option<dpp::identity::Identity> = None;
+                    runtime()
+                        .block_on(sdk.mock().expect_fetch(query, none))
+                        .expect("the slot lookup");
+                }
             }
         }
         let manager = mock_manager_over(sdk, noop_persister());

@@ -462,7 +462,7 @@ async fn should_authorize_split_proofs_before_charging_address_key_structure_fai
         bad.transition = with_tampered_proof(bad.transition);
         assert_matches!(
             assert_unpaid(&platforms[0], &bad),
-            ConsensusError::SignatureError(SignatureError::BasicMLDSAError(_))
+            ConsensusError::SignatureError(SignatureError::BasicMLDSAECDSAP384Error(_))
         );
         assert_eq!(nonce_and_balance(), before);
         let (complete, pruned) = decoded_pair(raw);
@@ -530,8 +530,9 @@ async fn should_authorize_split_proofs_before_charging_address_key_structure_fai
                 })
                 .collect();
             let script = SignatureVerificationOperation::new(KeyType::ECDSA_SECP256K1);
-            let proof = SignatureVerificationOperation::for_proof_of_possession(KeyType::ML_DSA_65);
-            assert_eq!(signatures, [script, script, proof, proof]);
+            let [master_proof, proof] = [KeyType::ML_DSA_65_ECDSA_P384, KeyType::ML_DSA_65]
+                .map(SignatureVerificationOperation::for_proof_of_possession);
+            assert_eq!(signatures, [script, script, master_proof, proof]);
         }
         commit_pair(&platforms, &complete, &pruned, success);
         assert_eq!(nonce_and_balance().0, 1);

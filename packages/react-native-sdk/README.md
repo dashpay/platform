@@ -940,7 +940,7 @@ one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
 
 | Code | Name | What to do |
 |---|---|---|
-| 120 | `noShieldedFunds` | Wait for pending spends to settle, or shield funds into the account |
+| 120 | `noShieldedFunds` | Shield funds into the account |
 | 121 | `shieldedBalanceNotKnown` | Run the shielded sync, then call again |
 | 122 | `signingKeyMissing` | Add the keys: `prepareKeyExchangeKeys`, then `updateIdentity` |
 | 123 | `recipientUnavailable` | Nothing: the recipient holds no key for key exchanges, or does not exist |
@@ -949,6 +949,13 @@ one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
 | 126 | `readNotSettled` | Call again when `retryable` is `true` |
 | 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
 | 128 | `requestsUsedUp` | Nothing: the identity can send this contact no further request. The contact stays as it is |
+
+Every payment from the shielded pool, these calls included, can also give code
+130 (`SHIELDED_BALANCE_HELD_ERROR_CODE`) with `notSent`: the free notes of the
+account do not cover it, and others are held by an earlier payment that is not
+settled yet. The held amount is not gone. `shieldedBalance` gives it as
+`ordinaryReservedCredits`, and per account as `reservedCredits`. A shielded sync
+settles the earlier payment. Never offer to pay that one again.
 
 The three calls also give code 71, which `delivery` tells apart. With `notSent`
 another private request to the contact is being sent, or may already be paid

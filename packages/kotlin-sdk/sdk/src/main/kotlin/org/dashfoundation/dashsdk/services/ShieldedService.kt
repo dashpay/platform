@@ -187,6 +187,19 @@ class ShieldedService {
     fun accountBalance(walletId: ByteArray, account: Int): Flow<Long?> =
         localBalance(walletId).map { it?.accountBalance(account) }.distinctUntilChanged()
 
+    /**
+     * Credits of [walletId]'s ordinary accounts held by payments that are not
+     * settled yet ([ShieldedLocalBalanceSnapshot.ordinaryReservedCredits]),
+     * which [ordinaryBalance] leaves out; 0 while there are no numbers. Show
+     * it next to the balance when not zero: the credits are not gone.
+     */
+    fun ordinaryReservedCredits(walletId: ByteArray): Flow<Long> =
+        localBalance(walletId).map { it?.ordinaryReservedCredits ?: 0 }.distinctUntilChanged()
+
+    /** The same for one [account] of [walletId], which [accountBalance] leaves out. */
+    fun accountReservedCredits(walletId: ByteArray, account: Int): Flow<Long> =
+        localBalance(walletId).map { it?.accountReservedCredits(account) ?: 0 }.distinctUntilChanged()
+
     /** Whether shielded support is compiled into the native library. */
     val isAvailable: Boolean get() = Sdk.hasShielded()
 

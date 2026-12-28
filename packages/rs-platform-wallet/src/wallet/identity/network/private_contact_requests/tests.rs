@@ -7702,13 +7702,13 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::MASTER,
         contract_bounds: None,
-        key_type: KeyType::ML_DSA_65,
+        key_type: KeyType::ML_DSA_65_ECDSA_P384,
         read_only: false,
         data: BinaryData::new(
             derive_identity_key(
                 &seed(ALICE_PHRASE),
                 Network::Testnet,
-                KeyType::ML_DSA_65,
+                KeyType::ML_DSA_65_ECDSA_P384,
                 0,
                 MASTER_KEY_ID,
             )
@@ -7723,7 +7723,7 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
         &seed(ALICE_PHRASE),
         Network::Testnet,
         0,
-        &[(KeyType::ML_DSA_65, on_chain)],
+        &[(KeyType::ML_DSA_65_ECDSA_P384, on_chain)],
     )
     .await;
     fixture

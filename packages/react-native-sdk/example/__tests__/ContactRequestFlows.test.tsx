@@ -501,9 +501,14 @@ describe('a request that outlives its screen', () => {
 describe('a request that failed', () => {
   test.each<[string, unknown, string]>([
     [
+      'shielded funds held by an earlier payment (130)',
+      rejection(130, 'notSent'),
+      'Nothing was sent. Your free shielded funds do not cover this payment. Others are held by an earlier payment that is not settled yet. Let the shielded sync settle it, then try again.',
+    ],
+    [
       'no shielded funds (120)',
       rejection(120, 'notSent'),
-      'Nothing was sent. This wallet has no shielded funds to pay with. Shield some funds, or wait until pending ones settle, then try again.',
+      'Nothing was sent. This wallet has no shielded funds to pay with. Shield some funds, then try again.',
     ],
     [
       'a balance not scanned yet (121)',

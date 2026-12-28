@@ -319,6 +319,12 @@ async fn should_store_and_prove_full_contracts_signed_with_each_key_size() {
             ml_dsa_65_ecdsa_p384::public_key_from_private_key(&hybrid).unwrap(),
         ),
         (
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&hybrid)
+                .unwrap()
+                .to_vec(),
+        ),
+        (
             KeyType::SLH_DSA_SHA2_128S,
             slh_dsa_sha2_128s::public_key_from_seed(&seed),
         ),
@@ -342,7 +348,10 @@ async fn should_store_and_prove_full_contracts_signed_with_each_key_size() {
             }
             .into();
             owner.add_public_key(key.clone());
-            if key_type == KeyType::ML_DSA_65_ECDSA_P384 {
+            if matches!(
+                key_type,
+                KeyType::ML_DSA_65_ECDSA_P384 | KeyType::ML_DSA_65_ECDSA_P384_HASH256
+            ) {
                 signer.add_identity_public_key_with_private_key_bytes(key.clone(), hybrid.to_vec());
             } else {
                 signer.add_identity_public_key(key.clone(), seed);

@@ -82,6 +82,7 @@ use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
+use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForMasterError;
 use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForPurposeError;
 use crate::consensus::basic::identity::TemporaryIdentityPublicKeyBudgetError;
 use crate::consensus::basic::identity::{
@@ -973,6 +974,11 @@ pub enum BasicError {
     // writes into one document (protocol version 16).
     #[error(transparent)]
     DocumentGeneratedPropertiesTooLargeError(DocumentGeneratedPropertiesTooLargeError),
+
+    // A key of a post-quantum key type added at MASTER, whose type may not be a master key
+    // (protocol version 16).
+    #[error(transparent)]
+    IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1356,6 +1362,13 @@ mod tests {
                 )
             )),
             227
+        );
+        // A key type that may not be a master key (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(
+                IdentityPublicKeyTypeNotAllowedForMasterError::new(1, KeyType::ML_DSA_65)
+            )),
+            228
         );
     }
 

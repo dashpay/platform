@@ -235,6 +235,13 @@ export interface ShieldedAccountBalance {
   account: number;
   /** Credits a send from this account can select now. A balance only when `established`. */
   spendableCredits: Credits;
+  /**
+   * Credits of the account's unspent notes held by payments that are not settled yet: one in
+   * progress, or one that may have been sent and is sent again by later syncs. Not in
+   * `spendableCredits`, and not gone: a shielded sync spends them or makes them spendable again.
+   * Show them next to the balance when not zero.
+   */
+  reservedCredits: Credits;
   /** Whether `spendableCredits` is a known amount. Rust decides it. */
   established: boolean;
   /** The account's scan coverage; `null` when no completed scan is known. */
@@ -258,6 +265,8 @@ export type ShieldedBalanceState =
     kind: 'ready';
     /** Spendable credits of the ordinary accounts; identity accounts are not included. */
     ordinarySpendableCredits: Credits;
+    /** Credits of the ordinary accounts held by payments that are not settled yet; not in the spendable credits. */
+    ordinaryReservedCredits: Credits;
     ordinaryBalanceEstablished: boolean;
     /** Every bound account, identity accounts included. */
     accounts: ShieldedAccountBalance[];
