@@ -120,6 +120,10 @@ pub trait ContactCryptoProvider {
     /// The default derives the secp256k1 key, the one of DIP-9's identity authentication path,
     /// through [`Self::receiving_xpub`], and refuses every other type. A provider backed by the
     /// seed derives them all.
+    ///
+    /// [`PlatformWalletError::KeyDerivation`] means that the provider derives no key of the type, so
+    /// the slot is not proved by one. Every other error means that it could not answer, as when the
+    /// seed could not be read.
     async fn master_key_hash(
         &self,
         network: key_wallet::Network,
@@ -139,6 +143,28 @@ pub trait ContactCryptoProvider {
         )?;
         let xpub = self.receiving_xpub(&path).await?;
         Ok(ripemd160_sha256(&xpub.public_key.to_compressed()))
+    }
+
+    /// The Orchard full viewing key, in its 96-byte encoding, that the wallet's seed derives on
+    /// `network` for each of the shielded `accounts`, in their order
+    /// (`AccountViewingKeys::to_fvk_bytes` of `OrchardKeySet::from_seed`): what the wallet binds
+    /// the account of an identity with that was registered or found since its last bind. The
+    /// spending keys stay in the provider, which resolves its seed once for all of them.
+    ///
+    /// Defaulted to an "unsupported" error, as [`Self::export_invitation_private_key`] is. A
+    /// request that needs the account bound is then refused before it is sent, until the host binds
+    /// it (`PlatformWallet::prepare_shielded_identity_address`).
+    async fn shielded_viewing_keys(
+        &self,
+        _network: key_wallet::Network,
+        _accounts: &[u32],
+    ) -> WalletResult<Vec<[u8; 96]>> {
+        Err(PlatformWalletError::ShieldedKeyDerivation(
+            "the shielded account of the identity is not bound, and this crypto provider derives \
+             no shielded viewing key to bind it with; prepare the identity's shielded address, \
+             then send again"
+                .to_string(),
+        ))
     }
 
     /// ECDH shared secret between our key at `path` and the contact's `peer`
@@ -803,11 +829,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             ),
         }
 
-        // 4e. The sender's shielded payment address for this contact, when
-        //     `crypto` proves the identity's slot (the identity carries the master
-        //     key the seed derives there), the slot's shielded account is bound
-        //     and the network's contact requests carry one; the request goes
-        //     without it otherwise.
+        // 4e. The sender's shielded payment address for this contact, when the
+        //     wallet has a shielded side, `crypto` proves the identity's slot (the
+        //     identity carries the master key the seed derives there) and the
+        //     network's contact requests carry one; the request goes without it
+        //     otherwise. The slot's shielded account is bound first if it is not.
         let shielded_address = self
             .contact_shielded_address(
                 sender_identity_id,

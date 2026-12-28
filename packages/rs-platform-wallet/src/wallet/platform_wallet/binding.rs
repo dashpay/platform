@@ -59,7 +59,109 @@ impl PlatformWallet {
         accounts: &[u32],
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
     ) -> WalletResult<()> {
-        use super::super::shielded::{AccountViewingKeys, OrchardKeySet, SubwalletId};
+        self.ensure_accounts_can_be_bound(accounts)?;
+        self.ensure_seed_of_this_wallet(seed)?;
+        let network = self.sdk().network;
+        let (accounts, start) = self.accounts_to_bind(accounts).await?;
+        let mut account_views = BTreeMap::new();
+        for account in accounts {
+            let ks = OrchardKeySet::from_seed(seed, network, account)?;
+            account_views.insert(account, ks.viewing_keys());
+        }
+        self.store_and_install_views(account_views, coordinator, start)
+            .await
+    }
+
+    /// Bind the shielded accounts of the identities registered or found since the last bind, beside
+    /// those bound: before that, such an identity has no address to give a contact. As for every
+    /// bind, [`Self::accounts_to_bind`] names the accounts. Their viewing keys come from `crypto`,
+    /// so a caller without the seed can bind them too, and stay with the wallet for its next start.
+    ///
+    /// `crypto` is refused ([`PlatformWalletError::SeedMismatch`]) when it derives another key for
+    /// an account that is bound: the keys of another seed are never stored. A wallet with no
+    /// shielded side is [`PlatformWalletError::ShieldedNotBound`].
+    ///
+    /// `crypto` can wait on the host's key store, so it is asked with nothing held. An identity
+    /// found after that is left for the next bind. A caller must hold neither the funding lock, nor
+    /// the lifecycle gate, nor the configuration lock ([`Self::begin_shielded_bind`]).
+    pub(crate) async fn bind_new_identity_accounts<C>(&self, crypto: &C) -> WalletResult<()>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        let coordinator = self
+            .settled_coordinator()
+            .await
+            .ok_or(PlatformWalletError::ShieldedNotBound)?;
+        let mut derived = self.viewing_keys_of_new_identities(crypto).await?;
+
+        let _binding = self.begin_shielded_bind().await?;
+        let _config = self.shielded().config.lock().await;
+        self.ensure_shielded_bound_on(&coordinator)?;
+        let mut account_views = self.bound_views().await?;
+        let bound: Vec<u32> = account_views.keys().copied().collect();
+        self.ensure_accounts_can_be_bound(&bound)?;
+        let (accounts, start) = self.accounts_to_bind(&bound).await?;
+        // One can be bound by another send, or its identity removed, since it was derived
+        derived.retain(|account, _| {
+            accounts.contains(account) && !account_views.contains_key(account)
+        });
+        if derived.is_empty() {
+            return Ok(());
+        }
+        account_views.append(&mut derived);
+        self.store_and_install_views(account_views, &coordinator, start)
+            .await
+    }
+
+    /// The viewing keys `crypto` derives for the identity accounts that are not bound.
+    async fn viewing_keys_of_new_identities<C>(
+        &self,
+        crypto: &C,
+    ) -> WalletResult<BTreeMap<u32, AccountViewingKeys>>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        let bound = self.bound_views().await?;
+        let (known_account, known_views) = bound
+            .first_key_value()
+            .ok_or(PlatformWalletError::ShieldedNotBound)?;
+        let new: BTreeSet<u32> = self
+            .discovered_tip_accounts()
+            .await?
+            .into_iter()
+            .filter(|account| !bound.contains_key(account))
+            .collect();
+        // With a bound account's key asked for too, which tells the wallet's seed from another
+        let asked: Vec<u32> = std::iter::once(*known_account).chain(new).collect();
+        let keys = crypto
+            .shielded_viewing_keys(self.sdk().network, &asked)
+            .await?;
+        if keys.len() != asked.len() {
+            return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
+                "the crypto provider gave {} shielded viewing keys for {} accounts",
+                keys.len(),
+                asked.len()
+            )));
+        }
+        if keys[0] != known_views.to_fvk_bytes() {
+            return Err(PlatformWalletError::SeedMismatch {
+                wallet_id: hex::encode(self.wallet_id()),
+            });
+        }
+        asked
+            .into_iter()
+            .zip(&keys)
+            .skip(1)
+            .map(|(account, key)| Ok((account, AccountViewingKeys::from_fvk_bytes(key)?)))
+            .collect()
+    }
+
+    async fn bound_views(&self) -> WalletResult<BTreeMap<u32, AccountViewingKeys>> {
+        let keys = self.shielded().keys.read().await;
+        keys.clone().ok_or(PlatformWalletError::ShieldedNotBound)
+    }
+
+    fn ensure_accounts_can_be_bound(&self, accounts: &[u32]) -> WalletResult<()> {
         let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
         let capabilities = self.persister().persistence_capabilities();
         if !capabilities.contains(required) {
@@ -76,9 +178,17 @@ impl PlatformWallet {
                 "shielded wallet requires at least one account".to_string(),
             ));
         }
-        self.ensure_seed_of_this_wallet(seed)?;
-        let network = self.sdk().network;
-        let mut accounts: std::collections::BTreeSet<u32> = accounts.iter().copied().collect();
+        Ok(())
+    }
+
+    /// Every account a bind that was asked for `accounts` binds, and the stored state it was read
+    /// from: `accounts`, those of the identities the wallet holds, and the identity accounts with
+    /// a stored viewing key, whose identity may be removed since.
+    async fn accounts_to_bind(
+        &self,
+        accounts: &[u32],
+    ) -> WalletResult<(BTreeSet<u32>, ClientStartState)> {
+        let mut accounts: BTreeSet<u32> = accounts.iter().copied().collect();
         accounts.extend(self.discovered_tip_accounts().await?);
         let start = self
             .persister()
@@ -95,13 +205,18 @@ impl PlatformWallet {
                 })
                 .map(|id| id.account_index),
         );
-        let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
-            std::collections::BTreeMap::new();
-        for &account in &accounts {
-            let ks = OrchardKeySet::from_seed(seed, network, account)?;
-            account_views.insert(account, ks.viewing_keys());
-        }
+        Ok((accounts, start))
+    }
 
+    /// Store the viewing keys of `account_views`, refused where one differs from the key stored for
+    /// its account, then install them.
+    async fn store_and_install_views(
+        &self,
+        account_views: BTreeMap<u32, AccountViewingKeys>,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        start: ClientStartState,
+    ) -> WalletResult<()> {
+        use super::super::shielded::SubwalletId;
         for (account, views) in &account_views {
             let id = SubwalletId::new(self.wallet_id(), *account);
             if let Some(persisted) = start.shielded.viewing_keys.get(&id) {
@@ -158,39 +273,8 @@ impl PlatformWallet {
         let _binding = self.begin_shielded_bind().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
-        let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
-        let capabilities = self.persister().persistence_capabilities();
-        if !capabilities.contains(required) {
-            let missing = capabilities.missing(required);
-            return Err(PlatformWalletError::Persistence(format!(
-                "shielded seedless restart requires persistence capabilities {:?} \
-                 (missing mask 0x{:x})",
-                missing.names(),
-                missing.bits(),
-            )));
-        }
-        if accounts.is_empty() {
-            return Err(PlatformWalletError::ShieldedKeyDerivation(
-                "shielded wallet requires at least one account".to_string(),
-            ));
-        }
-        let start = self
-            .persister()
-            .load()
-            .map_err(PlatformWalletError::from_load_failure)?;
-        let mut accounts: std::collections::BTreeSet<u32> = accounts.iter().copied().collect();
-        accounts.extend(self.discovered_tip_accounts().await?);
-        accounts.extend(
-            start
-                .shielded
-                .viewing_keys
-                .keys()
-                .filter(|id| {
-                    id.wallet_id == self.wallet_id()
-                        && super::super::shielded::is_shielded_identity_account(id.account_index)
-                })
-                .map(|id| id.account_index),
-        );
+        self.ensure_accounts_can_be_bound(accounts)?;
+        let (accounts, start) = self.accounts_to_bind(accounts).await?;
         let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
             std::collections::BTreeMap::new();
         for &account in &accounts {

@@ -29,6 +29,8 @@ use crate::wallet::identity::network::{
 use crate::wallet::identity::network::{new_identity_keys, NewIdentityKey};
 use crate::wallet::identity::state::managed_identity::ReadOf;
 #[cfg(feature = "shielded")]
+use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+#[cfg(feature = "shielded")]
 use crate::wallet::shielded::coordinator::{
     heightless_tree_bounds, private_payment_journal_snapshot, HeightlessAnchorEvidence,
     PrunedAnchorEvidence,
@@ -59,6 +61,12 @@ use dash_sdk::{
         private_document_scan::PrivateDocumentScan,
         ContextProvider,
     },
+};
+#[cfg(feature = "shielded")]
+use dpp::state_transition::batch_transition::{
+    accessors::DocumentsBatchTransitionAccessorsV0,
+    batched_transition::{document_transition::DocumentTransition, BatchedTransitionRef},
+    document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods,
 };
 use dpp::{
     address_funds::AddressWitness,
@@ -5088,14 +5096,24 @@ async fn alice_to_bob(shielded_address: [u8; 43]) -> (Vec<u8>, ContactRequest) {
 }
 
 #[cfg(feature = "shielded")]
-async fn alice_bound_at_her_slot() -> (
+type BoundAlice = (
     PlatformWalletManager<RecordingPersistence>,
     Arc<PlatformWallet>,
     Identity,
     Identity,
     tempfile::TempDir,
     Arc<NetworkShieldedCoordinator>,
-) {
+);
+
+#[cfg(feature = "shielded")]
+async fn alice_bound_at_her_slot() -> BoundAlice {
+    alice_and_a_bound_wallet(false).await
+}
+
+/// Alice's wallet, bound with her identity, or bound before it had one and with her identity
+/// registered since.
+#[cfg(feature = "shielded")]
+async fn alice_and_a_bound_wallet(registered_after_the_bind: bool) -> BoundAlice {
     let mut alice = identity(ALICE_PHRASE, ALICE);
     let master =
         key_wallet::bip32::ExtendedPrivKey::new_master(Network::Testnet, &seed(ALICE_PHRASE))
@@ -5133,11 +5151,104 @@ async fn alice_bound_at_her_slot() -> (
         db_path.clone(),
         fixtures::open_store(&db_path),
     ));
+    if registered_after_the_bind {
+        let mut wm = alice_wallet.wallet_manager().write().await;
+        wm.info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .remove_identity(&alice.id(), alice_wallet.persister())
+            .unwrap();
+    }
     alice_wallet
         .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
         .await
         .unwrap();
+    if registered_after_the_bind {
+        assert_eq!(alice_wallet.shielded_account_indices().await, [0]);
+        let mut wm = alice_wallet.wallet_manager().write().await;
+        wm.info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .record_new_identity(
+                alice.clone(),
+                0,
+                alice_wallet.wallet_id(),
+                NewIdentityKeyOrigin::unrecorded(),
+                "test",
+                alice_wallet.persister(),
+            );
+    }
     (manager, alice_wallet, alice, bob, dir, coordinator)
+}
+
+/// The value of `property` in the document `transition` creates.
+#[cfg(feature = "shielded")]
+fn created_property(transition: &StateTransition, property: &str) -> Option<Value> {
+    let StateTransition::Batch(batch) = transition else {
+        panic!("a contact request is sent in a batch");
+    };
+    let Some(BatchedTransitionRef::Document(DocumentTransition::Create(create))) =
+        batch.first_transition()
+    else {
+        panic!("a contact request is created");
+    };
+    create.data().get(property).cloned()
+}
+
+/// An identity registered while the app runs, after the wallet was bound: the public request it
+/// sends, and the one it accepts with, carry its shielded address at once, not only after the next
+/// start of the app.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_carry_the_shielded_address_in_the_session_that_registered_the_identity() {
+    for accepts in [false, true] {
+        let (_manager, alice_wallet, alice, bob, _dir, _coordinator) =
+            alice_and_a_bound_wallet(true).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        let (alice_crypto, alice_signer) = (crypto_for(ALICE_PHRASE), signer(ALICE_PHRASE, &alice));
+        let view = alice_wallet.test_dashpay();
+        let error = if accepts {
+            let request = public_request(&bob, &alice, 0);
+            track_incoming(&alice_wallet, &request).await;
+            view.accept_contact_request_with_external_signer(&request, &alice_signer, &alice_crypto)
+                .await
+                .unwrap_err()
+        } else {
+            view.send_public(&alice, &bob, &alice_signer, &alice_crypto)
+                .await
+                .unwrap_err()
+        };
+        // The mock answers no broadcast, so the request is sent and stays unconfirmed
+        assert_matches!(&error, PlatformWalletError::Sdk(error)
+            if error.is_state_transition_result_unconfirmed(), "accepts: {accepts}");
+
+        let (transition, account_reference) =
+            unconfirmed_to(&alice_wallet, ALICE, &bob).await.unwrap();
+        let field = created_property(&transition, "encryptedShieldedAddress")
+            .unwrap_or_else(|| panic!("no shielded address, accepts: {accepts}"))
+            .to_binary_bytes()
+            .unwrap();
+        let path = identity_auth_derivation_path_for_type(
+            Network::Testnet,
+            KeyDerivationType::ECDSA,
+            0,
+            ENCRYPTION_KEY_ID,
+        )
+        .unwrap();
+        let shared_key = alice_crypto
+            .ecdh_shared_secret(
+                &path,
+                &identity_public_key(&bob, DECRYPTION_KEY_ID).unwrap(),
+            )
+            .await
+            .unwrap();
+        let account = shielded_identity_account_index(0).unwrap();
+        assert_eq!(
+            platform_encryption::decrypt_shielded_address(&shared_key, &field).unwrap(),
+            fixtures::orchard_keys(&seed(ALICE_PHRASE), account)
+                .viewing_keys()
+                .contact_address(&ALICE, &BOB, u64::from(account_reference))
+                .to_raw_address_bytes()
+        );
+    }
 }
 
 /// A signer that, the first time it signs, binds Bob's seed's keys as the keys of Alice's identity

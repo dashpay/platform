@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+#[cfg(feature = "shielded")]
+use std::sync::Weak;
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -566,6 +568,21 @@ impl PlatformWalletInfo {
 /// `WalletManager` lock.
 pub struct PlatformWallet {
     session: Arc<WalletSession>,
+}
+
+/// A wallet reached from a part of its own session, which must not keep the session alive.
+#[cfg(feature = "shielded")]
+#[derive(Clone, Default)]
+pub(crate) struct WeakPlatformWallet {
+    session: Weak<WalletSession>,
+}
+
+#[cfg(feature = "shielded")]
+impl WeakPlatformWallet {
+    pub(crate) fn upgrade(&self) -> Option<PlatformWallet> {
+        let session = self.session.upgrade()?;
+        Some(PlatformWallet { session })
+    }
 }
 
 impl Clone for PlatformWallet {
@@ -1508,21 +1525,28 @@ impl PlatformWallet {
             configured_batch_store,
             ..Default::default()
         };
-        let identity = IdentityWallet::new(
-            asset_locks,
-            sync_fault,
-            durable_cursors,
-            #[cfg(feature = "shielded")]
-            super::shielded::ContactShieldedAddresses::new(Arc::clone(&shielded.keys)),
-        );
-        Self {
-            session: Arc::new(WalletSession {
-                identity,
-                platform,
-                #[cfg(feature = "shielded")]
-                shielded,
-            }),
-        }
+        #[cfg(feature = "shielded")]
+        let session = Arc::new_cyclic(|session| WalletSession {
+            identity: IdentityWallet::new(
+                asset_locks,
+                sync_fault,
+                durable_cursors,
+                super::shielded::ContactShieldedAddresses::new(
+                    Arc::clone(&shielded.keys),
+                    WeakPlatformWallet {
+                        session: Weak::clone(session),
+                    },
+                ),
+            ),
+            platform,
+            shielded,
+        });
+        #[cfg(not(feature = "shielded"))]
+        let session = Arc::new(WalletSession {
+            identity: IdentityWallet::new(asset_locks, sync_fault, durable_cursors),
+            platform,
+        });
+        Self { session }
     }
 
     /// Hold the generation gate from before key access through settlement, so a removal waits.

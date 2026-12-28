@@ -2,6 +2,8 @@
 
 use super::contact_requests::ContactCryptoProvider;
 use super::identity_handle::IdentityWallet;
+#[cfg(feature = "shielded")]
+use super::private_contact_requests::removed_before_send;
 use crate::broadcaster::TransactionBroadcaster;
 #[cfg(feature = "shielded")]
 use crate::error::PlatformWalletError;
@@ -64,6 +66,16 @@ struct ContactAddressKey {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
+    /// The shielded address `owner_id` gives `to_user_id` in a request of the older types, from the
+    /// shielded account of its slot. An account that is not bound, as of an identity registered or
+    /// found after the wallet was bound, is bound here first
+    /// (`PlatformWallet::bind_new_identity_accounts`), so a caller must hold none of the locks a
+    /// bind takes.
+    ///
+    /// `None` where the request cannot carry one: the wallet has no shielded side, the seed does
+    /// not prove the identity's slot, or the network's contact requests have no such field. An
+    /// address that could be given and could not be had is an error instead: the seed `crypto`
+    /// answers from could not be read, or the account could not be bound.
     pub(crate) async fn contact_shielded_address<C>(
         &self,
         owner_id: &Identifier,
@@ -107,19 +119,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     }
                 }
             };
-            if self
-                .operations
-                .contact_shielded_addresses
-                .account_keys(held.account)
-                .await
-                .is_none()
-            {
-                without_address(owner_id, "the identity's shielded account is not bound");
+            let bound = &self.operations.contact_shielded_addresses;
+            if !bound.is_bound().await {
+                without_address(owner_id, "the wallet has no shielded side");
                 return Ok(None);
             }
             let master_keys = self
                 .seed_master_key_hashes(owner_id, held.slot, &key_types, crypto)
-                .await;
+                .await?;
             if master_keys.is_empty() {
                 return Ok(None);
             }
@@ -139,6 +146,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 );
                 return Ok(None);
             }
+            if bound.account_keys(held.account).await.is_none() {
+                let wallet = bound.wallet().ok_or_else(|| {
+                    PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+                })?;
+                Box::pin(wallet.bind_new_identity_accounts(crypto))
+                    .await
+                    .map_err(removed_before_send)?;
+            }
 
             // The waits released both locks. Check the identity and slot again, then return the
             // derivation key for a final binding check before dispatch. Do not hold a read lock
@@ -152,21 +167,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     return Ok(None);
                 }
             }
-            let address = self
-                .contact_shielded_address_of_account(
-                    owner_id,
-                    to_user_id,
-                    u64::from(account_reference),
-                    held.account,
-                )
-                .await?;
-            if address.is_none() {
-                without_address(
-                    owner_id,
-                    "the identity's shielded account is no longer bound",
-                );
-            }
-            Ok(address)
+            self.contact_shielded_address_of_account(
+                owner_id,
+                to_user_id,
+                u64::from(account_reference),
+                held.account,
+            )
+            .await?
+            .map(Some)
+            .ok_or(PlatformWalletError::ShieldedNotBound)
         }
     }
 
@@ -310,9 +319,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// The MASTER keys of `key_types`, the types the identity carries at MASTER, that the
     /// wallet's seed derives at `slot`, through the crypto provider
     /// ([`ContactCryptoProvider::master_key_hash`]): secp256k1 for an identity registered before
-    /// protocol version 16, a post-quantum type after. Each one the provider cannot derive is
-    /// left out; empty, with the reason logged, when it derives none. Called with no lock held:
-    /// the provider can wait on the host's key store.
+    /// protocol version 16, a post-quantum type after. A type it derives no key of
+    /// ([`PlatformWalletError::KeyDerivation`]) is left out; empty, with the reason logged, when it
+    /// derives none. Any other error says the provider could not answer, which proves nothing about
+    /// the slot, and is returned. Called with no lock held: the provider can wait on the host's key
+    /// store.
     #[cfg(feature = "shielded")]
     pub(crate) async fn seed_master_key_hashes<C>(
         &self,
@@ -320,7 +331,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         slot: u32,
         key_types: &[KeyType],
         crypto: &C,
-    ) -> Vec<MasterKeyHash>
+    ) -> WalletResult<Vec<MasterKeyHash>>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -332,7 +343,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .await
             {
                 Ok(hash) => derived.push(MasterKeyHash { key_type, hash }),
-                Err(error) => failure = Some(error),
+                Err(error @ PlatformWalletError::KeyDerivation(_)) => failure = Some(error),
+                Err(error) => return Err(error),
             }
         }
         if derived.is_empty() {
@@ -349,7 +361,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 ),
             }
         }
-        derived
+        Ok(derived)
     }
 
     #[cfg(feature = "shielded")]

@@ -92,6 +92,22 @@ impl ContactCryptoProvider for SeedCryptoProvider {
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
 
+    #[cfg(feature = "shielded")]
+    async fn shielded_viewing_keys(
+        &self,
+        network: key_wallet::Network,
+        accounts: &[u32],
+    ) -> Result<Vec<[u8; 96]>, PlatformWalletError> {
+        use crate::wallet::shielded::OrchardKeySet;
+        accounts
+            .iter()
+            .map(|&account| {
+                let keys = OrchardKeySet::from_seed(&self.seed[..], network, account)?;
+                Ok(keys.viewing_keys().to_fvk_bytes())
+            })
+            .collect()
+    }
+
     async fn ecdh_shared_secret(
         &self,
         path: &key_wallet::bip32::DerivationPath,
