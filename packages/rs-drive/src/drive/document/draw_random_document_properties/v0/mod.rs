@@ -3,7 +3,10 @@ use crate::drive::document::draw_random_document_properties::RandomDocumentReque
 use crate::drive::document::expiration::pricing::{
     document_expiration_cleanup_fee_for_bytes, document_remaining_lifetime_ms, document_ttl_pricing,
 };
-use crate::drive::document::paths::contract_documents_primary_key_path;
+use crate::drive::document::paths::{
+    contract_document_type_path_vec, contract_documents_primary_key_path,
+};
+use crate::drive::document::time_range_ttl_windows::trees_created_in_ranked_ones;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::fee::FeeError;
@@ -18,7 +21,9 @@ use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use dpp::data_contract::document_type::{indexes_a_random_property, DocumentTypeRef, Index};
+use dpp::data_contract::document_type::{
+    indexes_a_random_property, DocumentTypeRef, Index, TimeRangeTransform,
+};
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
@@ -79,9 +84,7 @@ impl Drive {
 
     /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document holding a
     /// value of its range in the place of each pending one: every value of an integer type
-    /// takes the same bytes, in the document and in an index key. The reduced type of the index
-    /// entries does not tell a tree that only another index ranks, so the higher price of removing
-    /// such a tree from an expired window is not in it.
+    /// takes the same bytes, in the document and in an index key.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn prepay_random_document_draw_v0(
@@ -242,6 +245,36 @@ impl Drive {
             &mut batch_operations,
             platform_version,
         )?;
+        // The reduced type does not tell a level that only another index ranks
+        for (key, level) in document_type.index_structure().sub_levels() {
+            let reduced = indexes_drawn_into.index_structure().sub_levels().get(key);
+            let (
+                Some(TimeRangeTransform {
+                    ttl_seconds: Some(_),
+                    ..
+                }),
+                Some(reduced),
+            ) = (level.time_range(), reduced)
+            else {
+                continue;
+            };
+            let mut path =
+                contract_document_type_path_vec(contract.id_ref().as_bytes(), document_type.name());
+            path.push(key.as_bytes().to_vec());
+            let ranked = trees_created_in_ranked_ones(&batch_operations, &path, level)?;
+            let counted = trees_created_in_ranked_ones(&batch_operations, &path, reduced)?;
+            let processing_fee = platform_version
+                .fee_version
+                .time_range_ttl
+                .cleanup_processing_cost_per_ranked_tree
+                .checked_mul(ranked.saturating_sub(counted))
+                .ok_or(Error::Fee(FeeError::Overflow(
+                    "overflow pricing the removal of trees",
+                )))?;
+            batch_operations.push(LowLevelDriveOperation::PreCalculatedFeeResult(
+                FeeResult::default_with_fees(0, processing_fee),
+            ));
+        }
         if let Some(pricing) = ttl_pricing {
             batch_operations = batch_operations
                 .into_iter()
@@ -362,7 +395,6 @@ mod random_block_tests;
 mod tests {
     use super::*;
     use crate::config::DriveConfig;
-    use crate::drive::document::paths::contract_document_type_path_vec;
     use crate::drive::document::time_range_ttl_windows::paths::{
         time_range_ttl_windows_path_vec, TimeRangeTtlWindowEntry,
     };
@@ -1134,6 +1166,101 @@ mod tests {
 
         drive.end_block_for_expired_time_range_windows(7_200_000, None, platform_version);
         assert_eq!((windows(), queued()), (0, vec![]));
+    }
+
+    /// A type whose `rank` index leaves out a card without a kind, while its `rarity` index enters
+    /// it once it is drawn: the draw then makes a tree in the level that only `rank` ranks.
+    fn ranked_beside_a_draw(ranked: bool, platform_version: &PlatformVersion) -> DataContract {
+        let window = platform_value!({
+            "on": "$createdAt", "range": 3600, "step": 3600, "ttl": 3600
+        });
+        let mut rank = platform_value!({
+            "name": "rank",
+            "properties": [{ "$createdAt": "asc" }, { "kind": "asc" }, { "name": "asc" }],
+            "timeRange": window.clone(),
+            "countable": "countable",
+            "skipIfAbsent": ["kind"]
+        });
+        if ranked {
+            for keyword in ["rangeCountable", "rankedCountable"] {
+                rank.insert(keyword.to_string(), Value::Bool(true))
+                    .expect("a map");
+            }
+        }
+        DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]),
+                "ownerId": Identifier::from(OWNER),
+                "version": 1u32,
+                "documentSchemas": { "card": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 32, "position": 0 },
+                        "kind": { "type": "string", "maxLength": 32, "position": 1 },
+                        "rarity": {
+                            "type": "integer", "minimum": 1, "maximum": 100, "position": 2,
+                            "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+                        }
+                    },
+                    "indices": [rank, {
+                        "name": "rarity",
+                        "properties": [
+                            { "$createdAt": "asc" }, { "kind": "asc" }, { "name": "asc" }, { "rarity": "asc" }
+                        ],
+                        "timeRange": window,
+                        "skipIfAbsent": ["rarity"]
+                    }],
+                    "required": ["name", "$createdAt"],
+                    "additionalProperties": false
+                }}
+            }),
+            true,
+            platform_version,
+        )
+        .expect("the contract is valid")
+    }
+
+    #[test]
+    fn should_prepay_the_removal_of_a_tree_that_only_another_index_ranks() {
+        let platform_version = PlatformVersion::latest();
+        let mut card = card(1);
+        card.set_created_at(Some(0));
+        let prices = [false, true].map(|ranked| {
+            let contract = ranked_beside_a_draw(ranked, platform_version);
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    platform_version,
+                )
+                .expect("contract applies");
+            insert(&drive, &contract, "card", &card, platform_version);
+            drive
+                .prepay_random_document_draw(
+                    &card,
+                    Identifier::from(OWNER),
+                    &contract,
+                    contract.document_type_for_name("card").expect("the type"),
+                    &BlockInfo::default(),
+                    None,
+                    platform_version,
+                )
+                .expect("prepays")
+                .processing_fee
+        });
+        assert_eq!(
+            prices[1] - prices[0],
+            platform_version
+                .fee_version
+                .time_range_ttl
+                .cleanup_processing_cost_per_ranked_tree
+        );
     }
 
     #[test]

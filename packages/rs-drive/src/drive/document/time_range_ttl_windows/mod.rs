@@ -40,6 +40,8 @@ pub mod paths;
 mod tests;
 
 #[cfg(feature = "server")]
+pub(crate) use add_time_range_ttl_write_operations::trees_created_in_ranked_ones;
+#[cfg(feature = "server")]
 pub use drain_due_time_range_windows::DrainedTimeRangeWindows;
 
 #[cfg(all(test, feature = "server"))]
