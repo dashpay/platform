@@ -90,8 +90,10 @@ Swift and Kotlin SDKs, with the address read from the established contact). What
 payment needs is described in [Shielded Payments](shielded-payments.md).
 
 It gives the privacy of a shielded payment without publishing an address. The receiver
-never hands the same address to two contacts, so it can also tell who paid, which a payment
-to the profile's shielded address cannot.
+never hands the same address to two contacts, so it can also tell whose address was paid,
+which a payment to the profile's shielded address cannot. That is not proof of who paid:
+whoever has learned the address can pay it. `receivedShieldedPayments` lists each payment with
+its contact ([Show what an identity received](shielded-payments.md#show-what-an-identity-received)).
 
 The Rust wallet adds the address by itself, also in the first request of an identity that was
 just registered or found. It leaves the field out only for a wallet with no shielded side, for

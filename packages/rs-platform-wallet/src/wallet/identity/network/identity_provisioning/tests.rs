@@ -8,6 +8,7 @@ use dpp::identity::Identity;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use simple_signer::signer::SimpleSigner;
 use std::assert_matches;
 
@@ -15,6 +16,7 @@ use super::*;
 use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::{fixtures, test_platform_wallet_manager_on, NoopTestPersister};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::UNKNOWN_REGISTRATION_SLOT;
 use crate::wallet::identity::network::key_admission::network_has_key_exchanges_at;
 use crate::wallet::identity::network::master_key_lookup::test_support::{
     expect_hash160_holders_at_index, expect_index_lookups, planted_hash160_identity,
@@ -213,6 +215,118 @@ async fn should_skip_stored_identities_and_unconsumed_registration_locks() {
     assert_eq!(provision(identity, false).await, 3);
     assert_eq!(provision(identity, false).await, 4);
     assert_eq!(provision(identity, false).await, 5);
+}
+
+/// A registration lock rebuilt from the chain keeps no slot from a new identity, one an earlier
+/// build recorded for slot 0 included once another identity is there.
+#[tokio::test]
+async fn should_keep_no_slot_for_a_registration_lock_whose_slot_is_not_known() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    track_registration_lock(
+        &wallet,
+        11,
+        AssetLockFundingType::IdentityRegistration,
+        UNKNOWN_REGISTRATION_SLOT,
+        AssetLockStatus::RecoveredFromChain,
+    )
+    .await;
+    assert_eq!(provision(wallet.identity(), false).await, 0);
+    assert_eq!(provision(wallet.identity(), false).await, 1);
+}
+
+/// The outpoint [`track_registration_lock`] tracks a lock at.
+fn tracked_out_point(tx_version: u16) -> OutPoint {
+    OutPoint::new(fixtures::transaction(tx_version, vec![], vec![]).txid(), 0)
+}
+
+async fn recorded_slot(wallet: &PlatformWallet, tx_version: u16) -> u32 {
+    let wallets = wallet.wallet_manager().read().await;
+    wallets.info(&wallet.wallet_id()).tracked_asset_locks[&tracked_out_point(tx_version)]
+        .identity_index
+}
+
+async fn take_slot(
+    wallet: &PlatformWallet,
+    tx_version: u16,
+    identity_index: u32,
+) -> WalletResult<()> {
+    wallet
+        .identity()
+        .take_slot_for_lock(&tracked_out_point(tx_version), identity_index, &seed())
+        .await
+}
+
+#[tokio::test]
+async fn should_record_the_slot_a_rebuilt_registration_lock_is_resumed_at() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    store_identity_at(&wallet, 0).await;
+    // The second as a build before the unknown slot recorded it.
+    for (tx_version, recorded, resumed_at) in [(11, UNKNOWN_REGISTRATION_SLOT, 6), (12, 0, 2)] {
+        track_registration_lock(
+            &wallet,
+            tx_version,
+            AssetLockFundingType::IdentityRegistration,
+            recorded,
+            AssetLockStatus::RecoveredFromChain,
+        )
+        .await;
+
+        take_slot(&wallet, tx_version, resumed_at).await.unwrap();
+
+        assert_eq!(recorded_slot(&wallet, tx_version).await, resumed_at);
+    }
+    // From now on each lock is for its slot: no new identity gets it, and no other resume moves it.
+    let identity = wallet.identity();
+    assert_eq!(provision(identity, false).await, 1);
+    assert_eq!(provision(identity, false).await, 3);
+    take_slot(&wallet, 11, 7).await.unwrap();
+    assert_eq!(recorded_slot(&wallet, 11).await, 6);
+}
+
+#[tokio::test]
+async fn should_leave_a_rebuilt_lock_for_any_slot_when_the_one_asked_for_is_used() {
+    // Slot 1 is registered on Platform only: the wallet has not found that identity.
+    let undiscovered = post_quantum_identity(&seed(), dashcore::Network::Testnet, 1, 0xC1);
+    let (_manager, wallet) = wallet_on_network_holding(latest(), &[(1, undiscovered)]).await;
+    store_identity_at(&wallet, 0).await;
+    for (tx_version, recorded) in [(11, UNKNOWN_REGISTRATION_SLOT), (12, 2)] {
+        track_registration_lock(
+            &wallet,
+            tx_version,
+            AssetLockFundingType::IdentityRegistration,
+            recorded,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+    }
+
+    let identity = wallet.identity();
+    // The last slot is one this network gives no answer about. Slot 1 stays held, so that it is not
+    // offered again.
+    for (identity_index, answered, held) in [
+        (0, true, vec![]),
+        (1, true, vec![1]),
+        (2, true, vec![1]),
+        (99, false, vec![1]),
+    ] {
+        let error = take_slot(&wallet, 11, identity_index).await.unwrap_err();
+
+        assert_eq!(
+            matches!(error, PlatformWalletError::InvalidParameter(_)),
+            answered,
+            "slot {identity_index}: {error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(recorded_slot(&wallet, 11).await, UNKNOWN_REGISTRATION_SLOT);
+        assert_eq!(identity.held_identity_slots(), held);
+    }
+
+    // A slot a new identity is provisioned at is not taken from it.
+    assert_eq!(provision(identity, false).await, 3);
+    let error = take_slot(&wallet, 11, 3).await.unwrap_err();
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
+    assert_eq!(identity.held_identity_slots(), vec![1, 3]);
+    assert_eq!(recorded_slot(&wallet, 11).await, UNKNOWN_REGISTRATION_SLOT);
 }
 
 /// Slots given back while other provisionings still hold theirs are taken again, lowest first,

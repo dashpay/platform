@@ -1247,8 +1247,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       as is a write naming one through `$self.`. A contract registered before this version
 ///       with such a declaration can not be updated, and its documents can not take a new
 ///       reference to an entry. The documents in state are not touched.
-///     - The estimate of an update prices these deletes. Every other update writes the same
-///       state for the same fee as before.
+///     - An update pays for the lookups of the search documents there are of its contract:
+///       the keyword documents, and the `shortDescription`, also the `fullDescription` when
+///       the contract has no description. Earlier versions read them without charging for
+///       it. The estimate of an update prices these lookups and these deletes. Every other
+///       update writes the same state as before, for the fee it had plus the lookups.
 ///
 /// 52. **A new contract's description is counted in characters**. It is 3 to 100
 ///     characters long, as an update already holds it to, where earlier versions

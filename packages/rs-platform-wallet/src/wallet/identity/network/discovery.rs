@@ -292,6 +292,48 @@ impl IdentityWallet {
         }
     }
 
+    /// Binds the shielded accounts of the identities found, so the shielded scan finds the payments
+    /// made to them before this wallet was restored: what a username's address or a contact's was
+    /// paid. Without it they would stay unseen until the next bind, at the app's next start. The
+    /// keys are derived from `seed`, or from the wallet's own where it holds one. Nothing for a
+    /// wallet with no shielded side, whose first bind binds them all.
+    ///
+    /// Best-effort: the identities are found either way, and the next bind retries this.
+    pub(super) async fn watch_earlier_private_payments(&self, seed: Option<&[u8; 64]>) {
+        #[cfg(not(feature = "shielded"))]
+        let _ = seed;
+        #[cfg(feature = "shielded")]
+        {
+            let bound = async {
+                let Some(wallet) = self.operations.contact_shielded_addresses.wallet() else {
+                    return Ok(());
+                };
+                let resident_seed = match seed {
+                    Some(_) => None,
+                    None => self
+                        .core
+                        .ledger()
+                        .read()
+                        .await?
+                        .wallet()
+                        .wallet_seed_bytes(),
+                };
+                let Some(seed) = seed.or(resident_seed.as_deref()) else {
+                    return Ok(());
+                };
+                Box::pin(wallet.bind_found_identities(seed)).await
+            }
+            .await;
+            if let Err::<(), PlatformWalletError>(error) = bound {
+                tracing::warn!(
+                    %error,
+                    "the shielded accounts of the found identities were not bound; private \
+                     payments to them are not seen until the next bind"
+                );
+            }
+        }
+    }
+
     async fn discover_inner(
         &self,
         opts: IdentityDiscoveryOptions,
@@ -500,6 +542,15 @@ impl IdentityWallet {
         let published = self
             .publish_scan_verdict(tally.verdict(start_index, probed_through))
             .await;
+
+        // Before the scan's own error is returned: it can have found identities first
+        if published {
+            self.watch_earlier_private_payments(match source {
+                KeyHashSource::Seed(seed) => Some(seed),
+                KeyHashSource::ResidentWallet => None,
+            })
+            .await;
+        }
 
         scan_outcome?;
         if !published {

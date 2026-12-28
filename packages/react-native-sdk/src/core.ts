@@ -634,6 +634,11 @@ export function sendContactRequest(
 
 /**
  * Sends a private contact request, paid from the shielded account `account`.
+ * Rejects with wallet code 131 and `notSent` when a public request to the
+ * recipient was awaiting its outcome and Platform now proves it: the wallet
+ * records that request, and signs and pays for nothing, because the two
+ * identities are linked on chain already. Tell the user; calling again sends a
+ * private request as well.
  * iOS: `sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `sendPrivateContactRequest(walletId, senderIdentityId, recipientIdentityId, accountLabel, autoAcceptProof, account)`.
  */

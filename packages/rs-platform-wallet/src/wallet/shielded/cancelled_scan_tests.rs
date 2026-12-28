@@ -238,7 +238,15 @@ pub(super) async fn chunked_pool_at(
     leading: &[Vec<ShieldedEncryptedNote>],
     height: u64,
 ) -> (Arc<Sdk>, u64) {
-    let mut sdk = Sdk::new_mock();
+    chunked_pool_on(Sdk::new_mock(), leading, height).await
+}
+
+/// [`chunked_pool_at`] answered by the mock `sdk`.
+pub(super) async fn chunked_pool_on(
+    mut sdk: Sdk,
+    leading: &[Vec<ShieldedEncryptedNote>],
+    height: u64,
+) -> (Arc<Sdk>, u64) {
     sdk.mock().set_response_height(height);
     let count = 2048
         * u64::from(

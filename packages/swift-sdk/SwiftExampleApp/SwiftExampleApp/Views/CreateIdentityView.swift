@@ -74,7 +74,7 @@ struct CreateIdentityView: View {
     // This view registers the rows at the slot it gets back, unchanged. The
     // screen asks Rust whether the network takes the pair only to show the
     // toggle (`newIdentityTakesClassicalDashPayKeys()`). A resume registers
-    // at its tracked lock's own slot
+    // at the slot Rust gives for its tracked lock
     // (`prePersistIdentityKeysForRegistration(identityIndex:)`), with no pair.
 
     /// Credits per DASH (1e11) — the divisor used for Platform-side
@@ -287,6 +287,11 @@ struct CreateIdentityView: View {
     /// Create Identity off until its release or another selection.
     @State private var registrationHold: RegistrationHold? = nil
 
+    /// The identity slot Rust gives for the lock being resumed, for the
+    /// summary. The submission reads it again. `nil` until it is read, or
+    /// when the wallet does not list the lock.
+    @State private var resumeSlot: UInt32? = nil
+
     /// The selected wallet's P2PQKH address records as Rust last held them,
     /// for the Platform Payment accounts' balances.
     @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
@@ -399,6 +404,11 @@ struct CreateIdentityView: View {
                 await loadClassicalDashPayKeys(for: classicalDashPayKeysRequest)
             }
             .task(id: selectedWalletId) { loadPostQuantumRecords() }
+            .task(id: selectedAssetLockId) {
+                resumeSlot = selectedAssetLock.flatMap { lock in
+                    try? walletManager.assetLockIdentitySlots(for: lock.walletId)[lock.outPointHex]
+                }
+            }
             .onChange(of: selectedAssetLockId) { registrationHold = nil }
             .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
                 // A sync may have brought credits to a post-quantum address.
@@ -656,15 +666,17 @@ struct CreateIdentityView: View {
             )
             summaryRow(
                 "Identity Slot",
-                value: "#\(UInt32(bitPattern: lock.identityIndexRaw))"
+                value: PersistentAssetLock.identitySlotLabel(resumeSlot ?? .max)
             )
         } header: {
             Text("Resuming Registration")
         } footer: {
             Text(
                 "Tap Create Identity to complete this in-flight "
-                + "registration. The wallet, slot, and asset lock are "
-                + "fixed by the original registration."
+                + "registration. The wallet and asset lock are fixed by "
+                + "the original registration. So is the slot, unless the "
+                + "wallet was restored and no longer knows it: then it is "
+                + "one the wallet has free."
             )
         }
     }
@@ -1402,16 +1414,36 @@ struct CreateIdentityView: View {
                 )
                 return nil
             }
+            // Read once: the plan, the hold check, the keys and the
+            // registration all use this slot.
+            let identityIndex: UInt32
+            do {
+                guard let slot = try walletManager
+                    .assetLockIdentitySlots(for: walletId)[lock.outPointHex]
+                else {
+                    submitError = .init(
+                        message: "The wallet doesn't track this asset lock, so it can't be resumed."
+                    )
+                    return nil
+                }
+                identityIndex = slot
+            } catch {
+                submitError = .init(
+                    message: "Could not read the asset lock's identity slot: \(error.localizedDescription)"
+                )
+                return nil
+            }
+            resumeSlot = identityIndex
             let plan = SubmissionPlan.resumed(
-                identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
+                identityIndex: identityIndex,
                 txid: outPoint.0,
                 vout: outPoint.1
             )
-            // The lock fixes the slot, so one an earlier registration holds
-            // is refused here, before any key is derived.
+            // The slot is known, so one an earlier registration holds is
+            // refused here, before any key is derived.
             registrationHold = walletManager.registrationCoordinator.holdAgainst(
                 walletId: walletId,
-                identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
+                identityIndex: identityIndex,
                 resuming: plan.resuming
             )
             return registrationHold == nil ? plan : nil
@@ -2386,7 +2418,7 @@ private enum SubmissionPlan {
     case platformPayment(accountIndex: UInt32, amountCredits: UInt64)
     /// A BIP44 standard account funds an asset lock of this amount.
     case coreFunded(accountIndex: UInt32, amountDuffs: UInt64)
-    /// A tracked asset lock is resumed at its own slot.
+    /// A tracked asset lock is resumed at the slot Rust gives for it.
     case resumed(identityIndex: UInt32, txid: Data, vout: UInt32)
     /// The shielded pool spends this denomination, with the REQUIRED
     /// Type-20 creation-failure fallback address.

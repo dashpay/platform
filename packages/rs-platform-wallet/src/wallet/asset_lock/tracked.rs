@@ -201,6 +201,9 @@ pub struct TrackedAssetLock {
     /// (BIP44/BIP32) family index handed to the build.
     pub account_index: u32,
     pub funding_type: AssetLockFundingType,
+    /// The identity slot of a registration or a bound top-up, 0 for every other lock.
+    /// [`UNKNOWN_REGISTRATION_SLOT`](super::UNKNOWN_REGISTRATION_SLOT) for a registration lock
+    /// rebuilt from the chain, until a resume takes a slot for it.
     pub identity_index: u32,
     pub amount: u64,
     pub status: AssetLockStatus,
