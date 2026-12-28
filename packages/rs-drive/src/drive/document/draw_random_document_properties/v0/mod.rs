@@ -22,7 +22,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::{
-    indexes_a_random_property, DocumentTypeRef, Index, TimeRangeTransform,
+    indexes_a_random_property, DecodedValueBudget, DocumentTypeRef, Index, TimeRangeTransform,
 };
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -336,7 +336,15 @@ impl Drive {
                 )))
             }
         };
-        let mut document = Document::from_bytes(&serialized, document_type, platform_version)?;
+        // The document is written again as it is, so an object without members, which a read drops
+        // otherwise, stays in it
+        let mut budget = DecodedValueBudget::new(usize::MAX).keeping_objects_without_members();
+        let mut document = Document::from_bytes_with_budget(
+            &serialized,
+            document_type,
+            &mut budget,
+            platform_version,
+        )?;
         let storage_flags = StorageFlags::map_some_element_flags_ref(&element_flags)?;
 
         if !document_type.draw_pending_random_properties(&mut document, seed, platform_version)? {
@@ -1261,6 +1269,119 @@ mod tests {
                 .time_range_ttl
                 .cleanup_processing_cost_per_ranked_tree
         );
+    }
+
+    /// Cards of a type with objects beside the drawn value, `extra` in the object that holds one.
+    fn cards_with_objects(platform_version: &PlatformVersion) -> DataContract {
+        let object = |position: u32| {
+            platform_value!({
+                "type": "object",
+                "properties": { "note": { "type": "string", "maxLength": 10, "position": 0 } },
+                "additionalProperties": false,
+                "position": position
+            })
+        };
+        let rarity = |position: u32| {
+            platform_value!({
+                "type": "u8", "minimum": 1, "maximum": 100, "position": position,
+                "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+            })
+        };
+        DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]),
+                "ownerId": Identifier::from(OWNER),
+                "version": 1u32,
+                "documentSchemas": { "card": {
+                    "type": "object",
+                    "properties": {
+                        "rarity": rarity(0),
+                        "meta": object(1),
+                        "stats": {
+                            "type": "object",
+                            "properties": { "luck": rarity(0), "extra": object(1), "more": object(2) },
+                            "required": ["extra"],
+                            "additionalProperties": false,
+                            "position": 2
+                        },
+                        "optional": object(3)
+                    },
+                    "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                    "required": ["meta", "stats"],
+                    "additionalProperties": false
+                }}
+            }),
+            true,
+            platform_version,
+        )
+        .expect("the contract is valid")
+    }
+
+    /// An object without members stays in the document, required or not, wherever it stands.
+    #[test]
+    fn should_keep_the_objects_without_members_of_a_drawn_document() {
+        let platform_version = PlatformVersion::latest();
+        let contract = cards_with_objects(platform_version);
+        let document_type = contract.document_type_for_name("card").expect("the type");
+        for properties in [
+            platform_value!({ "meta": {}, "stats": { "extra": {} } }),
+            platform_value!({ "meta": {}, "stats": { "extra": {}, "more": {} }, "optional": {} }),
+            platform_value!({ "meta": { "note": "a" }, "stats": { "extra": { "note": "b" } } }),
+        ] {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    platform_version,
+                )
+                .expect("contract applies");
+            let mut document = card(1);
+            document.set_revision(Some(1));
+            document.set_properties(properties.into_btree_string_map().expect("a map"));
+            insert(&drive, &contract, "card", &document, platform_version);
+
+            let drawn = drive
+                .draw_random_document_properties(
+                    &SEED,
+                    &[request(contract.id(), "card", document.id())],
+                    &BlockInfo::default(),
+                    None,
+                    platform_version,
+                )
+                .expect("the draw runs");
+            assert_eq!(drawn, 1);
+
+            // Stored as a creation with the drawn values stores it
+            let mut expected = document.clone();
+            document_type
+                .draw_pending_random_properties(&mut expected, &SEED, platform_version)
+                .expect("the values fit");
+            let element = drive
+                .grove_get_raw(
+                    (&contract_documents_primary_key_path(contract.id_ref().as_bytes(), "card"))
+                        .into(),
+                    document.id_ref().as_slice(),
+                    DirectQueryType::StatefulDirectQuery,
+                    None,
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("the card reads");
+            let Some(Element::Item(stored, _)) = element else {
+                panic!("a card is an item");
+            };
+            assert_eq!(
+                stored,
+                expected
+                    .serialize(document_type, &contract, platform_version)
+                    .expect("serializes")
+            );
+        }
     }
 
     #[test]

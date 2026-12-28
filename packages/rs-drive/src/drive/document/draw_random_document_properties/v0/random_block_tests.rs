@@ -12,6 +12,7 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::epoch::Epoch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use dpp::data_contract::document_type::{DecodedValueBudget, DocumentPropertyType};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0, DocumentV0Setters};
 use dpp::platform_value::{platform_value, Value};
@@ -62,10 +63,29 @@ fn text_list(items: &[&str]) -> Value {
     )
 }
 
+/// An object that may have no member.
+fn object_schema(position: u32) -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": { "note": { "type": "string", "maxLength": 8, "position": 0 } },
+        "additionalProperties": false,
+        "position": position
+    })
+}
+
+/// An object of [`object_schema`], without a member more often than not.
+fn random_object(rng: &mut StdRng) -> Value {
+    if rng.gen_bool(0.3) {
+        platform_value!({ "note": "a note" })
+    } else {
+        platform_value!({})
+    }
+}
+
 /// A type with three drawn properties. Not every one is a valid type.
 fn random_schema(rng: &mut StdRng) -> Value {
     let mut required = vec!["stats", "$createdAt", "$updatedAt"];
-    for property in ["name", "kind", "setId"] {
+    for property in ["name", "kind", "setId", "meta"] {
         if rng.gen_bool(0.6) {
             required.push(property);
         }
@@ -80,7 +100,8 @@ fn random_schema(rng: &mut StdRng) -> Value {
             "kind": { "type": "u8", "minimum": 0, "maximum": 3, "position": 1 },
             "stats": {
                 "type": "object",
-                "properties": { "luck": drawn_property(rng, 0) },
+                "properties": { "luck": drawn_property(rng, 0), "extra": object_schema(1) },
+                "required": text_list(if rng.gen_bool(0.5) { &["extra"] } else { &[] }),
                 "additionalProperties": false,
                 "position": 2
             },
@@ -95,7 +116,8 @@ fn random_schema(rng: &mut StdRng) -> Value {
                 "type": "identifier",
                 "refersTo": { "type": "permanentDocument", "documentType": "set" },
                 "position": 6
-            }
+            },
+            "meta": object_schema(7)
         },
         "required": text_list(&required),
         "additionalProperties": false
@@ -144,6 +166,35 @@ fn random_schema(rng: &mut StdRng) -> Value {
             set(&mut index, keyword, value);
         }
         indices.push((properties, index));
+    }
+    // An index that sums may not hold a drawn property; the draw refreshes what it carries
+    if rng.gen_bool(0.4) {
+        let properties = [vec!["name"], vec!["$ownerId"], vec!["name", "$ownerId"]]
+            .choose(rng)
+            .expect("there are choices")
+            .clone();
+        if !indices.iter().any(|(known, _)| *known == properties) {
+            let listed: Vec<Value> = properties
+                .iter()
+                .map(|property| platform_value!({ *property: "asc" }))
+                .collect();
+            let mut index = platform_value!({ "name": "sums", "properties": listed });
+            if rng.gen_bool(0.5) {
+                set(&mut index, "averageable", Value::Text("kind".to_string()));
+                if rng.gen_bool(0.5) {
+                    set(&mut index, "rangeAverageable", Value::Bool(true));
+                }
+            } else {
+                set(&mut index, "summable", Value::Text("kind".to_string()));
+                if rng.gen_bool(0.5) {
+                    set(&mut index, "rangeSummable", Value::Bool(true));
+                }
+            }
+            if rng.gen_bool(0.4) {
+                set(&mut index, "skipIfAbsent", Value::Bool(true));
+            }
+            indices.push((properties, index));
+        }
     }
     if !indices.is_empty() {
         let indices = indices.into_iter().map(|(_, index)| index).collect();
@@ -272,6 +323,8 @@ fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
         "stats.luck",
         "tags",
         "setId.name",
+        "summable",
+        "averageable",
     ] {
         assert!(done.indexed.contains(name), "{name}: {done:?}");
     }
@@ -565,6 +618,8 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
     };
 
     let mut documents: Vec<(&str, Document)> = vec![];
+    // The contract each document was last written under
+    let mut written_under: BTreeMap<Identifier, DataContract> = BTreeMap::new();
     let mut requests = vec![];
     let updated_at = rng.gen_bool(0.5).then(|| rng.gen_range(1..24));
     for step in 0..24u8 {
@@ -575,7 +630,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 schemas
                     .set_value_at_full_path(
                         &format!("{type_name}.properties.extra"),
-                        platform_value!({ "type": "string", "maxLength": 8, "position": 7 }),
+                        platform_value!({ "type": "string", "maxLength": 8, "position": 8 }),
                     )
                     .expect("the schema takes a property");
             }
@@ -592,8 +647,20 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         if creates {
             let type_name = *TYPES.choose(&mut rng).expect("there are types");
             let document_type = contract.document_type_for_name(type_name).expect("a type");
-            let requires = |name: &str| document_type.flattened_properties()[name].required;
-            let mut properties = BTreeMap::from([("stats".to_string(), platform_value!({}))]);
+            let requires = |name: &str| document_type.properties()[name].required;
+            let DocumentPropertyType::Object(stats_members) =
+                &document_type.properties()["stats"].property_type
+            else {
+                panic!("stats is an object");
+            };
+            let mut stats = platform_value!({});
+            if stats_members["extra"].required || rng.gen_bool(0.5) {
+                set(&mut stats, "extra", random_object(&mut rng));
+            }
+            let mut properties = BTreeMap::from([("stats".to_string(), stats)]);
+            if requires("meta") || rng.gen_bool(0.5) {
+                properties.insert("meta".to_string(), random_object(&mut rng));
+            }
             if requires("name") || rng.gen_bool(0.7) {
                 let name = Value::Text(format!("name{}", rng.gen_range(0..4)));
                 properties.insert("name".to_string(), name);
@@ -636,6 +703,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 document_type_name: type_name.to_string(),
                 document_id: document.id(),
             });
+            written_under.insert(document.id(), contract.clone());
             documents.push((type_name, document));
             continue;
         }
@@ -696,6 +764,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             .increment_revision()
             .expect("the revision increments");
         let owner = document.owner_id();
+        written_under.insert(document.id(), contract.clone());
         for (drive, document) in [
             (&waiting, &*document),
             (&filled, &with_values(&contract, type_name, document)),
@@ -716,6 +785,24 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         }
     }
 
+    let stored = |type_name: &str, document: &Document| {
+        let path = contract_documents_primary_key_path(contract.id_ref().as_bytes(), type_name);
+        waiting
+            .grove_get_raw(
+                (&path).into(),
+                document.id_ref().as_slice(),
+                DirectQueryType::StatefulDirectQuery,
+                None,
+                &mut vec![],
+                &platform_version.drive,
+            )
+            .expect("the document reads")
+            .expect("the document is stored")
+    };
+    let stored_before: Vec<Element> = documents
+        .iter()
+        .map(|(type_name, document)| stored(type_name, document))
+        .collect();
     let expiring_before = expiring_windows(&waiting, &contract, None, platform_version);
     let drawn = waiting
         .draw_random_document_properties(
@@ -728,6 +815,48 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         .expect("the draw succeeds");
     assert_eq!(drawn as usize, documents.len(), "seed {seed}");
     done.drawn += drawn;
+
+    // The draw changes nothing of a document but the values it draws: without them, and written
+    // under the contract it was last written under, it has the bytes it had
+    for ((type_name, document), before) in documents.iter().zip(stored_before) {
+        let parts = |element: Element| match element {
+            Element::Item(bytes, flags) => (bytes, None, flags),
+            Element::ItemWithSumItem(bytes, sum, flags) => (bytes, Some(sum), flags),
+            other => panic!("a document is an item: {other:?}"),
+        };
+        let (bytes_before, sum_before, flags_before) = parts(before);
+        let (bytes, sum, flags) = parts(stored(type_name, document));
+        assert_eq!((sum, flags), (sum_before, flags_before), "seed {seed}");
+        let document_type = contract.document_type_for_name(type_name).expect("a type");
+        let mut without_values = Document::from_bytes_with_budget(
+            &bytes,
+            document_type,
+            &mut DecodedValueBudget::new(usize::MAX).keeping_objects_without_members(),
+            platform_version,
+        )
+        .expect("decodes");
+        let properties = without_values.properties_mut();
+        for name in ["rarity", "power"] {
+            properties.remove(name).expect("the value is drawn");
+        }
+        properties
+            .get_mut("stats")
+            .expect("the document holds the object")
+            .remove("luck")
+            .expect("the value is drawn");
+        let earlier = &written_under[&document.id()];
+        assert_eq!(
+            without_values
+                .serialize(
+                    earlier.document_type_for_name(type_name).expect("a type"),
+                    earlier,
+                    platform_version,
+                )
+                .expect("serializes"),
+            bytes_before,
+            "seed {seed}, {document:?}"
+        );
+    }
 
     // Every window with a time to live is in the queue it is removed through, whichever block made it
     let expiring = expiring_windows(&waiting, &contract, None, platform_version);
@@ -782,6 +911,11 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         done.compared += 1;
     }
 
+    let root_hash = waiting
+        .grove
+        .root_hash(None, &platform_version.drive.grove_version)
+        .unwrap()
+        .expect("the root hash");
     for (type_name, document) in &mut documents {
         let document_type = contract.document_type_for_name(type_name).expect("a type");
         *document = with_values(&contract, type_name, document);
@@ -820,18 +954,27 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 platform_version,
             )
             .expect("the query builds");
-            let (results, _, _) = query
-                .execute_raw_results_no_proof(&waiting, None, None, platform_version)
-                .expect("the query runs");
+            // Proved, since an entry commits to the document it points at
+            let (proof, _) = query
+                .clone()
+                .execute_with_proof(&waiting, None, None, platform_version)
+                .expect("the query is proved");
+            let (root, results) = query
+                .verify_proof(&proof, platform_version)
+                .expect("the proof is valid");
+            assert_eq!(root, root_hash, "seed {seed}, index {}", index.name);
             let found = results
-                .iter()
-                .map(|bytes| {
-                    Document::from_bytes(bytes, document_type, platform_version).expect("decodes")
-                })
+                .into_iter()
                 .find(|found| found.id() == document.id());
+            // A query gives no object without members
+            let bytes = document
+                .serialize(document_type, &contract, platform_version)
+                .expect("serializes");
+            let expected =
+                Document::from_bytes(&bytes, document_type, platform_version).expect("decodes");
             assert_eq!(
                 found.as_ref(),
-                Some(&*document),
+                Some(&expected),
                 "seed {seed}, index {}",
                 index.name
             );

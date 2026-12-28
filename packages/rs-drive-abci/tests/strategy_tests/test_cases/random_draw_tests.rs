@@ -585,31 +585,11 @@ mod tests {
         set_last_block_seed(height + 1, None);
     }
 
-    /// A round of the drawing block that updated the contract of the drawn documents, and
-    /// failed, changes nothing for the rounds after it.
-    #[tokio::test]
-    async fn should_draw_the_same_after_a_failed_round_that_updated_the_contract() {
+    /// The contract of the cards with a further property, and the transition of its owner that
+    /// updates it.
+    async fn card_update(outcome: &ChainExecutionOutcome<'_>) -> (DataContract, StateTransition) {
         let platform_version = PlatformVersion::latest();
-        let config = config();
-        let mut platform = platform(&config);
-        let outcome = run_chain_for_strategy(
-            &mut platform,
-            11,
-            strategy(false),
-            config,
-            17,
-            &mut None,
-            &mut None,
-        )
-        .await;
         let app = &outcome.abci_app;
-        let height = app.platform.state.load().last_committed_block_height();
-        assert_eq!(
-            heights_creating_cards(&outcome).last(),
-            Some(&height),
-            "the last block asks for random values: pick another chain seed"
-        );
-
         let contract_id = outcome.strategy.strategy.start_contracts[0]
             .0
             .data_contract()
@@ -656,8 +636,8 @@ mod tests {
             .copied()
             .unwrap_or_default()
             + 1;
-        let update = DataContractUpdateTransition::new_from_data_contract(
-            contract,
+        let transition = DataContractUpdateTransition::new_from_data_contract(
+            contract.clone(),
             &owner.clone().into_partial_identity_info(),
             key.id(),
             nonce,
@@ -667,9 +647,88 @@ mod tests {
             None,
         )
         .await
-        .expect("expected the contract update transition")
-        .serialize_to_bytes()
-        .expect("expected to serialize the transition");
+        .expect("expected the contract update transition");
+        (contract, transition)
+    }
+
+    /// A block may update a contract and create a card under the new version. The next one draws
+    /// it with the contract as that block left it, whether a node still holds it or reads it.
+    #[tokio::test]
+    async fn should_draw_with_the_contract_the_last_block_updated() {
+        let config = config();
+        let mut platform = platform(&config);
+        let outcome = run_chain_for_strategy(
+            &mut platform,
+            12,
+            strategy(false),
+            config,
+            17,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        let (contract, update) = card_update(&outcome).await;
+        let (identity, _) = card_owner(&outcome);
+        let used = outcome
+            .identity_contract_nonce_counter
+            .get(&(identity.id(), contract.id()))
+            .copied()
+            .unwrap_or_default();
+        let after_the_update = u64::from(identity.id() == contract.owner_id());
+        let create = card_creation(&outcome, &contract, used + 1 + after_the_update).await;
+        let asking = run_block(&outcome, 1, outcome.end_epoch_index, vec![update, create]);
+        assert_eq!(
+            asking.state_transaction_results.len(),
+            2,
+            "the block takes a random create: pick another chain length"
+        );
+        assert!(asking.seed_required);
+
+        let app = &outcome.abci_app;
+        let height = app.platform.state.load().last_committed_block_height();
+        let draw = |round: i32| {
+            set_last_block_seed(height + 1, Some(stand_in_seed(height)));
+            let response = app
+                .process_proposal(next_block(&outcome, round))
+                .expect("a proposal is judged");
+            assert_eq!(response.status, ProposalStatus::Accept as i32);
+            response.app_hash
+        };
+        let held = draw(0);
+        app.platform.drive.cache.data_contracts.clear();
+        assert_eq!(draw(1), held);
+        set_last_block_seed(height + 1, None);
+    }
+
+    /// A round of the drawing block that updated the contract of the drawn documents, and
+    /// failed, changes nothing for the rounds after it.
+    #[tokio::test]
+    async fn should_draw_the_same_after_a_failed_round_that_updated_the_contract() {
+        let platform_version = PlatformVersion::latest();
+        let config = config();
+        let mut platform = platform(&config);
+        let outcome = run_chain_for_strategy(
+            &mut platform,
+            11,
+            strategy(false),
+            config,
+            17,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        let app = &outcome.abci_app;
+        let height = app.platform.state.load().last_committed_block_height();
+        assert_eq!(
+            heights_creating_cards(&outcome).last(),
+            Some(&height),
+            "the last block asks for random values: pick another chain seed"
+        );
+
+        let (_, update) = card_update(&outcome).await;
+        let update = update
+            .serialize_to_bytes()
+            .expect("expected to serialize the transition");
 
         set_last_block_seed(height + 1, Some(stand_in_seed(height)));
         let process = |round: i32, txs: Vec<Vec<u8>>| {
