@@ -125,7 +125,7 @@ mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
     unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
-    SentWithdrawal,
+    SentWithdrawal, WithdrawalAnswer,
 };
 
 // Asking for the pages of a private store's buckets together.

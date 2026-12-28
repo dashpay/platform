@@ -30,6 +30,7 @@ use crate::outbox::record::{DispatchState, OperationId, OperationState, PendingO
 use crate::outbox::resolve::{OutcomeSource, Resolution};
 use crate::wallet::identity::network::{
     unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key, SentWithdrawal,
+    WithdrawalAnswer,
 };
 use crate::WalletResult;
 
@@ -45,7 +46,7 @@ const UNADMITTED_WITHDRAWAL_SETTLE_TIME: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastSend {
     /// It is over: a node answered it with a consensus refusal, and no dispatch before that
-    /// one may have been delivered ([`SentWithdrawal::waited`]).
+    /// one may have been delivered ([`WithdrawalAnswer::RefusedOnArrival`]).
     RefusedJustNow,
     /// Whatever the record says of it, judged at this time, in seconds since the Unix epoch.
     AsRecordedAt(u64),
@@ -143,7 +144,7 @@ impl PlatformWallet {
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
-        let SentWithdrawal { operation, waited } = send(signed).await?;
+        let SentWithdrawal { operation, answer } = send(signed).await?;
 
         // The same proved reads a restart resolves the record from. The result wait decides
         // nothing: its proof shows the identity's balance, not that this transition executed.
@@ -169,7 +170,7 @@ impl PlatformWallet {
                 },
             ) => {
                 return Err(proved_failure(
-                    waited.err(),
+                    answer.into_error(),
                     format!(
                         "the withdrawal was included in block {height} with error code {code}; \
                          its fee was paid and nothing was withdrawn"
@@ -178,7 +179,7 @@ impl PlatformWallet {
             }
             Ok(Resolution::Closed(OperationState::CannotLand { .. })) => {
                 return Err(proved_failure(
-                    waited.err(),
+                    answer.into_error(),
                     "the withdrawal did not execute and no longer can".to_string(),
                 ));
             }
@@ -202,11 +203,11 @@ impl PlatformWallet {
                 tracing::warn!(%operation, %error, "a withdrawal could not be resolved yet");
             }
         }
-        match waited {
+        match answer {
             // The node answered the wait, and no proved read shows the withdrawal yet (a node
             // behind the block). The wait's proof shows the identity's balance, which is
             // stored, not that this transition executed: the outcome is still unconfirmed.
-            Ok(proved_balance) => {
+            WithdrawalAnswer::Waited(Ok(proved_balance)) => {
                 if let Some((balance, metadata)) = proved_balance {
                     let lifecycle = self.core().generation_payment_guard().await;
                     if self.core().is_current_generation().await {
@@ -221,7 +222,7 @@ impl PlatformWallet {
                         .to_string(),
                 )))
             }
-            Err(refusal) if carries_consensus_rejection(&refusal) => {
+            WithdrawalAnswer::RefusedOnArrival(refusal) => {
                 // The node's word is no proof, so the record keeps its hold. What ends the hold
                 // is the nonce being used, and the identity's next transition is given it.
                 if nonce_proved_unused {
@@ -233,7 +234,9 @@ impl PlatformWallet {
                 }
                 Err(withdrawal_failure(refusal))
             }
-            Err(error) => Err(unconfirmed_withdrawal(error)),
+            // A refusal the wait reported is unconfirmed like any other failed wait: another
+            // node may hold the withdrawal.
+            WithdrawalAnswer::Waited(Err(error)) => Err(unconfirmed_withdrawal(error)),
         }
     }
 
@@ -489,11 +492,11 @@ impl PlatformWallet {
 
 /// The error of a withdrawal proved not to have withdrawn anything, as `proved` words it.
 ///
-/// A consensus refusal the result wait answered names the reason, and is returned as it is,
-/// so a host still gets its typed error. Any other wait error says less than the proof does
-/// and is kept only as a detail.
-fn proved_failure(waited: Option<dash_sdk::Error>, proved: String) -> PlatformWalletError {
-    withdrawal_failure(match waited {
+/// A consensus refusal a node answered, on arrival or to the result wait, names the reason,
+/// and is returned as it is, so a host still gets its typed error. Any other wait error says
+/// less than the proof does and is kept only as a detail.
+fn proved_failure(answered: Option<dash_sdk::Error>, proved: String) -> PlatformWalletError {
+    withdrawal_failure(match answered {
         Some(refusal) if carries_consensus_rejection(&refusal) => refusal,
         Some(error) => {
             dash_sdk::Error::Generic(format!("{proved} (the result wait answered: {error})"))

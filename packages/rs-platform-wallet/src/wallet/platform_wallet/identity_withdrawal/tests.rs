@@ -6,23 +6,33 @@ use std::future::{ready, Ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::dapi_grpc::platform::v0::{
+    wait_for_state_transition_result_response::{
+        wait_for_state_transition_result_response_v1::{Error as WaitError, Result as WaitResult},
+        Version as WaitVersion, WaitForStateTransitionResultResponseV1,
+    },
+    ResponseMetadata, WaitForStateTransitionResultResponse,
+};
 use dash_sdk::dapi_grpc::tonic::{
     body::Body,
+    codec::{Codec, EncodeBody, SingleMessageCompressionOverride},
     codegen::{http, Service},
     transport::server::{Server, TcpIncoming},
     Status,
 };
+use dash_sdk::dapi_grpc::tonic_prost::ProstCodec;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::DataContract;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::document::DocumentV0;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES;
 use dpp::platform_value::{platform_value, Value};
+use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::TestQuorum;
@@ -72,11 +82,12 @@ impl Signer<IdentityPublicKey> for DecliningSigner {
 }
 
 /// A loopback node that refuses every withdrawal sent to it for the identity's balance, once
-/// it took `lost` broadcasts whose answers never came back. It holds no result to wait for,
-/// and knows no other method.
+/// it took `lost` broadcasts whose answers never came back. A result wait it answers with that
+/// refusal too when `refuses_waits`, and otherwise has no result for. It knows no other method.
 #[derive(Clone, Default)]
 struct RefusingNode {
     lost: usize,
+    refuses_waits: bool,
     broadcasts: Arc<AtomicUsize>,
     waits: Arc<AtomicUsize>,
 }
@@ -102,12 +113,44 @@ impl Service<http::Request<Body>> for RefusingNode {
             }
             Some("waitForStateTransitionResult") => {
                 self.waits.fetch_add(1, Ordering::SeqCst);
+                if self.refuses_waits {
+                    return ready(Ok(wait_refusal(&balance_too_low())));
+                }
                 Status::not_found("no result")
             }
             _ => Status::unimplemented("no such method"),
         };
         ready(Ok(answer.into_http()))
     }
+}
+
+/// The answer to a result wait that reports `refusal`, with no receipt to prove it.
+fn wait_refusal(refusal: &ConsensusError) -> http::Response<Body> {
+    let answer = WaitForStateTransitionResultResponse {
+        version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(WaitResult::Error(WaitError {
+                code: refusal.code(),
+                message: refusal.to_string(),
+                data: refusal
+                    .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+                    .unwrap(),
+                item_index: None,
+            })),
+            ..Default::default()
+        })),
+    };
+    let encoder = ProstCodec::<_, WaitForStateTransitionResultResponse>::default().encoder();
+    let body = EncodeBody::new_server(
+        encoder,
+        futures::stream::iter([Ok(answer)]),
+        None,
+        SingleMessageCompressionOverride::default(),
+        None,
+    );
+    http::Response::builder()
+        .header(http::header::CONTENT_TYPE, "application/grpc")
+        .body(Body::new(body))
+        .unwrap()
 }
 
 impl RefusingNode {
@@ -212,6 +255,22 @@ impl Fixture {
         reads: &ScriptedReads,
         waited: Result<Option<(u64, ResponseMetadata)>, dash_sdk::Error>,
     ) -> WalletResult<()> {
+        self.withdraw_answered(reads, WithdrawalAnswer::Waited(waited))
+            .await
+    }
+
+    /// The withdrawal with its real steps, the first node it reaches refusing it for the
+    /// identity's balance and the proved reads answering as `reads`.
+    async fn withdraw_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+        let refusal = WithdrawalAnswer::RefusedOnArrival(insufficient_balance());
+        self.withdraw_answered(reads, refusal).await
+    }
+
+    async fn withdraw_answered(
+        &self,
+        reads: &ScriptedReads,
+        answer: WithdrawalAnswer,
+    ) -> WalletResult<()> {
         let identity = self.wallet.identity();
         self.wallet
             .withdraw_identity_credits_with(
@@ -230,7 +289,7 @@ impl Fixture {
                         .await?;
                     Ok(SentWithdrawal {
                         operation: sent.operation,
-                        waited,
+                        answer,
                     })
                 },
             )
@@ -864,10 +923,7 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
     let fixture = Fixture::new().await;
 
     let error = fixture
-        .withdraw_with(
-            &ScriptedReads::answering(still_possible()),
-            Err(insufficient_balance()),
-        )
+        .withdraw_refused(&ScriptedReads::answering(still_possible()))
         .await
         .unwrap_err();
 
@@ -943,6 +999,34 @@ async fn should_wait_for_a_withdrawals_result_when_a_refusal_follows_a_dispatch_
     let record = fixture.wallet.pending_operation();
     assert_eq!(record.state, OperationState::Dispatched);
     assert_eq!(record.attempts[0].dispatch, DispatchState::MaybeSent);
+}
+
+/// The first dispatch is lost, the next one refused, and the node then answers the result wait
+/// with the same refusal, unproved. That is still one node's word on a withdrawal another node
+/// may hold: it is not the refusal of a withdrawal no node was given before, so the caller is
+/// not told it was refused, and its nonce is not given out at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_a_refusal_the_result_wait_reports_for_one_met_on_arrival() {
+    let fixture = Fixture::new().await;
+    let node = RefusingNode {
+        lost: 1,
+        refuses_waits: true,
+        ..Default::default()
+    };
+
+    let error = fixture
+        .withdraw_through(&node, &ScriptedReads::answering(still_possible()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(node.asked(), (2, 1), "{error:?}");
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(reported))
+            if reported.is_definite_consensus_refusal()
+    );
+    assert!(!error.is_platform_refusal(), "{error:?}");
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
 }
 
 /// The nonce of such a withdrawal is left alone for as long as that of any other withdrawal
@@ -1069,10 +1153,7 @@ async fn should_sign_nothing_once_the_wallet_was_removed() {
 async fn should_withdraw_again_once_the_next_transition_took_a_refused_withdrawals_nonce() {
     let mut fixture = Fixture::new().await;
     fixture
-        .withdraw_with(
-            &ScriptedReads::answering(still_possible()),
-            Err(insufficient_balance()),
-        )
+        .withdraw_refused(&ScriptedReads::answering(still_possible()))
         .await
         .unwrap_err();
     let refused = fixture.wallet.pending_operation();
@@ -1124,7 +1205,7 @@ async fn should_keep_a_refused_withdrawals_nonce_when_no_read_shows_it_unused() 
     let fixture = Fixture::new().await;
 
     fixture
-        .withdraw_with(&ScriptedReads::unreachable(), Err(insufficient_balance()))
+        .withdraw_refused(&ScriptedReads::unreachable())
         .await
         .unwrap_err();
 
@@ -1139,7 +1220,7 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
     let identity = fixture.wallet.identity();
     let reads = ScriptedReads::answering(still_possible());
 
-    fixture
+    let error = fixture
         .wallet
         .withdraw_identity_credits_with(
             &reads,
@@ -1163,12 +1244,13 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
                     .expect("noted");
                 Ok(SentWithdrawal {
                     operation: sent.operation,
-                    waited: Err(insufficient_balance()),
+                    answer: WithdrawalAnswer::Waited(Err(insufficient_balance())),
                 })
             },
         )
         .await
         .unwrap_err();
+    assert!(!error.is_platform_refusal(), "{error:?}");
     fixture.look_at(&reads, now() + 3_600).await;
 
     assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);

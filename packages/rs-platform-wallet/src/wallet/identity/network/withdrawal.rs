@@ -251,7 +251,7 @@ impl IdentityWallet {
                     SentDelivery::MaybeDelivered(error) if refusal.is_some() => {
                         return Ok(SentWithdrawal {
                             operation,
-                            waited: Err(error),
+                            answer: WithdrawalAnswer::RefusedOnArrival(error),
                         })
                     }
                     SentDelivery::MaybeDelivered(error) => Some(error),
@@ -307,7 +307,10 @@ impl IdentityWallet {
                 }
                 _ => None,
             });
-        Ok(SentWithdrawal { operation, waited })
+        Ok(SentWithdrawal {
+            operation,
+            answer: WithdrawalAnswer::Waited(waited),
+        })
     }
 
     /// Every withdrawal of `identity_id` to Core, each listed once, most recently updated
@@ -441,13 +444,30 @@ pub(crate) struct SignedWithdrawal {
 pub(crate) struct SentWithdrawal {
     /// The withdrawal's pending operation, dispatched.
     pub(crate) operation: OperationId,
+    pub(crate) answer: WithdrawalAnswer,
+}
+
+/// What the network answered a withdrawal it was handed. No answer closes the record.
+pub(crate) enum WithdrawalAnswer {
+    /// Platform's rules refused it at the first node it reached, and no dispatch before that
+    /// one may have been delivered ([`Sent::refusal`]). Its result was not waited for.
+    RefusedOnArrival(dash_sdk::Error),
     /// What the result wait answered: the identity's balance when its proof carried one, or
-    /// why there is no result. Neither closes the record.
+    /// why there is no result.
     ///
-    /// A consensus refusal here is the one the withdrawal met as it arrived, with no earlier
-    /// dispatch that may have been delivered, and nothing was waited for: the SDK returns
-    /// every error of a withdrawal's wait as unconfirmed, a refusal the wait reports included.
-    pub(crate) waited: Result<Option<(Credits, ResponseMetadata)>, dash_sdk::Error>,
+    /// The error can be a consensus refusal too, as the node that answered the wait reports
+    /// it. Another node may hold the withdrawal, so without a proof its outcome is not known.
+    Waited(Result<Option<(Credits, ResponseMetadata)>, dash_sdk::Error>),
+}
+
+impl WithdrawalAnswer {
+    /// Why the withdrawal has no result, when that is what was answered.
+    pub(crate) fn into_error(self) -> Option<dash_sdk::Error> {
+        match self {
+            Self::RefusedOnArrival(error) => Some(error),
+            Self::Waited(waited) => waited.err(),
+        }
+    }
 }
 
 /// The error a withdrawal's SDK failure ends with.
