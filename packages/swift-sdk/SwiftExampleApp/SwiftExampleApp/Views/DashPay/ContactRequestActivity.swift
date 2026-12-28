@@ -126,6 +126,9 @@ final class ContactRequestActivity: ObservableObject {
     private var lastMoments: [ContactRequestPair: Int] = [:]
     /// When the requests were last read again for a contact (`noteCheck`).
     @Published private var checks: [ContactRequestPair: Int] = [:]
+    /// The same for all contacts of an identity (`noteRead`): when it was noted, and
+    /// when that read started.
+    @Published private var identityReads: [Data: (noted: Int, started: Int)] = [:]
     /// The first requests and replies through a key exchange that may be paid
     /// for, until one ended as sent or the wallet has the request (`notice`).
     @Published private var unsettled: [ContactRequestPair: Told] = [:]
@@ -493,13 +496,26 @@ extension ContactRequestActivity {
         checks[pair] = self.moment
     }
 
+    /// The requests of `identityId` were read for all its contacts, by a refresh that
+    /// started at `moment`, to the end or not. What the wallet answered before about any
+    /// of them is over, as after a check of each (`noteCheck`): no page goes on saying
+    /// that they are not read.
+    func noteRead(of identityId: Data, readAt moment: Int, isComplete: Bool) {
+        if isComplete { endRefusals(of: identityId, readAt: moment) }
+        self.moment += 1
+        identityReads[identityId] = (noted: self.moment, started: moment)
+    }
+
     /// Changes with each check of `pair`: the wallet has to be asked again then.
-    func lastCheck(of pair: ContactRequestPair) -> Int? { checks[pair] }
+    func lastCheck(of pair: ContactRequestPair) -> Int? {
+        let read = identityReads[pair.identityId].flatMap { hasAttempt(for: pair, after: $0.started) ? nil : $0.noted }
+        return [checks[pair], read].compactMap { $0 }.max()
+    }
 
     /// Whether what the wallet answered about `pair` still holds when it was asked at
     /// `moment`: no attempt began or ended since, and the requests were not read again.
     func isCurrent(for pair: ContactRequestPair, askedAt moment: Int) -> Bool {
-        !hasAttempt(for: pair, after: moment) && checks[pair].map { moment >= $0 } ?? true
+        !hasAttempt(for: pair, after: moment) && lastCheck(of: pair).map { moment >= $0 } ?? true
     }
 
     /// Takes what the wallet answered about `pair` when it was asked at `moment`. Once

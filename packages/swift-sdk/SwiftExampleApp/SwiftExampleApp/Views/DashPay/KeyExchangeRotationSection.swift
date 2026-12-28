@@ -15,8 +15,6 @@ struct KeyExchangeRotationSection: View {
     /// What the wallet says of the latest requests between the two, which the page
     /// reads.
     let latest: LatestRequestsRead
-    /// Counts up to have the page read it again.
-    @Binding var latestReads: Int
     /// Whether the wallet holds the pair for an earlier request, as it was
     /// last read (`contactRequestHolds`). The page keeps it, to scroll to what
     /// this section says (`bringsRotationAnswerIntoView`).
@@ -24,7 +22,8 @@ struct KeyExchangeRotationSection: View {
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
-    @State private var isSyncing = false
+    /// How far the requests were read, which **Pay privately** on this page goes by too.
+    @ObservedObject private var reads = ContactRequestReads.shared
 
     /// What runs and what the last rotation left to say. Not state of this
     /// view: a rotation takes a minute and goes on when the page is left, and
@@ -55,7 +54,8 @@ struct KeyExchangeRotationSection: View {
         Section {
             KeyExchangeRotationRows(
                 state: state, lastSent: lastSent, warning: Self.warning(contactName: contactName),
-                isSyncing: isSyncing, onRotate: rotate, onSync: syncRequests)
+                isSyncing: reads.state(of: identity.persistentModelID) == .reading,
+                onRotate: rotate, onSync: syncRequests)
         } header: {
             Text("Private address")
         } footer: {
@@ -66,6 +66,10 @@ struct KeyExchangeRotationSection: View {
         .task { reloadHolds() }
         // One started before this page was left ends here
         .onChange(of: activity.running) { _, _ in reloadHolds() }
+        // Whichever control started the read
+        .onChange(of: reads.state(of: identity.persistentModelID)) { _, state in
+            if state != .reading { reloadHolds() }
+        }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             if !syncing { reloadHolds() }
         }
@@ -87,21 +91,16 @@ struct KeyExchangeRotationSection: View {
         )
     }
 
-    /// Read the private stores, which ends the hold of a request that landed.
+    /// Reads the requests, which ends the hold of one that landed. The same read as
+    /// **Read now** on this page and the refresh of the lists, so whichever of them ran,
+    /// this section and **Pay privately** go by it.
     private func syncRequests() {
-        guard let wallet else { return }
-        isSyncing = true
         Task { @MainActor in
-            defer { isSyncing = false }
             let start = activity.moment
-            let failure = await syncAllPrivateContactRequests(wallet)
+            let read = await refreshContactRequests(of: identity, walletManager: walletManager)
             activity.keep(
-                failure.map { .init(text: $0, asksForSync: true, isOfRead: true) },
+                read.text(isListEmpty: false).map { .init(text: $0, asksForSync: true, isOfRead: true) },
                 of: pair, at: .contactPage, readAt: start)
-            if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
-            activity.noteCheck(of: pair, readAt: start)
-            reloadHolds()
-            latestReads += 1
         }
     }
 
