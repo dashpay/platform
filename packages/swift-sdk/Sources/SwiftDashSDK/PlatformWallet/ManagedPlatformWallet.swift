@@ -7658,6 +7658,11 @@ extension ManagedPlatformWallet {
     public struct IdentityTopUpResult: Equatable, Sendable {
         public let identityId: Data
         public let newBalance: UInt64
+
+        public init(identityId: Data, newBalance: UInt64) {
+            self.identityId = identityId
+            self.newBalance = newBalance
+        }
     }
 
     /// Top up someone else's identity — `identityId` (32 bytes), one this
