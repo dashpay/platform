@@ -6,6 +6,8 @@ mod replace_document_schemas;
 pub mod schema;
 mod set_config_and_rebuild_document_types;
 #[cfg(feature = "validation")]
+pub mod validate_added_tokens;
+#[cfg(feature = "validation")]
 pub mod validate_compiled_size;
 #[cfg(feature = "validation")]
 pub mod validate_description;

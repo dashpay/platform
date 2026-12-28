@@ -103,6 +103,9 @@ use versioned_feature_core::FeatureVersionBounds;
 /// - `methods.validate_new_contract_description`, 1 rather than 0: the length of a new
 ///   contract's description is counted in characters, as an update counts it, rather than in
 ///   bytes. The limits, 3 to 100, are the same.
+/// - `methods.validate_added_tokens`, `Some(0)` rather than `None`: the state validation of a
+///   contract update holds the tokens it adds to the rules of a new token, which basic
+///   structure 2 holds every token of the contract to.
 /// - `schema.parse_private_document` 1: the JSON source of a system contract and the
 ///   schema a client reads back can declare the same `private.buckets` as a typed definition.
 /// - `schema.integer_type_names`, `Some(0)` rather than `None`: an integer property names the
@@ -140,6 +143,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_update: 3,
         validate_gained_requirements: Some(1),
         validate_distinct_index_properties: Some(0), // registration and update (note 50)
+        validate_added_tokens: Some(0), // an update holds the tokens it adds to the rules of a new token (note 56)
         validate_compiled_size: 1,
         validate_document: 3,
         validate_new_contract_description: 1,
