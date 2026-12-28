@@ -269,6 +269,40 @@ fn should_leave_a_durable_generation_alone_when_one_sharing_its_identity_fails()
     assert_eq!(machine.held(&G1, &id(7)), Some(51));
 }
 
+/// A dropped row takes back what the scanned checkpoint said about its block: after the
+/// generation rejoins, no raise passes the row before a checkpoint at or above it comes again
+/// with nothing pending, even when an earlier stream had scanned past it.
+#[test]
+fn should_raise_no_height_past_a_dropped_row() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    assert_eq!(stores(&machine.on(Event::Checkpoint(210), now)).len(), 1);
+    answer(&mut machine, G1, true, now);
+    assert_eq!(machine.held(&G1, &id(7)), Some(211));
+    // Scanned through 300 within the raise interval: no raise yet.
+    assert!(stores(&machine.on(Event::Checkpoint(300), now)).is_empty());
+    // Another stream serves a transfer at 250, which its node had left out; its store fails.
+    assert_eq!(stores(&machine.on(transfer_at(4, 250), now)).len(), 1);
+    answer(&mut machine, G1, false, now);
+
+    let later = now + RAISE_INTERVAL;
+    machine.on(Event::Due, later);
+    machine.on(Event::Restart, later);
+    machine.on(
+        Event::Opened {
+            from: Some(211),
+            result: Ok(()),
+        },
+        later,
+    );
+    let raise = stores(&machine.on(Event::Checkpoint(220), later));
+    assert_eq!(
+        raise[0].1.resume_heights,
+        BTreeMap::from([(id(7), 250)]),
+        "not past the dropped row at 250"
+    );
+}
+
 /// A raise whose store failed is tried again at the first checkpoint of the next open, not
 /// a raise interval later.
 #[test]

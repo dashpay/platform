@@ -225,14 +225,21 @@ impl GenerationState {
                 .is_some_and(|queued| queued.write.is_placement())
     }
 
-    /// Drop a pending row or raise: the stream sends its rows again. A pending placement
-    /// stays. Whether one was dropped.
+    /// Drop a pending row or raise: a stream that scans its block sends the row again. A
+    /// pending placement stays. Whether one was dropped.
     fn drop_pending_rows(&mut self) -> bool {
         let Some(queued) = self.pending.take_if(|queued| !queued.write.is_placement()) else {
             return false;
         };
         for entry in &queued.write.changeset().entries {
             self.recorded.remove(&entry.key());
+            // A dropped row's block no longer has every credit durable: no raise or gap may
+            // start past it until a checkpoint at or above it comes again with nothing
+            // pending.
+            let below = entry.block_height.saturating_sub(1);
+            if let Some(scanned) = self.scanned.get_mut(&entry.identity_id) {
+                *scanned = (*scanned).min(below);
+            }
         }
         // A raise that did not land is tried at the next checkpoint, not an interval later.
         if matches!(queued.write, Write::Raise(_)) {
@@ -520,8 +527,10 @@ impl<G: Generation> Machine<G> {
                             }
                         }
                     }
-                    // The driver dropped what it had not done. A row or raise goes, as the
-                    // restart streams it again; a placement is re-armed below.
+                    // The driver dropped what it had not done. A row or raise goes: the
+                    // restart streams it again when its start is at or below the row's block,
+                    // as it is unless the row was first served below its durable height. A
+                    // placement is re-armed below.
                     state.drop_pending_rows();
                     state.store_pending = false;
                 }
