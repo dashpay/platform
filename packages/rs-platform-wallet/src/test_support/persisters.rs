@@ -62,7 +62,7 @@ pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     capabilities: PersistenceCapabilities,
     read_only: bool,
-    follows_forks: bool,
+    removed_by_forks: Option<Vec<Txid>>,
     start_state: Option<StartStateFactory>,
     tracked_masternodes: Vec<TrackedMasternode>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
@@ -90,7 +90,7 @@ impl RecordingPersister {
             store,
             capabilities: PersistenceCapabilities::NONE,
             read_only: false,
-            follows_forks: false,
+            removed_by_forks: None,
             start_state: None,
             tracked_masternodes: Vec::new(),
             stored: Mutex::default(),
@@ -114,9 +114,9 @@ impl RecordingPersister {
         self
     }
 
-    /// Follow chain forks, as a backend that takes a truncation does.
-    pub fn following_forks(mut self) -> Self {
-        self.follows_forks = true;
+    /// Follow chain forks, and answer that `removed` went with each.
+    pub fn following_forks(mut self, removed: Vec<Txid>) -> Self {
+        self.removed_by_forks = Some(removed);
         self
     }
 
@@ -218,20 +218,19 @@ impl PlatformWalletPersistence for RecordingPersister {
         Ok(())
     }
 
-    fn stores_chain_truncations(&self) -> bool {
-        self.follows_forks
-    }
-
     fn store_chain_truncation(
         &self,
         _wallet_id: WalletId,
         truncation: &ChainTruncation,
-    ) -> Result<(), PersistenceError> {
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        let Some(removed) = &self.removed_by_forks else {
+            return Ok(None);
+        };
         if let Some(kind) = self.refusal() {
             return Err(refused(kind, "the truncation was refused"));
         }
         locked(&self.writes).push(RecordedWrite::Truncation(truncation.clone()));
-        Ok(())
+        Ok(Some(removed.clone()))
     }
 
     fn load_tracked_masternodes(
@@ -344,15 +343,11 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
         self.inner.stores_dashpay_backfill()
     }
 
-    fn stores_chain_truncations(&self) -> bool {
-        self.inner.stores_chain_truncations()
-    }
-
     fn store_chain_truncation(
         &self,
         wallet_id: WalletId,
         truncation: &ChainTruncation,
-    ) -> Result<(), PersistenceError> {
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
         self.gate.pass();
         self.inner.store_chain_truncation(wallet_id, truncation)
     }

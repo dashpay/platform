@@ -681,12 +681,13 @@ async fn should_follow_a_fork_that_names_no_transaction() {
         height: BASE,
         ..Default::default()
     };
-    for delivery in ["first", "second"] {
-        session
+    for (delivery, gone) in [("first", vec![removed.txid()]), ("second", vec![])] {
+        let answer = session
             .store
             .persister()
             .store_chain_truncation(wallet_id, &truncation)
             .unwrap();
+        assert_eq!(answer, Some(gone), "{delivery}");
 
         let restored = session.store.restored_view(wallet_id);
         assert_eq!(
@@ -705,6 +706,53 @@ async fn should_follow_a_fork_that_names_no_transaction() {
             "{delivery}"
         );
     }
+}
+
+/// The wallet took back the coin the transaction spent, so the store follows it even where it
+/// holds a lock of the transaction, and keeps no lock of a transaction that is gone.
+#[tokio::test]
+async fn should_remove_a_named_transaction_with_its_lock() {
+    let mut session = Session::open(Rounds::PerStep).await;
+    let wallet_id = session.chain.wallet_id;
+    let funding = session.chain.funding;
+    let spend = session.chain.spend(funding, FUNDING);
+    session.chain.relay(&spend, None).await;
+    session
+        .chain
+        .relay(&spend, Some(instant_lock(&spend)))
+        .await;
+    session.chain.mine(vec![spend.clone()]).await;
+    session.chain.sync().await;
+    session.step().await;
+    let locks = |session: &Session| -> u32 {
+        session
+            .store
+            .persister()
+            .lock_conn_for_test()
+            .query_row("SELECT count(*) FROM core_instant_locks", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(locks(&session), 1);
+
+    session
+        .store
+        .persister()
+        .store_chain_truncation(
+            wallet_id,
+            &ChainTruncation {
+                height: BASE,
+                txids: vec![spend.txid()],
+                restored_outpoints: vec![funding],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(locks(&session), 0);
+    let restored = session.store.restored_view(wallet_id);
+    assert_eq!(restored.coins.keys().collect::<Vec<_>>(), [&funding]);
 }
 
 /// A fork of one wallet leaves the rows of another alone.
@@ -879,6 +927,13 @@ async fn should_never_mine_a_transaction_twice() {
 /// released, heights lowered. One that fails part-way must leave none behind.
 #[tokio::test]
 async fn should_leave_the_store_untouched_when_a_truncation_cannot_be_applied() {
+    let another = "(SELECT record_blob FROM core_transactions WHERE height = 100)";
+    for record in ["X'00'", another] {
+        leave_the_store_untouched_over(record).await;
+    }
+}
+
+async fn leave_the_store_untouched_over(record: &str) {
     let mut session = Session::open(Rounds::PerStep).await;
     let wallet_id = session.chain.wallet_id;
     let funding = session.chain.funding;
@@ -897,7 +952,7 @@ async fn should_leave_the_store_untouched_when_a_truncation_cannot_be_applied() 
         .persister()
         .lock_conn_for_test()
         .execute(
-            "UPDATE core_transactions SET record_blob = X'00' WHERE txid = ?1",
+            &format!("UPDATE core_transactions SET record_blob = {record} WHERE txid = ?1"),
             [kept.txid().as_byte_array().as_slice()],
         )
         .unwrap();

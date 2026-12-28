@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use dashcore::{Address, OutPoint};
+use dashcore::{Address, OutPoint, Txid};
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::AddressPoolType;
@@ -959,10 +959,6 @@ impl PlatformWalletPersistence for SqlitePersister {
         true
     }
 
-    fn stores_chain_truncations(&self) -> bool {
-        true
-    }
-
     /// [`LoadPolicy::Recovery`] serves a degraded projection and refuses
     /// every write ([`ensure_writable`](Self::ensure_writable)).
     fn refuses_writes(&self) -> bool {
@@ -1087,11 +1083,13 @@ impl PlatformWalletPersistence for SqlitePersister {
         &self,
         wallet_id: WalletId,
         truncation: &ChainTruncation,
-    ) -> Result<(), PersistenceError> {
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
         self.ensure_writable("store_chain_truncation")
             .map_err(PersistenceError::from)?;
         let mut conn = self.conn().map_err(PersistenceError::from)?;
-        truncate_chain_in_one_tx(&mut conn, &wallet_id, truncation).map_err(PersistenceError::from)
+        truncate_chain_in_one_tx(&mut conn, &wallet_id, truncation)
+            .map(Some)
+            .map_err(PersistenceError::from)
     }
 
     /// The recipient alone is set, in a transaction of its own
@@ -1853,12 +1851,12 @@ fn truncate_chain_in_one_tx(
     conn: &mut Connection,
     wallet_id: &WalletId,
     truncation: &ChainTruncation,
-) -> Result<(), WalletStorageError> {
+) -> Result<Vec<Txid>, WalletStorageError> {
     let tx = conn.transaction()?;
-    schema::core_state::apply_truncation(&tx, wallet_id, truncation)?;
+    let removed = schema::core_state::apply_truncation(&tx, wallet_id, truncation)?;
     schema::versions::bump_domain(&tx, wallet_id, schema::versions::Domain::Core)?;
     tx.commit().map_err(WalletStorageError::from_commit)?;
-    Ok(())
+    Ok(removed)
 }
 
 fn write_changeset_in_one_tx(

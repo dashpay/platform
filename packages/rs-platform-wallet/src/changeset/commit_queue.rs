@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use dashcore::OutPoint;
+use dashcore::{OutPoint, Txid};
 
 use crate::changeset::changeset::{
     AssetLockChangeSet, AssetLockEntry, ChainTruncation, PlatformWalletChangeSet,
@@ -71,7 +71,9 @@ impl Owed {
     ) -> Result<(), PersistenceError> {
         match self {
             Self::Changes(changeset) => backend.store(wallet_id, (**changeset).clone()),
-            Self::Truncation(truncation) => backend.store_chain_truncation(wallet_id, truncation),
+            Self::Truncation(truncation) => backend
+                .store_chain_truncation(wallet_id, truncation)
+                .map(|_| ()),
         }
     }
 }
@@ -232,47 +234,39 @@ impl WalletCommits {
     /// written later.
     pub(crate) fn commit_or_owe_part(
         &self,
-        changeset: PlatformWalletChangeSet,
+        mut changeset: PlatformWalletChangeSet,
         part: impl FnOnce(PlatformWalletChangeSet) -> PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        self.write_or_owe(
-            Owed::Changes(Box::new(changeset)),
-            |refused| match refused {
-                Owed::Changes(changeset) => {
-                    let part = part(*changeset);
-                    (!part.is_empty()).then(|| Owed::Changes(Box::new(part)))
-                }
-                truncation => Some(truncation),
-            },
-        )
+        let _turn = locked(&self.turn);
+        self.keep_registration_slots(&mut changeset);
+        let mut owed = locked(&self.owed);
+        let refused = self.write_after_owed(&mut owed, |backend| {
+            backend.store(self.wallet_id, changeset.clone())
+        });
+        if refused.as_ref().is_err_and(PersistenceError::is_reissuable) {
+            let part = part(changeset);
+            if !part.is_empty() {
+                owed.push_back(Owed::Changes(Box::new(part)));
+            }
+        }
+        refused
     }
 
-    /// [`Self::commit_or_owe`] for a fork: the wallet already follows it in memory.
+    /// [`Self::commit_or_owe`] for a fork: the wallet already follows it in memory. The answer is
+    /// the one of [`PlatformWalletPersistence::store_chain_truncation`].
     pub(crate) fn commit_or_owe_truncation(
         &self,
         truncation: ChainTruncation,
-    ) -> Result<(), PersistenceError> {
-        self.write_or_owe(Owed::Truncation(truncation), Some)
-    }
-
-    fn write_or_owe(
-        &self,
-        mut write: Owed,
-        to_owe: impl FnOnce(Owed) -> Option<Owed>,
-    ) -> Result<(), PersistenceError> {
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
         let _turn = locked(&self.turn);
-        if let Owed::Changes(changeset) = &mut write {
-            self.keep_registration_slots(changeset);
-        }
         let mut owed = locked(&self.owed);
-        let refused = self.write_owed(&mut owed).and_then(|()| {
-            self.refuse_once_retired()?;
-            write.write(self.backend.as_ref(), self.wallet_id)
+        let answer = self.write_after_owed(&mut owed, |backend| {
+            backend.store_chain_truncation(self.wallet_id, &truncation)
         });
-        if refused.as_ref().is_err_and(PersistenceError::is_reissuable) {
-            owed.extend(to_owe(write));
+        if answer.as_ref().is_err_and(PersistenceError::is_reissuable) {
+            owed.push_back(Owed::Truncation(truncation));
         }
-        refused
+        answer
     }
 
     /// Run a write of the backend's own once everything owed is on disk. When it cannot be put
@@ -282,8 +276,15 @@ impl WalletCommits {
         write: impl FnOnce(&dyn PlatformWalletPersistence) -> Result<(), PersistenceError>,
     ) -> Result<(), PersistenceError> {
         let _turn = locked(&self.turn);
-        let mut owed = locked(&self.owed);
-        self.write_owed(&mut owed)?;
+        self.write_after_owed(&mut locked(&self.owed), write)
+    }
+
+    fn write_after_owed<T>(
+        &self,
+        owed: &mut VecDeque<Owed>,
+        write: impl FnOnce(&dyn PlatformWalletPersistence) -> Result<T, PersistenceError>,
+    ) -> Result<T, PersistenceError> {
+        self.write_owed(owed)?;
         self.refuse_once_retired()?;
         write(self.backend.as_ref())
     }

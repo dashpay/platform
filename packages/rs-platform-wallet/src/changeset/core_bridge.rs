@@ -116,13 +116,32 @@ pub(crate) enum Round {
     WalletRemoved,
 }
 
+/// What became of a fork.
+#[derive(Debug)]
+pub(crate) enum ForkRound {
+    /// The store follows it, and removed these transactions.
+    Stored(Vec<Txid>),
+    /// The store cannot follow forks and keeps the replaced blocks.
+    Unsupported,
+    Refused(PersistenceError),
+    WalletRemoved,
+}
+
+impl From<Result<Option<Vec<Txid>>, PersistenceError>> for ForkRound {
+    fn from(answer: Result<Option<Vec<Txid>>, PersistenceError>) -> Self {
+        match answer {
+            Ok(Some(removed)) => Self::Stored(removed),
+            Ok(None) => Self::Unsupported,
+            Err(error) => Self::Refused(error),
+        }
+    }
+}
+
 /// Where the adapter commits a round: a manager's [`CommitQueue`], or a backend alone.
 pub(crate) trait RoundStore {
     fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round;
 
-    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> Round;
-
-    fn stores_truncations(&self) -> bool;
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound;
 
     fn capabilities(&self) -> PersistenceCapabilities;
 }
@@ -135,15 +154,8 @@ impl<P: PlatformWalletPersistence + ?Sized> RoundStore for P {
         }
     }
 
-    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> Round {
-        match self.store_chain_truncation(wallet_id, &truncation) {
-            Ok(()) => Round::Stored,
-            Err(error) => Round::Refused(error),
-        }
-    }
-
-    fn stores_truncations(&self) -> bool {
-        self.stores_chain_truncations()
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound {
+        self.store_chain_truncation(wallet_id, &truncation).into()
     }
 
     fn capabilities(&self) -> PersistenceCapabilities {
@@ -173,19 +185,14 @@ impl RoundStore for CommitQueue {
         }
     }
 
-    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> Round {
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound {
         let Some(commits) = self.registered(&wallet_id) else {
-            return Round::WalletRemoved;
+            return ForkRound::WalletRemoved;
         };
         match commits.commit_or_owe_truncation(truncation) {
-            Ok(()) => Round::Stored,
-            Err(_) if commits.is_retired() => Round::WalletRemoved,
-            Err(error) => Round::Refused(error),
+            Err(_) if commits.is_retired() => ForkRound::WalletRemoved,
+            answer => answer.into(),
         }
-    }
-
-    fn stores_truncations(&self) -> bool {
-        self.backend().stores_chain_truncations()
     }
 
     fn capabilities(&self) -> PersistenceCapabilities {
@@ -606,23 +613,35 @@ async fn run_wallet_event_adapter<P>(
         // Registering a wallet takes this lock too, so what is projected for a wallet removed
         // meanwhile is not committed to one registered again under its id.
         let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
-        if let Some((wallet_id, truncation)) = chain_truncation(&event) {
-            // Before the event is projected with the rest, so a payment it returns to pending is
-            // not confirmed again from a record the store still holds.
-            commit_truncation(
-                &persister_for_commit,
-                wallet_id,
-                truncation,
-                &fault,
-                &sync_fault,
-                &freeze_logged,
-                &mut cursors,
-            )
-            .await;
-        }
+        let unmined = match chain_truncation(&event) {
+            Some((wallet_id, truncation)) => {
+                commit_truncation(
+                    &persister_for_commit,
+                    wallet_id,
+                    truncation,
+                    &fault,
+                    &sync_fault,
+                    &freeze_logged,
+                    &mut cursors,
+                )
+                .await
+            }
+            None => Vec::new(),
+        };
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
+        if !unmined.is_empty() {
+            // Once the store no longer holds their blocks, or no pass over its records could leave
+            // them pending.
+            let wallet_id = event.wallet_id();
+            let evidence = unmined
+                .iter()
+                .map(|txid| (txid.to_string(), SentPaymentEvidence::Unmined))
+                .collect();
+            let payments = apply_sent_payment_evidence(&wallet_manager, wallet_id, evidence).await;
+            merge_payment_overlays(&mut batch.entry(wallet_id).or_default().payments, payments);
+        }
 
         let mut folded = 1usize;
         while folded < ADAPTER_STORE_BATCH_LIMIT {
@@ -770,6 +789,9 @@ fn chain_truncation(event: &WalletEvent) -> Option<(WalletId, ChainTruncation)> 
 ///
 /// A refusal is treated as for a round of changes: the wallet's sync height is held back, and the
 /// commit queue writes a truncation that may still land before anything later of the wallet.
+///
+/// Returns the transactions whose blocks the store has given up, or will once it takes what it is
+/// owed. None from a store that keeps the replaced blocks.
 async fn commit_truncation<P>(
     persister: &Arc<P>,
     wallet_id: WalletId,
@@ -778,42 +800,54 @@ async fn commit_truncation<P>(
     sync_fault: &AtomicBool,
     freeze_logged: &AtomicBool,
     cursors: &mut BTreeMap<WalletId, DurableCursor>,
-) where
+) -> Vec<Txid>
+where
     P: RoundStore + Send + Sync + 'static,
 {
     let height = truncation.height;
-    if !persister.stores_truncations() {
-        tracing::warn!(
-            wallet_id = %hex::encode(wallet_id),
-            height,
-            "the store cannot follow a chain fork; it keeps the replaced blocks until a rescan"
-        );
-        return;
-    }
+    let mut unmined = truncation.txids.clone();
     tracing::info!(
         wallet_id = %hex::encode(wallet_id),
         height,
         removed = truncation.txids.len(),
         unconfirmed = truncation.unconfirmed_txids.len(),
         restored = truncation.restored_outpoints.len(),
-        "the store follows a chain fork"
+        "storing a chain fork"
     );
     let store = Arc::clone(persister);
     let failure =
         match tokio::task::spawn_blocking(move || store.commit_truncation(wallet_id, truncation))
             .await
         {
-            Ok(Round::Stored) => {
+            Ok(ForkRound::Stored(removed)) => {
                 if let Some(cursor) = cursors.get_mut(&wallet_id) {
                     if cursor.height > height {
                         *cursor = DurableCursor::at(height);
                     }
                 }
-                return;
+                unmined.extend(removed);
+                return unmined;
             }
-            Ok(Round::WalletRemoved) => return,
-            Ok(Round::Refused(error)) => error.to_string(),
-            Err(panic) => panic.to_string(),
+            Ok(ForkRound::Unsupported) => {
+                tracing::warn!(
+                    wallet_id = %hex::encode(wallet_id),
+                    height,
+                    "the store cannot follow a chain fork; it keeps the replaced blocks until a \
+                     rescan"
+                );
+                return Vec::new();
+            }
+            Ok(ForkRound::WalletRemoved) => return Vec::new(),
+            Ok(ForkRound::Refused(error)) => {
+                if !error.is_reissuable() {
+                    unmined.clear();
+                }
+                error.to_string()
+            }
+            Err(panic) => {
+                unmined.clear();
+                panic.to_string()
+            }
         };
     fault
         .lock()
@@ -835,6 +869,7 @@ async fn commit_truncation<P>(
         error = %failure,
         "the store did not follow a chain fork"
     );
+    unmined
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1512,13 +1547,10 @@ fn sent_payment_evidence(event: &WalletEvent) -> Vec<(String, SentPaymentEvidenc
         WalletEvent::BlockProcessed {
             inserted, updated, ..
         } => finality(inserted.iter().chain(updated.iter())),
-        WalletEvent::ChainTruncated { txids, .. } => txids
-            .iter()
-            .map(|txid| (txid.to_string(), SentPaymentEvidence::Unmined))
-            .collect(),
-        WalletEvent::SyncHeightAdvanced { .. } | WalletEvent::ChainLockProcessed { .. } => {
-            Vec::new()
-        }
+        // What a fork unmined is for the store to say (`commit_truncation`).
+        WalletEvent::SyncHeightAdvanced { .. }
+        | WalletEvent::ChainLockProcessed { .. }
+        | WalletEvent::ChainTruncated { .. } => Vec::new(),
     }
 }
 
@@ -1526,12 +1558,24 @@ pub(crate) async fn sent_payment_verdicts(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     event: &WalletEvent,
 ) -> PaymentOverlay {
+    apply_sent_payment_evidence(
+        wallet_manager,
+        event.wallet_id(),
+        sent_payment_evidence(event),
+    )
+    .await
+}
+
+/// Move the sent payments of `wallet_id` that `evidence` names, and return the ones that moved.
+async fn apply_sent_payment_evidence(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    evidence: Vec<(String, SentPaymentEvidence)>,
+) -> PaymentOverlay {
     let mut overlay = PaymentOverlay::default();
-    let evidence = sent_payment_evidence(event);
     if evidence.is_empty() {
         return overlay;
     }
-    let wallet_id = event.wallet_id();
 
     {
         let wm = wallet_manager.read().await;

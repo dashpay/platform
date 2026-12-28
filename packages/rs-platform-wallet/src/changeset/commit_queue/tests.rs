@@ -1,6 +1,6 @@
 use super::*;
 use crate::changeset::{CoreChangeSet, PersistenceErrorKind};
-use crate::test_support::{GatedPersister, RecordingPersister};
+use crate::test_support::{GatedPersister, RecordedWrite, RecordingPersister};
 
 const WALLET: WalletId = [1; 32];
 const OTHER: WalletId = [2; 32];
@@ -95,6 +95,36 @@ fn should_keep_owing_a_change_whose_commit_was_not_settled() {
     backend.refuse_stores(None);
     assert_eq!(queue.settle_all(), Settlement::Stored);
     assert_eq!(heights(&backend, &WALLET), [1, 2, 3]);
+}
+
+/// The fork itself is never tried here: the older write it has to wait for is refused again.
+#[test]
+fn should_keep_a_fork_that_waits_behind_an_older_write() {
+    let backend = Arc::new(RecordingPersister::new().following_forks(Vec::new()));
+    let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+    let commits = on(&queue, WALLET);
+    backend.refuse_stores(Some(PersistenceErrorKind::Transient));
+    commits.commit_or_owe(at(12)).unwrap_err();
+    commits
+        .commit_or_owe_truncation(ChainTruncation {
+            height: 10,
+            ..Default::default()
+        })
+        .unwrap_err();
+    commits.commit_or_owe(at(11)).unwrap_err();
+
+    backend.refuse_stores(None);
+    commits.settle().unwrap();
+
+    let order: Vec<_> = backend
+        .writes()
+        .into_iter()
+        .map(|write| match write {
+            RecordedWrite::Changes(round) => (false, round.core.unwrap().synced_height.unwrap()),
+            RecordedWrite::Truncation(truncation) => (true, truncation.height),
+        })
+        .collect();
+    assert_eq!(order, [(false, 12), (true, 10), (false, 11)]);
 }
 
 #[test]

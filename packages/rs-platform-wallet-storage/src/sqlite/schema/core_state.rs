@@ -468,12 +468,12 @@ fn release_outpoints(
 ///
 /// The replaced rows are found by their height. The wallet names only the transactions it holds,
 /// and [`load_state`] hands it the coins of a stored history without the history, so after a
-/// restart it can name none.
+/// restart it can name none. Returns the transactions that went.
 pub fn apply_truncation(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
     truncation: &ChainTruncation,
-) -> Result<(), WalletStorageError> {
+) -> Result<Vec<dashcore::Txid>, WalletStorageError> {
     let fork = i64::from(truncation.height);
     let named: HashSet<dashcore::Txid> = truncation.txids.iter().copied().collect();
     let kept: HashSet<dashcore::Txid> = truncation.unconfirmed_txids.iter().copied().collect();
@@ -507,6 +507,11 @@ pub fn apply_truncation(
         tx.execute(
             "DELETE FROM core_utxos \
              WHERE wallet_id = ?1 AND is_sweep_placeholder = 1 AND spent_in_txid = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+        // Nothing ties a lock to its transaction's row, so it would outlive the transaction.
+        tx.execute(
+            "DELETE FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2",
             params![wallet_id.as_slice(), key],
         )?;
         tx.execute(
@@ -543,7 +548,7 @@ pub fn apply_truncation(
          WHERE wallet_id = ?1",
         params![wallet_id.as_slice(), fork],
     )?;
-    Ok(())
+    Ok(removed.into_iter().collect())
 }
 
 /// Store a transaction whose block is gone as unconfirmed, in the context the wallet gives it: its
@@ -562,6 +567,11 @@ fn unconfirm_transaction(
     let payload = match stored {
         Some(stored) => {
             let mut record = decode_transaction_record(&stored)?;
+            if record.txid != *txid {
+                return Err(WalletStorageError::blob_decode(
+                    "core_transactions.txid disagrees with the kept record's txid",
+                ));
+            }
             record.update_context(TransactionContext::Mempool);
             Some(blob::encode(&record)?)
         }
