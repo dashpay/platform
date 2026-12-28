@@ -519,19 +519,18 @@ async fn spend_with_keyset(
 ) -> Result<(), PlatformWalletError> {
     let prover = CachedOrchardProver::new();
     match kind {
-        Kind::Transfer => {
-            wallet
-                .shielded_transfer_to_with_keyset(
-                    coordinator,
-                    keys,
-                    account,
-                    &recipient(),
-                    AMOUNT,
-                    MEMO,
-                    &prover,
-                )
-                .await
-        }
+        Kind::Transfer => wallet
+            .shielded_transfer_to_with_keyset(
+                coordinator,
+                keys,
+                account,
+                &recipient(),
+                AMOUNT,
+                MEMO,
+                &prover,
+            )
+            .await
+            .map(drop),
         Kind::Withdraw => {
             wallet
                 .shielded_withdraw_to_with_keyset(
@@ -862,15 +861,20 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
     let transfer = without_writes(
         &wallet,
         &coordinator,
-        wallet.shielded_transfer_to_with_keyset(
-            &coordinator,
-            &other,
-            ACCOUNT,
-            &[0xFF; 43],
-            AMOUNT,
-            MEMO,
-            &prover,
-        ),
+        async {
+            wallet
+                .shielded_transfer_to_with_keyset(
+                    &coordinator,
+                    &other,
+                    ACCOUNT,
+                    &[0xFF; 43],
+                    AMOUNT,
+                    MEMO,
+                    &prover,
+                )
+                .await
+                .map(drop)
+        },
         "unparsable recipient, transfer",
     )
     .await;
@@ -953,7 +957,8 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
             MEMO,
             &prover,
         )
-        .await;
+        .await
+        .map(drop);
     let withdraw = wallet
         .shielded_withdraw_to_with_keyset(
             &coordinator,

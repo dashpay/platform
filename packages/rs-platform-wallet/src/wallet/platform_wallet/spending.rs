@@ -283,6 +283,9 @@ impl PlatformWallet {
     /// outgoing viewing keys and default (change) address must be the ones that key determines. Any
     /// other keyset is refused with [`PlatformWalletError::ShieldedKeysetMismatch`]. The spend then
     /// runs exactly as the seed path's does, through the coordinator's dispatch hook when one is set.
+    ///
+    /// Returns the id of the transfer's history entry, as
+    /// [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan) does.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to_with_keyset<P: OrchardProver>(
         &self,
@@ -293,7 +296,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<[u8; 32]> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         self.check_spend_keyset(keyset, account).await?;
         self.shielded_transfer_once_claimed(
