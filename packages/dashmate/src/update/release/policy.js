@@ -3,8 +3,8 @@
 export const RELEASE_SIGNERS = Object.freeze([
   Object.freeze({
     id: 'shumkov',
-    openpgp: Object.freeze(['19E460D55429A91B40E9E7C5EDBC0AA6BC1AA13C']),
-    slhDsaSha2128s: Object.freeze(['9c7877d3798bd0ca2a53c90decd79cedd2e50bfb00e421cec36da2348f75a521']),
+    openpgp: Object.freeze(['9D02E3539C78D43D92EE1909F70AAF802F6067A9']),
+    slhDsaSha2128s: Object.freeze(['48cc61ceade229a1511610c89bbedaa46598a1ee0a958bfc1ac45cb567665be6']),
     legacyPublisher: true,
   }),
   Object.freeze({
