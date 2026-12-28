@@ -360,10 +360,12 @@ impl WasmSdk {
     /// the secp256k1 key (`ECDSA_HASH160`), which older versions of Dash Evo Tool registered, and
     /// by a hashed composite key (`ML_DSA_65_ECDSA_P384_HASH256`).
     /// Anyone can register an identity naming a hash, so one found by it is returned only when the
-    /// seed gives every key that can sign for it; its index counts as used either way. Resolves to
-    /// the identities found, in index order, each with its index. Identities registered at the
-    /// same index with MASTER keys of different types are all returned, under that index, except
-    /// one found only by the hash, which is not looked for where another was found.
+    /// seed gives every key that can sign for it; its index counts as used either way. No more than
+    /// 101 identities holding one hash are read: one beyond them is not returned, and nothing in
+    /// the result says so. Resolves to the identities found, in index order, each with its index.
+    /// Identities registered at the same index with MASTER keys of different types are returned
+    /// under that index, except one found only by a hash, which is not looked for where another was
+    /// found.
     ///
     /// Finding an identity is not having its keys: `identitySignerFromSeed` signs with the keys
     /// of the seed's own trees, and holds none for an identity registered with the BIP32
@@ -372,8 +374,9 @@ impl WasmSdk {
     /// Each index costs a key pair and a proved query for each of those key types, the
     /// queries sent together, for every index from `startIndex` to the end of the first run of
     /// `gapLimit` empty indices, and an index where these find nothing one query more for each
-    /// of the two hashes, and one for each identity that holds one. The nodes answering learn the hash of each MASTER key asked
-    /// for, the empty indices included, so they can link the identities found in one search.
+    /// of the two hashes, and one for each identity that holds one. The nodes answering learn the
+    /// hash of each MASTER key asked for, the empty indices included, so they can link the
+    /// identities found in one search.
     #[wasm_bindgen(
         js_name = "findIdentitiesFromSeed",
         unchecked_return_type = "Array<FoundIdentity>"

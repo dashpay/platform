@@ -1203,8 +1203,10 @@ mod derivation {
     /// every key that can sign for it ([`IdentityIndexLookup::unverified`] has
     /// the others). Of several found that way, the one with the most credits comes first, since a
     /// wallet that holds one identity at an index takes the first and anyone can register one
-    /// more. Those found by the [`master_key_hashes`], which only the seed's holder can register,
-    /// stay in the order of the key types.
+    /// more. For the same reason none is taken while one of the hash-only keys went unanswered: the
+    /// identity that comes first may be one that key finds. Those found by the
+    /// [`master_key_hashes`], which only the seed's holder can register, stay in the order of the
+    /// key types.
     pub async fn look_up_seed_identity_index(
         sdk: &Sdk,
         seed: &[u8; 64],
@@ -1259,6 +1261,9 @@ mod derivation {
             lookup
                 .unanswered
                 .extend(error.map(|error| (asked.key_type, error)));
+        }
+        if !lookup.unanswered.is_empty() {
+            lookup.found.clear();
         }
         lookup
             .found
@@ -2779,6 +2784,30 @@ mod tests {
             let lookup = look_up_index_0(&sdk).await;
             assert!(lookup.found.is_empty());
             assert_eq!(lookup.unverified, vec![planted.id()]);
+        }
+
+        /// Anyone can register an identity naming one of the hashes. It is not taken while the other
+        /// hash, which may find the wallet's own, went unanswered.
+        #[tokio::test]
+        async fn should_take_no_identity_found_by_one_hash_while_the_other_went_unanswered() {
+            for (answered, holder, failed) in [
+                (
+                    KeyType::ECDSA_HASH160,
+                    hash160_identity(0x01, 5),
+                    KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+                ),
+                (
+                    KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+                    hashed_composite_identity(0x0E),
+                    KeyType::ECDSA_HASH160,
+                ),
+            ] {
+                let mut sdk = sdk_without_unique_holders().await;
+                expect_hash_only_holders(&mut sdk, hash_of(answered), &[holder]).await;
+                let lookup = look_up_index_0(&sdk).await;
+                assert!(lookup.found.is_empty() && !lookup.is_empty_index());
+                assert_eq!(lookup.unanswered[0].0, failed);
+            }
         }
 
         /// Too many holders of one key do not hide that the query by the other failed: the search
