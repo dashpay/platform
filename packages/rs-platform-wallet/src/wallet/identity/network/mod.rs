@@ -97,6 +97,9 @@ pub(crate) use register_from_addresses::{
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 pub use registration::RegisteredAtSlot;
+pub(crate) use registration::{
+    refuse_keys_without_a_master, FundedRegistration, RegistrationFunding,
+};
 mod state_transition_summary;
 mod temporary_key_bounds;
 mod top_up;
@@ -124,8 +127,7 @@ pub use withdrawal_amounts::IdentityWithdrawalAmounts;
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
-    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
-    SentWithdrawal,
+    withdrawal_failure, withdrawal_intent_key, SentWithdrawal,
 };
 
 // Asking for the pages of a private store's buckets together.

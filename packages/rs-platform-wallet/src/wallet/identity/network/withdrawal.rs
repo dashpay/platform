@@ -19,9 +19,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
-use dpp::state_transition::proof_result::{
-    StateTransitionProofGuarantee, StateTransitionProofResult,
-};
+use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::version::PlatformVersion;
@@ -37,12 +35,12 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 
-use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{IdentityWithdrawal, OperationKind};
 use crate::outbox::record::{IntentKey, OperationId};
-use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
+use crate::outbox::Reservation;
+use crate::wallet::pending_operations::SentOperation;
 use crate::wallet::PlatformWallet;
 
 use super::key_selection::{
@@ -200,18 +198,12 @@ impl IdentityWallet {
         })
     }
 
-    /// Send a signed withdrawal through the wallet's pending operations
-    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result.
-    ///
-    /// The transition's exact bytes are stored, and its record marked dispatched, before the
-    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for
-    /// a removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
-    /// caller must not hold it.
+    /// Send a signed withdrawal through the wallet's pending operations and wait for its result
+    /// ([`PlatformWallet::send_recorded_and_wait`]).
     ///
     /// What the wait answered is returned, not judged: a withdrawal's result proof shows the
     /// identity's balance, not that this transition executed, so the record is closed only by
-    /// the proved reads of [`crate::outbox::Outbox::resolve`]. A node that refused the
-    /// transition outright is not waited on.
+    /// the proved reads of [`crate::outbox::Outbox::resolve`].
     pub(crate) async fn send_signed_withdrawal(
         &self,
         wallet: &PlatformWallet,
@@ -223,86 +215,15 @@ impl IdentityWallet {
             settings,
             reservation,
         } = signed;
-        let operation = reservation.id();
-        let sent = self
-            .core
-            .outbox
-            .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
-            .await;
-        let broadcast_answer = match sent {
-            // The tracker's `refusal` is not read: a withdrawal judges the last error itself.
-            Ok(Sent {
-                id,
-                hash,
-                delivery,
-                refusal: _,
-            }) => {
-                if id != operation || hash != raw.id() {
-                    return Err(unconfirmed(dash_sdk::Error::Generic(
-                        "the recorded withdrawal does not match the submission".to_string(),
-                    )));
-                }
-                match delivery {
-                    SentDelivery::Admitted => None,
-                    SentDelivery::MaybeDelivered(error) => Some(error),
-                }
+        let SentOperation { operation, waited } = wallet
+            .send_recorded_and_wait(reservation, &raw, settings, version, withdrawal_failure)
+            .await?;
+        let waited = waited.map(|wait| match wait.outcome.result() {
+            StateTransitionProofResult::VerifiedPartialIdentity(partial) => {
+                partial.balance.map(|balance| (balance, wait.metadata))
             }
-            Err(SendError::NeverSent(error)) => {
-                return Err(withdrawal_failure(error).before_dispatch())
-            }
-            Err(SendError::WalletRemoved) => {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.core.wallet_id,
-                )))
-            }
-            Err(
-                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
-            ) => {
-                return Err(
-                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
-                )
-            }
-            // Nothing was sent, but the record stays and its bytes may be sent later: not a
-            // transition that never left the wallet, and no result to wait for now.
-            Err(SendError::NotWithdrawn { never_sent, store }) => {
-                tracing::warn!(%operation, error = %store,
-                    "an unsent withdrawal could not be withdrawn from the pending operations; \
-                     it may be sent later");
-                return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                    "the withdrawal was not sent ({never_sent}), but its record could not be \
-                     withdrawn and its bytes may be sent later"
-                ))));
-            }
-            Err(SendError::StoreAfterDispatch(error)) => {
-                Some(dash_sdk::Error::Generic(error.to_string()))
-            }
-        };
-        let waited = match broadcast_answer {
-            // The node answered with Platform's own refusal: it holds nothing to wait for.
-            // The answer is not proved, so the record stays as it is.
-            Some(refusal) if carries_consensus_rejection(&refusal) => Err(refusal),
-            maybe_delivered => {
-                if let Some(error) = &maybe_delivered {
-                    tracing::warn!(%operation, %error,
-                        "a withdrawal's broadcast may have been delivered; waiting for its result");
-                }
-                self.core
-                    .sdk
-                    .wait_for_raw_outcome_in_version(
-                        &raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await
-                    .map(|wait| match wait.outcome.result() {
-                        StateTransitionProofResult::VerifiedPartialIdentity(partial) => {
-                            partial.balance.map(|balance| (balance, wait.metadata))
-                        }
-                        _ => None,
-                    })
-            }
-        };
+            _ => None,
+        });
         Ok(SentWithdrawal { operation, waited })
     }
 
@@ -448,15 +369,6 @@ pub(crate) fn withdrawal_failure(error: dash_sdk::Error) -> PlatformWalletError 
         error,
         PlatformWalletError::identity_failure("Failed to withdraw credits"),
     )
-}
-
-/// A withdrawal that was handed to the network and whose outcome is not known.
-pub(crate) fn unconfirmed(error: dash_sdk::Error) -> PlatformWalletError {
-    PlatformWalletError::Sdk(if error.is_state_transition_result_unconfirmed() {
-        error
-    } else {
-        dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
-    })
 }
 
 pub(crate) fn check_withdrawal_destination(

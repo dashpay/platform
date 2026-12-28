@@ -28,9 +28,8 @@ use crate::outbox::kind::{
 };
 use crate::outbox::record::{DispatchState, OperationId, OperationState, PendingOperation};
 use crate::outbox::resolve::{OutcomeSource, Resolution};
-use crate::wallet::identity::network::{
-    unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key, SentWithdrawal,
-};
+use crate::wallet::identity::network::{withdrawal_failure, withdrawal_intent_key, SentWithdrawal};
+use crate::wallet::pending_operations::unconfirmed;
 use crate::WalletResult;
 
 /// How long after the bytes of a withdrawal no node admitted were last handed to the network
@@ -212,7 +211,7 @@ impl PlatformWallet {
                             .await;
                     }
                 }
-                Err(unconfirmed_withdrawal(dash_sdk::Error::Generic(
+                Err(unconfirmed(dash_sdk::Error::Generic(
                     "the node answered the withdrawal's result, and no proof shows yet that it \
                      executed"
                         .to_string(),
@@ -230,7 +229,7 @@ impl PlatformWallet {
                 }
                 Err(withdrawal_failure(refusal))
             }
-            Err(error) => Err(unconfirmed_withdrawal(error)),
+            Err(error) => Err(unconfirmed(error)),
         }
     }
 

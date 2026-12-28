@@ -8,6 +8,7 @@ mod binding;
 #[cfg(feature = "shielded")]
 mod funding;
 mod identity_asset_lock;
+mod identity_registration;
 mod identity_withdrawal;
 #[cfg(feature = "shielded")]
 mod private_contact_requests_v2;
@@ -589,6 +590,22 @@ impl WeakPlatformWallet {
     pub(crate) fn upgrade(&self) -> Option<PlatformWallet> {
         let session = self.session.upgrade()?;
         Some(PlatformWallet { session })
+    }
+}
+
+#[cfg(test)]
+impl PlatformWallet {
+    /// This wallet with `identity` as its identity wallet: the same state, reached through other
+    /// parts.
+    pub(crate) fn with_identity_wallet(&self, identity: IdentityWallet<SpvBroadcaster>) -> Self {
+        Self {
+            session: Arc::new(WalletSession {
+                identity,
+                platform: self.session.platform.clone(),
+                #[cfg(feature = "shielded")]
+                shielded: ShieldedSession::default(),
+            }),
+        }
     }
 }
 
