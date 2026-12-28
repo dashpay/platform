@@ -319,8 +319,10 @@ impl ManagedIdentity {
     /// keeps in its own direction, a newer one that replaced it or not. The older kinds of request
     /// leave no trace once a newer one is tracked.
     ///
-    /// The contact can write in that direction too (`StoredPrivateContactRequestV2::writer_id`).
-    /// That adds a reference whose address nobody knows: only the identity's viewing key gives it.
+    /// `StoredPrivateContactRequestV2::is_outgoing` goes by the direction, not by who wrote: both
+    /// parties hold the exchange's secret, so the contact can put a request in this direction too.
+    /// That does no harm. The address at its reference takes the identity's viewing key to derive,
+    /// so nobody was given it, and it would still be the same contact's.
     #[cfg(any(feature = "shielded", test))]
     pub(crate) fn given_address_references(&self) -> BTreeSet<(Identifier, u64)> {
         let owner_id = self.id();

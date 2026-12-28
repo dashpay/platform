@@ -111,6 +111,21 @@ pub enum ShieldedLocalBalanceState {
     Ready(ShieldedLocalBalanceSnapshot),
 }
 
+impl ShieldedLocalBalanceState {
+    /// The local balance of `account`, once its ledger is established
+    /// ([`ShieldedLocalAccountBalance::is_established`]).
+    pub(super) fn established_account(&self, account: u32) -> Option<ShieldedLocalAccountBalance> {
+        match self {
+            Self::Ready(snapshot) => snapshot
+                .accounts
+                .get(&account)
+                .filter(|balance| balance.is_established())
+                .copied(),
+            Self::Unbound | Self::RestoreIncomplete => None,
+        }
+    }
+}
+
 /// One wallet's local balance state, pushed to the host whenever the state
 /// the emitter reads differs from the state last pushed for that wallet
 /// (`PlatformEventHandler::on_shielded_balance_changed`).

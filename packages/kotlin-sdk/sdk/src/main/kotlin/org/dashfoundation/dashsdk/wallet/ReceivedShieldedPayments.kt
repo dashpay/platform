@@ -113,6 +113,10 @@ data class ReceivedShieldedPayments(
      * hold the notes, and while the account is not proved. Plan the transfer
      * ([PlatformWalletManager.shieldedPlanSpend]) for the exact amount and fee to
      * confirm.
+     *
+     * Priced, as [loneTransferFee] is, at the protocol version the SDK builds at.
+     * While the network is verified to run another one (a pinned SDK, or a network
+     * newer than this SDK), a plan or a spend of it is refused with nothing sent.
      */
     val movableCredits: Long,
     /**
