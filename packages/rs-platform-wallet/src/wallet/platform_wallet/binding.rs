@@ -1,6 +1,5 @@
 use super::*;
 use crate::WalletResult;
-use grovedb_commitment_tree::{Scope, SpendValidatingKey};
 use tokio::sync::MutexGuard;
 
 impl PlatformWallet {
@@ -621,9 +620,7 @@ impl PlatformWallet {
     ///
     /// `account` must be bound (the errors of [`Self::derive_spend_keyset`]), and the keyset's full
     /// viewing key must equal the bound one. Every other field the spend reads must be the one that
-    /// key determines, as [`OrchardKeySet::from_seed`] derives it: the spend authorizing key's
-    /// validating key is the full viewing key's, and the incoming and outgoing viewing keys and the
-    /// default (change) address are its external-scope ones at index 0. Any mismatch is
+    /// key determines ([`OrchardKeySet::is_consistent`]). Any mismatch is
     /// [`PlatformWalletError::ShieldedKeysetMismatch`].
     pub(super) async fn check_spend_keyset(
         &self,
@@ -631,15 +628,7 @@ impl PlatformWallet {
         account: u32,
     ) -> WalletResult<()> {
         let bound_fvk = self.bound_full_viewing_key(account).await?;
-        let fvk = &keyset.full_viewing_key;
-        let consistent = fvk.to_bytes() == bound_fvk
-            && SpendValidatingKey::from(&keyset.spend_auth_key)
-                == SpendValidatingKey::from(fvk.clone())
-            && keyset.incoming_viewing_key.to_bytes() == fvk.to_ivk(Scope::External).to_bytes()
-            && keyset.outgoing_viewing_key.as_ref() == fvk.to_ovk(Scope::External).as_ref()
-            && keyset.default_address.to_raw_address_bytes()
-                == fvk.address_at(0u32, Scope::External).to_raw_address_bytes();
-        if consistent {
+        if keyset.full_viewing_key.to_bytes() == bound_fvk && keyset.is_consistent() {
             Ok(())
         } else {
             Err(PlatformWalletError::ShieldedKeysetMismatch { account })

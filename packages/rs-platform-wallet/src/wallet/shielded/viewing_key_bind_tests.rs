@@ -216,6 +216,10 @@ mod zero_amount_tests {
         Unshield,
         Withdraw,
         IdentityTopUp,
+        /// With a keyset of the bound account, or of another seed.
+        IdentityTopUpWithKeyset {
+            matching: bool,
+        },
         IdentityCreate,
     }
 
@@ -311,6 +315,20 @@ mod zero_amount_tests {
                         )
                         .await
                         .map(|_| ()),
+                    Spend::IdentityTopUpWithKeyset { matching } => {
+                        let keyset_seed = if matching { seed } else { [0x43; 64] };
+                        wallet
+                            .shielded_identity_top_up_from_pool_with_keyset(
+                                &coordinator,
+                                &OrchardKeySet::from_seed(&keyset_seed, network, 0).unwrap(),
+                                0,
+                                &identity_id,
+                                0,
+                                PanicProver,
+                            )
+                            .await
+                            .map(|_| ())
+                    }
                     Spend::IdentityCreate => wallet
                         .shielded_identity_create_from_pool(
                             &coordinator,
@@ -460,6 +478,15 @@ mod zero_amount_tests {
     #[tokio::test]
     async fn should_reject_zero_amount_identity_top_up_before_reserving_notes() {
         assert_zero_amount_rejected(Spend::IdentityTopUp).await;
+    }
+
+    /// The amount is looked at first: a zero top-up neither waits for a shielded operation nor is
+    /// reported as a keyset mismatch.
+    #[tokio::test]
+    async fn should_reject_zero_amount_keyset_top_up_before_checking_its_keyset() {
+        for matching in [true, false] {
+            assert_zero_amount_rejected(Spend::IdentityTopUpWithKeyset { matching }).await;
+        }
     }
 
     #[tokio::test]
