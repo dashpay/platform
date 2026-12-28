@@ -377,6 +377,17 @@ fn set_schema() -> Value {
     })
 }
 
+/// The document of [`set_schema`] with this number.
+fn set_document(number: u8) -> Document {
+    let name = Value::Text(format!("set{number}"));
+    Document::V0(DocumentV0 {
+        id: Identifier::from([number; 32]),
+        owner_id: Identifier::from([8; 32]),
+        properties: BTreeMap::from([("name".to_string(), name)]),
+        ..Default::default()
+    })
+}
+
 /// The first of a run of random types that is valid, more often than not with indexes that share
 /// their windows.
 fn valid_schema(rng: &mut StdRng, platform_version: &PlatformVersion) -> Value {
@@ -599,13 +610,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             )
             .expect("the contract applies");
         for number in [1, 2] {
-            let name = Value::Text(format!("set{number}"));
-            let document = Document::V0(DocumentV0 {
-                id: Identifier::from([number; 32]),
-                owner_id: Identifier::from([8; 32]),
-                properties: BTreeMap::from([("name".to_string(), name)]),
-                ..Default::default()
-            });
+            let document = set_document(number);
             insert(
                 drive,
                 &contract,
@@ -891,7 +896,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
 
     for type_name in TYPES {
         let schema = schemas.get(type_name).expect("a map").expect("a type");
-        let hides_pending = note_indexes(schema, done);
+        note_indexes(schema, done);
         let elements_of = |drive: &Drive| {
             let path = vec![
                 vec![RootTree::DataContractDocuments as u8],
@@ -901,14 +906,12 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             ];
             let documents_key = path.len();
             let mut elements = BTreeSet::new();
-            // An index that hides pending documents keeps the branch of one that left it, as it
-            // does for any document
             // The draw writes the bytes of its entries for the last owner alone, where the
             // block may have shared them out among several
             add_elements_below(
                 drive,
                 path,
-                !hides_pending,
+                true,
                 single_owner,
                 platform_version,
                 &mut elements,
@@ -1000,7 +1003,76 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         }
     }
 
-    // Nothing is left behind that a deletion would miss
+    // Replaced and moved as they were, the documents stand in the indexes as documents created
+    // as they are now do
+    let afresh = setup_drive_with_initial_state_structure(Some(platform_version));
+    afresh
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            platform_version,
+        )
+        .expect("the contract applies");
+    for number in [1, 2] {
+        insert(
+            &afresh,
+            &contract,
+            "set",
+            &set_document(number),
+            &block_info,
+            platform_version,
+        );
+    }
+    for (type_name, document) in &documents {
+        insert(
+            &afresh,
+            &contract,
+            type_name,
+            document,
+            &block_info,
+            platform_version,
+        );
+    }
+    let indexed_in = |drive: &Drive, type_name: &str, with_empty_trees: bool| {
+        let path = contract_document_type_path_vec(contract.id_ref().as_bytes(), type_name);
+        let documents_key = path.len();
+        let mut elements = BTreeSet::new();
+        add_elements_below(
+            drive,
+            path,
+            with_empty_trees,
+            false,
+            platform_version,
+            &mut elements,
+        );
+        elements.retain(|(path, _)| path[documents_key] != [0]);
+        elements
+    };
+    for type_name in TYPES {
+        let schema = schemas.get(type_name).expect("a map").expect("a type");
+        // An index that hides documents without a value keeps the branch of one that left it
+        let indices = schema.get("indices").expect("a map");
+        let with_empty_trees = !indices
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|index| index.get("nullSearchable").expect("a map").is_some());
+        let (moved, created) = (
+            indexed_in(&waiting, type_name, with_empty_trees),
+            indexed_in(&afresh, type_name, with_empty_trees),
+        );
+        assert!(
+            moved == created,
+            "seed {seed}, {schema}\nonly moved: {:?}\nonly created: {:?}",
+            moved.difference(&created).collect::<Vec<_>>(),
+            created.difference(&moved).collect::<Vec<_>>(),
+        );
+    }
+
+    // Deleting them leaves nothing in the indexes
     for (type_name, document) in documents {
         delete(
             &waiting,
@@ -1010,6 +1082,10 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             &block_info,
             platform_version,
         );
+    }
+    for type_name in TYPES {
+        let left = indexed_in(&waiting, type_name, false);
+        assert!(left.is_empty(), "seed {seed}, {schemas}\nleft: {left:?}");
     }
 }
 
@@ -1051,10 +1127,8 @@ fn expiring_windows(
     windows
 }
 
-/// Notes what the indexes of `schema` declare. Returns whether one of its indexes leaves documents out
-/// that lack a value.
-fn note_indexes(schema: &Value, done: &mut Done) -> bool {
-    let mut hides = false;
+/// Notes what the indexes of `schema` declare.
+fn note_indexes(schema: &Value, done: &mut Done) {
     let mut over: BTreeMap<String, (u32, bool)> = BTreeMap::new();
     let indices = schema.get("indices").expect("a map");
     for index in indices.and_then(Value::as_array).into_iter().flatten() {
@@ -1067,7 +1141,6 @@ fn note_indexes(schema: &Value, done: &mut Done) -> bool {
         }
         for (keyword, value) in index.as_map().expect("a map") {
             let keyword = keyword.as_text().expect("a name");
-            hides |= keyword == "nullSearchable";
             done.indexed.insert(keyword.to_string());
             if keyword == "properties" {
                 let properties = value.as_array().expect("a list").iter();
@@ -1080,7 +1153,6 @@ fn note_indexes(schema: &Value, done: &mut Done) -> bool {
     }
     let shares = |(indexes, skips): &(u32, bool)| *indexes > 1 && *skips;
     done.sharing_windows += over.values().filter(|one| shares(one)).count() as u32;
-    hides
 }
 
 fn delete(

@@ -683,6 +683,10 @@ mod tests {
             2,
             "the block takes a random create: pick another chain length"
         );
+        assert!(asking
+            .state_transaction_results
+            .iter()
+            .all(|(_, result)| result.code == 0));
         assert!(asking.seed_required);
 
         let app = &outcome.abci_app;

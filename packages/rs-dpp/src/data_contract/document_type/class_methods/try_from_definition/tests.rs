@@ -1062,3 +1062,57 @@ fn should_build_a_property_drawn_at_random_from_a_definition_as_from_its_schema(
         "{error}"
     );
 }
+
+/// An index on a value drawn at random leaves out the documents that still wait for it, in a
+/// definition as in a schema.
+#[test]
+fn should_hold_a_definition_to_the_rule_on_indexes_of_a_drawn_value() {
+    let platform_version = PlatformVersion::latest();
+    let schema = |index: Value| {
+        platform_value!({
+            "type": "object",
+            "documentsMutable": false,
+            "properties": {
+                "rarity": {
+                    "type": "u8", "minimum": 1, "maximum": 6, "position": 0,
+                    "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+                }
+            },
+            "indices": [index],
+            "additionalProperties": false,
+        })
+    };
+    for (index, admitted) in [
+        (
+            platform_value!({ "name": "byRarity", "properties": [{ "rarity": "asc" }] }),
+            false,
+        ),
+        (
+            platform_value!({
+                "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"]
+            }),
+            true,
+        ),
+    ] {
+        let schema = schema(index);
+        let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+            .expect("the schema reads");
+        match (
+            from_definition(&definition, platform_version),
+            from_schema(&schema, platform_version),
+        ) {
+            (Ok(built), Ok(parsed)) => {
+                assert!(admitted);
+                assert_eq!(compiled(&built), compiled(&parsed));
+            }
+            (Err(built), Err(parsed)) => {
+                assert!(!admitted, "{built}");
+                assert_eq!(built.to_string(), parsed.to_string());
+                assert!(built
+                    .to_string()
+                    .contains("add \"skipIfAbsent\": [\"rarity\"]"));
+            }
+            (built, parsed) => panic!("{built:?} from the definition, {parsed:?} from the schema"),
+        }
+    }
+}
