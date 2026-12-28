@@ -151,6 +151,10 @@ extension PlatformWalletManager {
         public let outpointVout: UInt32
         public let lockType: UInt8
         public let status: UInt8
+        /// The identity slot the lock is for. For an unconsumed registration
+        /// lock rebuilt from the chain, whose slot is not known, the one to
+        /// resume it at: the lowest the wallet has free. `UInt32.max` when
+        /// there is none to give.
         public let registrationIndex: UInt32
         public let instantLockPresent: Bool
         public let chainLockHeight: UInt32

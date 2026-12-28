@@ -337,7 +337,9 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         headline = { row -> truncateMiddle(row.text("outPointHex") ?: "(lock)", 10, 8) },
         subtitle = { row ->
             val status = assetLockStatusLabel((row.long("statusRaw") ?: 0).toInt())
-            "$status · identity #${row.long("identityIndexRaw") ?: 0}"
+            val slot = row.long("identityIndexRaw") ?: 0
+            // -1: a registration lock rebuilt from the chain, whose slot is not known.
+            "$status · identity ${if (slot < 0) "slot unknown" else "#$slot"}"
         },
     ),
     StorageModel(

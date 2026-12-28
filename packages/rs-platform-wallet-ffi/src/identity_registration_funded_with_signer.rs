@@ -249,8 +249,8 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// identity, this call returns that identity and relays and signs nothing. The
 /// identity then has the keys of that attempt: the keys given here are not
 /// checked or used. Its handle reports the slot the wallet holds it at, which is
-/// not `identity_index` when the lock was rebuilt from the chain (slot 0 is
-/// recorded then) and the wallet had already found the identity elsewhere. When
+/// not `identity_index` when the lock was rebuilt from the chain (its slot is
+/// not known then) and the wallet had already found the identity elsewhere. When
 /// the lock is proved used but the identity could not be read, this call fails
 /// with `ErrorIdentityLookupFailed` (80), the lock named as held (`LockHeld`):
 /// resume it again to take the identity in.

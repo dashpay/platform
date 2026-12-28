@@ -86,6 +86,12 @@ public struct ReceivedShieldedPayments: Sendable, Equatable {
     /// identity's (`prepareShieldedIdentityAddress`). Until it did, only the
     /// payments to a known contact's address are listed.
     public let isAccountProved: Bool
+    /// Whether the wallet can name the contact of every payment it found to an
+    /// address given to one. While it cannot, a contact may have paid more than
+    /// the payments listed as theirs: the others are listed as
+    /// `ofUnknownContact`, and left out while the account is not proved. So do
+    /// not say then that a contact paid nothing.
+    public let isEveryContactKnown: Bool
     /// The fee, in credits, of a shielded transfer that spends one payment:
     /// what `needsOthersToSpend` compares with.
     public let loneTransferFee: UInt64
@@ -108,6 +114,7 @@ public struct ReceivedShieldedPayments: Sendable, Equatable {
     public init(
         isEstablished: Bool,
         isAccountProved: Bool,
+        isEveryContactKnown: Bool,
         loneTransferFee: UInt64,
         movableCredits: UInt64,
         unspentFromContacts: UInt64,
@@ -115,6 +122,7 @@ public struct ReceivedShieldedPayments: Sendable, Equatable {
     ) {
         self.isEstablished = isEstablished
         self.isAccountProved = isAccountProved
+        self.isEveryContactKnown = isEveryContactKnown
         self.loneTransferFee = loneTransferFee
         self.movableCredits = movableCredits
         self.unspentFromContacts = unspentFromContacts
@@ -125,6 +133,7 @@ public struct ReceivedShieldedPayments: Sendable, Equatable {
         self.init(
             isEstablished: ffi.is_established,
             isAccountProved: ffi.is_account_proved,
+            isEveryContactKnown: ffi.is_every_contact_known,
             loneTransferFee: ffi.lone_transfer_fee,
             movableCredits: ffi.movable_credits,
             unspentFromContacts: ffi.unspent_from_contacts,
