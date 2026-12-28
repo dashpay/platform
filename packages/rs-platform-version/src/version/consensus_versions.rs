@@ -97,6 +97,18 @@ pub struct OrderCosts {
     /// A thousand steps of checking strings against the patterns of their type. Each byte of them
     /// takes up to one for each state that a pattern compiles to.
     pub pattern_steps: u32,
+    /// Each kilobyte that a stored document of a type can hold, each time that a block goes through it.
+    pub document_kilobyte: u32,
+    /// A hundred elements of lists in such a document, on top of that.
+    pub document_elements: u32,
+    /// How many times a block goes through a document to change it: it reads and decodes the old one,
+    /// and copies, encodes, hashes and writes the new one.
+    pub passes_of_a_change: u32,
+    /// The same for what is sent, new or in place of an old one. Each value is also checked against the
+    /// rules of the type.
+    pub passes_of_a_creation: u32,
+    /// The same for one that goes.
+    pub passes_of_a_deletion: u32,
     /// Each member of a group, whose approval goes with the last one that an action needs.
     pub group_member: u32,
     /// Each epoch that a claim of an evonode may have to read, with all who proposed in it.
@@ -111,6 +123,9 @@ pub struct OrderCosts {
     /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile, and what
     /// it names has to be looked up.
     pub contract_kilobyte: u32,
+    /// Each kilobyte that its types grow by when their references to definitions and roles are written
+    /// out.
+    pub contract_unpacked_kilobyte: u32,
     /// Each shielded bundle, whose proof has to be verified.
     pub bundle: u32,
     /// Each action of a shielded bundle.

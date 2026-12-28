@@ -287,8 +287,14 @@ impl Parts {
             reference: _,
             contract_loaded: _,
             contract_loaded_kilobyte: _,
+            contract_unpacked_kilobyte: _,
             candidate_compared: _,
             pattern_steps: _,
+            document_kilobyte: _,
+            document_elements: _,
+            passes_of_a_change: _,
+            passes_of_a_creation: _,
+            passes_of_a_deletion: _,
             group_member: _,
             claimed_epoch: _,
             expired_tree: _,
@@ -1083,7 +1089,10 @@ impl Parts {
                 self.add_reason(reason);
             }
             ContractUserModerationAction::ApproveTeamAction { action_id: _ } => {
-                self.add("action_id", Part::Reads("the index levels of a deletion"));
+                self.add(
+                    "action_id",
+                    Part::Reads("a deletion of the largest document, and all moderators"),
+                );
             }
         }
     }

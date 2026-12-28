@@ -250,7 +250,11 @@ impl DataContract {
     ///
     /// [`ElectedModerators::moderates_large_document_values`]:
     /// crate::data_contract::config::moderation::ElectedModerators::moderates_large_document_values
-    fn max_document_field_value_size(&self, name: &str, platform_version: &PlatformVersion) -> u32 {
+    pub fn max_document_field_value_size(
+        &self,
+        name: &str,
+        platform_version: &PlatformVersion,
+    ) -> u32 {
         let limits = &platform_version.system_limits;
         let declared = self
             .config()

@@ -5,8 +5,9 @@
 //! runs an order adds up the rest from its own state, where all nodes find the same, and leaves out
 //! what does not fit. Whoever makes an order adds up the same beforehand.
 
+use super::content::Content;
 use super::v0::ledger::new_keys;
-use super::v0::{costs, decode, static_cost};
+use super::v0::{costs, decode, static_cost, MOST_MODERATORS};
 use super::RanOrder;
 use crate::error::Error;
 use crate::execution::validation::state_transition::check_tx_verification::{
@@ -27,7 +28,9 @@ use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::array::ArrayItemType;
 use dpp::data_contract::document_type::class_methods::compile_role;
+use dpp::data_contract::document_type::definition::expanded_definitions_size;
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::data_contract::document_type::schema::validation_schema::steps_of_contest_pattern;
 use dpp::data_contract::document_type::{
     ContestedIndexFieldMatch, DocumentPropertyReferenceTarget, DocumentPropertyType,
@@ -36,7 +39,10 @@ use dpp::data_contract::document_type::{
 use dpp::data_contract::group::accessors::v0::GroupV0Getters;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
-use dpp::moderation_charter::MODERATION_CHARTERS_CONTRACT_ID;
+use dpp::moderation_charter::{
+    ADDED_MODERATOR_DOCUMENT_TYPE_NAME, MODERATION_CHARTERS_CONTRACT_ID,
+    REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+};
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use dpp::platform_value::{Identifier, Value};
 use dpp::prelude::TimestampMillis;
@@ -67,6 +73,7 @@ use dpp::state_transition::token_purchase_from_shielded_pool_transition::accesso
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::accessors::TokenShieldedTransferWithShieldedFeeTransitionAccessorsV0;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessors::TokenUnshieldWithShieldedFeeTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
+use dpp::tokens::contract_info::v0::TokenContractInfoV0Accessors;
 use dpp::version::{OrderCosts, PlatformVersion};
 use dpp::voting::vote_polls::VotePoll;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
@@ -150,6 +157,10 @@ pub(crate) struct ReadCost {
     /// The most that it could drop.
     pub(crate) most_drops: u64,
 }
+
+/// The index levels of the document that records a transfer, a purchase or a price, where the type asks
+/// for that. A purchase has the most.
+const LEVELS_OF_A_RECORD: u64 = 11;
 
 /// Which of the time ranges count as expired whose trees a transition drops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,11 +258,14 @@ struct Reads<'a, C> {
     platform_version: &'a PlatformVersion,
     cost: u64,
     loaded: u64,
-    /// What it takes to check strings against patterns, and to keep those that the block writes.
-    strings: u64,
+    /// What it takes to go through what documents hold: to check their strings against patterns, to
+    /// keep what the block generates, and to read and write large ones.
+    contents: u64,
     most: u64,
     /// What it writes to time ranges that expire.
     writes: WindowWrites,
+    /// The contracts that it has looked at. Whether they are in the cache depends on the node.
+    contracts: BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
 }
 
 impl<C> Reads<'_, C> {
@@ -271,21 +285,35 @@ impl<C> Reads<'_, C> {
 
     /// The contract that a transition belongs to. It stays in the cache for the run.
     fn own(&mut self, id: Identifier) -> Result<Option<Arc<DataContractFetchInfo>>, Error> {
+        let contract = self.contract(id)?;
+        let kilobytes = contract.as_ref().map_or(0, |one| one.loaded_kilobytes());
+        self.add_load(kilobytes, self.costs.contract_loaded_kilobyte);
+        Ok(contract)
+    }
+
+    fn contract(&mut self, id: Identifier) -> Result<Option<Arc<DataContractFetchInfo>>, Error> {
+        if let Some(known) = self.contracts.get(&id) {
+            return Ok(known.clone());
+        }
         let contract = self.platform.drive.get_contract_with_fetch_info(
             id.to_buffer(),
             true,
             self.transaction,
             self.platform_version,
         )?;
-        let kilobytes = contract.as_ref().map_or(0, |one| one.loaded_kilobytes());
-        self.add_load(kilobytes, self.costs.contract_loaded_kilobyte);
+        self.contracts.insert(id, contract.clone());
         Ok(contract)
+    }
+
+    /// Whether it is more already than anybody asks for.
+    fn is_enough(&self) -> bool {
+        self.cost.saturating_add(self.contents) > self.most
     }
 
     /// Other contracts that it names.
     fn others(&mut self, ids: BTreeSet<Identifier>) -> Result<(), Error> {
         for id in ids {
-            if self.cost > self.most {
+            if self.is_enough() {
                 break;
             }
             self.add_load(1, self.costs.contract_loaded);
@@ -368,35 +396,75 @@ impl<C> Reads<'_, C> {
         };
         self.add_levels(levels_of(transition, contract, document_type));
         self.add_writes(transition, contract, document_type);
+        let stored = Content::most_of(contract, document_type, self.platform_version);
         let data = match transition {
             DocumentTransition::Create(create) => Some((create.data(), true)),
             DocumentTransition::Replace(replace) => Some((replace.data(), false)),
             DocumentTransition::Erase(_) => {
                 let revisions = limits.max_document_revisions_erased_per_transition;
-                self.add(revisions.unwrap_or_default().into(), self.costs.reference);
+                let revisions = revisions.unwrap_or_default().into();
+                self.add(revisions, self.costs.reference);
+                // Their bytes are loaded, and only the newest one is decoded.
+                let old = Content {
+                    elements: 0,
+                    ..stored
+                };
+                self.add_content(old, revisions);
+                self.add_content(stored, 1);
                 None
             }
             DocumentTransition::IndexOnlyDelete(delete) => {
                 let bytes = self.strings_in(document_type, delete.data())?;
                 self.add_patterns(contract, document_type, bytes);
+                self.add_content(Content::of_values(delete.data()), 1);
                 None
             }
-            DocumentTransition::Delete(_)
-            | DocumentTransition::Transfer(_)
+            DocumentTransition::Delete(_) => {
+                self.add_content(stored, self.costs.passes_of_a_deletion.into());
+                None
+            }
+            DocumentTransition::Transfer(_)
             | DocumentTransition::UpdatePrice(_)
-            | DocumentTransition::Purchase(_) => None,
+            | DocumentTransition::Purchase(_) => {
+                self.add_content(stored, self.costs.passes_of_a_change.into());
+                let is_recorded = match transition {
+                    DocumentTransition::Transfer(_) => {
+                        document_type.documents_keep_transfer_history()
+                    }
+                    DocumentTransition::Purchase(_) => {
+                        document_type.documents_keep_purchase_history()
+                    }
+                    _ => document_type.documents_keep_pricing_history(),
+                };
+                if is_recorded {
+                    self.add(LEVELS_OF_A_RECORD, self.costs.index_level_written);
+                }
+                None
+            }
         };
         self.add(role_leaves(document_type), self.costs.reference);
         let mut others = named_by_document_type(document_type);
-        // A change to a team of moderators reads the contract that they moderate.
+        // A change to a team of moderators reads the contract that they moderate, and may pay all of
+        // them what they have earned.
         if contract.id() == MODERATION_CHARTERS_CONTRACT_ID {
             self.add_load(1, self.costs.contract_loaded);
+            if [
+                ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
+                REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+            ]
+            .contains(&name.as_str())
+            {
+                self.add(MOST_MODERATORS as u64, self.costs.address);
+            }
         }
         if let Some((data, is_create)) = data {
             let bytes = self.strings_in(document_type, data)?;
             self.add_patterns(contract, document_type, bytes);
-            if is_create {
-                self.add_steps(bytes, steps_of_a_contest(document_type));
+            let passes = self.costs.passes_of_a_creation.into();
+            self.add_content(Content::of_values(data), passes);
+            match is_create {
+                true => self.add_steps(bytes, steps_of_a_contest(document_type)),
+                false => self.add_content(stored, self.costs.passes_of_a_change.into()),
             }
             let candidates = match is_create {
                 true => u64::from(limits.max_choose_first_candidates),
@@ -408,7 +476,149 @@ impl<C> Reads<'_, C> {
             others.extend(named_by_values(document_type, data));
         }
         others.remove(&contract.id());
-        self.others(others)
+        self.others(others)?;
+        if let Some((data, _)) = data {
+            self.tokens_of_generated(contract, document_type, data)?;
+        }
+        self.targets(contract, document_type, data)
+    }
+
+    /// What it takes to generate properties that tell something about a token which the document names.
+    /// Each of them reads the token and its contract again.
+    fn tokens_of_generated(
+        &mut self,
+        contract: &DataContract,
+        document_type: DocumentTypeRef<'_>,
+        data: &BTreeMap<String, Value>,
+    ) -> Result<(), Error> {
+        for (_, generated) in document_type.generated_from_fields() {
+            if !generated.function.reads_state() {
+                continue;
+            }
+            for path in generated.property_params() {
+                if self.is_enough() {
+                    return Ok(());
+                }
+                let token = data.get_optional_at_path(path).ok().flatten();
+                let Some(token) = token.and_then(|token| token.to_identifier().ok()) else {
+                    continue;
+                };
+                self.add_load(1, self.costs.reference);
+                let info = self.platform.drive.fetch_token_contract_info(
+                    token.to_buffer(),
+                    self.transaction,
+                    self.platform_version,
+                )?;
+                if let Some(id) = info.map(|info| info.contract_id()) {
+                    if id != contract.id() {
+                        self.add_load(1, self.costs.contract_loaded);
+                        self.own(id)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_content(&mut self, content: Content, times: u64) {
+        let cost = content.cost(times, self.costs);
+        self.contents = self.contents.saturating_add(cost);
+    }
+
+    /// What the types of a contract grow by when each reference to a definition or to a role is written
+    /// out, as the block does. What was sent counts with the transition.
+    fn add_unpacked(&mut self, contract: &DataContractInSerializationFormat) {
+        let Some(types) = contract.document_definitions() else {
+            return;
+        };
+        let size = |definitions, roles| expanded_definitions_size(types, definitions, roles);
+        let all = size(contract.definitions(), contract.config().roles());
+        let (Ok(all), Ok(sent)) = (all, size(None, None)) else {
+            return;
+        };
+        // A block refuses a larger one before it writes anything out.
+        let limits = &self.platform_version.system_limits;
+        let most = limits.max_expanded_definitions_size.map_or(all, u64::from);
+        let kilobytes = all.min(most).saturating_sub(sent).div_ceil(1_024);
+        self.add(kilobytes, self.costs.contract_unpacked_kilobyte);
+    }
+
+    /// The documents that the block reads or deletes beside one, each with the most that its type can
+    /// hold: what it refers to, what gives somebody a role, what it consumes, and those among which it
+    /// has to refer to the first. Their contracts have been counted.
+    fn targets(
+        &mut self,
+        contract: &DataContract,
+        document_type: DocumentTypeRef<'_>,
+        data: Option<(&BTreeMap<String, Value>, bool)>,
+    ) -> Result<(), Error> {
+        let permissions = document_type.permissions().into_iter();
+        let roles = permissions.flat_map(|permissions| permissions.roles.values());
+        for (_, leaf) in roles.flat_map(|role| role.leaves_with_paths()) {
+            self.target(contract, leaf.contract_id(), leaf.document_type_name(), 1)?;
+        }
+        let Some((data, is_create)) = data else {
+            return Ok(());
+        };
+        let candidates = self
+            .platform_version
+            .system_limits
+            .max_choose_first_candidates;
+        for (holder, reference) in document_type.reference_declarations() {
+            let values = values_of(holder, &reference, |path| count_at(data, path));
+            let leaves = reference.target().map(|target| target.leaves());
+            for leaf in leaves.into_iter().flatten() {
+                if let Some(one) = leaf.as_any_document_reference() {
+                    let mut times = 1;
+                    if let Some(lookup) = one.lookup.filter(|_| is_create) {
+                        if lookup.consume {
+                            times += u64::from(self.costs.passes_of_a_deletion);
+                        }
+                        if lookup.choose_first.is_some() {
+                            times += u64::from(candidates);
+                        }
+                    }
+                    // The document that holds a list is read once for all values.
+                    let times = match leaf.as_list_element_reference() {
+                        Some(_) => 1,
+                        None => values.saturating_mul(times),
+                    };
+                    self.target(contract, one.contract_id, one.document_type_name, times)?;
+                }
+                if let DocumentPropertyReferenceTarget::DynamicDocument(one) = leaf {
+                    let at = |path: &str| data.get_optional_at_path(path).ok().flatten();
+                    let id = at(&one.contract_id_property).and_then(|id| id.to_identifier().ok());
+                    let name = at(&one.document_type_property).and_then(Value::as_text);
+                    if let (Some(id), Some(name)) = (id, name) {
+                        self.target(contract, Some(id), name, values)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Goes so many times through a document of a type of the contract itself, or of another one.
+    fn target(
+        &mut self,
+        contract: &DataContract,
+        other: Option<Identifier>,
+        name: &str,
+        times: u64,
+    ) -> Result<(), Error> {
+        if self.is_enough() {
+            return Ok(());
+        }
+        let other = match other.filter(|id| *id != contract.id()) {
+            None => None,
+            Some(id) => self.contract(id)?,
+        };
+        let contract = other.as_ref().map_or(contract, |other| &other.contract);
+        if let Some(document_type) = contract.document_type_optional_for_name(name) {
+            let most = Content::most_of(contract, document_type, self.platform_version);
+            self.add_content(most, times);
+        }
+        Ok(())
     }
 
     /// The bytes of all strings that a block checks: those of the document, and those that it writes
@@ -426,8 +636,8 @@ impl<C> Reads<'_, C> {
         document_type.fill_generated_properties(&mut data, self.platform_version)?;
         let all = texts_size(&data);
         let written = (all - sent).div_ceil(1024);
-        self.strings = self
-            .strings
+        self.contents = self
+            .contents
             .saturating_add(part(written, self.costs.kilobyte));
         Ok(all)
     }
@@ -452,7 +662,7 @@ impl<C> Reads<'_, C> {
             bytes.saturating_mul(steps).div_ceil(1_000),
             self.costs.pattern_steps,
         );
-        self.strings = self.strings.saturating_add(steps);
+        self.contents = self.contents.saturating_add(steps);
     }
 
     fn token(&mut self, transition: &TokenTransition) -> Result<(), Error> {
@@ -611,9 +821,10 @@ impl<C> Platform<C> {
             platform_version,
             cost: 0,
             loaded: 0,
-            strings: 0,
+            contents: 0,
             most,
             writes: WindowWrites::default(),
+            contracts: BTreeMap::new(),
         };
         match state_transition {
             StateTransition::Batch(batch) => {
@@ -628,7 +839,7 @@ impl<C> Platform<C> {
                         BatchedTransitionRef::Token(transition) => reads.token(transition)?,
                     }
                     read = read.saturating_add(reads.cost.saturating_sub(covered));
-                    if read.saturating_add(reads.strings) > most {
+                    if read.saturating_add(reads.contents) > most {
                         break;
                     }
                 }
@@ -639,6 +850,19 @@ impl<C> Platform<C> {
                     let contract = &contract.contract;
                     reads.add_levels(levels_of_moderation(contract, moderation.action()));
                     add_writes_of_moderation(&mut reads.writes, contract, moderation.action());
+                    let (content, passes) = content_of_moderation(
+                        contract,
+                        moderation.action(),
+                        costs,
+                        platform_version,
+                    );
+                    reads.add_content(content, passes.into());
+                    // The last approval of a team looks at all of them, and counts for each.
+                    if let ContractUserModerationAction::ApproveTeamAction { .. } =
+                        moderation.action()
+                    {
+                        reads.add(MOST_MODERATORS as u64, costs.address);
+                    }
                     // Together with what the document holds already, which only the state tells.
                     if let ContractUserModerationAction::ChangeDocumentFields {
                         document_type_name,
@@ -685,9 +909,11 @@ impl<C> Platform<C> {
                 reads.others(targets.map(|target| target.data_contract_id).collect())?;
             }
             StateTransition::DataContractCreate(create) => {
+                reads.add_unpacked(create.data_contract());
                 reads.others(named_by_contract(create.data_contract(), platform_version))?;
             }
             StateTransition::DataContractUpdate(update) => {
+                reads.add_unpacked(update.data_contract());
                 reads.others(named_by_contract(update.data_contract(), platform_version))?;
             }
             // These have nothing to do with a contract.
@@ -708,7 +934,7 @@ impl<C> Platform<C> {
             | StateTransition::IdentityTopUpFromShieldedPool(_)
             | StateTransition::IdentityKeyLimitsUpdate(_) => {}
         }
-        reads.cost = reads.cost.saturating_add(reads.strings);
+        reads.cost = reads.cost.saturating_add(reads.contents);
         let left = usual_limit(costs).saturating_sub(reads.cost);
         let drops = reads.drops(left)?;
         let most_drops = part(reads.writes.most(platform_version), costs.expired_tree);
@@ -750,7 +976,7 @@ impl DroppedTrees {
     }
 }
 
-fn part(count: u64, cost: u32) -> u64 {
+pub(super) fn part(count: u64, cost: u32) -> u64 {
     count.saturating_mul(cost.into())
 }
 
@@ -821,6 +1047,47 @@ fn levels_of_moderation(
         | ContractUserModerationAction::Unsuspend { .. }
         | ContractUserModerationAction::Warn { .. }
         | ContractUserModerationAction::ClearWarnings { .. } => IndexLevels::default(),
+    }
+}
+
+/// What the documents hold at most to which moderators do something, and how often a block goes through
+/// them.
+fn content_of_moderation(
+    contract: &DataContract,
+    action: &ContractUserModerationAction,
+    costs: &OrderCosts,
+    platform_version: &PlatformVersion,
+) -> (Content, u32) {
+    let of_type = |name: &str| {
+        let document_type = contract.document_type_optional_for_name(name);
+        document_type.map_or(Content::default(), |one| {
+            Content::most_of(contract, one, platform_version)
+        })
+    };
+    match action {
+        ContractUserModerationAction::DeleteDocument {
+            document_type_name, ..
+        }
+        | ContractUserModerationAction::DeleteSettledDocument {
+            document_type_name, ..
+        } => (of_type(document_type_name), costs.passes_of_a_deletion),
+        ContractUserModerationAction::ChangeDocumentFields {
+            document_type_name, ..
+        } => (of_type(document_type_name), costs.passes_of_a_change),
+        ContractUserModerationAction::RestoreDocument {
+            document_type_name, ..
+        } => (of_type(document_type_name), costs.passes_of_a_creation),
+        // It may delete one, and does not tell of which type.
+        ContractUserModerationAction::ApproveTeamAction { .. } => (
+            Content::most_in(contract, platform_version),
+            costs.passes_of_a_deletion,
+        ),
+        ContractUserModerationAction::Ban { .. }
+        | ContractUserModerationAction::Unban { .. }
+        | ContractUserModerationAction::Suspend { .. }
+        | ContractUserModerationAction::Unsuspend { .. }
+        | ContractUserModerationAction::Warn { .. }
+        | ContractUserModerationAction::ClearWarnings { .. } => (Content::default(), 0),
     }
 }
 

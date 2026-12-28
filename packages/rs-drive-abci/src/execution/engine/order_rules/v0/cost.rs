@@ -21,7 +21,7 @@ use dpp::version::OrderCosts;
 const CURVE_SIGNATURE_SIZE: usize = 96;
 
 /// The most that share what moderators earn: 16 of an elected team, and 15 that it can add.
-const MOST_MODERATORS: usize = 31;
+pub(in crate::execution::engine::order_rules) const MOST_MODERATORS: usize = 31;
 
 /// The longest that a transition of `size` bytes, with its witness, can take to run, in
 /// microseconds. It follows from what the transition says, so that every voter finds the same.

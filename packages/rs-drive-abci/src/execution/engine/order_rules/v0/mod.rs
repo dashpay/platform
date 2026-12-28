@@ -13,6 +13,7 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 pub(crate) use cost::static_cost;
+pub(super) use cost::MOST_MODERATORS;
 use dpp::dashcore::ChainLock;
 use dpp::state_transition::split_form::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, StateTransitionForm,
