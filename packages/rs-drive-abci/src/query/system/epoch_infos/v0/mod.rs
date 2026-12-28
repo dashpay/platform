@@ -137,7 +137,7 @@ mod tests {
         GetEpochsInfoResponse,
     };
     use dpp::block::block_info::BlockInfo;
-    use dpp::block::epoch::Epoch;
+    use dpp::block::epoch::{Epoch, MAX_EPOCH};
     use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
     use dpp::block::extended_epoch_info::ExtendedEpochInfo;
     use dpp::dashcore::Network;
@@ -511,5 +511,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The SDK clamps an epoch hint to the highest epoch, and asks for three epochs from there
+    /// because the next key would begin a new leading byte. The query is served, and proves
+    /// that nothing started.
+    #[test]
+    fn should_prove_no_started_epoch_from_the_highest_one() {
+        let (platform, state, version) = platform_in_epoch(1);
+        let response = platform
+            .query_epoch_infos_v0(
+                GetEpochsInfoRequestV0 {
+                    start_epoch: Some(u32::from(MAX_EPOCH)),
+                    count: 3,
+                    ascending: true,
+                    prove: true,
+                },
+                &state,
+                version,
+            )
+            .expect("expected query to succeed")
+            .into_data()
+            .expect("expected data");
+        let Some(get_epochs_info_response_v0::Result::Proof(proof)) = response.result else {
+            panic!("expected a proof");
+        };
+        let (verified_root, infos) =
+            Drive::verify_epoch_infos(&proof.grovedb_proof, 1, Some(MAX_EPOCH), 3, true, version)
+                .expect("expected the proof to verify");
+        assert_eq!(verified_root, root(&platform));
+        assert!(infos.is_empty());
     }
 }
