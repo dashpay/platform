@@ -303,6 +303,148 @@ fn should_raise_no_height_past_a_dropped_row() {
     );
 }
 
+/// G1 streaming identity 7 from 201, scanned through 300 with its height at 211, and a
+/// transfer at 250 whose row store failed: the row is owed.
+fn owing_250(now: Instant) -> Machine<Gen> {
+    let mut machine = streaming(201, now);
+    machine.on(Event::Checkpoint(210), now);
+    answer(&mut machine, G1, true, now);
+    machine.on(Event::Checkpoint(300), now);
+    machine.on(transfer_at(4, 250), now);
+    answer(&mut machine, G1, false, now);
+    machine
+}
+
+fn rejoin(machine: &mut Machine<Gen>, from: u64, at: Instant) {
+    machine.on(Event::Due, at);
+    machine.on(Event::Restart, at);
+    machine.on(
+        Event::Opened {
+            from: Some(from),
+            result: Ok(()),
+        },
+        at,
+    );
+}
+
+fn raised_to(actions: &[Action<Gen>]) -> Option<u64> {
+    stores(actions)
+        .first()
+        .and_then(|(_, changeset)| changeset.resume_heights.get(&id(7)).copied())
+}
+
+/// A node that leaves the owed row out when the generation rejoins does not carry a raise
+/// past it; once the row is served and durable, the raise goes on.
+#[test]
+fn should_hold_raises_below_an_owed_row_until_it_is_durable() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    let later = now + RAISE_INTERVAL;
+    rejoin(&mut machine, 211, later);
+    let held = machine.on(Event::Checkpoint(300), later);
+    assert_eq!(raised_to(&held), Some(250), "{held:?}");
+    answer(&mut machine, G1, true, later);
+
+    let much_later = later + RAISE_INTERVAL;
+    assert_eq!(
+        stores(&machine.on(transfer_at(4, 250), much_later)).len(),
+        1
+    );
+    answer(&mut machine, G1, true, much_later);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), much_later)),
+        Some(301)
+    );
+}
+
+/// Turning recording off and on keeps what is owed: the row seen proved is not passed.
+#[test]
+fn should_keep_an_owed_row_when_turned_off_and_on() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    machine.on(Event::Checkpoint(210), now);
+    answer(&mut machine, G1, true, now);
+    machine.on(Event::Checkpoint(300), now);
+    assert_eq!(stores(&machine.on(transfer_at(4, 250), now)).len(), 1);
+    // Turned off while the row is pending, then on again.
+    machine.on(Event::Disabled, now);
+    machine.on(start(&[(7, &[G1])]), now);
+    let later = now + RAISE_INTERVAL;
+    machine.on(
+        Event::Opened {
+            from: Some(211),
+            result: Ok(()),
+        },
+        later,
+    );
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), later)),
+        Some(250)
+    );
+}
+
+/// With two rows owed, the lower one becoming durable still holds raises below the other.
+#[test]
+fn should_hold_raises_below_each_owed_row() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 211, later);
+    machine.on(transfer_at(5, 270), later);
+    answer(&mut machine, G1, false, later);
+    let again = later + FIRST_BACKOFF * 2;
+    rejoin(&mut machine, 211, again);
+    machine.on(transfer_at(4, 250), again);
+    answer(&mut machine, G1, true, again);
+    let raise = machine.on(Event::Checkpoint(300), again + RAISE_INTERVAL);
+    assert_eq!(raised_to(&raise), Some(270), "{raise:?}");
+}
+
+/// An owed row whose start falls behind every window is passed only with a gap over it, and
+/// once that placement is durable it is no longer owed.
+#[test]
+fn should_cover_an_owed_row_with_the_placements_gap() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 211, later);
+    machine.on(ended(211, Failure::BehindWindow), later);
+    let placed = stores(&machine.on(Event::Tip(Some(100_001)), later));
+    let gap = &placed[0].1.gaps[0];
+    assert!(
+        gap.from_height.unwrap_or(0) <= 250 && 250 < gap.to_height,
+        "{gap:?}"
+    );
+    answer(&mut machine, G1, true, later);
+    let window = 100_001 - REPLAY_BLOCKS;
+    assert_eq!(machine.held(&G1, &id(7)), Some(window));
+    machine.on(Event::Restart, later);
+    machine.on(
+        Event::Opened {
+            from: Some(window),
+            result: Ok(()),
+        },
+        later,
+    );
+    let raise = machine.on(Event::Checkpoint(window + 10), later + RAISE_INTERVAL);
+    assert_eq!(raised_to(&raise), Some(window + 11));
+}
+
+/// A row below its identity's durable height that is dropped is not owed: raises go on.
+#[test]
+fn should_not_owe_a_row_below_the_durable_height() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    assert_eq!(stores(&machine.on(transfer_at(4, 150), now)).len(), 1);
+    answer(&mut machine, G1, false, now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 201, later);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), later)),
+        Some(301)
+    );
+}
+
 /// A raise whose store failed is tried again at the first checkpoint of the next open, not
 /// a raise interval later.
 #[test]
