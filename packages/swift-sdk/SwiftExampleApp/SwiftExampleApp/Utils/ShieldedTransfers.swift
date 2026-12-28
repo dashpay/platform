@@ -67,7 +67,9 @@ final class ShieldedTransfers: ObservableObject {
         directory: URL.applicationSupportDirectory.appending(path: "ShieldedTransfers", directoryHint: .isDirectory))
 
     private enum State {
-        case running
+        /// The id tells the transfer from one that began after its wallet was deleted and
+        /// added again.
+        case running(UUID)
         /// The failure holds its slot (`PaymentFailure.holdsSlot`). No record where it
         /// could not be read.
         case held(PaymentFailure, ShieldedTransferRecord?)
@@ -136,6 +138,11 @@ final class ShieldedTransfers: ObservableObject {
         return false
     }
 
+    private func isRunning(_ walletId: Data, as id: UUID) -> Bool {
+        if case .running(let running)? = states[walletId] { return running == id }
+        return false
+    }
+
     /// Why no other transfer may start, once one ended uncertain.
     func failure(of walletId: Data) -> PaymentFailure? {
         if case .held(let failure, _)? = states[walletId] { return failure }
@@ -153,7 +160,7 @@ final class ShieldedTransfers: ObservableObject {
     /// Runs `transfer`, described by `record`, as the only one of `walletId`. Returns
     /// false, without running it, while another one runs or may have gone through.
     /// Throws `ShieldedTransferNotRecorded`, without running it, where the record
-    /// cannot be kept.
+    /// cannot be kept. Nothing is kept of it where the wallet is deleted meanwhile.
     func run(
         _ record: ShieldedTransferRecord, from walletId: Data, _ transfer: () async throws -> Void
     ) async throws -> Bool {
@@ -170,10 +177,12 @@ final class ShieldedTransfers: ObservableObject {
         } catch {
             throw ShieldedTransferNotRecorded()
         }
-        states[walletId] = .running
+        let id = UUID()
+        states[walletId] = .running(id)
         do {
             try await transfer()
         } catch {
+            guard isRunning(walletId, as: id) else { throw error }
             guard let failure = PaymentFailure.ofPayment(error), failure.holdsSlot else {
                 try? forget(walletId)
                 throw error
@@ -187,7 +196,7 @@ final class ShieldedTransfers: ObservableObject {
             states[walletId] = .held(failure, record)
             throw error
         }
-        try? forget(walletId)
+        if isRunning(walletId, as: id) { try? forget(walletId) }
         return true
     }
 

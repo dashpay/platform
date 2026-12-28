@@ -454,12 +454,14 @@ struct WalletInfoView: View {
 
     /// The Delete Wallet confirmation. With open pending operations it also
     /// says that deleting only removes their records. Rust lists no shielded
-    /// transfer among them, so one that the app holds (`ShieldedTransfers`)
-    /// counts beside them.
+    /// transfer among them, so the one of `walletId` that runs or that may have
+    /// gone through (`ShieldedTransfers`) counts beside them.
     static func deleteWalletMessage(
-        openPendingOperations listed: Int?, holdsShieldedTransfer: Bool = false
+        openPendingOperations listed: Int?,
+        shieldedTransferOf walletId: Data? = nil, in transfers: ShieldedTransfers = .shared
     ) -> String {
-        let openPendingOperations = listed.map { $0 + (holdsShieldedTransfer ? 1 : 0) }
+        let hasShieldedTransfer = walletId.map { !transfers.permitsTransfer(from: $0) } ?? false
+        let openPendingOperations = listed.map { $0 + (hasShieldedTransfer ? 1 : 0) }
         let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
         if openPendingOperations == 0 { return base }
         let subject: String
@@ -795,7 +797,7 @@ struct WalletInfoView: View {
             } message: {
                 Text(Self.deleteWalletMessage(
                     openPendingOperations: openPendingOperationsAtDelete,
-                    holdsShieldedTransfer: ShieldedTransfers.shared.failure(of: wallet.walletId) != nil))
+                    shieldedTransferOf: wallet.walletId))
             }
             .sheet(
                 isPresented: Binding(

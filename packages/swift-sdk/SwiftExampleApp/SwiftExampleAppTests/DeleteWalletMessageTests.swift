@@ -1,3 +1,4 @@
+import SwiftDashSDK
 import XCTest
 @testable import SwiftExampleApp
 
@@ -27,13 +28,29 @@ final class DeleteWalletMessageTests: XCTestCase {
     }
 
     /// Rust lists none for it, and the record goes with the wallet.
-    func testShouldCountAShieldedTransferThatMayHaveGoneThrough() {
-        for (listed, said) in [(0, "1 pending operation "), (2, "3 pending operations ")] {
-            let message = WalletInfoView.deleteWalletMessage(
-                openPendingOperations: listed, holdsShieldedTransfer: true)
-            XCTAssertTrue(message.contains(said), message)
-            XCTAssertTrue(message.contains("may already have executed or may still execute"), message)
+    func testShouldCountAShieldedTransferThatRunsOrMayHaveGoneThrough() async {
+        let walletId = Data(repeating: 1, count: 32)
+        let transfers = ShieldedTransfers()
+        func message(_ listed: Int?, of walletId: Data) -> String {
+            WalletInfoView.deleteWalletMessage(
+                openPendingOperations: listed, shieldedTransferOf: walletId, in: transfers)
         }
+        func assertCounted(_ state: String) {
+            for (listed, said) in [(0, "1 pending operation "), (2, "3 pending operations ")] {
+                let message = message(listed, of: walletId)
+                XCTAssertTrue(message.contains(said), "\(state): \(message)")
+                XCTAssertTrue(message.contains("may already have executed or may still execute"), message)
+            }
+            XCTAssertFalse(message(0, of: Data(repeating: 2, count: 32)).contains("pending operation"), state)
+        }
+        XCTAssertFalse(message(0, of: walletId).contains("pending operation"))
+
+        let record = ShieldedTransferRecord(credits: 1, recipient: "bob", address: "tdash1x", startedAt: .now)
+        _ = try? await transfers.run(record, from: walletId) {
+            assertCounted("running")
+            throw PlatformWalletError.walletOperation("x", payment: .maybeSent)
+        }
+        assertCounted("held")
     }
 
     func testShouldKeepTheWarningWhenThePendingOperationsCouldNotBeRead() {

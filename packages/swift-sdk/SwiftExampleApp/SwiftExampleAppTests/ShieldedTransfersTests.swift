@@ -267,6 +267,38 @@ final class ShieldedTransfersTests: XCTestCase {
         try allowRemoval(true)
     }
 
+    /// Its confirmation said that the transfer may still execute. How it ends is not kept
+    /// for a wallet that is gone, and does not touch a transfer of the wallet added again.
+    func testShouldKeepNoRecordOfAWalletDeletedMeanwhile() async throws {
+        let transfers = started()
+        let file = try XCTUnwrap(transfers.recordURL(of: walletId))
+        for end in [nil, error(notSent), error(.maybeSent)] as [Error?] {
+            _ = try? await transfers.run(record, from: walletId) {
+                try transfers.forget(walletId)
+                if let end { throw end }
+            }
+            XCTAssertTrue(transfers.permitsTransfer(from: walletId))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+            let (gate, opener) = AsyncStream.makeStream(of: Void.self)
+            let first = Task {
+                _ = try? await transfers.run(record, from: walletId) {
+                    for await _ in gate {}
+                    if let end { throw end }
+                }
+            }
+            while !transfers.isRunning(walletId) { await Task.yield() }
+            try transfers.forget(walletId)
+            let isSent = try await transfers.run(record, from: walletId) {
+                opener.finish()
+                await first.value
+                XCTAssertTrue(transfers.isRunning(walletId))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            }
+            XCTAssertTrue(isSent)
+        }
+    }
+
     /// The hold goes by the wallet's id alone. No other network has a wallet of that id
     /// that could release it: the store keeps one row for an id, whatever its network.
     func testShouldKnowOneWalletByAnIdOnWhateverNetwork() throws {
