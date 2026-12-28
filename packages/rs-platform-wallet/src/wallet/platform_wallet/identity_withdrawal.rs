@@ -356,12 +356,12 @@ impl PlatformWallet {
             .with_document_id(&document_id);
         let (document, metadata) = Document::fetch_with_metadata(self.sdk(), query, None).await?;
         // A node behind the block that used the nonce shows the documents from before it,
-        // which tells nothing. Asked again later.
+        // which tells nothing. Asked again, however old the record is.
         if metadata.height < consumed_by_height {
             tracing::debug!(identity = %withdrawal.identity_id, consumed_by_height,
                 proved_at = metadata.height,
                 "the withdrawal document was read before the block that used the nonce");
-            return Ok(Attribution::Unknown);
+            return Ok(Attribution::ReadBehind);
         }
         let Some(document) = document else {
             return Ok(Attribution::NotLanded);

@@ -376,13 +376,13 @@ impl PlatformWallet {
                     IdentityBalance::fetch_with_metadata(self.sdk(), top_up.identity_id, None)
                         .await?;
                 // A node behind the block that used the nonces up shows a balance from before
-                // it, which tells nothing. Not an error: the engine asks again later, and stops
-                // asking when its wait for an attribution is over.
+                // it, which tells nothing. Not an error, and not an answer the wait for an
+                // attribution may end on: the engine asks again, however old the record is.
                 if metadata.height < consumed_by_height {
                     tracing::debug!(identity = %top_up.identity_id, consumed_by_height,
                         proved_at = metadata.height,
                         "the identity's balance was proved before the block that used the nonces");
-                    return Ok(Attribution::Unknown);
+                    return Ok(Attribution::ReadBehind);
                 }
                 Ok(match balance {
                     Some(balance) if balance > top_up.balance_before => Attribution::Landed {
