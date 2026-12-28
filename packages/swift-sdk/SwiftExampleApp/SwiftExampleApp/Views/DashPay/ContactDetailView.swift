@@ -37,6 +37,11 @@ struct ContactDetailView: View {
     /// The contact, while the Send form that pays them privately is open.
     @State private var privateRecipient: FixedShieldedRecipient?
     @ObservedObject private var reads = ContactRequestReads.shared
+    /// The private payments this identity received, of all its contacts.
+    @State private var receivedPrivately = ReceivedPaymentsRead()
+    /// Bumped when the contact requests, which tell whose address a payment was
+    /// paid to, were read further.
+    @State private var requestReads = 0
     @State private var showAliasEditor = false
     @State private var showNoteEditor = false
     @State private var isRefreshingPayments = false
@@ -179,6 +184,10 @@ struct ContactDetailView: View {
             KeyExchangeRotationState(of: pair, activity: activity, holds: rotationHolds, latest: latest)
         )
         .readsLatestRequests(of: pair, walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
+        .readsReceivedPayments(
+            of: identity.identityId, walletId: identity.wallet?.walletId, reload: requestReads,
+            into: $receivedPrivately)
+        .onChange(of: reads.state(of: identity.persistentModelID)) { _, _ in requestReads += 1 }
         // An attempt that began or ended, here or on another screen
         .onChange(of: activity.running) { _, _ in latestReads += 1 }
         .navigationTitle(displayName)
@@ -407,9 +416,14 @@ struct ContactDetailView: View {
         privateRecipient = FixedShieldedRecipient(name: displayName, address: address, latest: latest)
     }
 
+    private var allPayments: [ContactPayment] {
+        contactPayments(core: payments, received: receivedPrivately.received, contactId: contactId)
+    }
+
     private var paymentsSection: some View {
-        Section {
-            if payments.isEmpty {
+        let allPayments = allPayments
+        return Section {
+            if allPayments.isEmpty {
                 if isRefreshingPayments {
                     // Loading: single inline ProgressView.
                     HStack(spacing: 10) {
@@ -424,9 +438,25 @@ struct ContactDetailView: View {
                         .foregroundColor(.secondary)
                 }
             } else {
-                ForEach(payments, id: \.txid) { payment in
-                    PaymentHistoryRow(payment: payment)
+                ForEach(allPayments) { payment in
+                    switch payment {
+                    case .core(let payment): PaymentHistoryRow(payment: payment)
+                    case .received(let payment): PrivatePaymentRow(payment: payment)
+                    }
                 }
+            }
+
+            if let note = receivedPrivately.note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundColor(receivedPrivately.failure == nil ? .secondary : .red)
+                    .accessibilityIdentifier("dashpay.detail.privatePayments.note")
+            }
+            if privatePayment == .pay {
+                Text(PrivatePaymentTexts.sentPrivately)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.sentPrivatelyNote")
             }
 
             if let paymentsError {
@@ -437,7 +467,7 @@ struct ContactDetailView: View {
             }
         } header: {
             HStack {
-                Text("Payments (\(payments.count))")
+                Text("Payments (\(allPayments.count))")
                 Spacer()
                 Button {
                     refreshPayments()

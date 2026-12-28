@@ -30,6 +30,8 @@ struct DashPayTabView: View {
     /// Device-local contact metadata (alias / note / hide / DPNS
     /// hint) shared with every child view via the environment.
     @StateObject private var contactMeta = DashPayContactMetaStore()
+    /// The private payments of the identity the tab acts as.
+    @State private var receivedPrivately = ReceivedPaymentsRead()
 
     @State private var segment: DashPaySegment = .contacts
     @State private var showAddContact = false
@@ -810,18 +812,37 @@ struct DashPayTabView: View {
                 .filter { $0.typeTag == 12 && $0.userIdentityId == identity.identityId }
                 .reduce(0) { $0 + $1.confirmed + $1.unconfirmed }
         }()
-        return HStack {
-            Label("Received from contacts", systemImage: "arrow.down.left.circle")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Spacer()
-            Text(String(format: "%.8f DASH", Double(duffs) / 100_000_000))
-                .font(.caption)
-                .fontWeight(.medium)
+        return VStack(spacing: 6) {
+            HStack {
+                Label("Received from contacts", systemImage: "arrow.down.left.circle")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text(String(format: "%.8f DASH", Double(duffs) / 100_000_000))
+                    .font(.caption)
+                    .fontWeight(.medium)
+            }
+            .accessibilityIdentifier("dashpay.receivedBalance")
+            // Credits in the identity's own shielded account, never coins: they
+            // stand on their own and are not added to the line above.
+            if let received = receivedPrivately.received {
+                HStack {
+                    Label("Received privately from contacts", systemImage: "lock.circle")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text(received.isEstablished
+                        ? formatCreditsAsDash(received.unspentFromContacts) : "Not known yet")
+                        .font(.caption)
+                        .fontWeight(.medium)
+                }
+                .accessibilityIdentifier("dashpay.receivedPrivately")
+            }
         }
         .padding(.horizontal)
         .padding(.bottom, 6)
-        .accessibilityIdentifier("dashpay.receivedBalance")
+        .readsReceivedPayments(
+            of: identity.identityId, walletId: identity.wallet?.walletId, into: $receivedPrivately)
     }
 
     private func headerDisplayName(

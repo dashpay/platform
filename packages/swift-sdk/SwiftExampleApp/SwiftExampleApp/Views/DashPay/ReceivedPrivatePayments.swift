@@ -1,0 +1,229 @@
+import Foundation
+import SwiftDashSDK
+import SwiftUI
+
+/// What the wallet last said of the private payments an identity received
+/// (`PlatformWalletManager.receivedShieldedPayments`). A busy wallet keeps the
+/// last answer, to read again; any other failure takes its place.
+struct ReceivedPaymentsRead: Equatable {
+    private(set) var received: ReceivedShieldedPayments?
+    private(set) var failure: String?
+    private(set) var isBusy = false
+
+    mutating func apply(_ result: Result<ReceivedShieldedPayments, Error>) {
+        switch result {
+        case .success(let received):
+            self = ReceivedPaymentsRead(received: received)
+        case .failure(let error):
+            if case .shieldedBalanceBusy? = error as? PlatformWalletError {
+                isBusy = true
+            } else {
+                self = ReceivedPaymentsRead(failure: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Why the list says nothing of private payments yet, nil once it does.
+    var note: String? {
+        if let failure { return "Private payments could not be read: \(failure)" }
+        if received?.isEstablished == false {
+            return "Private payments are not known yet. A shielded sync reads them."
+        }
+        return nil
+    }
+}
+
+private struct ReceivedPaymentsReader: ViewModifier {
+    let walletId: Data?
+    let identityId: Data
+    let reload: Int
+    @Binding var read: ReceivedPaymentsRead
+
+    @EnvironmentObject private var walletManager: PlatformWalletManager
+    @State private var syncs = 0
+    /// The identity that `read` is of.
+    @State private var readIdentity: Data?
+
+    private struct Inputs: Equatable {
+        let walletId: Data?
+        let identityId: Data
+        let reload: Int
+        let syncs: Int
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: Inputs(walletId: walletId, identityId: identityId, reload: reload, syncs: syncs)) {
+                await readUntilSettled()
+            }
+            .onReceive(walletManager.$lastShieldedSyncEvent) { event in
+                guard let walletId, ShieldedSyncEventScope.covers(event, walletId: walletId) else { return }
+                syncs += 1
+            }
+    }
+
+    /// Reads, and again after a pause while the wallet is busy. A newer trigger
+    /// cancels the task, and a cancelled one applies nothing.
+    private func readUntilSettled() async {
+        // One identity's payments never stand for another's
+        if readIdentity != identityId { read = ReceivedPaymentsRead() }
+        readIdentity = identityId
+        guard let walletId else { return }
+        repeat {
+            let result: Result<ReceivedShieldedPayments, Error>
+            do {
+                result = .success(
+                    try await walletManager.receivedShieldedPayments(walletId: walletId, identityId: identityId))
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            read.apply(result)
+            if read.isBusy { try? await Task.sleep(for: ShieldedTipBalanceState.busyRetryDelay) }
+        } while read.isBusy && !Task.isCancelled
+    }
+}
+
+extension View {
+    /// Keeps `read` at the private payments `identityId` received: read when the
+    /// view appears, after each shielded sync of the wallet and when `reload`
+    /// changes.
+    func readsReceivedPayments(
+        of identityId: Data, walletId: Data?, reload: Int = 0, into read: Binding<ReceivedPaymentsRead>
+    ) -> some View {
+        modifier(ReceivedPaymentsReader(walletId: walletId, identityId: identityId, reload: reload, read: read))
+    }
+}
+
+/// One payment on a contact's page: on the Core chain, or a private one the
+/// identity received.
+enum ContactPayment: Identifiable {
+    case core(PersistentDashpayPayment)
+    case received(ReceivedShieldedPayment)
+
+    var id: String {
+        switch self {
+        case .core(let payment): return payment.txid
+        case .received(let payment): return "private-" + payment.noteCommitment.toHexString()
+        }
+    }
+
+    /// Nil when it is not known.
+    var date: Date? {
+        switch self {
+        case .core(let payment): return payment.createdAt
+        case .received(let payment): return payment.firstSeen
+        }
+    }
+}
+
+/// The payments with `contactId`, newest first: those on the Core chain, and the
+/// private ones paid to the address this contact was given. One whose date is
+/// not known, as on a restored wallet, comes last.
+func contactPayments(
+    core: [PersistentDashpayPayment], received: ReceivedShieldedPayments?, contactId: Data
+) -> [ContactPayment] {
+    let privately = (received?.payments ?? []).filter { $0.paidTo == .ofContact(contactId) }
+    return (core.map(ContactPayment.core) + privately.map(ContactPayment.received))
+        .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+}
+
+/// The words about private payments that several screens use.
+enum PrivatePaymentTexts {
+    static let needsOthers = "This is not more than the fee of a private payment, so it cannot be spent on "
+        + "its own."
+    static let sentPrivately = "Private payments you sent are listed in Shielded Activity only."
+}
+
+/// Where a received private payment arrived, for a row of Shielded Activity.
+struct PrivatePaymentOrigin: Equatable {
+    /// The identity that received it.
+    let identityId: Data
+    let paidTo: PaidShieldedAddress
+
+    /// It says whose address was paid. That is not who paid: anyone who knows the
+    /// address can. `contactName` names the contact where `paidTo` has one.
+    func text(identityName: String, contactName: (Data) -> String) -> String {
+        switch paidTo {
+        case .ofContact(let contact):
+            return "At the private address \(identityName) gave \(contactName(contact))"
+        case .ofUnknownContact:
+            return "At a private address \(identityName) gave a contact. Read the contact requests to see which."
+        case .other:
+            return "At the private address of \(identityName)"
+        }
+    }
+}
+
+/// The origin of each private payment that `identities` received, by its note
+/// commitment. An identity that cannot be read is left out. A busy wallet fails
+/// the whole read, to be made again.
+@MainActor
+func privatePaymentOrigins(
+    of identities: [Data], read: @MainActor (Data) async throws -> ReceivedShieldedPayments
+) async throws -> [Data: PrivatePaymentOrigin] {
+    var origins: [Data: PrivatePaymentOrigin] = [:]
+    for identityId in identities {
+        do {
+            for payment in try await read(identityId).payments {
+                origins[payment.noteCommitment] = PrivatePaymentOrigin(
+                    identityId: identityId, paidTo: payment.paidTo)
+            }
+        } catch {
+            if case .shieldedBalanceBusy? = error as? PlatformWalletError { throw error }
+            SDKLogger.error("Could not read the private payments of an identity: \(error.localizedDescription)")
+        }
+    }
+    return origins
+}
+
+extension [Data: PrivatePaymentOrigin] {
+    /// The origin of the payment that a Shielded Activity row stands for, by its
+    /// kind and its concatenated note commitments; nil for any other row.
+    func origin(kindTag: Int, noteCmxs: Data) -> PrivatePaymentOrigin? {
+        guard kindTag == 2 else { return nil }
+        let bytes = Data(noteCmxs)
+        return stride(from: 0, to: bytes.count, by: 32).lazy
+            .compactMap { self[bytes.subdata(in: $0..<Swift.min($0 + 32, bytes.count))] }
+            .first
+    }
+}
+
+/// A payment to the private address a contact was given, on the contact's page.
+struct PrivatePaymentRow: View {
+    let payment: ReceivedShieldedPayment
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lock.circle.fill")
+                .foregroundColor(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Received privately")
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                Text(payment.firstSeen.map { "Seen \($0.formatted(date: .abbreviated, time: .shortened))" }
+                    ?? "Date not known")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                if payment.needsOthersToSpend, !payment.isSpent {
+                    Text(PrivatePaymentTexts.needsOthers)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("dashpay.detail.privatePayment.belowFee")
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(formatCreditsAsDash(payment.credits))
+                    .font(.subheadline.monospacedDigit())
+                    .fontWeight(.semibold)
+                Text(payment.isSpent ? "Spent" : "Not spent")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dashpay.detail.privatePayment")
+    }
+}
