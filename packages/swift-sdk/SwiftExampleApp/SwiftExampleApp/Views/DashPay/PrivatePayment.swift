@@ -77,12 +77,13 @@ enum PrivatePaymentOffer: Equatable {
 
     /// What stands in place of **Send Dash**, nil where that stands.
     /// `received` is the wallet's answer of the contact's latest request, by which it
-    /// refuses a Core payment; nil when it could not say.
+    /// refuses a Core payment; nil when it could not say. It names **Pay privately**
+    /// only while the page offers that.
     func textInPlaceOfSendDash(for received: LatestContactRequest?) -> String? {
         guard received == .throughKeyExchange else { return nil }
         return "This contact cannot be paid on the Core chain yet: their request came through a key "
             + "exchange and gives no Core address."
-            + (self == .noAddress ? "" : " Pay privately instead.")
+            + (self == .pay ? " Pay privately instead." : "")
     }
 
     /// The control to read the requests, nil where there is none to offer.

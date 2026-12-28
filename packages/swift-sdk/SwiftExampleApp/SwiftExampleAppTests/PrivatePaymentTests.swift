@@ -112,13 +112,16 @@ final class PrivatePaymentTests: XCTestCase {
         }
         let text = "This contact cannot be paid on the Core chain yet: their request came through a key "
             + "exchange and gives no Core address."
-        for offer in [PrivatePaymentOffer.pay, .unread(.notRead), .unread(.failed("x"))] {
-            XCTAssertEqual(
-                offer.textInPlaceOfSendDash(for: .throughKeyExchange), text + " Pay privately instead.")
-        }
         XCTAssertEqual(
-            PrivatePaymentOffer.noAddress.textInPlaceOfSendDash(for: .throughKeyExchange), text,
-            "the next line says that they cannot be paid privately either")
+            PrivatePaymentOffer.pay.textInPlaceOfSendDash(for: .throughKeyExchange), text + " Pay privately instead.")
+        for offer in [
+            PrivatePaymentOffer.noAddress, .unread(.notRead), .unread(.reading), .unread(.incomplete("x")),
+            .unread(.failed("x")),
+        ] {
+            XCTAssertEqual(
+                offer.textInPlaceOfSendDash(for: .throughKeyExchange), text,
+                "it names no control that the page does not offer")
+        }
     }
 
     // MARK: - The address
