@@ -188,9 +188,10 @@ pub(crate) struct Sent {
     pub(crate) delivery: SentDelivery,
     /// Platform's refusal, when it is the reason the send ended: the first node a dispatch
     /// reached answered with it, and no dispatch of these bytes before it may have delivered
-    /// them ([`TrackedBroadcast::refusal`]). It is that node's word and not a proof, so
-    /// `delivery` stays [`SentDelivery::MaybeDelivered`] and the record stays as it is. It
-    /// says nothing of an earlier attempt of the operation, signed as other bytes
+    /// them ([`TrackedBroadcast::refusal`]), a rebroadcast that ran beside the send included
+    /// ([`Outbox::refusal_as_reason`]). It is that node's word and not a proof, so `delivery`
+    /// stays [`SentDelivery::MaybeDelivered`] and the record stays as it is. It says nothing
+    /// of an earlier attempt of the operation, signed as other bytes
     /// ([`Outbox::send_further_attempt`]).
     pub(crate) refusal: Option<Box<ConsensusError>>,
 }
@@ -805,7 +806,7 @@ impl Outbox {
                     id,
                     hash,
                     delivery: SentDelivery::MaybeDelivered(error),
-                    refusal,
+                    refusal: self.refusal_as_reason(id, &hash, refusal),
                 })
             }
             Ok(BroadcastDelivery::NeverDelivered(never_sent)) => {
@@ -967,7 +968,7 @@ impl Outbox {
                     id,
                     hash: submission.hash,
                     delivery: SentDelivery::MaybeDelivered(error),
-                    refusal,
+                    refusal: self.refusal_as_reason(id, &submission.hash, refusal),
                 })
             }
             BroadcastDelivery::NeverDelivered(never_sent) => {
@@ -991,6 +992,35 @@ impl Outbox {
             }),
             Some(_) | None => Ok(()),
         }
+    }
+
+    /// `refusal`, which the tracker gave as the reason a send of the attempt `hash` ended, when
+    /// the record agrees that no other send of those bytes ran beside it.
+    ///
+    /// The tracker sees the dispatches of its own send only. A rebroadcast can run beside a
+    /// send that is still under way, and a node it reached may hold the bytes: the refusal can
+    /// then be its effect (the address nonce it used). A rebroadcast is counted on the record
+    /// before its dispatch, so a record that counts none had none before the refusal came
+    /// back. A record that counts one, whose attempt a node admitted, that was resolved
+    /// meanwhile or that cannot be read gives no reason, and the caller waits for the result.
+    fn refusal_as_reason(
+        &self,
+        id: OperationId,
+        hash: &[u8; 32],
+        refusal: Option<Box<ConsensusError>>,
+    ) -> Option<Box<ConsensusError>> {
+        let refusal = refusal?;
+        let record = self.store.get(id).ok().flatten()?;
+        let sent_by_this_send_only = record.state == OperationState::Dispatched
+            && record.rebroadcasts == 0
+            && record.attempts.last().is_some_and(|latest| {
+                latest.hash == *hash
+                    && match latest.dispatch {
+                        DispatchState::MaybeSent => true,
+                        DispatchState::NotYet | DispatchState::Admitted => false,
+                    }
+            });
+        sent_by_this_send_only.then_some(refusal)
     }
 
     /// Note what the dispatches proved. The record is already marked

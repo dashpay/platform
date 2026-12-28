@@ -1780,6 +1780,87 @@ async fn should_take_the_legacy_fallback_before_reporting_a_refusal_of_the_split
     assert!(fixture.address_is_held());
 }
 
+/// The resume pass can send a record's bytes again while its first send is still under way,
+/// and a node that one reached may hold them. The refusal that then ends the first send can
+/// be the effect of that delivery, so it is not shown as the reason: the result is waited
+/// for, as after any send that may have been delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_wait_for_the_result_when_the_bytes_were_sent_again_beside_a_refused_send() {
+    for admitted in [false, true] {
+        let mut fixture = answered(consensus_refusal(&not_enough_funds())).await;
+        let store = Arc::clone(fixture.wallet.outbox().store());
+        let wallet_id = fixture.wallet.wallet_id();
+        fixture.wallet.outbox().on_stage(move |stage| {
+            if stage == Stage::Dispatched {
+                let record = &store.open_operations(wallet_id).unwrap()[0];
+                store.note_rebroadcast(record.id, now()).unwrap();
+                if admitted {
+                    store
+                        .note_delivery(record.id, DispatchState::Admitted)
+                        .unwrap();
+                }
+            }
+        });
+
+        let error = fixture.top_up().await.unwrap_err();
+
+        let (broadcasts, waits, _) = fixture.submissions().await;
+        assert_eq!((broadcasts, waits), (1, 1), "{admitted}: {error:?}");
+        assert_matches!(
+            &error,
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+        );
+        assert!(!error.is_platform_refusal(), "{admitted}: {error:?}");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(fixture.address_is_held());
+    }
+}
+
+/// The same of the legacy form sent after the split form's `WitnessesForbidden`: a
+/// rebroadcast that ran beside its send takes its refusal as the reason away.
+#[tokio::test]
+async fn should_wait_for_the_result_when_the_legacy_form_was_sent_again_beside_its_refused_send() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+    let request = legacy.broadcast_request_for_state_transition().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    save(
+        &directory,
+        &request,
+        &consensus_refusal(&not_enough_funds()),
+    );
+    fixture
+        .sdk
+        .mock()
+        .load_expectations_sync(directory.path())
+        .unwrap();
+    let store = Arc::clone(fixture.wallet.outbox().store());
+    let wallet_id = fixture.wallet.wallet_id();
+    let sends = AtomicUsize::new(0);
+    fixture.wallet.outbox().on_stage(move |stage| {
+        // The second send is the legacy form's.
+        if stage == Stage::Dispatched && sends.fetch_add(1, Ordering::SeqCst) == 1 {
+            let record = &store.open_operations(wallet_id).unwrap()[0];
+            store.note_rebroadcast(record.id, now()).unwrap();
+        }
+    });
+
+    let error = fixture.top_up().await.unwrap_err();
+
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+    );
+    assert!(!error.is_platform_refusal(), "{error:?}");
+    assert_eq!(fixture.sdk.mock().request_count(&request).await, 1);
+    let wait = default_wait_request(legacy.id(), split_version());
+    assert_eq!(fixture.sdk.mock().request_count(&wait).await, 1);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.rebroadcasts, 1);
+    assert!(fixture.address_is_held());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_wait_for_and_replay_the_exact_split_top_up() {
     let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
