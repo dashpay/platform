@@ -526,14 +526,19 @@ impl DocumentTypeRef<'_> {
                 enters,
                 platform_version,
             )?,
-            DocumentType::V2(v2) => enter_only_indexes(
-                &mut v2.indices,
-                &mut v2.index_structure,
-                &v2.flattened_properties,
-                &v2.name,
-                enters,
-                platform_version,
-            )?,
+            DocumentType::V2(v2) => {
+                enter_only_indexes(
+                    &mut v2.indices,
+                    &mut v2.index_structure,
+                    &v2.flattened_properties,
+                    &v2.name,
+                    enters,
+                    platform_version,
+                )?;
+                if v2.big_sums {
+                    v2.index_structure.mark_big_sums();
+                }
+            }
         }
         Ok(document_type)
     }

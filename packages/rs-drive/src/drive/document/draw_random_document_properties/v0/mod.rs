@@ -79,9 +79,8 @@ impl Drive {
         Ok(drawn)
     }
 
-    /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document holding a
-    /// value of its range in the place of each pending one: every value of an integer type
-    /// takes the same bytes, in the document and in an index key.
+    /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document as if drawn
+    /// ([`as_if_drawn`]).
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn prepay_random_document_draw_v0(
@@ -94,31 +93,11 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<FeeResult, Error> {
-        let mut drawn_document = document.clone();
-        if !document_type.write_pending_random_properties(&mut drawn_document, |_, range| {
-            Some(range.minimum())
-        })? {
+        let Some(drawn_document) = as_if_drawn(document, document_type)? else {
             return Ok(FeeResult::default());
-        }
-
-        // A type whose documents expire prices the draw's bytes by the lifetime the document
-        // has left, as its insert prices its own (`add_document_ttl_operations`): they live as
-        // long as the document
-        let ttl_pricing = document_type
-            .documents_ttl_seconds()
-            .map(|ttl_seconds| {
-                document_ttl_pricing(
-                    document_remaining_lifetime_ms(
-                        document.created_at(),
-                        ttl_seconds,
-                        block_info.time_ms,
-                    )?,
-                    self.config.epoch_time_length_s,
-                    self.config.epochs_per_era,
-                    &platform_version.fee_version,
-                )
-            })
-            .transpose()?;
+        };
+        let ttl_pricing =
+            self.drawn_bytes_ttl_pricing(document, document_type, block_info, platform_version)?;
 
         let stored_length = document
             .serialize(document_type, contract, platform_version)?
@@ -178,10 +157,91 @@ impl Drive {
         Ok(prepayment)
     }
 
+    /// Generation 0 of [`Self::prepay_random_document_draw_change`]: what the entries the draw
+    /// adds to the indexes take more for `changed` than for `stored`. The bytes it adds to the
+    /// document itself stay those the creation prepaid, the values and what the lengths written
+    /// beside it may grow by ([`item_growth`]), so neither document is serialized.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(super) fn prepay_random_document_draw_change_v0(
+        &self,
+        stored: Option<&Document>,
+        changed: &Document,
+        owner_id: Identifier,
+        contract: &DataContract,
+        document_type: DocumentTypeRef,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<FeeResult, Error> {
+        let price_entries = |document: &Document| -> Result<FeeResult, Error> {
+            let Some(drawn_document) = as_if_drawn(document, document_type)? else {
+                return Ok(FeeResult::default());
+            };
+            let mut drive_operations = vec![];
+            self.add_estimated_drawn_index_entries_v0(
+                &drawn_document,
+                owner_id,
+                contract,
+                document_type,
+                self.drawn_bytes_ttl_pricing(
+                    document,
+                    document_type,
+                    block_info,
+                    platform_version,
+                )?,
+                block_info,
+                transaction,
+                &mut drive_operations,
+                platform_version,
+            )?;
+            self.calculate_fee(
+                None,
+                Some(drive_operations),
+                &block_info.epoch,
+                platform_version,
+            )
+        };
+        let after = price_entries(changed)?;
+        let before = stored.map(price_entries).transpose()?.unwrap_or_default();
+        Ok(FeeResult::default_with_fees(
+            after.storage_fee.saturating_sub(before.storage_fee),
+            after.processing_fee.saturating_sub(before.processing_fee),
+        ))
+    }
+
+    /// How the bytes the draw writes for `document` are priced when its type's documents expire:
+    /// by the lifetime the document has left, as its insert prices its own
+    /// (`add_document_ttl_operations`), since they live as long as the document.
+    fn drawn_bytes_ttl_pricing(
+        &self,
+        document: &Document,
+        document_type: DocumentTypeRef,
+        block_info: &BlockInfo,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<EphemeralPricing>, Error> {
+        document_type
+            .documents_ttl_seconds()
+            .map(|ttl_seconds| {
+                document_ttl_pricing(
+                    document_remaining_lifetime_ms(
+                        document.created_at(),
+                        ttl_seconds,
+                        block_info.time_ms,
+                    )?,
+                    self.config.epoch_time_length_s,
+                    self.config.epochs_per_era,
+                    &platform_version.fee_version,
+                )
+            })
+            .transpose()
+    }
+
     /// Adds to `drive_operations` the estimated cost of the entries `document` takes in the
     /// indexes of `document_type` holding a `sys.random` property, on the levels all indexes of
     /// the type make (`entering_only_indexes`). The entries are gathered as the insert gathers a
-    /// document's index entries in a dry run, with the layers above the type estimated as for any document insert and the storage flags the create writes them with.
+    /// document's index entries in a dry run, with the layers above the type estimated as for
+    /// any document insert and the storage flags the create writes them with.
     /// As the insert, the dry run first completes the document with the values of the derived
     /// index properties (`with_derived_index_values`), which a create's document does not carry
     /// yet, estimated: nothing is read, and the reads are priced by their worst case. Adds
@@ -346,6 +406,19 @@ impl Drive {
         )?;
         Ok(true)
     }
+}
+
+/// `document` holding a value of its range in the place of each pending one: every value of an
+/// integer type takes the same bytes, in the document and in an index key. `None` for a document
+/// that waits for no value.
+fn as_if_drawn(
+    document: &Document,
+    document_type: DocumentTypeRef,
+) -> Result<Option<Document>, Error> {
+    let mut drawn = document.clone();
+    let waited = document_type
+        .write_pending_random_properties(&mut drawn, |_, range| Some(range.minimum()))?;
+    Ok(waited.then_some(drawn))
 }
 
 /// The bytes an item takes more when its value grows from `from` to `to` bytes: the value's,
@@ -1565,7 +1638,7 @@ mod tests {
     }
 
     /// The create pays for every byte the draw adds to an empty state, where no index branch
-    /// exists yet: the value in the document and the entries it moves or creates.
+    /// exists yet: the value in the document and the entries it adds.
     #[test]
     fn should_prepay_at_least_the_storage_the_draw_adds() {
         let platform_version = PlatformVersion::latest();
@@ -1607,6 +1680,125 @@ mod tests {
             assert!(
                 added > 0 && prepaid >= added,
                 "a {document_type_name} prepays {prepaid} for the {added} its draw adds"
+            );
+        }
+    }
+
+    /// A change that lengthens a key the draw writes pays for the bytes, in a change and in its
+    /// dry run: the document is in no index on the drawn value yet.
+    #[test]
+    fn should_prepay_the_longer_keys_a_change_gives_a_waiting_document() {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.fee_version.random_draw = Default::default();
+        let mut without_prepayment = platform_version.clone();
+        without_prepayment
+            .drive
+            .methods
+            .document
+            .draw_random_document_properties = None;
+        let contract = DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]),
+                "ownerId": Identifier::from(OWNER),
+                "version": 1u32,
+                "documentSchemas": { "card": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 63, "position": 0 },
+                        "rarity": {
+                            "type": "integer", "minimum": 1, "maximum": 100, "position": 1,
+                            "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+                        }
+                    },
+                    "indices": [{
+                        "name": "byRarity",
+                        "properties": [{ "rarity": "asc" }, { "name": "asc" }],
+                        "skipIfAbsent": ["rarity"]
+                    }],
+                    "required": ["name"],
+                    "additionalProperties": false
+                }}
+            }),
+            true,
+            &platform_version,
+        )
+        .expect("the contract is valid");
+        let document_type = contract.document_type_for_name("card").expect("the type");
+        let mut short = card(1);
+        short.set_revision(Some(1));
+        let mut long = short.clone();
+        long.set("name", Value::Text("\u{1f0a1}".repeat(63)));
+        long.set_revision(Some(2));
+
+        let change = |stored: &Document, changed: &Document, apply, version: &PlatformVersion| {
+            let drive = setup_drive_with_initial_state_structure(Some(version));
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    version,
+                )
+                .expect("contract applies");
+            let inserted = insert(&drive, &contract, "card", stored, version);
+            let changed = drive
+                .update_document_for_contract(
+                    changed,
+                    &contract,
+                    document_type,
+                    Some(OWNER),
+                    BlockInfo::default(),
+                    apply,
+                    Some(Cow::Owned(StorageFlags::new_single_epoch(0, Some(OWNER)))),
+                    None,
+                    version,
+                )
+                .expect("the document changes");
+            (inserted, changed)
+        };
+        let written = |document: &Document| {
+            let mut revised = document.clone();
+            revised.set_revision(Some(3));
+            change(document, &revised, true, &without_prepayment)
+                .0
+                .storage_fee
+        };
+        let drawn = |document: &Document| written(&holding(document, "rarity", 73));
+        let added_by_draw = |document: &Document| drawn(document) - written(document);
+        let longer = added_by_draw(&long) - added_by_draw(&short);
+        // A name of 63 characters of four bytes, for one of a few
+        assert!(longer > 200 * 27_000, "{longer}");
+
+        let (_, unpaid) = change(&short, &long, true, &without_prepayment);
+        let (_, paid) = change(&short, &long, true, &platform_version);
+        assert!(
+            paid.storage_fee >= unpaid.storage_fee + longer,
+            "{paid:?} over {unpaid:?} for {longer}"
+        );
+        let (_, estimated) = change(&short, &long, false, &platform_version);
+        assert!(
+            estimated.storage_fee >= paid.storage_fee
+                && estimated.processing_fee >= paid.processing_fee,
+            "{estimated:?} for {paid:?}"
+        );
+
+        // A change that leaves the keys as they are, or shortens them, prepays nothing, nor does
+        // one of a document that holds its value
+        let mut revised = short.clone();
+        revised.set_revision(Some(2));
+        let [drawn_short, drawn_long] =
+            [&short, &long].map(|document| holding(document, "rarity", 73));
+        for (stored, changed) in [
+            (&short, &revised),
+            (&long, &short),
+            (&drawn_short, &drawn_long),
+        ] {
+            assert_eq!(
+                change(stored, changed, true, &platform_version).1,
+                change(stored, changed, true, &without_prepayment).1
             );
         }
     }

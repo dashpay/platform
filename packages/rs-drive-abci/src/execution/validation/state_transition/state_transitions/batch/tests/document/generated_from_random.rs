@@ -785,7 +785,7 @@ mod generated_from_random_tests {
 
     #[tokio::test]
     async fn should_refuse_a_wrong_typed_indexed_value_with_the_schema_and_bump_the_nonce() {
-        // The create prepays the entries the draw moves in `byRarityAndName`, which key its
+        // The create prepays the entries the draw adds to `byRarityAndName`, which key its
         // name: the prepayment is charged once the schema holds, so a name of the wrong type
         // meets the schema's paid refusal, which bumps the nonce, not an internal error
         let mut fixture = CardFixture::new();

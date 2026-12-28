@@ -86,10 +86,9 @@ impl Drive {
     /// ([`Self::draw_random_document_properties`]), which nobody pays for then:
     ///
     /// * the bytes the drawn values add to the stored document;
-    /// * the entries the document takes in each index holding such a property. The draw moves
-    ///   them to the drawn value, or creates them where the index skips a document without it,
-    ///   and the branch they move into may not exist yet: its elements carry the document's
-    ///   storage flags, so its owner is refunded for them on delete. They are priced at what
+    /// * the entries the document takes in each index holding such a property. The draw adds
+    ///   them, since the index skips a document without the value, and the branch they go into
+    ///   may not exist yet: its elements carry the document's storage flags, so its owner is refunded for them on delete. They are priced at what
     ///   Drive's fee estimation gives for inserting them without reading state: the average
     ///   layer information it prices a dry run with, as if the branches had to be created (the
     ///   average case, whatever the draw finds);
@@ -144,6 +143,63 @@ impl Drive {
             None => Err(Error::Drive(DriveError::VersionNotActive {
                 method: "prepay_random_document_draw".to_string(),
                 known_versions: vec![0],
+            })),
+        }
+    }
+
+    /// What a change of a document that still waits for its draw pays in advance for the bytes
+    /// the draw then writes beyond those its creation prepaid
+    /// ([`Self::prepay_random_document_draw`]): the entries the draw adds hold the document's
+    /// other values too, and a change may make those longer. The draw's work and the seed stay
+    /// as the creation paid them.
+    ///
+    /// # Parameters
+    /// - `stored`: the document before the change; `None` in a dry run, which prices all the draw
+    ///   writes.
+    /// - `changed`: the document the change writes.
+    /// - `owner_id`: its owner, whose storage flags the entries carry.
+    /// - `contract`: the contract defining its type.
+    /// - `document_type`: its type.
+    /// - `block_info`: the block, whose epoch prices the entries.
+    /// - `transaction`: the block's transaction.
+    /// - `platform_version`: selects the method version, the draw's.
+    ///
+    /// # Returns
+    /// The fee; zero for a document that waits for no value and before protocol version 17,
+    /// where no type declares a `sys.random` property.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepay_random_document_draw_change(
+        &self,
+        stored: Option<&Document>,
+        changed: &Document,
+        owner_id: Identifier,
+        contract: &DataContract,
+        document_type: DocumentTypeRef,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<FeeResult, Error> {
+        match platform_version
+            .drive
+            .methods
+            .document
+            .draw_random_document_properties
+        {
+            None => Ok(FeeResult::default()),
+            Some(0) => self.prepay_random_document_draw_change_v0(
+                stored,
+                changed,
+                owner_id,
+                contract,
+                document_type,
+                block_info,
+                transaction,
+                platform_version,
+            ),
+            Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "prepay_random_document_draw_change".to_string(),
+                known_versions: vec![0],
+                received: version,
             })),
         }
     }

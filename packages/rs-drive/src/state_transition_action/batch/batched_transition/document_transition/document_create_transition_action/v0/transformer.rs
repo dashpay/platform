@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn should_build_the_action_of_a_create_whose_values_the_schema_refuses() {
-        // Building the action reads no value of the indexes a draw moves: a name of the wrong
+        // Building the action reads no value of the indexes a draw writes to: a name of the wrong
         // type, or a set reference that is no identifier, builds the action, unbilled, and the
         // schema refuses it later, bumping the nonce
         for (contract, document_type_name, data) in [

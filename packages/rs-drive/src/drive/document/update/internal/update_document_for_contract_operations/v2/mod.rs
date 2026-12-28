@@ -173,6 +173,24 @@ impl Drive {
         {
             let contract = document_and_contract_info.contract;
             let document_type = document_and_contract_info.document_type;
+            let draw_prepayment = document_and_contract_info
+                .owned_document_info
+                .document_info
+                .get_borrowed_document()
+                .map(|document| {
+                    self.prepay_random_document_draw_change(
+                        None,
+                        document,
+                        document.owner_id(),
+                        contract,
+                        document_type,
+                        block_info,
+                        transaction,
+                        platform_version,
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
             let mut operations = self.estimate_document_change_as_insert_operations_v1(
                 document_and_contract_info,
                 block_info,
@@ -213,6 +231,11 @@ impl Drive {
                     &mut operations,
                     platform_version,
                 )?;
+            }
+            if draw_prepayment != FeeResult::default() {
+                operations.push(LowLevelDriveOperation::PreCalculatedFeeResult(
+                    draw_prepayment,
+                ));
             }
             return Ok(operations);
         }
@@ -1182,6 +1205,26 @@ impl Drive {
                     ..Default::default()
                 }));
             }
+        }
+
+        // A document that waits for its draw is in no index on the drawn value yet, so nothing
+        // above pays for a longer key there: the draw adds it. Added in place to this shipped
+        // generation: nothing waits for a draw before protocol version 17, so it adds no
+        // operation there.
+        let draw_prepayment = self.prepay_random_document_draw_change(
+            old_document_info.get_borrowed_document(),
+            document,
+            document.owner_id(),
+            contract,
+            document_type,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+        if draw_prepayment != FeeResult::default() {
+            batch_operations.push(LowLevelDriveOperation::PreCalculatedFeeResult(
+                draw_prepayment,
+            ));
         }
         Ok(batch_operations)
     }

@@ -1911,8 +1911,8 @@ pub fn is_drawn_at_random(document_type: DocumentTypeRef, path: &str) -> bool {
 }
 
 /// Whether `index`, of `document_type`, holds a property drawn at random
-/// ([`is_drawn_at_random`]): the draw moves the document's entry in it, and may create the
-/// trees the drawn value is keyed under, which the document's creation prepays.
+/// ([`is_drawn_at_random`]): the draw adds the document's entries to it, and may create the
+/// trees they are keyed under, which the document's creation prepays.
 pub fn indexes_a_random_property(document_type: DocumentTypeRef, index: &Index) -> bool {
     index
         .properties

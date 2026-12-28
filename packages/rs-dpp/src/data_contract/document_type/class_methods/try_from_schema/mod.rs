@@ -4462,8 +4462,8 @@ fn validate_random_declaration(
             return Err(structure_error(format!(
                 "function {function} draws a value once the block is accepted, when nothing \
                  can be refused any more, so index \"{}\" holding the property may \
-                 not sum or average \"{summed}\": the draw moves the document's \
-                 contribution into the group of the drawn value, whose total could not \
+                 not sum or average \"{summed}\": the draw adds the document's \
+                 value to the group of the drawn value, whose total could not \
                  be held to its bounds",
                 index.name
             )));
@@ -4565,11 +4565,11 @@ fn validate_random_declaration(
 /// create waits in its contest, outside the documents the draw rewrites, and the document a
 /// contest awards would never be drawn. The property may not be summed either, since a summed
 /// property has to be required. Nor may an index holding it sum another property, since the
-/// draw moves the document's contribution into the group of the drawn value, whose total could
+/// draw adds the document's value to the group of the drawn value, whose total could
 /// pass `i64::MAX` when nothing can be refused any more. A create prepays the entries
 /// the draw may create in the indexes holding it, priced on the document it writes
 /// (`prepay_random_document_draw`), so the draw may not create more entries than the
-/// create wrote: such an index may not be an `integerRange` index on it, which files a value
+/// create priced: such an index may not be an `integerRange` index on it, which files a value
 /// in every window holding it, more for some drawn values than for others (the inputs a
 /// replace or a moderator could change are judged once the moderators' abilities are known,
 /// [`validate_random_declarations_after_moderation`]).
