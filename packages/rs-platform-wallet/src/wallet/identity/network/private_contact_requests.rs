@@ -285,7 +285,7 @@ struct PrivateReplyReservation {
     payment_may_have_executed: bool,
 }
 
-fn removed_before_send(error: PlatformWalletError) -> PlatformWalletError {
+pub(super) fn removed_before_send(error: PlatformWalletError) -> PlatformWalletError {
     match error {
         PlatformWalletError::WalletNotFound(wallet_id) => {
             PlatformWalletError::WalletRemovedBeforeSend(wallet_id)

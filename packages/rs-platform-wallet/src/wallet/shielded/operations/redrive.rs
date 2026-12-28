@@ -1,3 +1,4 @@
+use super::super::rebroadcast_pace::{claim_next_rebroadcast, rebroadcasts_allowed};
 use super::*;
 use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
 use dpp::consensus::codes::ErrorWithCode;
@@ -183,8 +184,6 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
     queue_pending_row(persister, id, pending_entry);
     Ok(anchored)
 }
-
-pub(in crate::wallet::shielded) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
 
 pub(super) struct ProvedSpend {
     pub(super) proof: StateTransitionProofResult,
@@ -661,46 +660,61 @@ pub(super) fn classify_redrive_broadcast(
     }
 }
 
-async fn bump_redrive_attempts_logged<S: ShieldedStore>(
+/// Count one more re-broadcast of the identity-funded shield recorded under `activity_id`. The
+/// count bounds nothing: these are sent on every pass.
+async fn count_identity_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     activity_id: &[u8; 32],
-) -> u32 {
-    match store.write().await.bump_redrive_attempts(id, activity_id) {
-        Ok(attempts) => attempts,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "redrive: failed to persist the attempt counter; the attempt will be \
-                 retried on the next pass"
-            );
-            0
-        }
+) {
+    let mut store = store.write().await;
+    let Some(attempts) = store.redrive_attempts(id, activity_id) else {
+        return;
+    };
+    if let Err(e) = store.set_redrive_attempts(id, activity_id, attempts.saturating_add(1)) {
+        warn!(
+            error = %e,
+            "identity redrive: failed to persist the attempt counter"
+        );
     }
+}
+
+/// The attempt count of `redrive` once one more re-broadcast is claimed at `proven_height`, a
+/// proved height of the chain, or `None` while its pace leaves none
+/// ([`rebroadcasts_allowed`]).
+fn next_redrive_attempt(redrive: &PendingRedrive, proven_height: u64) -> Option<u32> {
+    claim_next_rebroadcast(
+        u64::from(redrive.attempts),
+        rebroadcasts_allowed(redrive.anchor_height, proven_height),
+    )
+    .map(|attempts| u32::try_from(attempts).unwrap_or(u32::MAX))
 }
 
 /// Claim one re-broadcast of `redrive`, durably, from the record as it is now, under the store
 /// write lock a never-delivered spend's retirement takes
 /// ([`ShieldedStore::retire_undelivered_spend`]): the attempt is counted before the broadcast
 /// starts, so a retirement after the claim sees it and refuses. A record retired, armed again with
-/// other bytes, or out of attempts since `redrive` was read is not claimed, and not broadcast.
-/// Returns the attempt count, or `None` when nothing was claimed: a counter that fails to persist
-/// claims nothing.
+/// other bytes, or with no attempt left at `proven_height` ([`next_redrive_attempt`]) since
+/// `redrive` was read is not claimed, and not broadcast. Returns the attempt count, or `None` when
+/// nothing was claimed: a counter that fails to persist claims nothing.
 async fn claim_redrive_attempt<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     redrive: &PendingRedrive,
+    proven_height: u64,
 ) -> Option<u32> {
     let mut store = store.write().await;
     let live = store.pending_redrives(id).ok().and_then(|current| {
-        current.into_iter().find(|record| {
-            record.activity_id == redrive.activity_id
-                && record.st_bytes == redrive.st_bytes
-                && record.attempts < MAX_REDRIVE_ATTEMPTS
+        current.into_iter().find_map(|record| {
+            if record.activity_id != redrive.activity_id || record.st_bytes != redrive.st_bytes {
+                return None;
+            }
+            let attempts = next_redrive_attempt(&record, proven_height)?;
+            Some((record, attempts))
         })
     });
-    let Some(live) = live else {
+    let Some((live, attempts)) = live else {
         debug!("redrive: the record was retired or changed since it was read; not re-broadcast");
         return None;
     };
@@ -714,9 +728,9 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
             return None;
         }
     }
-    match store.bump_redrive_attempts(id, &redrive.activity_id) {
-        Ok(attempts) if attempts > 0 => Some(attempts),
-        Ok(_) => None,
+    match store.set_redrive_attempts(id, &redrive.activity_id, attempts) {
+        Ok(true) => Some(attempts),
+        Ok(false) => None,
         Err(e) => {
             warn!(
                 error = %e,
@@ -730,7 +744,7 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
 
 /// Re-broadcast every unresolved ShieldFromIdentity transition for `wallet_id`. These records have
 /// no nullifiers or spending anchor, so they must not depend on the note-spend stranded-release
-/// pass. Exact-byte retries remain safe even after the ordinary spend attempt budget is exhausted:
+/// pass. Exact-byte retries on every pass are safe, without the pace note spends keep:
 /// the fixed identity nonce prevents the same transition from debiting twice, while continuing
 /// retries lets a wallet recover after switching away from a failing endpoint.
 pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: ShieldedStore>(
@@ -851,19 +865,22 @@ pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: Shi
         if let Err(e) = state_transition.broadcast(sdk, None).await {
             debug!(error = %e, "identity redrive: original payment remains pending");
         }
-        bump_redrive_attempts_logged(store, id, &redrive.activity_id).await;
+        count_identity_redrive(store, id, &redrive.activity_id).await;
     }
 }
 
-/// After spent-note reconciliation, relay identical saved bytes only within the attempt budget
-/// and recorded anchor set. Count accepted and inconclusive attempts; an already-spent nullifier
+/// After spent-note reconciliation, relay identical saved bytes while `recorded`, the recorded
+/// anchor set proved at `proven_height`, holds their anchor: on the first few passes, then once per
+/// stretch of blocks ([`rebroadcasts_allowed`]), so that a spend refused for a reason that ends
+/// later still lands. Every attempt counts, whatever the node answers; an already-spent nullifier
 /// awaits the next scan. Another node's refusal cannot disprove earlier delivery. Neither pruning
-/// nor exhaustion releases notes here: the prune backstop owns release.
+/// nor a refusal releases notes here: the prune backstop owns release.
 pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     recorded: &std::collections::HashSet<[u8; 32]>,
+    proven_height: u64,
     cancel: &CancellationToken,
 ) {
     use dpp::serialization::PlatformDeserializableTrusted;
@@ -886,7 +903,9 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
         if redrive.nullifiers.is_empty() {
             continue;
         }
-        if !recorded.contains(&redrive.anchor) || redrive.attempts >= MAX_REDRIVE_ATTEMPTS {
+        if !recorded.contains(&redrive.anchor)
+            || next_redrive_attempt(&redrive, proven_height).is_none()
+        {
             continue;
         }
         if let Some(context) = &redrive.spend_context {
@@ -949,7 +968,8 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
                 Some(Ok(())) => {}
             }
         }
-        let Some(attempts) = claim_redrive_attempt(sdk, store, id, &redrive).await else {
+        let Some(attempts) = claim_redrive_attempt(sdk, store, id, &redrive, proven_height).await
+        else {
             continue;
         };
         let broadcast_result = match broadcast_tracking_delivery_checked(sdk, &st, None, || {
@@ -994,19 +1014,19 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             RedriveBroadcastOutcome::Accepted => {
                 info!(
                     attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
+                    proven_height,
                     "redrive: re-broadcast accepted; the next scan detects the landing"
                 );
             }
             RedriveBroadcastOutcome::AlreadyExecuted => {
                 // Success signal, but the attempt still counts: the scan
                 // normally confirms the landing and drops the record, and
-                // if it lags, this arm must not re-broadcast unboundedly
-                // on every pass. The cap parks the record for the scan /
-                // prune passes to settle.
+                // if it lags, this arm must not re-broadcast on every pass.
+                // The pace leaves the record to the scan / prune passes to
+                // settle.
                 info!(
                     attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
+                    proven_height,
                     "redrive: transition already executed on-chain; the next scan confirms \
                      the notes spent"
                 );
@@ -1014,7 +1034,7 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             RedriveBroadcastOutcome::Inconclusive => {
                 debug!(
                     attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
+                    proven_height,
                     error = %err_display,
                     "redrive: re-broadcast inconclusive"
                 );

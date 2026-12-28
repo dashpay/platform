@@ -698,6 +698,7 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
             (KeyType.mlDsa65Hash256, 5_261),
             (KeyType.mlDsa44, 2_420),
             (KeyType.mlDsa65EcdsaP384, 3_405),
+            (KeyType.mlDsa65EcdsaP384Hash256, 5_406),
         ] {
             let container = try DashModelContainer.createInMemory()
             let walletId = Data(repeating: 0x7C, count: 32)

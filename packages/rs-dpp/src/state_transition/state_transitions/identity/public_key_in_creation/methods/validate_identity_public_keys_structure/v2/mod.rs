@@ -1,5 +1,6 @@
 use crate::consensus::basic::identity::{
-    ClassicalIdentityPublicKeyNotAllowedError, TemporaryIdentityPublicKeyBudgetError,
+    ClassicalIdentityPublicKeyNotAllowedError, IdentityPublicKeyTypeNotAllowedForMasterError,
+    TemporaryIdentityPublicKeyBudgetError,
 };
 use crate::consensus::ConsensusError;
 use crate::identity::{KeyType, Purpose, SecurityLevel};
@@ -12,9 +13,56 @@ use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
 /// Whether a key of `key_type`, with this purpose, security level and expiry, may be added to
-/// an identity from protocol version 16.
+/// an identity from protocol version 16: its exposure to a quantum computer is accepted there
+/// ([`is_quantum_exposure_accepted`]), and at the MASTER security level its type may be a master
+/// key ([`may_be_a_master_key`]).
+pub(super) fn may_be_added(
+    key_type: KeyType,
+    purpose: Purpose,
+    security_level: SecurityLevel,
+    has_expiry: bool,
+) -> bool {
+    is_quantum_exposure_accepted(key_type, purpose, security_level, has_expiry)
+        && (security_level != SecurityLevel::MASTER || may_be_a_master_key(key_type))
+}
+
+/// Whether a key of `key_type` may be added at the MASTER security level from protocol version
+/// 16.
 ///
-/// A key of a post-quantum type always may. A key of a classical type, one a quantum computer
+/// A master key replaces every other key of its identity, itself included, so it is held to
+/// more than the other keys: it must hold even if the lattice problem under ML-DSA is broken.
+/// - ML_DSA_65_ECDSA_P384 needs both of its halves broken, and so does
+///   ML_DSA_65_ECDSA_P384_HASH256, the hash of such a key;
+/// - SLH_DSA_SHA2_128S rests on its hash function alone.
+///
+/// A key that rests on ML-DSA alone may be added at every level below MASTER, and one already on
+/// an identity as a master key keeps working.
+///
+/// The match is exhaustive on purpose: a key type added later does not compile until it says
+/// whether it may be a master key.
+fn may_be_a_master_key(key_type: KeyType) -> bool {
+    match key_type {
+        KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
+        | KeyType::SLH_DSA_SHA2_128S => true,
+        // ML-DSA alone.
+        KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 | KeyType::ML_DSA_44 => false,
+        // A key to encrypt to signs nothing.
+        KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => false,
+        // Classical.
+        KeyType::ECDSA_SECP256K1
+        | KeyType::BLS12_381
+        | KeyType::ECDSA_HASH160
+        | KeyType::BIP13_SCRIPT_HASH
+        | KeyType::EDDSA_25519_HASH160
+        | KeyType::ECDSA_P384 => false,
+    }
+}
+
+/// Whether the exposure of a key of `key_type`, with this purpose, security level and expiry, to
+/// a quantum computer is one a key added from protocol version 16 may have.
+///
+/// That of a post-quantum type always is. A key of a classical type, one a quantum computer
 /// breaks, may only where the exposure is bounded or the use has no post-quantum replacement
 /// yet:
 /// - an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry, a temporary key (the limit rule allows
@@ -28,7 +76,7 @@ use platform_version::version::PlatformVersion;
 ///
 /// The match is exhaustive on purpose: a key type added later does not compile until it says
 /// whether it may be added.
-pub(super) fn may_be_added(
+fn is_quantum_exposure_accepted(
     key_type: KeyType,
     purpose: Purpose,
     security_level: SecurityLevel,
@@ -79,13 +127,15 @@ pub(super) fn is_temporary_classical(
     security_level: SecurityLevel,
     has_expiry: bool,
 ) -> bool {
-    has_expiry && !may_be_added(key_type, purpose, security_level, false)
+    has_expiry && !is_quantum_exposure_accepted(key_type, purpose, security_level, false)
 }
 
 impl IdentityPublicKeyInCreation {
     /// v2 runs the v1 checks, then refuses every key of a classical type that may not be added
-    /// from protocol version 16 ([`may_be_added`]), with
-    /// `ClassicalIdentityPublicKeyNotAllowedError`, and then every temporary classical key
+    /// from protocol version 16 ([`is_quantum_exposure_accepted`]), a master key included, with
+    /// `ClassicalIdentityPublicKeyNotAllowedError`, then every master key of another type that
+    /// may not be one ([`may_be_a_master_key`]), with
+    /// `IdentityPublicKeyTypeNotAllowedForMasterError`, and then every temporary classical key
     /// ([`is_temporary_classical`]) that has no total budget or one above
     /// `max_temporary_classical_key_budget`, with `TemporaryIdentityPublicKeyBudgetError`. Keys
     /// already on an identity are not keys in creation and are not looked at: they keep
@@ -114,7 +164,7 @@ impl IdentityPublicKeyInCreation {
         let validation_errors: Vec<ConsensusError> = identity_public_keys_with_witness
             .iter()
             .filter(|identity_public_key| {
-                !may_be_added(
+                !is_quantum_exposure_accepted(
                     identity_public_key.key_type(),
                     identity_public_key.purpose(),
                     identity_public_key.security_level(),
@@ -127,6 +177,26 @@ impl IdentityPublicKeyInCreation {
                     identity_public_key.key_type(),
                     identity_public_key.purpose(),
                     identity_public_key.security_level(),
+                )
+                .into()
+            })
+            .collect();
+        if !validation_errors.is_empty() {
+            return Ok(SimpleConsensusValidationResult::new_with_errors(
+                validation_errors,
+            ));
+        }
+
+        let validation_errors: Vec<ConsensusError> = identity_public_keys_with_witness
+            .iter()
+            .filter(|identity_public_key| {
+                identity_public_key.security_level() == SecurityLevel::MASTER
+                    && !may_be_a_master_key(identity_public_key.key_type())
+            })
+            .map(|identity_public_key| {
+                IdentityPublicKeyTypeNotAllowedForMasterError::new(
+                    identity_public_key.id(),
+                    identity_public_key.key_type(),
                 )
                 .into()
             })
@@ -180,7 +250,7 @@ mod tests {
     use crate::consensus::codes::ErrorWithCode;
     use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use crate::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
-    use crate::util::{ecdsa_p384, ml_dsa_65, ml_kem_768_ecdh_p384};
+    use crate::util::{ecdsa_p384, ml_dsa_65, ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
     use platform_value::BinaryData;
 
     /// A budget a temporary classical key may carry.
@@ -223,6 +293,10 @@ mod tests {
             KeyType::ECDSA_P384 => ecdsa_p384::public_key_from_private_key(&[id as u8 + 1; 48])
                 .expect("expected a public key"),
             KeyType::ML_DSA_65 => ml_dsa_65::public_key_from_seed(&[id as u8 + 1; 32]),
+            KeyType::ML_DSA_65_ECDSA_P384 => ml_dsa_65_ecdsa_p384::public_key_from_private_key(
+                &[id as u8 + 1; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE],
+            )
+            .expect("expected a public key"),
             KeyType::ML_KEM_768_ECDH_P384 => {
                 ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
                     &[id as u8 + 1; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
@@ -369,7 +443,7 @@ mod tests {
         let result = validate(&[
             key(
                 0,
-                KeyType::ML_DSA_65,
+                KeyType::ML_DSA_65_ECDSA_P384,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::MASTER,
                 None,
@@ -600,7 +674,7 @@ mod tests {
         let result = validate(&[
             key(
                 0,
-                KeyType::ML_DSA_65,
+                KeyType::ML_DSA_65_ECDSA_P384,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::MASTER,
                 None,
@@ -643,34 +717,174 @@ mod tests {
             ),
         ]);
         assert!(result.is_valid(), "{:?}", result.errors);
+    }
 
-        // An ML_DSA_44 key is post-quantum, so it is a new identity's master key as an
-        // ML_DSA_65 key is.
-        let result = validate(&[key(
-            0,
+    /// The exact set of key types a master key may have from protocol version 16, over every key
+    /// type there is, and the error each other type gets: a classical type the one it gets at
+    /// every level, a type that encrypts the one for its purpose, and only the post-quantum
+    /// types left out of the set the one for MASTER. The public decision agrees with the check,
+    /// and an expiry admits no further type: whether a MASTER key may have one is not its
+    /// question.
+    #[test]
+    fn should_accept_only_composite_and_slh_dsa_master_keys() {
+        let mut accepted = vec![];
+        for key_type in KeyType::all_key_types() {
+            let result = validate(&[key(
+                1,
+                key_type,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                None,
+            )]);
+            let codes: Vec<u32> = result.errors.iter().map(ErrorWithCode::code).collect();
+            let expected: &[u32] = match key_type {
+                KeyType::ML_DSA_65_ECDSA_P384
+                | KeyType::ML_DSA_65_ECDSA_P384_HASH256
+                | KeyType::SLH_DSA_SHA2_128S => &[],
+                KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 | KeyType::ML_DSA_44 => &[10543],
+                KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
+                    &[10540]
+                }
+                KeyType::ECDSA_SECP256K1
+                | KeyType::BLS12_381
+                | KeyType::ECDSA_HASH160
+                | KeyType::BIP13_SCRIPT_HASH
+                | KeyType::EDDSA_25519_HASH160
+                | KeyType::ECDSA_P384 => &[10541],
+            };
+            assert_eq!(codes, expected, "{key_type}: {:?}", result.errors);
+            if result.is_valid() {
+                accepted.push(key_type);
+            }
+
+            for has_expiry in [false, true] {
+                // `result` is of a key with no expiry. Generation 1 refuses one on any MASTER key.
+                assert_eq!(
+                    IdentityPublicKeyInCreation::key_type_may_be_added(
+                        key_type,
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::MASTER,
+                        has_expiry,
+                        PlatformVersion::latest(),
+                    )
+                    .expect("expected a known generation"),
+                    result.is_valid(),
+                    "{key_type}, expiry {has_expiry}"
+                );
+            }
+        }
+        assert_eq!(
+            accepted,
+            [
+                KeyType::SLH_DSA_SHA2_128S,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256
+            ]
+        );
+    }
+
+    /// The rule is about MASTER alone: every post-quantum key type that signs may still be added
+    /// at every other security level and purpose a signing key may have.
+    #[test]
+    fn should_accept_every_post_quantum_signing_key_below_master() {
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_65_ECDSA_P384,
             KeyType::ML_DSA_44,
-            Purpose::AUTHENTICATION,
-            SecurityLevel::MASTER,
-            None,
-        )]);
-        assert!(result.is_valid(), "{:?}", result.errors);
-
-        // The hash of a composite key may be added wherever that key or an ML_DSA_65_HASH256
-        // key may, at MASTER too.
-        for (purpose, security_level) in [
-            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
-            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
-            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
-            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         ] {
-            let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
-            let result = validate(&[key(0, key_type, purpose, security_level, None)]);
-            assert!(
-                result.is_valid(),
-                "{purpose:?}/{security_level:?}: {:?}",
-                result.errors
-            );
+            for (purpose, security_level) in [
+                (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+                (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+                (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            ] {
+                let result = validate(&[key(1, key_type, purpose, security_level, None)]);
+                assert!(
+                    result.is_valid(),
+                    "{key_type}/{purpose:?}/{security_level:?}: {:?}",
+                    result.errors
+                );
+            }
+        }
+    }
+
+    /// The checks run in a fixed order: a classical key first, the type of the master keys next,
+    /// each master key of the set by itself, and the budget of a temporary key last.
+    #[test]
+    fn should_report_the_type_of_a_master_key_after_classical_keys_and_before_budgets() {
+        let master = |id, key_type| {
+            key(
+                id,
+                key_type,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                None,
+            )
+        };
+        let temporary_without_budget = key_with_limits(
+            4,
+            KeyType::ECDSA_SECP256K1,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::HIGH,
+            None,
+            Some(2_000),
+        );
+
+        let result = validate(&[
+            master(1, KeyType::ML_DSA_65),
+            master(2, KeyType::ML_DSA_65_ECDSA_P384),
+            master(3, KeyType::ML_DSA_44),
+            temporary_without_budget.clone(),
+        ]);
+        let refused: Vec<(u32, KeyType)> = result
+            .errors
+            .iter()
+            .map(|error| match error {
+                ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(e),
+                ) => (e.public_key_id(), e.key_type()),
+                other => panic!("unexpected error {other:?}"),
+            })
+            .collect();
+        assert_eq!(refused, [(1, KeyType::ML_DSA_65), (3, KeyType::ML_DSA_44)]);
+
+        let result = validate(&[
+            master(1, KeyType::ML_DSA_65),
+            master(2, KeyType::ECDSA_SECP256K1),
+            temporary_without_budget,
+        ]);
+        assert_eq!(refused_key_ids(&result), vec![2]);
+    }
+
+    /// The structure check of protocol version 15 has no rule on the type of a master key. The
+    /// key types that start at 16 are refused there while a transition is decoded, so only a
+    /// direct call reaches it with one.
+    #[test]
+    fn should_not_judge_the_type_of_a_master_key_at_protocol_version_15() {
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for key_type in [
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_44,
+        ] {
+            let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+                &[key(
+                    0,
+                    key_type,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    None,
+                )],
+                true,
+                version_15,
+            )
+            .expect("expected validation to run");
+            assert!(result.is_valid(), "{key_type}: {:?}", result.errors);
         }
     }
 
@@ -770,6 +984,14 @@ mod tests {
                 SecurityLevel::MASTER,
                 false,
                 false,
+                false,
+            ),
+            (
+                KeyType::ML_DSA_65,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                false,
+                false,
                 true,
             ),
             (
@@ -794,7 +1016,7 @@ mod tests {
                 SecurityLevel::MASTER,
                 false,
                 false,
-                true,
+                false,
             ),
             (
                 KeyType::ML_DSA_44,

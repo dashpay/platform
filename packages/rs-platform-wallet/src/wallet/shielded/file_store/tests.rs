@@ -23,12 +23,12 @@ fn redrive_roundtrip_rehydration_and_resolution() {
     {
         let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, redrive.clone()).unwrap();
-        assert_eq!(
-            store
-                .bump_redrive_attempts(id, &redrive.activity_id)
-                .unwrap(),
-            1
-        );
+        assert!(store
+            .set_redrive_attempts(id, &redrive.activity_id, 1)
+            .unwrap());
+        assert_eq!(store.redrive_attempts(id, &redrive.activity_id), Some(1));
+        assert!(!store.set_redrive_attempts(id, &[9u8; 32], 1).unwrap());
+        assert_eq!(store.redrive_attempts(id, &[9u8; 32]), None);
     }
     {
         let store = fixtures::open_store(&path);
@@ -82,7 +82,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
             )
             .unwrap();
         store.arm_redrive(id, record(4, 6)).unwrap();
-        store.bump_redrive_attempts(id, &[1u8; 32]).unwrap();
+        store.set_redrive_attempts(id, &[1u8; 32], 1).unwrap();
     }
     {
         let mut store = fixtures::open_store(&path);
@@ -1641,12 +1641,9 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
                 )
                 .unwrap(),
             "re-broadcast claimed" => {
-                assert_eq!(
-                    store
-                        .bump_redrive_attempts(id, &redrive.activity_id)
-                        .unwrap(),
-                    1
-                );
+                assert!(store
+                    .set_redrive_attempts(id, &redrive.activity_id, 1)
+                    .unwrap());
             }
             _ => {}
         }
@@ -1829,8 +1826,8 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("clear_pending_reserved_by");
     store.arm_redrive(id, redrive(4, 1)).unwrap();
     assert_raised("arm_redrive");
-    store.bump_redrive_attempts(id, &[4; 32]).unwrap();
-    assert_raised("bump_redrive_attempts");
+    store.set_redrive_attempts(id, &[4; 32], 1).unwrap();
+    assert_raised("set_redrive_attempts");
     store.clear_redrive(id, &[4; 32]).unwrap();
     assert_raised("clear_redrive");
     store.arm_redrive(id, redrive(5, 1)).unwrap();

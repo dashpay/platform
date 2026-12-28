@@ -170,6 +170,11 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
   [_impl acceptPrivateContactRequest:managerId walletId:walletId ourIdentityId:ourIdentityId senderIdentityId:senderIdentityId account:account resolve:resolve reject:reject];
 }
 
+- (void)acceptPublicContactRequest:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId senderIdentityId:(NSString *)senderIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl acceptPublicContactRequest:managerId walletId:walletId ourIdentityId:ourIdentityId senderIdentityId:senderIdentityId resolve:resolve reject:reject];
+}
+
 - (void)privateContactReadiness:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl privateContactReadiness:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];

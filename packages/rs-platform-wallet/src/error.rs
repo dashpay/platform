@@ -1135,6 +1135,21 @@ pub enum PlatformWalletError {
     #[error("Insufficient shielded balance: available {available}, required {required}")]
     ShieldedInsufficientBalance { available: u64, required: u64 },
 
+    /// The free notes of the account do not cover a shielded spend, and `held` credits of its
+    /// other unspent notes are reserved by spends that are not settled yet: one in progress, or
+    /// one that may have been sent and is sent again by later syncs. The credits are not gone: a
+    /// shielded sync settles each such spend, which either spends its notes or frees them.
+    /// `required` is what the spend needed, or `None` when no note was free, so none was priced.
+    /// `available + held` may still fall short of it. Raised in place of
+    /// [`Self::ShieldedInsufficientBalance`] and [`Self::ShieldedNoUnspentNotes`] before anything
+    /// is reserved or sent.
+    #[error("{}", shielded_balance_held_message(*.available, *.held, *.required))]
+    ShieldedBalanceHeld {
+        available: u64,
+        held: u64,
+        required: Option<u64>,
+    },
+
     /// A spend run against a `ShieldedSpendPlan` selected different notes, or a
     /// different fee, than the plan: the wallet's notes changed since it was made (a sync
     /// added or spent one, or another spend reserved one), or the spend is priced at another
@@ -1795,12 +1810,12 @@ pub enum PlatformWalletError {
     /// A key exchange was not written: the shielded account that would pay
     /// for it (`account`) has no currently spendable notes in its local
     /// ledger, as of a note scan completed in this process (not as of the
-    /// chain's tip). Pending spends may have reserved its unspent notes. An
-    /// account that shows none before such a scan gives
-    /// [`Self::KeyExchangeShieldedBalanceNotKnown`] instead. Raised before
-    /// anything is sealed, signed or sent, so nothing left the wallet. Not
-    /// retryable as it is: wait for pending spends to settle, or shield
-    /// funds into the account, before trying again.
+    /// chain's tip). One whose unspent notes pending spends have reserved
+    /// gives [`Self::ShieldedBalanceHeld`] instead, and one that shows none
+    /// before such a scan [`Self::KeyExchangeShieldedBalanceNotKnown`].
+    /// Raised before anything is sealed, signed or sent, so nothing left the
+    /// wallet. Not retryable as it is: shield funds into the account before
+    /// trying again.
     #[error(
         "Shielded account {account} has no spendable notes to pay for a key exchange; nothing \
          was signed or sent"
@@ -2773,6 +2788,15 @@ pub(crate) fn preserve_platform_verdict_or(
     } else {
         preserve_signer_key_unavailable_or(error, wrap)
     }
+}
+
+/// The text of [`PlatformWalletError::ShieldedBalanceHeld`].
+fn shielded_balance_held_message(available: u64, held: u64, required: Option<u64>) -> String {
+    let required = required.map_or_else(String::new, |required| format!(", required {required}"));
+    format!(
+        "Insufficient shielded balance: available {available}{required}; {held} more is held by a \
+         payment that is not settled yet, which a shielded sync settles"
+    )
 }
 
 #[cfg(test)]

@@ -319,10 +319,7 @@ async fn should_review_and_sign_the_vector_as_published() {
     .into();
     let owner = identity(owner_id, [master.clone(), auth(1, SecurityLevel::CRITICAL)]);
     let mut signer = SimpleSigner::default();
-    signer.add_identity_public_key(
-        master,
-        hex::decode(MASTER_PRIVATE_KEY).unwrap().try_into().unwrap(),
-    );
+    signer.add_identity_public_key(master, hex::decode(MASTER_PRIVATE_KEY).unwrap());
     let mut sdk = fixtures::latest_sdk();
     sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
         .unwrap();

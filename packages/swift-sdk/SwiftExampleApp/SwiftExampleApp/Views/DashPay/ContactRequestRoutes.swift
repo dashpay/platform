@@ -220,14 +220,17 @@ func contactRequestRoute(
 /// request that waits for an answer.
 enum FirstRequestStep: Equatable {
     case send
-    /// Theirs waits: the user is asked whether to accept it instead.
-    case askFirst
+    /// Theirs waits: the user is asked whether to accept it instead, in this way.
+    case askFirst(CollisionAccept)
     /// The look failed, and nothing goes out past it; the message says so.
     case stop(String)
 
-    static func after(theirRequestWaits: () throws -> Bool) -> FirstRequestStep {
+    /// `accept` is asked only where theirs waits.
+    static func after(
+        theirRequestWaits: () throws -> Bool, accept: () throws -> CollisionAccept
+    ) -> FirstRequestStep {
         do {
-            return try theirRequestWaits() ? .askFirst : .send
+            return try theirRequestWaits() ? .askFirst(accept()) : .send
         } catch {
             return .stop("It could not be read whether this contact sent you a request, so nothing was "
                 + "sent. Try again. \(PlatformRefusalText.describe(error))")
@@ -270,6 +273,45 @@ func requestToAccept(
     return try .find(
         incoming: { try managed.getIncomingContactRequest(senderId: senderId) },
         isContact: { try managed.isContactEstablished(contactId: senderId) })
+}
+
+/// Whether the wallet answers the request from `senderId` privately, and so from the
+/// shielded balance, where the older requests go out: it says so of a request that
+/// came privately (`PrivateContactInfo.receivedPrivately`). Ask for the route first,
+/// as above.
+@MainActor
+func walletRepliesPrivately(
+    wallet: ManagedPlatformWallet,
+    identityId: Identifier,
+    to senderId: Identifier
+) throws -> Bool {
+    try wallet.managedIdentity(identityId: identityId)
+        .privateContact(contactId: senderId)?.receivedPrivately == true
+}
+
+/// What a tap on **Accept** does once the route is known and the request still waits.
+enum AcceptStep: Equatable {
+    case send(CollisionAccept)
+    /// The reply is paid from the shielded balance, and the user was not told yet.
+    case ask(CollisionAccept)
+    /// Nothing goes out; the message says why.
+    case stop(String)
+
+    /// `agreedTo` is the accept the user was asked about, which goes out as it is or
+    /// not at all, nil when they were asked nothing: then only a public reply goes
+    /// out. `repliesPrivately` (`walletRepliesPrivately`) is asked only where it
+    /// decides that.
+    static func next(
+        on route: ContactRequestRoute, agreedTo: CollisionAccept?, repliesPrivately: () throws -> Bool
+    ) rethrows -> AcceptStep {
+        if let missing = route.missingKeys { return .stop(missing.addFirstMessage) }
+        if let agreedTo {
+            return route == agreedTo.route ? .send(agreedTo) : .stop(ContactRequestRoute.changedMessage)
+        }
+        let accept = CollisionAccept.of(
+            route: route, repliesPrivately: try route == .classical && repliesPrivately())
+        return accept.isPaidFromShieldedBalance ? .ask(accept) : .send(accept)
+    }
 }
 
 extension PlatformWalletManager {
@@ -334,9 +376,31 @@ extension PlatformWalletManager {
         }
     }
 
+    /// Accepts `request`, the one of `pair`'s contact, the way the user agreed to, or
+    /// publicly where there was nothing to ask. `signer` signs the older replies.
+    func acceptContactRequest(
+        _ request: ContactRequest,
+        as accept: CollisionAccept,
+        wallet: ManagedPlatformWallet,
+        of pair: ContactRequestPair,
+        signer: @autoclosure () -> KeychainSigner
+    ) async throws {
+        switch accept {
+        case .throughKeyExchange:
+            try await acceptThroughKeyExchange(wallet: wallet, request: request, of: pair)
+        case .privateReply:
+            _ = try await acceptPrivateContactRequest(
+                walletId: wallet.walletId, resolver: MnemonicResolver(), request: request, signer: signer())
+        case .publicReply:
+            // Not the accept that replies in kind: that one would pay for a private
+            // reply where the wallet finds a private request only now.
+            _ = try await wallet.acceptContactRequest(request, signer: signer())
+        }
+    }
+
     /// Accepts `request`, the one of `pair`'s contact, through a key exchange,
     /// paid for and remembered as the send is.
-    func acceptThroughKeyExchange(
+    private func acceptThroughKeyExchange(
         wallet: ManagedPlatformWallet,
         request: ContactRequest,
         of pair: ContactRequestPair

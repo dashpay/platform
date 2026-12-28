@@ -37,7 +37,7 @@ use super::{
 ///   withdrawal be larger than the Core-anchored limit of a small credit pool ever gets.
 /// - `block_end.drain_expired_time_range_windows` `Some(0)` removes the expired windows of
 ///   `timeRange` indexes that declare a `ttl` after a block's state transitions and its
-///   expired documents, within `max_time_range_ttl_drops_per_block` (protocol v16 note 56).
+///   expired documents, within `max_time_range_ttl_drops_per_block` (protocol v16 note 57).
 ///   `None` before, where the writes that follow remove them.
 /// - `update_masternode_list` 3 and the step of it that changed, `update_state_masternode_list` 3,
 ///   keep the kind of each payout in the identity diff.
