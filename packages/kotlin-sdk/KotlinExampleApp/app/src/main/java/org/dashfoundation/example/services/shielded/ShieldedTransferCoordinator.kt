@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.PaymentRecovery
@@ -72,24 +74,28 @@ class ShieldedTransferCoordinator(
     /** Why the stored ones could not be read. Null once they are, and while nobody knows. */
     val readFailure: StateFlow<String?> = _readFailure.asStateFlow()
 
+    /** One read at a time, so that one which fails late says nothing after another succeeded. */
+    private val reading = Mutex()
+
     init {
         read()
     }
 
     /** Reads the transfers that an earlier run of the app left. Again after a [readFailure], and never twice. */
     fun read() {
-        if (_states.value != null) return
         scope.launch {
-            try {
-                val left = store.transfers().mapValues { (_, transfer) ->
-                    State.Failed(transfer, leftByEarlierRun(transfer), isTold = true)
+            reading.withLock {
+                if (_states.value != null) return@withLock
+                try {
+                    _states.value = store.transfers().mapValues { (_, transfer) ->
+                        State.Failed(transfer, leftByEarlierRun(transfer), isTold = true)
+                    }
+                    _readFailure.value = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    _readFailure.value = e.message ?: e.javaClass.simpleName
                 }
-                _states.compareAndSet(null, left)
-                _readFailure.value = null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _readFailure.value = e.message ?: e.javaClass.simpleName
             }
         }
     }
@@ -120,7 +126,7 @@ class ShieldedTransferCoordinator(
         try {
             // First, so that wherever the app ends from here on, it finds the transfer at its next start.
             store.put(walletIdHex, transfer)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             val reason = "This device could not store the transfer first: ${e.message ?: e.javaClass.simpleName}"
             return State.Failed(transfer, PaymentFailure(PaymentRecovery.Retry, reason))
         }
@@ -169,7 +175,7 @@ class ShieldedTransferCoordinator(
                 store.remove(walletIdHex, transfer)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w("ShieldedTransfer", "Could not remove the record of a transfer that is over", e)
             }
         }

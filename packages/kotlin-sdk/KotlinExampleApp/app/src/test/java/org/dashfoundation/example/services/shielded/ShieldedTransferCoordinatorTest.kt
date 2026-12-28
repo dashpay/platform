@@ -177,32 +177,53 @@ class ShieldedTransferCoordinatorTest {
 
     @Test
     fun `should pay nothing that it could not store`() = runTest {
-        device.writeError = IOException("disk full")
-        val coordinator = coordinator()
-        var paid = 0
-        coordinator.start(wallet, transfer) { paid++ }
-        assertEquals(0, paid)
-        val failure = (coordinator.stateOf(wallet) as State.Failed).failure
-        assertEquals(
-            "Nothing was sent. You can try again. This device could not store the transfer first: disk full",
-            failure.message,
-        )
-        assertFalse(failure.holdsSlot)
+        for (error in listOf(IOException("full"), OutOfMemoryError("full"))) {
+            device.writeError = error
+            val coordinator = coordinator()
+            var paid = 0
+            coordinator.start(wallet, transfer) { paid++ }
+            assertEquals("$error", 0, paid)
+            val failure = (coordinator.stateOf(wallet) as State.Failed).failure
+            assertEquals(
+                "Nothing was sent. You can try again. This device could not store the transfer first: full",
+                failure.message,
+            )
+            assertFalse("$error", failure.holdsSlot)
+        }
     }
 
     @Test
     fun `should start nothing until it could read what an earlier run left`() = runTest {
         coordinator().start(wallet, transfer) { throw walletError(PaymentDelivery.MAYBE_SENT) }
-        device.readError = IOException("not now")
-        val coordinator = coordinator()
-        assertNull(coordinator.states.value)
-        assertEquals("not now", coordinator.readFailure.value)
-        assertFalse(coordinator.start("bb", transfer) { throw AssertionError("paid") })
+        for (error in listOf(IOException("not now"), OutOfMemoryError("not now"))) {
+            device.readError = error
+            val coordinator = coordinator()
+            assertNull("$error", coordinator.states.value)
+            assertEquals("not now", coordinator.readFailure.value)
+            assertFalse("$error", coordinator.start("bb", transfer) { throw AssertionError("paid") })
 
-        device.readError = null
+            device.readError = null
+            coordinator.read()
+            assertNull("$error", coordinator.readFailure.value)
+            assertHeld(coordinator, "$error")
+        }
+        assertTrue(coordinator().start("bb", transfer) {})
+    }
+
+    /** Else the reason would stay on the form for good, as nothing is read after a read that succeeded. */
+    @Test
+    fun `should not say that it could not read once another read succeeded`() = runTest {
+        coordinator().start(wallet, transfer) { throw walletError(PaymentDelivery.MAYBE_SENT) }
+        val slowRead = CompletableDeferred<Unit>()
+        device.beforeRead = {
+            device.beforeRead = {}
+            slowRead.await()
+        }
+        val coordinator = coordinator()
         coordinator.read()
+        slowRead.completeExceptionally(IOException("late"))
+
         assertNull(coordinator.readFailure.value)
         assertHeld(coordinator)
-        assertTrue(coordinator.start("bb", transfer) {})
     }
 }
