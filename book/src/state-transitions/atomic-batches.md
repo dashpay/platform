@@ -5,6 +5,10 @@ transition. Platform executes the items in wire order. Each item reads the
 state left by the earlier items, so a later item sees their balance and
 document changes. A batch may carry at most one shielded bundle.
 
+Before block execution, CheckTx evaluates each item against committed state,
+so the mempool may refuse a batch if a later item depends on an earlier
+item's write.
+
 ## Atomic execution
 
 Drive runs the items in GroveDB undo scopes. Once every item succeeds, Drive

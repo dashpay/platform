@@ -923,11 +923,20 @@ mod tests {
             assert!(limits.max_paid_rewinds_per_block.is_some(), "PV{protocol}");
             assert!(proof.is_some(), "PV{protocol}");
             assert!(structure >= 1, "PV{protocol}");
-            assert!(
-                validation.identity_minimum_balance_pre_check >= 2,
+            assert_eq!(
+                validation.identity_minimum_balance_pre_check, 2,
                 "PV{protocol}"
             );
             assert!(validation.revision >= 1, "PV{protocol}");
+            assert!(
+                processing.process_raw_state_transitions >= 1,
+                "PV{protocol}"
+            );
+            assert!(
+                version.drive_abci.methods.engine.check_tx >= 1,
+                "PV{protocol}"
+            );
+            assert!(processing.validate_fees_of_event >= 2, "PV{protocol}");
             assert!(processing.execute_event >= 3, "PV{protocol}");
         }
     }
