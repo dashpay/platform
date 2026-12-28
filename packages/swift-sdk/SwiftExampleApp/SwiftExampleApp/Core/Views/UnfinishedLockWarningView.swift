@@ -55,22 +55,23 @@ struct UnfinishedLockWarningView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(UnfinishedLockWarning.title(for: refusal), systemImage: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
-                .font(.headline)
-                .accessibilityIdentifier("unfinishedWarning.title")
-            Text(UnfinishedLockWarning.consequence)
+            Label(
+                UnfinishedLockWarning.title(for: refusal, finished: allFinished),
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .foregroundColor(.orange)
+            .font(.headline)
+            .accessibilityIdentifier("unfinishedWarning.title")
+            Text(UnfinishedLockWarning.consequence(finished: allFinished))
                 .font(.callout)
+                .accessibilityIdentifier("unfinishedWarning.consequence")
             locks
             if let actions {
                 payAnywayButton(actions)
             } else {
-                Text(
-                    "Resume it under Resumable Registrations on the Identities tab. To pay anyway, create the "
-                        + "identity again: this warning then offers it."
-                )
-                .font(.callout)
-                .accessibilityIdentifier("unfinishedWarning.guidance")
+                Text(UnfinishedLockWarning.guidance(finished: allFinished))
+                    .font(.callout)
+                    .accessibilityIdentifier("unfinishedWarning.guidance")
             }
         }
         .padding(.vertical, 4)
@@ -99,6 +100,9 @@ struct UnfinishedLockWarningView: View {
             ProgressView().controlSize(.small)
         }
     }
+
+    /// Before the first read no lock has a row, which says nothing yet.
+    private var allFinished: Bool { hasRead && UnfinishedLockWarning.allFinished(warnings) }
 
     private var warnings: [UnfinishedLockWarning] {
         UnfinishedLockWarning.warnings(

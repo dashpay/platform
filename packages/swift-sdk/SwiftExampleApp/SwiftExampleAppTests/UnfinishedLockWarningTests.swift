@@ -163,16 +163,50 @@ final class UnfinishedLockWarningTests: XCTestCase {
 
     func testShouldNameTheRefusedPaymentInTheTitle() {
         let titles = [
-            UnfinishedLockWarning.title(for: refusal(naming: [1])),
-            UnfinishedLockWarning.title(for: refusal(naming: [1, 2])),
-            UnfinishedLockWarning.title(for: refusal(.topUp, naming: [1])),
-            UnfinishedLockWarning.title(for: refusal(.topUp, naming: [1, 2])),
+            UnfinishedLockWarning.title(for: refusal(naming: [1]), finished: false),
+            UnfinishedLockWarning.title(for: refusal(naming: [1, 2]), finished: false),
+            UnfinishedLockWarning.title(for: refusal(.topUp, naming: [1]), finished: false),
+            UnfinishedLockWarning.title(for: refusal(.topUp, naming: [1, 2]), finished: false),
         ]
         XCTAssertEqual(Set(titles).count, 4)
         XCTAssertTrue(titles[0].contains("registration is"), titles[0])
         XCTAssertTrue(titles[1].contains("registrations are"), titles[1])
         XCTAssertTrue(titles[2].contains("top-up of this identity is"), titles[2])
         XCTAssertTrue(titles[3].contains("top-ups of this identity are"), titles[3])
+    }
+
+    /// One lock that is unfinished, or that could not be read, keeps the
+    /// warning about an unfinished payment.
+    func testShouldCallTheWarningFinishedOnlyWhenEveryLockIs() {
+        func allFinished(_ rows: [Row], readFailed: Bool = false) -> Bool {
+            UnfinishedLockWarning.allFinished(
+                UnfinishedLockWarning.warnings(
+                    for: refusal(naming: [1, 2]), rows: rows, readFailed: readFailed, isRunning: { _ in false }
+                )
+            )
+        }
+        XCTAssertTrue(allFinished([]))
+        XCTAssertFalse(allFinished([row(2, .registerIdentity(identityIndex: 0))]))
+        XCTAssertFalse(allFinished([row(2, .registrationSlotTaken(identityIndex: 0))]))
+        XCTAssertFalse(allFinished([], readFailed: true))
+        XCTAssertFalse(UnfinishedLockWarning.allFinished([]))
+    }
+
+    func testShouldNotCallAFinishedPaymentUnfinished() {
+        let titles = [
+            UnfinishedLockWarning.title(for: refusal(naming: [1]), finished: true),
+            UnfinishedLockWarning.title(for: refusal(naming: [1, 2]), finished: true),
+            UnfinishedLockWarning.title(for: refusal(.topUp, naming: [1]), finished: true),
+            UnfinishedLockWarning.title(for: refusal(.topUp, naming: [1, 2]), finished: true),
+        ]
+        XCTAssertEqual(Set(titles).count, 4)
+        for title in titles { XCTAssertTrue(title.hasSuffix("may have gone through"), title) }
+        for text in titles + [
+            UnfinishedLockWarning.consequence(finished: true), UnfinishedLockWarning.guidance(finished: true),
+        ] {
+            XCTAssertFalse(text.contains("unfinished"), text)
+            XCTAssertFalse(text.contains("Resum"), text)
+        }
     }
 
     /// The lock a running registration pays with is told from the others the
