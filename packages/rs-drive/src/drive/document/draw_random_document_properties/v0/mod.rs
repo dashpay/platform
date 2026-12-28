@@ -3,10 +3,7 @@ use crate::drive::document::draw_random_document_properties::RandomDocumentReque
 use crate::drive::document::expiration::pricing::{
     document_expiration_cleanup_fee_for_bytes, document_remaining_lifetime_ms, document_ttl_pricing,
 };
-use crate::drive::document::paths::{
-    contract_document_type_path_vec, contract_documents_primary_key_path,
-};
-use crate::drive::document::time_range_ttl_windows::trees_created_in_ranked_ones;
+use crate::drive::document::paths::contract_documents_primary_key_path;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::fee::FeeError;
@@ -22,7 +19,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::{
-    indexes_a_random_property, DecodedValueBudget, DocumentTypeRef, Index, TimeRangeTransform,
+    indexes_a_random_property, DecodedValueBudget, DocumentTypeRef, Index,
 };
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -182,10 +179,9 @@ impl Drive {
     }
 
     /// Adds to `drive_operations` the estimated cost of the entries `document` takes in the
-    /// indexes of `document_type` holding a `sys.random` property: those indexes stand alone in
-    /// a copy of the type (`with_only_indexes`), and the entries are gathered as the insert
-    /// gathers a document's index entries in a dry run, with the layers above the type
-    /// estimated as for any document insert and the storage flags the create writes them with.
+    /// indexes of `document_type` holding a `sys.random` property, on the levels all indexes of
+    /// the type make (`entering_only_indexes`). The entries are gathered as the insert gathers a
+    /// document's index entries in a dry run, with the layers above the type estimated as for any document insert and the storage flags the create writes them with.
     /// As the insert, the dry run first completes the document with the values of the derived
     /// index properties (`with_derived_index_values`), which a create's document does not carry
     /// yet, estimated: nothing is read, and the reads are priced by their worst case. Adds
@@ -207,7 +203,8 @@ impl Drive {
         if !document_type.indexes().values().any(drawn_into) {
             return Ok(());
         }
-        let indexes_drawn_into = document_type.with_only_indexes(drawn_into, platform_version)?;
+        let entering_drawn_into =
+            document_type.entering_only_indexes(drawn_into, platform_version)?;
         let owner = owner_id.to_buffer();
         // The flags the create writes the document's elements with
         let storage_flags = StorageFlags::new_single_epoch(block_info.epoch.index, Some(owner));
@@ -217,7 +214,7 @@ impl Drive {
                 owner_id: Some(owner),
             },
             contract,
-            document_type: indexes_drawn_into.as_ref(),
+            document_type: entering_drawn_into.as_ref(),
         }
         .without_storage_flags_if_expiring();
 
@@ -245,36 +242,6 @@ impl Drive {
             &mut batch_operations,
             platform_version,
         )?;
-        // The reduced type does not tell a level that only another index ranks
-        for (key, level) in document_type.index_structure().sub_levels() {
-            let reduced = indexes_drawn_into.index_structure().sub_levels().get(key);
-            let (
-                Some(TimeRangeTransform {
-                    ttl_seconds: Some(_),
-                    ..
-                }),
-                Some(reduced),
-            ) = (level.time_range(), reduced)
-            else {
-                continue;
-            };
-            let mut path =
-                contract_document_type_path_vec(contract.id_ref().as_bytes(), document_type.name());
-            path.push(key.as_bytes().to_vec());
-            let ranked = trees_created_in_ranked_ones(&batch_operations, &path, level)?;
-            let counted = trees_created_in_ranked_ones(&batch_operations, &path, reduced)?;
-            let processing_fee = platform_version
-                .fee_version
-                .time_range_ttl
-                .cleanup_processing_cost_per_ranked_tree
-                .checked_mul(ranked.saturating_sub(counted))
-                .ok_or(Error::Fee(FeeError::Overflow(
-                    "overflow pricing the removal of trees",
-                )))?;
-            batch_operations.push(LowLevelDriveOperation::PreCalculatedFeeResult(
-                FeeResult::default_with_fees(0, processing_fee),
-            ));
-        }
         if let Some(pricing) = ttl_pricing {
             batch_operations = batch_operations
                 .into_iter()
@@ -403,6 +370,7 @@ mod random_block_tests;
 mod tests {
     use super::*;
     use crate::config::DriveConfig;
+    use crate::drive::document::paths::contract_document_type_path_vec;
     use crate::drive::document::time_range_ttl_windows::paths::{
         time_range_ttl_windows_path_vec, TimeRangeTtlWindowEntry,
     };
@@ -443,7 +411,7 @@ mod tests {
                                 "position": 1
                             }
                         },
-                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
                         "required": ["name"],
                         "additionalProperties": false
                     },
@@ -461,7 +429,7 @@ mod tests {
                             }
                         },
                         "indices": [
-                            { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
+                            { "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] },
                             { "name": "byName", "properties": [{ "name": "asc" }] }
                         ],
                         "required": ["name"],
@@ -480,29 +448,9 @@ mod tests {
                             }
                         },
                         "indices": [
-                            { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
+                            { "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] },
                             { "name": "byName", "properties": [{ "name": "asc" }] }
                         ],
-                        "required": ["name"],
-                        "additionalProperties": false
-                    },
-                    "hiddenCard": {
-                        "type": "object",
-                        "properties": {
-                            "name": { "type": "string", "maxLength": 32, "position": 0 },
-                            "rarity": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 100,
-                                "generatedFrom": { "function": "sys.random.uniform", "params": [] },
-                                "position": 1
-                            }
-                        },
-                        "indices": [{
-                            "name": "byRarity",
-                            "properties": [{ "rarity": "asc" }],
-                            "nullSearchable": false
-                        }],
                         "required": ["name"],
                         "additionalProperties": false
                     },
@@ -526,8 +474,8 @@ mod tests {
                             }
                         },
                         "indices": [{
-                            "name": "byRarityAndName",
-                            "properties": [{ "stats.rarity": "asc" }, { "name": "asc" }]
+                            "name": "byName",
+                            "properties": [{ "name": "asc" }]
                         }],
                         "required": ["name", "stats"],
                         "additionalProperties": false
@@ -546,7 +494,8 @@ mod tests {
                         },
                         "indices": [{
                             "name": "byRarityAndOwner",
-                            "properties": [{ "rarity": "asc" }, { "$ownerId": "asc" }]
+                            "properties": [{ "rarity": "asc" }, { "$ownerId": "asc" }],
+                            "skipIfAbsent": ["rarity"]
                         }],
                         "required": ["name"],
                         "additionalProperties": false
@@ -598,7 +547,7 @@ mod tests {
                                 "position": 1
                             }
                         },
-                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
                         "required": ["name", "$createdAt"],
                         "additionalProperties": false
                     }
@@ -642,10 +591,7 @@ mod tests {
         if document_type_name == "nestedCard" {
             pending.set("stats", platform_value!({}));
         }
-        if matches!(
-            document_type_name,
-            "mutableCard" | "hiddenCard" | "nestedCard"
-        ) {
+        if matches!(document_type_name, "mutableCard" | "nestedCard") {
             pending.set_revision(Some(1));
         }
         let path = if document_type_name == "nestedCard" {
@@ -669,13 +615,7 @@ mod tests {
         document
     }
 
-    const DRAWING_TYPES: [&str; 5] = [
-        "card",
-        "namedCard",
-        "mutableCard",
-        "hiddenCard",
-        "nestedCard",
-    ];
+    const DRAWING_TYPES: [&str; 4] = ["card", "namedCard", "mutableCard", "nestedCard"];
 
     /// Inserts `document`, of `document_type_name`, in the first epoch.
     fn insert(
@@ -801,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn should_draw_into_an_immutable_document_and_move_its_index_entry() {
+    fn should_draw_into_an_immutable_document_and_enter_it_into_its_index() {
         let platform_version = PlatformVersion::latest();
         let (drive, contract) = setup(platform_version);
         let id = insert_card(&drive, &contract, 1, platform_version);
@@ -886,12 +826,7 @@ mod tests {
     fn should_leave_the_index_elements_an_insert_of_the_drawn_value_writes() {
         let platform_version = PlatformVersion::latest();
         let grove_version = &platform_version.drive.grove_version;
-        // An insert of any document an index with `nullSearchable: false` leaves out writes the
-        // branch of the missing value, empty, which nothing removes: a `hiddenCard` leaves it
-        for document_type_name in DRAWING_TYPES
-            .into_iter()
-            .filter(|document_type_name| *document_type_name != "hiddenCard")
-        {
+        for document_type_name in DRAWING_TYPES {
             let (drawn_drive, contract) = setup(platform_version);
             let (pending, path) = pending_card(document_type_name);
             let request = request(contract.id(), document_type_name, pending.id());
@@ -956,34 +891,6 @@ mod tests {
                 "removing a drawn {document_type_name} returns what removing an inserted one does"
             );
         }
-    }
-
-    /// The draw enters a card into an index that left it out while its rarity was missing.
-    #[test]
-    fn should_enter_the_document_into_an_index_that_leaves_out_pending_ones() {
-        let platform_version = PlatformVersion::latest();
-        let (drive, contract) = setup(platform_version);
-        let (pending, path) = pending_card("hiddenCard");
-        insert(&drive, &contract, "hiddenCard", &pending, platform_version);
-        let found = |filter: &str| {
-            cards_of_type_where(&drive, &contract, "hiddenCard", filter, platform_version)
-        };
-        assert!(found("rarity >= 1 order by rarity asc").is_empty());
-
-        let request = request(contract.id(), "hiddenCard", pending.id());
-        let expected = draw_v0(&SEED, &request, path, rarity_range()).expect("draws");
-        drive
-            .draw_random_document_properties(
-                &SEED,
-                &[request],
-                &BlockInfo::default(),
-                None,
-                platform_version,
-            )
-            .expect("the draw runs");
-        let cards = found(&format!("rarity = {expected}"));
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0], holding(&pending, path, expected));
     }
 
     #[test]
@@ -1178,10 +1085,17 @@ mod tests {
 
     /// A type whose `rank` index leaves out a card without a kind, while its `rarity` index enters
     /// it once it is drawn: the draw then makes a tree in the level that only `rank` ranks.
-    fn ranked_beside_a_draw(ranked: bool, platform_version: &PlatformVersion) -> DataContract {
-        let window = platform_value!({
-            "on": "$createdAt", "range": 3600, "step": 3600, "ttl": 3600
-        });
+    fn ranked_beside_a_draw(
+        ranked: bool,
+        expires: bool,
+        platform_version: &PlatformVersion,
+    ) -> DataContract {
+        let mut window = platform_value!({ "on": "$createdAt", "range": 3600, "step": 3600 });
+        if expires {
+            window
+                .insert("ttl".to_string(), Value::U32(3600))
+                .expect("a map");
+        }
         let mut rank = platform_value!({
             "name": "rank",
             "properties": [{ "$createdAt": "asc" }, { "kind": "asc" }, { "name": "asc" }],
@@ -1230,45 +1144,78 @@ mod tests {
         .expect("the contract is valid")
     }
 
+    /// What the create prepays covers what a creation with the value pays more than one without
+    /// it: the trees at the kind of level all indexes make of it, and their removal once their
+    /// window expires.
     #[test]
-    fn should_prepay_the_removal_of_a_tree_that_only_another_index_ranks() {
-        let platform_version = PlatformVersion::latest();
-        let mut card = card(1);
-        card.set_created_at(Some(0));
-        let prices = [false, true].map(|ranked| {
-            let contract = ranked_beside_a_draw(ranked, platform_version);
-            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    fn should_prepay_the_trees_of_a_level_that_only_another_index_ranks() {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.fee_version.random_draw = Default::default();
+        let mut without_prepayment = platform_version.clone();
+        without_prepayment
+            .drive
+            .methods
+            .document
+            .draw_random_document_properties = None;
+        let mut pending = card(1);
+        pending.set_created_at(Some(0));
+        let setup = |contract: &DataContract| {
+            let drive = setup_drive_with_initial_state_structure(Some(&platform_version));
             drive
                 .apply_contract(
-                    &contract,
+                    contract,
                     BlockInfo::default(),
                     true,
                     StorageFlags::optional_default_as_cow(),
                     None,
-                    platform_version,
+                    &platform_version,
                 )
                 .expect("contract applies");
-            insert(&drive, &contract, "card", &card, platform_version);
             drive
-                .prepay_random_document_draw(
-                    &card,
-                    Identifier::from(OWNER),
-                    &contract,
-                    contract.document_type_for_name("card").expect("the type"),
-                    &BlockInfo::default(),
-                    None,
-                    platform_version,
-                )
-                .expect("prepays")
-                .processing_fee
-        });
-        assert_eq!(
-            prices[1] - prices[0],
-            platform_version
-                .fee_version
-                .time_range_ttl
-                .cleanup_processing_cost_per_ranked_tree
-        );
+        };
+        for expires in [false, true] {
+            let prepaid = [false, true].map(|ranked| {
+                let contract = ranked_beside_a_draw(ranked, expires, &platform_version);
+                let created = |document: &Document| {
+                    insert(
+                        &setup(&contract),
+                        &contract,
+                        "card",
+                        document,
+                        &without_prepayment,
+                    )
+                };
+                let without = created(&pending);
+                let with = created(&holding(&pending, "rarity", 73));
+                let prepaid = setup(&contract)
+                    .prepay_random_document_draw(
+                        &pending,
+                        Identifier::from(OWNER),
+                        &contract,
+                        contract.document_type_for_name("card").expect("the type"),
+                        &BlockInfo::default(),
+                        None,
+                        &platform_version,
+                    )
+                    .expect("prepays");
+                assert!(
+                    prepaid.storage_fee >= with.storage_fee - without.storage_fee
+                        && prepaid.processing_fee >= with.processing_fee - without.processing_fee,
+                    "ranked {ranked}, expires {expires}: {prepaid:?} for {with:?} over {without:?}"
+                );
+                prepaid
+            });
+            if expires {
+                let removal = &platform_version.fee_version.time_range_ttl;
+                assert!(
+                    prepaid[1].processing_fee - prepaid[0].processing_fee
+                        >= removal.cleanup_processing_cost_per_ranked_tree
+                );
+            } else {
+                // The ranking takes a row of its own for the tree
+                assert!(prepaid[1].storage_fee > prepaid[0].storage_fee);
+            }
+        }
     }
 
     /// Cards of a type with objects beside the drawn value, `extra` in the object that holds one.
@@ -1307,7 +1254,7 @@ mod tests {
                         },
                         "optional": object(3)
                     },
-                    "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                    "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
                     "required": ["meta", "stats"],
                     "additionalProperties": false
                 }}

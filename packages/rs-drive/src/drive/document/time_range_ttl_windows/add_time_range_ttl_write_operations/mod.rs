@@ -1,7 +1,5 @@
 mod v0;
 
-pub(crate) use v0::trees_created_in_ranked_ones;
-
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;

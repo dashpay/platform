@@ -74,36 +74,6 @@ fn is_ranked_tree(
     }
 }
 
-/// How many trees `operations` create in a tree that `grid_level`, the level of the grid at
-/// `grid_level_path`, ranks.
-pub(crate) fn trees_created_in_ranked_ones(
-    operations: &[LowLevelDriveOperation],
-    grid_level_path: &[Vec<u8>],
-    grid_level: &IndexLevel,
-) -> Result<u64, Error> {
-    let mut count = 0;
-    for operation in operations {
-        let (LowLevelDriveOperation::GroveOperation(operation)
-        | LowLevelDriveOperation::EphemeralGroveOperation(operation, _)) = operation
-        else {
-            continue;
-        };
-        let under_the_grid = operation.path.len() as usize > grid_level_path.len()
-            && operation
-                .path
-                .iterator()
-                .zip(grid_level_path)
-                .all(|(segment, name)| segment.as_slice() == name.as_slice());
-        if under_the_grid
-            && created_tree(operation).is_some()
-            && is_ranked_tree(&operation.path, grid_level_path.len(), grid_level)?
-        {
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
 impl Drive {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
