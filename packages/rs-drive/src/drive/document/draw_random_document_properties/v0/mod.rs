@@ -349,6 +349,10 @@ mod random_block_tests;
 mod tests {
     use super::*;
     use crate::config::DriveConfig;
+    use crate::drive::document::paths::contract_document_type_path_vec;
+    use crate::drive::document::time_range_ttl_windows::paths::{
+        time_range_ttl_windows_path_vec, TimeRangeTtlWindowEntry,
+    };
     use crate::query::DriveDocumentQuery;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
@@ -357,6 +361,8 @@ mod tests {
     use dpp::platform_value::btreemap_extensions::BTreeValueMapInsertionPathHelper;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::{platform_value, Value};
+    use grovedb::query_result_type::QueryResultType;
+    use grovedb::{PathQuery, Query};
 
     const OWNER: [u8; 32] = [42; 32];
     const SEED: [u8; 96] = [7; 96];
@@ -499,6 +505,30 @@ mod tests {
                         },
                         "indices": [{ "name": "byName", "properties": [{ "name": "asc" }] }],
                         "required": ["name"],
+                        "additionalProperties": false
+                    },
+                    "windowedCard": {
+                        "type": "object",
+                        "documentsMutable": false,
+                        "properties": {
+                            "name": { "type": "string", "maxLength": 32, "position": 0 },
+                            "rarity": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 100,
+                                "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                                "position": 1
+                            }
+                        },
+                        "indices": [{
+                            "name": "byHourAndRarity",
+                            "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+                            "timeRange": {
+                                "on": "$createdAt", "range": 3600, "step": 3600, "ttl": 3600
+                            },
+                            "skipIfAbsent": true
+                        }],
+                        "required": ["name", "$createdAt"],
                         "additionalProperties": false
                     },
                     "fleetingCard": {
@@ -1019,6 +1049,78 @@ mod tests {
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id(), document.id());
+    }
+
+    /// The creation leaves the card out of the index, so the window is the draw's to create, and
+    /// to queue: the drain finds an expired window through the queue alone.
+    #[test]
+    fn should_queue_the_removal_of_a_window_that_only_the_draw_creates() {
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
+        let mut document = card(1);
+        document.set_created_at(Some(0));
+        insert(
+            &drive,
+            &contract,
+            "windowedCard",
+            &document,
+            platform_version,
+        );
+        let mut grid_path =
+            contract_document_type_path_vec(contract.id_ref().as_bytes(), "windowedCard");
+        let document_type = contract
+            .document_type_for_name("windowedCard")
+            .expect("the type");
+        let grid = document_type
+            .index_structure()
+            .sub_levels()
+            .iter()
+            .find_map(|(key, level)| level.time_range().map(|_| key.clone()))
+            .expect("a grid");
+        grid_path.push(grid.into_bytes());
+        let keys_below = |path: Vec<Vec<u8>>| {
+            let query = PathQuery::new_unsized(path, Query::new_range_full());
+            drive
+                .grove_get_raw_path_query(
+                    &query,
+                    None,
+                    QueryResultType::QueryKeyElementPairResultType,
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("the level reads")
+                .0
+                .to_key_elements()
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        let windows = || keys_below(grid_path.clone()).len();
+        let queued = || {
+            keys_below(time_range_ttl_windows_path_vec())
+                .iter()
+                .map(|key| {
+                    TimeRangeTtlWindowEntry::from_key(key)
+                        .expect("a queue key")
+                        .expires_at_ms
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((windows(), queued()), (0, vec![]));
+
+        drive
+            .draw_random_document_properties(
+                &SEED,
+                &[request(contract.id(), "windowedCard", document.id())],
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("the draw applies");
+        assert_eq!((windows(), queued()), (1, vec![3_600_000]));
+
+        drive.end_block_for_expired_time_range_windows(7_200_000, None, platform_version);
+        assert_eq!((windows(), queued()), (0, vec![]));
     }
 
     #[test]
