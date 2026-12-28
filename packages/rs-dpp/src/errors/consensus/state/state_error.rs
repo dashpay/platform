@@ -93,6 +93,7 @@ use crate::consensus::state::document::referenced_document_requirement_not_met_e
 use crate::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use crate::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use crate::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
+use crate::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use crate::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
@@ -849,6 +850,11 @@ pub enum StateError {
     // (protocol version 16).
     #[error(transparent)]
     TemporaryIdentityPublicKeyLimitExceededError(TemporaryIdentityPublicKeyLimitExceededError),
+
+    // The references of a document write name more different contracts than one write reads
+    // (protocol version 16).
+    #[error(transparent)]
+    DocumentReferencesTooManyContractsError(DocumentReferencesTooManyContractsError),
 
     // Smart contracts (protocol version 17).
     #[error(transparent)]
@@ -1969,12 +1975,23 @@ mod tests {
             )),
             194
         );
+        // The contracts the references of one document write read (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::DocumentReferencesTooManyContractsError(
+                DocumentReferencesTooManyContractsError::new(
+                    "note".to_string(),
+                    "reasons[16]".to_string(),
+                    16
+                )
+            )),
+            195
+        );
         // Smart contracts (protocol version 17): the first and the last of them.
         assert_eq!(
             discriminant_of(StateError::ContractHasNoCodeError(
                 ContractHasNoCodeError::new(identity_id)
             )),
-            195
+            196
         );
         assert_eq!(
             discriminant_of(StateError::ContractBucketBalanceTooLowError(
@@ -1986,7 +2003,7 @@ mod tests {
                     2
                 )
             )),
-            213
+            214
         );
     }
 }

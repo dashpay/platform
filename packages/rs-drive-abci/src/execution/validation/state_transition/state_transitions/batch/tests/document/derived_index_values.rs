@@ -152,6 +152,7 @@ fn should_record_the_derived_values_the_reference_validation_read() {
             &mut Vec::new(),
             Some(&mut derived_index_values),
             &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
             None,
             &mut execution_context,
             platform_version,

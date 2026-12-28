@@ -4,7 +4,7 @@ pub mod v0;
 pub mod v1;
 pub mod v2;
 
-pub(crate) use v2::RoleLeafReads;
+pub(crate) use v2::{ReferencedContracts, RoleLeafReads};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +14,7 @@ use dpp::data_contract::document_type::{DocumentPropertyReferenceTarget, Documen
 use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::platform_value::Value;
-use dpp::validation::SimpleConsensusValidationResult;
+use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use drive::query::TransactionArg;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
@@ -56,16 +56,22 @@ pub(crate) trait DocumentReferenceValidation {
     /// rewrite a document whose target was deleted, and it is only allowed
     /// once the target really is gone.
     #[allow(clippy::too_many_arguments)]
+    ///
+    /// A foreign contract it reads is one of the write's `referenced_contracts` (see
+    /// [`Self::validate_document_references`]): from protocol version 16 a write is refused
+    /// when it would be one contract too many.
+    #[allow(clippy::too_many_arguments)]
     fn deletable_document_reference_target_is_gone(
         &self,
         property: &str,
         referenced_id: Identifier,
+        referenced_contracts: &mut ReferencedContracts,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
-    ) -> Result<bool, Error>;
+    ) -> Result<ConsensusValidationResult<bool>, Error>;
 
     /// Validates the document's `refersTo` references against platform state:
     /// an identifier property's value, and each element of a typed array whose
@@ -134,6 +140,11 @@ pub(crate) trait DocumentReferenceValidation {
     /// values those rules read of the document its check found (or of its removal record),
     /// for the caller to judge the rules on without another read. A reference left out
     /// records nothing.
+    ///
+    /// `referenced_contracts` holds the foreign contracts the write has read so far, for this
+    /// validation and [`Self::deletable_document_reference_target_is_gone`] to share: each is
+    /// built once, and together they are at most `max_referenced_contracts_per_document`.
+    /// Generation 2 (protocol version 16) alone is handed it.
     #[allow(clippy::too_many_arguments)]
     fn validate_document_references(
         &self,
@@ -150,6 +161,7 @@ pub(crate) trait DocumentReferenceValidation {
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
         referenced_documents: &mut BTreeMap<String, Value>,
+        referenced_contracts: &mut ReferencedContracts,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -161,12 +173,13 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
         &self,
         property: &str,
         referenced_id: Identifier,
+        referenced_contracts: &mut ReferencedContracts,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
-    ) -> Result<bool, Error> {
+    ) -> Result<ConsensusValidationResult<bool>, Error> {
         match platform_version
             .drive_abci
             .validation_and_processing
@@ -174,14 +187,25 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
             .batch_state_transition
             .document_reference_validation
         {
-            // Generations 1 and 2 change nothing this check reads: what a consume keeps, a
-            // contested create's `chooseFirst` and the actor belong to a create's lookup or
-            // to a lookup's key, and a dynamic reference, which it resolves, is never
-            // deletable
-            0..=2 => {
-                let is_gone = self.deletable_document_reference_target_is_gone_v0(
+            // Generation 1 changes nothing this check reads: what a consume keeps and a
+            // contested create's `chooseFirst` belong to a create's lookup, and a dynamic
+            // reference, which it resolves, is never deletable. Neither shares contracts
+            0 | 1 => self
+                .deletable_document_reference_target_is_gone_v0(
                     property,
                     referenced_id,
+                    platform,
+                    block_info,
+                    transaction,
+                    execution_context,
+                    platform_version,
+                )
+                .map(ConsensusValidationResult::new_with_data),
+            2 => {
+                let is_gone = self.deletable_document_reference_target_is_gone_v2(
+                    property,
+                    referenced_id,
+                    referenced_contracts,
                     platform,
                     block_info,
                     transaction,
@@ -215,6 +239,7 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
         referenced_documents: &mut BTreeMap<String, Value>,
+        referenced_contracts: &mut ReferencedContracts,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -273,6 +298,7 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
                 consumed_documents,
                 derived_index_values,
                 referenced_documents,
+                referenced_contracts,
                 transaction,
                 execution_context,
                 platform_version,

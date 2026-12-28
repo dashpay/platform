@@ -101,6 +101,10 @@ pub struct DataContractMethodVersions {
     /// predate it, where basic structure holds every token to them: the method refuses nothing
     /// there, so the shipped state validation that calls it is inert.
     pub validate_added_tokens: OptionalFeatureVersion,
+    /// `DataContract::validate_other_contracts_named`: registration and update refuse a
+    /// document type naming more other contracts, in its references and roles, than
+    /// `max_referenced_contracts_per_document`. `None` refuses nothing.
+    pub validate_other_contracts_named: OptionalFeatureVersion,
     /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
     /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
     /// with a `required` list no document could meet, or a type whose parsed requiredness
