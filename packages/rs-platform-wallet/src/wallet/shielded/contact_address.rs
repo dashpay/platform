@@ -12,16 +12,19 @@ use tokio::sync::{RwLock, RwLockReadGuard};
 #[derive(Clone, Default)]
 pub(crate) struct ContactShieldedAddresses {
     viewing_keys: Arc<RwLock<Option<BTreeMap<u32, AccountViewingKeys>>>>,
+    running_binds: Arc<RwLock<()>>,
     wallet: WeakPlatformWallet,
 }
 
 impl ContactShieldedAddresses {
     pub(crate) fn new(
         viewing_keys: Arc<RwLock<Option<BTreeMap<u32, AccountViewingKeys>>>>,
+        running_binds: Arc<RwLock<()>>,
         wallet: WeakPlatformWallet,
     ) -> Self {
         Self {
             viewing_keys,
+            running_binds,
             wallet,
         }
     }
@@ -32,15 +35,14 @@ impl ContactShieldedAddresses {
     }
 
     /// Whether the wallet's shielded side is bound, with whichever accounts. A first bind that is
-    /// running is waited for: its wallet has a shielded side.
+    /// running is waited for, also one that still waits for its locks: its wallet has a shielded
+    /// side.
     pub(crate) async fn is_bound(&self) -> bool {
         if self.viewing_keys.read().await.is_some() {
             return true;
         }
-        match self.wallet() {
-            Some(wallet) => wallet.settled_coordinator().await.is_some(),
-            None => false,
-        }
+        drop(self.running_binds.write().await);
+        self.viewing_keys.read().await.is_some()
     }
 
     pub(crate) async fn account_keys(
@@ -96,6 +98,7 @@ mod tests {
         let keys = BTreeMap::from([(0, AccountViewingKeys::from_full_viewing_key(ours))]);
         let bound = ContactShieldedAddresses::new(
             Arc::new(RwLock::new(Some(keys))),
+            Arc::default(),
             WeakPlatformWallet::default(),
         );
         assert!(bound.is_own_address(&own_address).await);

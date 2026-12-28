@@ -1207,6 +1207,12 @@ pub(crate) struct ResolverContactCryptoProvider {
     /// wrapping key without a store, the provider refuses rather than invent
     /// one.
     key_exchange_secret_store: Option<KeyExchangeSecretStoreRef>,
+    /// The signer's resolver, by its address as the signer keeps it, for the Orchard keys, which
+    /// this crate derives and `rs-sdk-ffi` does not.
+    #[cfg(feature = "shielded")]
+    resolver_addr: usize,
+    #[cfg(feature = "shielded")]
+    wallet_id: [u8; 32],
 }
 
 /// A caller-owned store handle and the wallet it answers for.
@@ -1248,6 +1254,10 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
     ResolverContactCryptoProvider {
         signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
         key_exchange_secret_store: None,
+        #[cfg(feature = "shielded")]
+        resolver_addr: core_signer_handle as usize,
+        #[cfg(feature = "shielded")]
+        wallet_id,
     }
 }
 
@@ -1271,6 +1281,10 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
             handle: secret_store,
             wallet_id,
         }),
+        #[cfg(feature = "shielded")]
+        resolver_addr: core_signer_handle as usize,
+        #[cfg(feature = "shielded")]
+        wallet_id,
     }
 }
 
@@ -1458,18 +1472,31 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
         network: key_wallet::Network,
         accounts: &[u32],
     ) -> Result<Vec<[u8; 96]>, PlatformWalletError> {
-        use platform_wallet::wallet::shielded::OrchardKeySet;
-        self.signer
-            .resolve_seed(|seed| {
-                Ok(accounts
-                    .iter()
-                    .map(|&account| {
-                        let keys = OrchardKeySet::from_seed(seed, network, account)?;
-                        Ok(keys.viewing_keys().to_fvk_bytes())
-                    })
-                    .collect())
-            })
-            .map_err(private_document_signer_error)?
+        use platform_wallet::{seed_for_mnemonic, wallet::shielded::OrchardKeySet};
+        if self.resolver_addr == 0 {
+            return Err(private_document_signer_error(
+                MnemonicResolverSignerError::NullHandle,
+            ));
+        }
+        // SAFETY: not null, and the caller pins the resolver for the provider's use, as for the
+        // signer
+        unsafe {
+            rs_sdk_ffi::resolve_mnemonic_and_passphrase(
+                self.resolver_addr as *const MnemonicResolverHandle,
+                &self.wallet_id,
+                |mnemonic, passphrase| {
+                    let seed = seed_for_mnemonic(mnemonic, passphrase)?;
+                    accounts
+                        .iter()
+                        .map(|&account| {
+                            let keys = OrchardKeySet::from_seed(&seed[..], network, account)?;
+                            Ok(keys.viewing_keys().to_fvk_bytes())
+                        })
+                        .collect()
+                },
+            )
+        }
+        .map_err(|error| private_document_signer_error(error.into()))?
     }
 
     async fn ecdh_shared_secret(

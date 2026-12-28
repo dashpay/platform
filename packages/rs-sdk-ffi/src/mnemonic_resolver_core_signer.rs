@@ -368,10 +368,7 @@ impl MnemonicResolverCoreSigner {
     /// (the hardened tree of the post-quantum identity keys) take directly. The mnemonic and
     /// seed buffers ride [`Zeroizing`] wrappers and are wiped when this returns; `use_seed`
     /// only borrows the seed.
-    ///
-    /// Public for a crate that wraps this signer and derives keys this one has no code for, the
-    /// wallet's Orchard viewing keys: `use_seed` must return no secret key and no copy of the seed.
-    pub fn resolve_seed<T>(
+    fn resolve_seed<T>(
         &self,
         use_seed: impl FnOnce(&[u8; 64]) -> Result<T, MnemonicResolverSignerError>,
     ) -> Result<T, MnemonicResolverSignerError> {

@@ -5,6 +5,7 @@
 use crate::test_support::prelude::*;
 use std::sync::Mutex;
 
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::{
     dashcore::crypto::ecdsa::EcdsaSecretKey, data_contracts::SystemDataContract,
     system_data_contracts::load_system_data_contract,
@@ -40,15 +41,14 @@ const CAROL: [u8; 32] = [0x33; 32];
 const ACCOUNT_REFERENCE: u32 = 0x0123_4567;
 
 async fn fixture(
-    tag: &str,
     contract_protocol_version: u32,
     bind: bool,
 ) -> (PlatformWallet, [u8; 64], Identifier) {
     if bind {
-        let bound = bound_fixture(tag, contract_protocol_version).await;
+        let bound = bound_fixture(contract_protocol_version).await;
         return (bound.wallet, bound.seed, bound.id);
     }
-    let (wallet, seed, id, _) = unbound_fixture(tag, contract_protocol_version).await;
+    let (wallet, seed, id, _) = unbound_fixture(contract_protocol_version).await;
     (wallet, seed, id)
 }
 
@@ -60,11 +60,27 @@ struct BoundFixture {
     id: Identifier,
     coordinator: Arc<NetworkShieldedCoordinator>,
     persistence: Arc<CapturingPersistence>,
+    /// Last, so that the store is closed before its folder goes.
+    dir: tempfile::TempDir,
 }
 
-async fn bound_fixture(tag: &str, contract_protocol_version: u32) -> BoundFixture {
-    let (wallet, seed, id, persistence) = unbound_fixture(tag, contract_protocol_version).await;
-    let coordinator = coordinator_at(&temp_dir(tag));
+async fn bound_fixture(contract_protocol_version: u32) -> BoundFixture {
+    let unbound = unbound_fixture(contract_protocol_version).await;
+    let dir = tempfile::tempdir().unwrap();
+    bind_in(unbound, dir).await
+}
+
+/// Binds the wallet on a coordinator whose store is in `dir`.
+async fn bind_in(
+    (wallet, seed, id, persistence): (
+        PlatformWallet,
+        [u8; 64],
+        Identifier,
+        Arc<CapturingPersistence>,
+    ),
+    dir: tempfile::TempDir,
+) -> BoundFixture {
+    let coordinator = coordinator_at(dir.path());
     wallet
         .bind_shielded(&seed[..], &[0], &coordinator)
         .await
@@ -75,7 +91,14 @@ async fn bound_fixture(tag: &str, contract_protocol_version: u32) -> BoundFixtur
         id,
         coordinator,
         persistence,
+        dir,
     }
+}
+
+/// Runs `sql` on the store in `dir`, as something other than the wallet would change it.
+fn on_the_store(dir: &tempfile::TempDir, sql: &str) {
+    let db = rusqlite::Connection::open(dir.path().join("tree.sqlite")).unwrap();
+    db.execute_batch(sql).unwrap();
 }
 
 impl BoundFixture {
@@ -143,7 +166,6 @@ impl BoundFixture {
 }
 
 async fn unbound_fixture(
-    tag: &str,
     contract_protocol_version: u32,
 ) -> (
     PlatformWallet,
@@ -167,11 +189,8 @@ async fn unbound_fixture(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
     ));
-    let mock_dir = temp_dir(tag);
-    std::fs::create_dir_all(&mock_dir).unwrap();
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
-        .with_dump_dir(&mock_dir)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
@@ -315,6 +334,8 @@ enum ViewingKeys {
     SeedMissing,
     /// Once the wallet was bound again, in the same wait.
     AfterABindOf(PlatformWallet, Arc<NetworkShieldedCoordinator>, [u8; 64]),
+    /// Not at all, and the wallet was bound again in the same wait.
+    MissingAfterABindOf(PlatformWallet, Arc<NetworkShieldedCoordinator>, [u8; 64]),
     /// Once the wallet was removed, in the same wait.
     AfterTheRemovalOf(PlatformWallet, Arc<NetworkShieldedCoordinator>),
 }
@@ -427,6 +448,10 @@ impl ContactCryptoProvider for SlotProvider {
             ViewingKeys::AfterABindOf(wallet, coordinator, seed) => {
                 wallet.bind_shielded(seed, &[0], coordinator).await.unwrap();
             }
+            ViewingKeys::MissingAfterABindOf(wallet, coordinator, seed) => {
+                wallet.bind_shielded(seed, &[0], coordinator).await.unwrap();
+                return Err(seed_missing());
+            }
             ViewingKeys::AfterTheRemovalOf(wallet, coordinator) => {
                 let teardown = wallet.generation().teardown_guard().await;
                 wallet.mark_shielded_detached();
@@ -514,7 +539,7 @@ impl ContactCryptoProvider for SlotProvider {
 
 #[tokio::test]
 async fn should_give_a_contact_the_address_of_the_identity_account_with_no_preparation() {
-    let (wallet, seed, id) = fixture("contact_address_unprepared", 15, true).await;
+    let (wallet, seed, id) = fixture(15, true).await;
     let crypto = own_provider(&seed);
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 
@@ -546,7 +571,7 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
 
 #[tokio::test]
 async fn should_send_no_address_when_the_provider_is_of_another_seed() {
-    let (wallet, _, id) = fixture("contact_address_other_seed", 15, true).await;
+    let (wallet, _, id) = fixture(15, true).await;
     let other = SeedCryptoProvider::from_seed([0x42; 64], Network::Testnet);
 
     assert_eq!(
@@ -557,7 +582,7 @@ async fn should_send_no_address_when_the_provider_is_of_another_seed() {
 
 #[tokio::test]
 async fn should_send_no_address_from_a_wallet_never_bound() {
-    let (wallet, seed, id) = fixture("contact_address_never_bound", 15, false).await;
+    let (wallet, seed, id) = fixture(15, false).await;
 
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
@@ -569,7 +594,7 @@ async fn should_send_no_address_from_a_wallet_never_bound() {
 /// its first request, as every bind does it, and the request carries the address.
 #[tokio::test]
 async fn should_give_the_address_of_an_identity_registered_after_the_bind() {
-    let bound = bound_fixture("contact_address_registered_later", 15).await;
+    let bound = bound_fixture(15).await;
     let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
     let accounts =
         [0, IDENTITY_INDEX, slot].map(|slot| shielded_identity_account_index(slot).unwrap());
@@ -603,7 +628,7 @@ async fn should_give_the_address_of_an_identity_registered_after_the_bind() {
 /// them, and the wallet's next start binds them without the seed.
 #[tokio::test]
 async fn should_give_the_address_of_an_identity_found_after_the_bind() {
-    let bound = bound_fixture("contact_address_found_later", 15).await;
+    let bound = bound_fixture(15).await;
     let slots = [IDENTITY_INDEX + 1, IDENTITY_INDEX + 2];
     let mut sdk = bound.wallet.sdk().clone();
     let mut found = Vec::new();
@@ -671,7 +696,7 @@ async fn should_give_the_address_of_an_identity_found_after_the_bind() {
 /// no account is bound for it.
 #[tokio::test]
 async fn should_bind_nothing_for_an_identity_whose_slot_the_seed_does_not_prove() {
-    let bound = bound_fixture("contact_address_unproved_later", 15).await;
+    let bound = bound_fixture(15).await;
     let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
     bound.register(new, slot, slot + 5).await;
     let (watched, stored) = (bound.watched_accounts().await, bound.stored_accounts());
@@ -687,7 +712,7 @@ async fn should_bind_nothing_for_an_identity_whose_slot_the_seed_does_not_prove(
 /// does one on a network whose requests cannot carry an address.
 #[tokio::test]
 async fn should_bind_nothing_where_no_address_can_be_given() {
-    let (wallet, seed, id) = fixture("contact_address_no_shielded_side", 15, false).await;
+    let (wallet, seed, id) = fixture(15, false).await;
     let crypto = SlotProvider::new(&seed, OnDerive::Answer);
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await,
@@ -696,19 +721,22 @@ async fn should_bind_nothing_where_no_address_can_be_given() {
     assert!(crypto.asked().is_empty());
     assert!(!wallet.is_shielded_bound().await);
 
-    let bound = bound_fixture("contact_address_before_v3_later", 14).await;
+    let bound = bound_fixture(14).await;
     let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
     bound.register(new, slot, slot).await;
-    let crypto = SlotProvider::new(&bound.seed, OnDerive::Answer);
-    assert_eq!(bound.send_address(&new, &crypto).await.unwrap(), None);
-    assert!(crypto.asked().is_empty());
+    // Not even a provider that cannot read the seed holds such a request back
+    for on_derive in [OnDerive::Answer, OnDerive::SeedMissing, OnDerive::Fail] {
+        let crypto = SlotProvider::new(&bound.seed, on_derive);
+        assert_eq!(bound.send_address(&new, &crypto).await.unwrap(), None);
+        assert!(crypto.asked().is_empty());
+    }
 }
 
 /// An address that could be given and could not be had is an error, not a request without one: the
 /// host can tell the user, and the same request goes out with the address once the cause is gone.
 #[tokio::test]
 async fn should_refuse_a_request_whose_account_could_not_be_bound() {
-    let bound = bound_fixture("contact_address_refused_later", 15).await;
+    let bound = bound_fixture(15).await;
     let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
     bound.register(new, slot, slot).await;
     let (watched, stored) = (bound.watched_accounts().await, bound.stored_accounts());
@@ -748,13 +776,91 @@ async fn should_refuse_a_request_whose_account_could_not_be_bound() {
     );
 }
 
+/// A bind whose restore of the stored notes failed leaves its keys installed. They do not pass for a
+/// finished bind: no request gives the address until one finished it, which the next request does.
+#[tokio::test]
+async fn should_finish_a_bind_whose_restore_failed_before_it_gives_the_address() {
+    let bound = bound_fixture(15).await;
+    let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
+    let account = shielded_identity_account_index(slot).unwrap();
+    let wallet_id = bound.wallet.wallet_id();
+    bound.register(new, slot, slot).await;
+    bound.persistence.serve_subwallets(BTreeMap::from([(
+        SubwalletId::new(wallet_id, 0),
+        Default::default(),
+    )]));
+    on_the_store(
+        &bound.dir,
+        "ALTER TABLE commitment_tree_shards RENAME TO unreadable",
+    );
+
+    let crypto = SlotProvider::new(&bound.seed, OnDerive::Answer);
+    for attempt in 0..2 {
+        let refused = bound.send_address(&new, &crypto).await;
+        assert_matches!(
+            refused,
+            Err(PlatformWalletError::ShieldedStoreError(_)),
+            "attempt {attempt}"
+        );
+        assert!(bound
+            .wallet
+            .shielded_account_indices()
+            .await
+            .contains(&account));
+        assert!(!bound.coordinator.is_hydrated(wallet_id).await);
+    }
+
+    on_the_store(
+        &bound.dir,
+        "ALTER TABLE unreadable RENAME TO commitment_tree_shards",
+    );
+    assert_eq!(
+        bound.send_address(&new, &crypto).await.unwrap(),
+        Some(bound.expected_address(&new, slot))
+    );
+    assert!(bound.coordinator.is_hydrated(wallet_id).await);
+    assert_eq!(crypto.asked().len(), 1);
+}
+
+/// A bind restores the wallet's private payments as well, and holds every request back when that
+/// fails: a private request may be unresolved. The request that made the bind is held back too,
+/// although it looked for the hold before.
+#[tokio::test]
+async fn should_refuse_a_request_whose_bind_could_not_restore_the_private_payments() {
+    let unbound = unbound_fixture(15).await;
+    let dir = tempfile::tempdir().unwrap();
+    drop(coordinator_at(dir.path()));
+    on_the_store(
+        &dir,
+        &format!(
+            "INSERT INTO shielded_private_payment_journal (wallet_id, commitment, record) \
+             VALUES (x'{}', x'{}', x'00')",
+            hex::encode(unbound.0.wallet_id()),
+            hex::encode([7; 32])
+        ),
+    );
+    let bound = bind_in(unbound, dir).await;
+    let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
+    bound.register(new, slot, slot).await;
+    // As when an earlier restore had succeeded
+    bound.wallet.persister().private_payments_restored();
+    assert!(!bound.wallet.private_payments_held().await);
+
+    let crypto = own_provider(&bound.seed);
+    assert_matches!(
+        bound.send_address(&new, &crypto).await,
+        Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
+    );
+    assert!(bound.wallet.private_payments_held().await);
+}
+
 /// A request sent while the app still binds the wallet at its start waits for that bind: the wallet
 /// has a shielded side, so a request without an address would be wrong.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_wait_for_a_first_bind_that_is_running() {
-    let (wallet, seed, id, persistence) =
-        unbound_fixture("contact_address_first_bind_running", 15).await;
-    let coordinator = coordinator_at(&temp_dir("contact_address_first_bind_running"));
+    let (wallet, seed, id, persistence) = unbound_fixture(15).await;
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
     let release = persistence.gate_next_load();
     let binder = {
         let (wallet, coordinator) = (wallet.clone(), Arc::clone(&coordinator));
@@ -771,30 +877,91 @@ async fn should_wait_for_a_first_bind_that_is_running() {
     assert!(address.await.is_some());
 }
 
+/// So does one sent while that bind has not even its first lock, which a payment or a removal can
+/// hold for long.
+#[tokio::test]
+async fn should_wait_for_a_first_bind_that_waits_for_its_locks() {
+    let (wallet, seed, id, _persistence) = unbound_fixture(15).await;
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let funding = wallet.shielded().funding.lock().await;
+    let mut bind = Box::pin(wallet.bind_shielded(&seed, &[0], &coordinator));
+    assert!(futures::poll!(bind.as_mut()).is_pending());
+
+    let crypto = own_provider(&seed);
+    let mut address = Box::pin(address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto));
+    assert!(futures::poll!(address.as_mut()).is_pending());
+
+    drop(funding);
+    let (bind, address) = tokio::join!(bind, address);
+    bind.unwrap();
+    assert!(address.is_some());
+}
+
+/// An identity that replaced its MASTER key holds two of them, and either proves its slot. A
+/// provider that could not answer for one does not undo the proof by the other. Where no key it
+/// answered for proves the slot, it is not known, and the request is refused.
+#[tokio::test]
+async fn should_take_the_proof_of_one_master_key_when_another_is_not_answered_for() {
+    let bound = bound_fixture(15).await;
+    let slot = IDENTITY_INDEX;
+    let composite = KeyType::ML_DSA_65_ECDSA_P384;
+    let keys = |composite_slot: u32| {
+        let mut keys = seed_master_key(&bound.seed, slot);
+        let (_, mut replaced) =
+            seed_post_quantum_master_key(&bound.seed, composite, composite_slot)
+                .pop_first()
+                .unwrap();
+        replaced.set_id(9);
+        keys.insert(9, replaced);
+        keys
+    };
+    for unanswered in [KeyType::ECDSA_SECP256K1, composite] {
+        add_back_with_keys(&bound.wallet, bound.id, slot, keys(slot)).await;
+        let mut crypto = own_provider(&bound.seed);
+        crypto.unanswered_master_key = Some(unanswered);
+        assert_eq!(
+            bound.send_address(&bound.id, &crypto).await.unwrap(),
+            Some(bound.expected_address(&bound.id, slot)),
+            "{unanswered}"
+        );
+    }
+
+    add_back_with_keys(&bound.wallet, bound.id, slot, keys(slot + 3)).await;
+    let mut crypto = own_provider(&bound.seed);
+    crypto.unanswered_master_key = Some(KeyType::ECDSA_SECP256K1);
+    assert_matches!(
+        bound.send_address(&bound.id, &crypto).await,
+        Err(PlatformWalletError::WalletLocked)
+    );
+}
+
 /// The provider can wait on the host's key store. Nothing a bind or a removal takes is held
 /// meanwhile, and what they did is found after it.
 #[tokio::test]
 async fn should_hold_no_bind_lock_while_the_provider_derives_the_viewing_keys() {
     let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
-    let bound = bound_fixture("contact_address_bound_meanwhile", 15).await;
-    bound.register(new, slot, slot).await;
-    let rebinding = SlotProvider::giving(
-        &bound.seed,
-        ViewingKeys::AfterABindOf(
-            bound.wallet.clone(),
-            Arc::clone(&bound.coordinator),
-            bound.seed,
-        ),
-    );
-    let address = tokio::time::timeout(
-        Duration::from_secs(60),
-        bound.send_address(&new, &rebinding),
-    )
-    .await
-    .expect("no lock is held");
-    assert_eq!(address.unwrap(), Some(bound.expected_address(&new, slot)));
+    for bound_meanwhile in [ViewingKeys::AfterABindOf, ViewingKeys::MissingAfterABindOf] {
+        let bound = bound_fixture(15).await;
+        bound.register(new, slot, slot).await;
+        let rebinding = SlotProvider::giving(
+            &bound.seed,
+            bound_meanwhile(
+                bound.wallet.clone(),
+                Arc::clone(&bound.coordinator),
+                bound.seed,
+            ),
+        );
+        let address = tokio::time::timeout(
+            Duration::from_secs(60),
+            bound.send_address(&new, &rebinding),
+        )
+        .await
+        .expect("no lock is held");
+        assert_eq!(address.unwrap(), Some(bound.expected_address(&new, slot)));
+    }
 
-    let bound = bound_fixture("contact_address_removed_meanwhile", 15).await;
+    let bound = bound_fixture(15).await;
     bound.register(new, slot, slot).await;
     let stored = bound.stored_accounts();
     let removing = SlotProvider::giving(
@@ -815,7 +982,7 @@ async fn should_hold_no_bind_lock_while_the_provider_derives_the_viewing_keys() 
 
 #[tokio::test]
 async fn should_send_no_address_where_contact_requests_cannot_carry_one() {
-    let (wallet, seed, id) = fixture("contact_address_before_v3", 14, true).await;
+    let (wallet, seed, id) = fixture(14, true).await;
 
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
@@ -825,7 +992,7 @@ async fn should_send_no_address_where_contact_requests_cannot_carry_one() {
 
 #[tokio::test]
 async fn should_send_no_address_for_an_identity_the_wallet_does_not_hold() {
-    let (wallet, seed, _) = fixture("contact_address_other_identity", 15, true).await;
+    let (wallet, seed, _) = fixture(15, true).await;
 
     assert_eq!(
         address_for(
@@ -842,7 +1009,7 @@ async fn should_send_no_address_for_an_identity_the_wallet_does_not_hold() {
 
 #[tokio::test]
 async fn should_send_no_address_for_an_identity_added_back_without_the_proved_key() {
-    let (wallet, seed, id) = fixture("contact_address_added_back", 15, true).await;
+    let (wallet, seed, id) = fixture(15, true).await;
     let crypto = own_provider(&seed);
     let address = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await;
     assert!(address.is_some());
@@ -867,7 +1034,7 @@ async fn should_send_no_address_for_an_identity_added_back_without_the_proved_ke
 
 #[tokio::test]
 async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_derived() {
-    let (wallet, seed, id) = fixture("contact_address_replaced", 15, true).await;
+    let (wallet, seed, id) = fixture(15, true).await;
     let address = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await;
     assert!(address.is_some());
 
@@ -908,7 +1075,7 @@ async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_de
 
 #[tokio::test]
 async fn should_refuse_a_request_when_the_provider_cannot_read_the_seed() {
-    let (wallet, seed, id) = fixture("contact_address_provider_fails", 15, true).await;
+    let (wallet, seed, id) = fixture(15, true).await;
     let failing = SlotProvider::new(&seed, OnDerive::Fail);
 
     let derived = wallet
@@ -929,7 +1096,7 @@ async fn should_refuse_a_request_when_the_provider_cannot_read_the_seed() {
 
 #[tokio::test]
 async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
-    let (wallet, seed, id) = fixture("contact_address_key_hash", 15, false).await;
+    let (wallet, seed, id) = fixture(15, false).await;
     let crypto = own_provider(&seed);
     let master = ExtendedPrivKey::new_master(Network::Testnet, &seed).unwrap();
     let key_types = [
@@ -962,7 +1129,7 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
                 .identity()
                 .seed_master_key_hashes(&id, slot, &key_types, &crypto)
                 .await
-                .unwrap(),
+                .0,
             expected,
             "slot {slot}"
         );
@@ -974,7 +1141,7 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
                 .identity()
                 .seed_master_key_hashes(&id, slot, &key_types, &xpub_only)
                 .await
-                .unwrap(),
+                .0,
             vec![expected[0]],
             "slot {slot}"
         );
@@ -989,14 +1156,8 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
 /// below MASTER give none.
 #[tokio::test]
 async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_master_key() {
-    for (tag, key_type) in [
-        (
-            "contact_address_composite_master",
-            KeyType::ML_DSA_65_ECDSA_P384,
-        ),
-        ("contact_address_ml_dsa_65_master", KeyType::ML_DSA_65),
-    ] {
-        let (wallet, seed, id) = fixture(tag, 15, true).await;
+    for key_type in [KeyType::ML_DSA_65_ECDSA_P384, KeyType::ML_DSA_65] {
+        let (wallet, seed, id) = fixture(15, true).await;
         add_back_with_keys(
             &wallet,
             id,
@@ -1061,7 +1222,7 @@ async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_ma
 
 #[tokio::test]
 async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
-    let bound = bound_fixture("contact_address_keys_replaced", 15).await;
+    let bound = bound_fixture(15).await;
     let (wallet, seed, id) = (&bound.wallet, bound.seed, bound.id);
     let account = shielded_identity_account_index(IDENTITY_INDEX).unwrap();
     let before = address_for(wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed))
@@ -1095,7 +1256,7 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
 
 #[tokio::test]
 async fn should_never_give_an_address_of_another_seeds_account() {
-    let (wallet, seed, id) = fixture("contact_address_foreign_bind", 15, false).await;
+    let (wallet, seed, id) = fixture(15, false).await;
     let coordinator = coordinator_at(&temp_dir("contact_address_foreign_bind"));
     let err = wallet
         .bind_shielded(&[0x42; 64], &[0], &coordinator)

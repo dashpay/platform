@@ -46,6 +46,7 @@ impl PlatformWallet {
     ) -> WalletResult<()> {
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
+        let _running = self.shielded().running_binds.read().await;
         let _binding = self.begin_shielded_bind().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
@@ -76,6 +77,7 @@ impl PlatformWallet {
     /// those bound: before that, such an identity has no address to give a contact. As for every
     /// bind, [`Self::accounts_to_bind`] names the accounts. Their viewing keys come from `crypto`,
     /// so a caller without the seed can bind them too, and stay with the wallet for its next start.
+    /// Where no account is new, it finishes the last bind ([`Self::is_shielded_bind_complete`]).
     ///
     /// `crypto` is refused ([`PlatformWalletError::SeedMismatch`]) when it derives another key for
     /// an account that is bound: the keys of another seed are never stored. A wallet with no
@@ -98,19 +100,36 @@ impl PlatformWallet {
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(&coordinator)?;
         let mut account_views = self.bound_views().await?;
+        // Another bind can have bound them since they were derived
+        derived.retain(|account, _| !account_views.contains_key(account));
+        if derived.is_empty() && coordinator.is_hydrated_now(self.wallet_id()).await {
+            return Ok(());
+        }
         let bound: Vec<u32> = account_views.keys().copied().collect();
         self.ensure_accounts_can_be_bound(&bound)?;
         let (accounts, start) = self.accounts_to_bind(&bound).await?;
-        // One can be bound by another send, or its identity removed, since it was derived
-        derived.retain(|account, _| {
-            accounts.contains(account) && !account_views.contains_key(account)
-        });
-        if derived.is_empty() {
-            return Ok(());
-        }
+        // Or their identity can be removed
+        derived.retain(|account, _| accounts.contains(account));
         account_views.append(&mut derived);
         self.store_and_install_views(account_views, &coordinator, start)
             .await
+    }
+
+    /// Whether `account` is bound by a bind that finished. One whose restore of the wallet's stored
+    /// notes and positions failed leaves the keys installed, so a bound key alone does not tell. The
+    /// answer waits for no bind that is running. Without its coordinator a wallet restores nothing
+    /// more, and what is bound counts.
+    pub(crate) async fn is_shielded_bind_complete(&self, account: u32) -> bool {
+        let bound = {
+            let keys = self.shielded().keys.read().await;
+            keys.as_ref()
+                .is_some_and(|keys| keys.contains_key(&account))
+        };
+        bound
+            && match self.bound_coordinator() {
+                Some(coordinator) => coordinator.is_hydrated_now(self.wallet_id()).await,
+                None => true,
+            }
     }
 
     /// The viewing keys `crypto` derives for the identity accounts that are not bound.
@@ -131,6 +150,9 @@ impl PlatformWallet {
             .into_iter()
             .filter(|account| !bound.contains_key(account))
             .collect();
+        if new.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         // With a bound account's key asked for too, which tells the wallet's seed from another
         let asked: Vec<u32> = std::iter::once(*known_account).chain(new).collect();
         let keys = crypto
@@ -270,6 +292,7 @@ impl PlatformWallet {
         use super::super::shielded::{AccountViewingKeys, SubwalletId};
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
+        let _running = self.shielded().running_binds.read().await;
         let _binding = self.begin_shielded_bind().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
