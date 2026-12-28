@@ -11,6 +11,8 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos, IdentityBalance};
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
+use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
+use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use tokio::sync::RwLockReadGuard;
 
 use super::identity::network::{bind_to_submitted_nonces, proved_top_up};
@@ -19,7 +21,9 @@ use crate::error::PlatformWalletError;
 use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
-use crate::outbox::record::{Gate, IntentKey, LandedBy, OperationId, OperationState};
+use crate::outbox::record::{
+    Gate, IntentKey, LandedBy, OperationId, OperationState, PendingOperation,
+};
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
 
@@ -337,10 +341,12 @@ impl PlatformWallet {
         }
     }
 
-    /// Whether `evidence` shows that the address top-up `top_up` executed.
+    /// Whether `evidence` shows that the address top-up `top_up` executed. `record` is its
+    /// record, whose signed bytes say how many credits it adds to the identity.
     pub(crate) async fn attribute_address_top_up(
         &self,
         top_up: &AddressTopUp,
+        record: &PendingOperation,
         evidence: Evidence<'_>,
     ) -> Result<Attribution, PlatformWalletError> {
         match evidence {
@@ -365,13 +371,23 @@ impl PlatformWallet {
                     }
                 })
             }
-            // The signed nonces are used up, by this transition or by
-            // another spend from the same addresses (another device with the
-            // same seed). The identity's proved balance tells them apart as
-            // far as it can: above what it was before signing, the top-up is
-            // taken to have executed. A balance that did not rise decides
-            // nothing: the identity may have spent since.
+            // The signed nonces are used up, by this transition or by another spend from the
+            // same addresses (another device with the same seed), and no block result was found
+            // by its hash. The identity's proved balance tells them apart as far as it can: the
+            // top-up is taken to have executed only when the balance is exactly what it was
+            // before signing plus the credits the signed bytes add to it
+            // (`signed_top_up_credits`). Equal, not at least: a rise by another amount is
+            // another transition's (the other device's top-up of the same identity), and taking
+            // it for this one would report a top-up that never executed.
+            //
+            // What the rule cannot tell: any other balance decides nothing, though the top-up
+            // may have executed. The identity may have paid a fee, received other credits, or
+            // owed credits that the top-up repaid first, between the read before signing and
+            // this one. A balance that matches is taken for this top-up, though other changes
+            // could add up to the same sum.
             Evidence::GatesConsumed { consumed_by_height } => {
+                let expected = signed_top_up_credits(&top_up.identity_id, record)
+                    .and_then(|credits| top_up.balance_before.checked_add(credits));
                 let (balance, metadata) =
                     IdentityBalance::fetch_with_metadata(self.sdk(), top_up.identity_id, None)
                         .await?;
@@ -385,10 +401,14 @@ impl PlatformWallet {
                     return Ok(Attribution::Unknown);
                 }
                 Ok(match balance {
-                    Some(balance) if balance > top_up.balance_before => Attribution::Landed {
+                    Some(balance) if expected == Some(balance) => Attribution::Landed {
                         height: metadata.height,
                     },
-                    Some(_) | None => Attribution::Unknown,
+                    Some(_) | None => {
+                        tracing::debug!(identity = %top_up.identity_id, ?balance, ?expected,
+                            "the identity's balance is not the one the address top-up leaves");
+                        Attribution::Unknown
+                    }
                 })
             }
             Evidence::NoGenericAnswer => Ok(Attribution::Unknown),
@@ -467,6 +487,41 @@ impl PlatformWallet {
             | OperationState::AttemptFailedPaid { .. } => Err(ApplyError::NotStored),
         }
     }
+}
+
+/// The credits Drive adds to the balance of `identity_id` when the address top-up `record`
+/// holds executes, read from the bytes that were signed, so the amount cannot disagree with
+/// them: the sum of the inputs less the output, as Drive works out `topup_amount` in
+/// `IdentityTopUpFromAddressesTransitionActionV0::try_from_transition`. This must stay the
+/// same sum. The fee is taken from what the input addresses keep and from the output, never
+/// from this amount.
+///
+/// `None` when the record shows no single amount a balance can show: it holds no attempt, the
+/// bytes of an attempt do not decode to a top-up of `identity_id`, the sum overflows or is
+/// zero, or two attempts differ (a record may hold a split-form attempt and a legacy one,
+/// which spend the same nonces, and either may be the one that executed).
+pub(crate) fn signed_top_up_credits(
+    identity_id: &Identifier,
+    record: &PendingOperation,
+) -> Option<Credits> {
+    let mut credits = record.attempts.iter().map(|attempt| {
+        let StateTransition::IdentityTopUpFromAddresses(top_up) = attempt.transition()? else {
+            return None;
+        };
+        if top_up.identity_id() != identity_id {
+            return None;
+        }
+        let inputs = top_up
+            .inputs()
+            .values()
+            .try_fold(0, |sum: Credits, (_, credits)| sum.checked_add(*credits))?;
+        match top_up.output() {
+            Some((_, output)) => inputs.checked_sub(*output),
+            None => Some(inputs),
+        }
+    });
+    let first = credits.next()?.filter(|credits| *credits > 0)?;
+    credits.all(|other| other == Some(first)).then_some(first)
 }
 
 fn store_error(error: OutboxStoreError) -> PlatformWalletError {

@@ -469,7 +469,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(top_up) => {
                 context
                     .wallet
-                    .attribute_address_top_up(top_up, evidence)
+                    .attribute_address_top_up(top_up, record, evidence)
                     .await
             }
             OperationKind::IdentityCreditWithdrawal(withdrawal) => {
