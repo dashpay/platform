@@ -34,12 +34,16 @@ const DOUBTFUL_SHARE: u64 = 8;
 
 /// The part of what an order may cost, one of so many, up to which a transition that nobody might
 /// pay for finds a place kept free, one in each order. Payments, token actions and documents of up
-/// to 16 kB are below it; contracts and proofs are not.
+/// to 16 kB are below it; contracts, proofs and batches of several items are not.
 const KEPT_SHARE: u64 = 24;
 
 /// The part of an order, one of so many, that one signer gets while others wait. Nobody can tell for
 /// sure that somebody pays for a transition, so nobody may fill an order alone.
 const SIGNER_SHARE: u64 = 8;
+
+/// The part of an order, one of so many, that batches of several items get while others wait. After a
+/// block had to undo some of them it runs no more, and their time is lost.
+const BATCH_SHARE: u64 = 3;
 
 /// A transition that was left out so often lately waits before it is ordered again.
 const MOST_TRIES: usize = 2;
@@ -128,7 +132,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 continue;
             };
             let draws = self.draw_work_of(&transition, platform_version)?;
-            if !may_lack_room(&transition, draws, platform_version) {
+            if draws == 0 {
                 tolerate(ledger.blame(&transition))?;
             }
         }
@@ -150,6 +154,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut draw_work = 0;
         let mut choices = vec![OrderChoice::Later; draft.waiting.len()];
         let mut cost = 0_u64;
+        let mut batches_cost = 0_u64;
         let mut shares: BTreeMap<_, u64> = BTreeMap::new();
         let (mut crowded, mut doubtful) = (Vec::new(), Vec::new());
         // It costs nothing to send more of these, so everybody takes turns: signers, and among those
@@ -231,8 +236,7 @@ impl<C: CoreRPCLike> Platform<C> {
             };
             // The block would leave out what the next one has no room to draw.
             let draws = self.draw_work_of(&transition, platform_version)?;
-            let may_lack_room = may_lack_room(&transition, draws, platform_version);
-            if tries >= MOST_TRIES && !may_lack_room {
+            if tries >= MOST_TRIES && draws == 0 {
                 choices[index] = OrderChoice::Refused;
                 continue;
             }
@@ -240,8 +244,9 @@ impl<C: CoreRPCLike> Platform<C> {
                 continue;
             }
             let bill = self.bills.get(&hash_single(waiting.transaction));
-            // Nobody knows whether the room was missing or somebody who pays.
-            if tries > 0 && may_lack_room {
+            // A block takes only so many draws, so nobody knows whether the room was missing or
+            // somebody who pays.
+            if tries > 0 && draws > 0 {
                 let is_blamed = is_blamed(&mut ledger, &transition)?;
                 let rank = rank(&transition, bill.as_deref(), is_blamed);
                 doubtful.push((rank, (index, transition, own, bill, draws)));
@@ -249,7 +254,13 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let signer = signer(&transition);
             let share = signer.and_then(|signer| shares.get(&signer).copied());
-            if share.is_some_and(|share| share + own.room(&costs) > limit / SIGNER_SHARE) {
+            let has_share =
+                share.is_none_or(|share| share + own.room(&costs) <= limit / SIGNER_SHARE);
+            let is_batch = eligible(&transition, platform_version);
+            let is_too_much = is_batch
+                && batches_cost > 0
+                && batches_cost + own.room(&costs) > limit / BATCH_SHARE;
+            if !has_share || is_too_much {
                 crowded.push((index, transition, own, bill, draws));
                 continue;
             }
@@ -267,6 +278,9 @@ impl<C: CoreRPCLike> Platform<C> {
                         cost += own;
                         draw_work += draws;
                         choices[index] = OrderChoice::Taken;
+                        if is_batch {
+                            batches_cost += own;
+                        }
                         if let Some(signer) = signer {
                             *shares.entry(signer).or_default() += own;
                         }
@@ -581,16 +595,6 @@ impl<C: CoreRPCLike> Platform<C> {
         let result = transition.validate_basic_structure(self.config.network, platform_version);
         result.is_ok_and(|result| result.is_valid())
     }
-}
-
-/// Whether a block may have left a transition out for what others did. It takes only so many draws, and
-/// it runs no more batches of several items when it had to undo too many.
-fn may_lack_room(
-    transition: &StateTransition,
-    draws: u32,
-    platform_version: &PlatformVersion,
-) -> bool {
-    draws > 0 || eligible(transition, platform_version)
 }
 
 /// What a proposer finds about a transition. What is itself at fault is refused.

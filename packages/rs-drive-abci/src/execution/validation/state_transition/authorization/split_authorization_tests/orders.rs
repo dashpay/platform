@@ -2190,11 +2190,20 @@ fn crowded_out(p: &Platform, all: &[Vec<u8>], kept: &[usize]) -> Vec<usize> {
 }
 
 fn crowded_out_at(p: &Platform, height: u64, all: &[Vec<u8>], kept: &[usize]) -> Vec<usize> {
-    let kept: Vec<_> = (0..all.len()).map(|place| kept.contains(&place)).collect();
+    let results = (0..all.len()).map(|place| kept.contains(&place).then_some(0));
+    crowded_out_after(p, height, all, &results.collect::<Vec<_>>())
+}
+
+fn crowded_out_after(
+    p: &Platform,
+    height: u64,
+    all: &[Vec<u8>],
+    results: &[Option<u32>],
+) -> Vec<usize> {
     let ran = RanOrder {
         order: order(all),
         height,
-        kept: &kept,
+        results,
     };
     p.crowded_out(ran).unwrap()
 }
@@ -3391,14 +3400,14 @@ fn should_count_signatures_beside_the_transactions_to_find_who_had_no_room() {
     let each = u64::from(costs.transition) + kilobytes + u64::from(costs.curve_signature);
     let fit = (cost_limit() / each) as usize;
     assert!(fit < 50);
-    let kept: Vec<_> = (0..60).map(|place| place < fit).collect();
+    let results: Vec<_> = (0..60).map(|place| (place < fit).then_some(0)).collect();
     let ran = RanOrder {
         order: BlockOrder {
             witnesses: &witnesses,
             ..order(&transactions)
         },
         height: 3,
-        kept: &kept,
+        results: &results,
     };
     let crowded: Vec<_> = (fit..60).collect();
     assert_eq!(p.crowded_out(ran).unwrap(), crowded);

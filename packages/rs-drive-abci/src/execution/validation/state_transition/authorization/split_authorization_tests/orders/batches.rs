@@ -163,20 +163,137 @@ async fn should_refuse_what_creates_more_trees_than_the_largest_document() {
     assert_eq!(crowded_out(&p, &ordered, &[1]), [0]);
 }
 
-/// A block runs no more batches of several items when it had to undo too many, and whoever sent the
-/// others cannot help it.
+/// A block that left one out without a reason counts against it, as with all others.
 #[tokio::test]
-async fn should_order_a_batch_however_often_a_block_left_it_out() {
+async fn should_not_order_a_batch_again_that_blocks_left_out_too_often() {
     let mut p = platform_with_lock();
     let contract = wide(&p, 0, false);
     let who = sender(&mut p, 45, dash_to_credits!(5.0));
-    let batch = [wide_notes(&contract, &who, 2).await];
-    let single = [wide_notes(&contract, &who, 1).await];
-    assert_eq!(check_transaction(&p, &batch[0], false), (0, 0));
-    assert_eq!(check_transaction(&p, &single[0], false), (0, 0));
-    let thrice = |one: &[Vec<u8>; 1]| [one[0].clone(), one[0].clone(), one[0].clone()];
-    assert_eq!(picks(&p, &batch, &[], &thrice(&batch)), [true]);
-    assert_eq!(picks(&p, &single, &[], &thrice(&single)), [false]);
+    for count in 1..=2 {
+        let waiting = [wide_notes(&contract, &who, count).await];
+        assert_eq!(check_transaction(&p, &waiting[0], false), (0, 0));
+        let mut left_out = Vec::new();
+        for expected in [true, true, false] {
+            assert_eq!(picks(&p, &waiting, &[], &left_out), [expected], "{count}");
+            left_out.push(waiting[0].clone());
+        }
+    }
+}
+
+/// Posts with these names in one batch.
+async fn posts(contract: &DataContract, who: &Sender, names: &[String]) -> Vec<u8> {
+    let version = PlatformVersion::latest();
+    let document_type = contract.document_type_for_name("post").unwrap();
+    let mut items = Vec::new();
+    for (place, name) in names.iter().enumerate() {
+        let number = place as u8 + 1;
+        let mut document: Document = DocumentV0 {
+            owner_id: who.identity.id(),
+            properties: BTreeMap::from([("name".to_string(), Value::Text(name.clone()))]),
+            ..Default::default()
+        }
+        .into();
+        let entropy = [number; 32];
+        document
+            .set_id_for_creation(document_type, &entropy, number.into(), version)
+            .unwrap();
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            document_type,
+            entropy,
+            &who.critical_key,
+            number.into(),
+            0,
+            None,
+            &who.signer,
+            version,
+            None,
+        );
+        items.extend(items_of(create.await));
+    }
+    signed(who, items).await
+}
+
+/// So many batches of two posts with the same name. The second one always fails, which only the block
+/// finds.
+async fn failing_batches(p: &mut Platform, contract: &DataContract, count: u64) -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    for seed in 0..count {
+        let who = sender(p, 45 + 15 * seed, dash_to_credits!(5.0));
+        let batch = posts(contract, &who, &[format!("x{seed}"), format!("x{seed}")]).await;
+        assert_eq!(check_transaction(p, &batch, false), (0, 0));
+        all.push(batch);
+    }
+    all
+}
+
+/// After seven it had to undo a block runs no more batches of several items. Whoever sent those, or the
+/// ones that were undone without a fee, is not to blame, and all of them go again.
+#[tokio::test]
+async fn should_blame_nobody_for_a_batch_after_those_a_block_had_to_undo() {
+    let mut p = platform_with_lock();
+    let contract = forum(&p);
+    let mut all = failing_batches(&mut p, &contract, 7).await;
+    for seed in 0..3 {
+        let who = sender(&mut p, 300 + 15 * seed, dash_to_credits!(5.0));
+        let names = [format!("a{seed}"), format!("b{seed}")];
+        all.push(posts(&contract, &who, &names).await);
+    }
+    let order = order_of(&mut p, &all);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert_eq!(kept(&built), [0, 1, 2, 3]);
+    let mut results: Vec<_> = built.tx_results.iter().map(|one| Some(one.code)).collect();
+    assert!(results.iter().all(|code| *code != Some(0)));
+    results.resize(all.len(), None);
+    assert_eq!(crowded_out_after(&p, 2, &all, &results), [4, 5, 6, 7, 8, 9]);
+
+    // Fewer that failed are no reason, nor are those that come after it, or run.
+    let mut fewer = results.clone();
+    fewer[0] = Some(0);
+    assert_eq!(crowded_out_after(&p, 2, &all, &fewer), [] as [usize; 0]);
+    let mut turned = all.clone();
+    turned.rotate_left(4);
+    results.rotate_left(4);
+    assert_eq!(
+        crowded_out_after(&p, 2, &turned, &results),
+        [] as [usize; 0]
+    );
+    // The next one of the same owner does not run either.
+    let twice = [all[0].clone(), all[0].clone(), all[7].clone()];
+    let results = [Some(1), None, None];
+    assert_eq!(crowded_out_after(&p, 2, &twice, &results), [1]);
+}
+
+/// Batches that fail cost the others no more than a part of the order.
+#[tokio::test]
+async fn should_give_batches_of_several_items_a_part_of_an_order_while_others_wait() {
+    let mut p = platform_with_lock();
+    let contract = forum(&p);
+    let mut batches = failing_batches(&mut p, &contract, 7).await;
+    for seed in 0..2 {
+        let who = sender(&mut p, 300 + 15 * seed, dash_to_credits!(5.0));
+        let names: Vec<_> = (0..10).map(|one| format!("t{seed}{one}")).collect();
+        batches.push(posts(&contract, &who, &names).await);
+    }
+    let to = sender(&mut p, 900, dash_to_credits!(1.0)).identity.id();
+    let mut payments = Vec::new();
+    for seed in 0..100 {
+        let who = sender(&mut p, 1_000 + 15 * seed, dash_to_credits!(5.0));
+        payments.push(payment(&who, to, 1_000_000, 1).await.transaction);
+    }
+    let count = |picks: &[bool]| picks.iter().filter(|one| **one).count();
+    let alone = count(&picks(&p, &payments, &[], &[]));
+    let all = [batches.clone(), payments].concat();
+    let picked = picks(&p, &all, &[], &[]);
+    let (of_batches, of_payments) = picked.split_at(batches.len());
+    let taken = batches.iter().zip(of_batches).filter(|(_, one)| **one);
+    let taken: u64 = taken.map(|(one, _)| run_cost(&p, one).total()).sum();
+    assert!(taken <= cost_limit() / 3, "{taken}");
+    let left = count(of_payments);
+    assert!(left < alone && left >= alone * 3 / 5, "{left} of {alone}");
+    // With nobody else they get the rest.
+    assert!(count(&picks(&p, &batches, &[], &[])) > count(of_batches));
 }
 
 /// A batch of several items has a bill like all others, so whoever can surely pay for it does not wait

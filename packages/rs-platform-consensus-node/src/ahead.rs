@@ -23,7 +23,7 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types::CoreChainLock;
 use platform_consensus::{
     order_chain_id, Block, BlockId, ChainState, Commit, ConsensusError, PartSet, PreviousBlock,
-    SignatureScheme, Time, Witnesses,
+    SignatureScheme, Witnesses,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -270,8 +270,8 @@ pub struct RanOrder<'a> {
     pub transactions: &'a [Vec<u8>],
     /// Their witnesses, or nothing when they are gone.
     pub witnesses: &'a [Vec<u8>],
-    /// Which of the transactions the block has, by their places.
-    pub kept: &'a [bool],
+    /// The code of each one's result, by their places, or nothing for what the block lacks.
+    pub results: &'a [Option<u32>],
 }
 
 /// The transactions of earlier orders.
@@ -415,7 +415,10 @@ impl Orderer {
                 self.completed.store.block(height)?,
             );
             let commit = self.completed.store.seen_commit(height)?;
-            let ((Some((order, _)), Some((block, _))), Some(commit)) = (blocks, commit) else {
+            let response = self.completed.store.response(height)?;
+            let ((Some((order, _)), Some((block, _))), Some(commit), Some(response)) =
+                (blocks, commit, response)
+            else {
                 continue;
             };
             let (ordered, kept) = (order.transactions.len(), block.transactions.len());
@@ -431,14 +434,18 @@ impl Orderer {
                     Ok(Witnesses::Held(witnesses)) => witnesses,
                     _ => Vec::new(),
                 };
-                let in_block: BTreeSet<_> = block.transactions.iter().collect();
-                let kept = order.transactions.iter().map(|tx| in_block.contains(tx));
+                let codes = response.tx_results.iter().map(|one| one.code);
+                let in_block: BTreeMap<_, _> = block.transactions.iter().zip(codes).collect();
+                let results = order
+                    .transactions
+                    .iter()
+                    .map(|tx| in_block.get(tx).copied());
                 let ran = RanOrder {
                     app_version: order.header.version.as_ref().map_or(0, |own| own.app),
                     height,
                     transactions: &order.transactions,
                     witnesses: &witnesses,
-                    kept: &kept.collect::<Vec<_>>(),
+                    results: &results.collect::<Vec<_>>(),
                 };
                 let missing = left_out_of(self.rules.as_ref(), &ran);
                 let missing = missing.map_err(io::Error::other)?;
@@ -463,9 +470,9 @@ impl Orderer {
 /// Those transactions of an order that its block lacks although it had room for them.
 fn left_out_of(rules: &dyn OrderRules, ran: &RanOrder<'_>) -> Result<Vec<Vec<u8>>, String> {
     let crowded_out = rules.crowded_out(ran)?;
-    let missing = ran.transactions.iter().zip(ran.kept).enumerate();
+    let missing = ran.transactions.iter().zip(ran.results).enumerate();
     let missing =
-        missing.filter(|(place, (_, is_kept))| !**is_kept && !crowded_out.contains(place));
+        missing.filter(|(place, (_, result))| result.is_none() && !crowded_out.contains(place));
     Ok(missing.map(|(_, (tx, _))| tx.clone()).collect())
 }
 
@@ -879,13 +886,15 @@ mod tests {
     fn should_not_count_as_left_out_what_a_block_had_no_room_for() {
         let ordered = [b"a", b"b", b"c", b"d"].map(|one| one.to_vec());
         let left_out = |kept: &[&[u8]]| {
-            let kept: Vec<_> = ordered.iter().map(|one| kept.contains(&&one[..])).collect();
+            let results = ordered
+                .iter()
+                .map(|one| kept.contains(&&one[..]).then_some(0));
             let ran = RanOrder {
                 app_version: 18,
                 height: 3,
                 transactions: &ordered,
                 witnesses: &[],
-                kept: &kept,
+                results: &results.collect::<Vec<_>>(),
             };
             left_out_of(&NoX, &ran).unwrap()
         };

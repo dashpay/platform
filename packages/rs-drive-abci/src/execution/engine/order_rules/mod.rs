@@ -44,8 +44,8 @@ pub struct RanOrder<'a> {
     pub order: BlockOrder<'a>,
     /// The height of the block.
     pub height: u64,
-    /// Which of the transactions the block has, by their places.
-    pub kept: &'a [bool],
+    /// The code of each one's result, by their places, or nothing for what the block lacks.
+    pub results: &'a [Option<u32>],
 }
 
 /// What a proposer makes a new order of.
