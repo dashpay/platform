@@ -116,10 +116,13 @@ extension ManagedPlatformWallet {
     /// cannot read, rather than leaving a lock out silently.
     public func unfinishedAssetLocks() async throws -> [UnfinishedAssetLock] {
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) { () -> [UnfinishedAssetLock] in
+        return try await Task.detached(priority: .userInitiated) { [self] () -> [UnfinishedAssetLock] in
             var rows: UnsafeMutablePointer<UnfinishedAssetLockFFI>?
             var count: UInt = 0
-            try platform_wallet_unfinished_asset_locks(handle, &rows, &count).check()
+            // Keep the wallet alive: its `deinit` destroys `handle`.
+            try withExtendedLifetime(self) {
+                try platform_wallet_unfinished_asset_locks(handle, &rows, &count).check()
+            }
             defer { platform_wallet_unfinished_asset_locks_free(rows, count) }
             guard let rows, count > 0 else { return [] }
             return try UnsafeBufferPointer(start: rows, count: Int(count)).map { row in
@@ -145,15 +148,31 @@ extension ManagedPlatformWallet {
     /// It waits for the network, for as long as the SDK's timeouts when
     /// Platform does not answer. Success with a count in the result means that
     /// Platform gave no answer for that many locks, which stay as they were.
+    ///
+    /// It stores what it reads, so the call holds its manager's
+    /// native-operation admission until Rust returned: the manager's
+    /// `shutdown()` waits for it, `deleteWallet` refuses meanwhile, and once a
+    /// shutdown has begun it throws `.invalidHandle`.
     public func refreshUnfinishedAssetLocks() async throws -> UnfinishedAssetLocksRefresh {
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) { () -> UnfinishedAssetLocksRefresh in
+        // Held strongly for the call, so the manager outlives the finish.
+        let manager = self.manager
+        try await manager?.admitNativeOp("refreshUnfinishedAssetLocks")
+        // `result` waits for the task however the caller is cancelled, so
+        // the admission ends only once Rust returned.
+        let outcome = await Task.detached(priority: .userInitiated) {
+            [self] () -> UnfinishedAssetLocksRefresh in
             var refresh = UnfinishedAssetLocksRefreshFFI()
-            try platform_wallet_refresh_unfinished_asset_locks(handle, &refresh).check()
+            // Keep the wallet alive: its `deinit` destroys `handle`.
+            try withExtendedLifetime(self) {
+                try platform_wallet_refresh_unfinished_asset_locks(handle, &refresh).check()
+            }
             return UnfinishedAssetLocksRefresh(
                 readFailed: Int(refresh.read_failed),
                 notServed: Int(refresh.not_served)
             )
-        }.value
+        }.result
+        await manager?.finishNativeOp()
+        return try outcome.get()
     }
 }

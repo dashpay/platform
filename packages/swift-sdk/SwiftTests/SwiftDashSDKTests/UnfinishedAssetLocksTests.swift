@@ -87,4 +87,43 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             }
         }
     }
+
+    /// The refresh stores what it reads, so a manager that shuts down waits
+    /// for it, and it is refused once that has begun. The list stores nothing
+    /// and holds no admission.
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForTheRefreshOnly() async {
+        let ok: PlatformWalletNativeTeardownCalls.Call = { _ in
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+        let manager = PlatformWalletManager.makeForTesting(
+            handle: 0x7FFF_FE01,
+            calls: PlatformWalletNativeTeardownCalls(
+                spvStop: ok, platformAddressSyncStop: ok, shieldedSyncStop: ok,
+                dashPaySyncStop: ok, dpnsSyncStop: ok, destroy: ok
+            )
+        )
+        var admitted: [String] = []
+        manager.nativeOpAdmissionObserver = { admitted.append($0) }
+        let wallet = ManagedPlatformWallet(
+            handle: NULL_HANDLE, walletId: Data(repeating: 1, count: 32), manager: manager
+        )
+
+        _ = try? await wallet.unfinishedAssetLocks()
+        XCTAssertEqual(admitted, [])
+        _ = try? await wallet.refreshUnfinishedAssetLocks()
+        XCTAssertEqual(admitted, ["refreshUnfinishedAssetLocks"])
+        XCTAssertNoThrow(
+            try manager.ensureSyncNativeOpAllowed("deleteWallet"), "the admission was not given back")
+
+        await manager.shutdown()
+        do {
+            _ = try await wallet.refreshUnfinishedAssetLocks()
+            XCTFail("a refresh ran after shutdown")
+        } catch PlatformWalletError.invalidHandle {
+        } catch {
+            XCTFail("expected the shutdown refusal, got \(error)")
+        }
+        XCTAssertEqual(admitted.count, 1)
+    }
 }

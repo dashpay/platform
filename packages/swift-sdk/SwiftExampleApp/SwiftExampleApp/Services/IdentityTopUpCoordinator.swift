@@ -14,7 +14,8 @@ final class IdentityTopUpCoordinator: ObservableObject {
         /// A top-up of the identity with a new asset lock. The SDK does not
         /// name the lock it builds, so the flow is known by who it pays.
         case newLock(walletId: Data, identityId: Data)
-        /// The resume of an unfinished lock.
+        /// The resume of an unfinished lock, or the assignment of the
+        /// identity it pays, which comes right before one.
         case resume(UnfinishedAssetLocksModel.Row.ID)
     }
 
@@ -38,6 +39,9 @@ final class IdentityTopUpCoordinator: ObservableObject {
     /// The running top-ups. The same identity can be topped up twice at once,
     /// so a `newLock` flow can be in it twice.
     @Published private(set) var running: [Flow] = []
+    /// How many top-ups have ended. Counted, because one that ends while
+    /// another starts can leave `running` as it was.
+    @Published private(set) var endedCount = 0
     /// The ended resumes the user has not acknowledged, oldest first.
     @Published private(set) var outcomes: [Outcome] = []
 
@@ -66,21 +70,19 @@ final class IdentityTopUpCoordinator: ObservableObject {
     }
 
     /// Resumes the row's lock with `body` and keeps the result in `outcomes`.
-    /// `onToppedUp` runs before the result is published. Returns `nil`,
-    /// without running anything, for a lock that is being resumed.
+    /// Returns `nil`, without running anything, for a lock that is being
+    /// resumed. The result is for showing only: Rust stores the balance, and
+    /// keeps a newer one it already has.
     @discardableResult
     func resume(
         _ lock: UnfinishedAssetLocksModel.Row.ID,
-        body: @escaping @MainActor () async throws -> ManagedPlatformWallet.IdentityTopUpResult,
-        onToppedUp: @escaping @MainActor (ManagedPlatformWallet.IdentityTopUpResult) -> Void
+        body: @escaping @MainActor () async throws -> ManagedPlatformWallet.IdentityTopUpResult
     ) -> Task<Void, Never>? {
         guard begin(.resume(lock)) else { return nil }
         return Task {
             defer { end(.resume(lock)) }
             do {
-                let result = try await body()
-                onToppedUp(result)
-                outcomes.append(Outcome(outPoint: lock.outPoint, result: .toppedUp(result)))
+                outcomes.append(Outcome(outPoint: lock.outPoint, result: .toppedUp(try await body())))
             } catch {
                 outcomes.append(Outcome(outPoint: lock.outPoint, result: .failed(PaymentFailure(error))))
             }
@@ -98,6 +100,8 @@ final class IdentityTopUpCoordinator: ObservableObject {
     }
 
     private func end(_ flow: Flow) {
-        if let index = running.firstIndex(of: flow) { running.remove(at: index) }
+        guard let index = running.firstIndex(of: flow) else { return }
+        running.remove(at: index)
+        endedCount += 1
     }
 }

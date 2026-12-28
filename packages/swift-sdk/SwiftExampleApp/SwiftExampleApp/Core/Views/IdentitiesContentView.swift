@@ -230,9 +230,10 @@ struct IdentitiesContentView: View {
         .sheet(item: $assigningTopUp) { row in
             if let wallet = walletManager.wallet(for: row.walletId) {
                 AssignTopUpRecipientView(
-                    lock: row.lock,
+                    row: row,
                     wallet: wallet,
                     network: network,
+                    topUps: walletManager.identityTopUpCoordinator,
                     onAssigned: {
                         resumeTopUp(row)
                         Task { await reloadUnfinishedAssetLocks() }
@@ -424,19 +425,11 @@ struct IdentitiesContentView: View {
             return
         }
         let outPoint = row.lock.outPoint
-        let modelContext = modelContext
         walletManager.identityTopUpCoordinator.resume(row.id) {
             try await wallet.resumeTopUpToRecordedRecipient(
                 outPointTxid: outPoint.txid,
                 outPointVout: outPoint.vout
             )
-        } onToppedUp: { result in
-            PersistentIdentity.updateBalance(
-                in: modelContext,
-                identityId: result.identityId,
-                balance: result.newBalance
-            )
-            try? modelContext.save()
         }
     }
 

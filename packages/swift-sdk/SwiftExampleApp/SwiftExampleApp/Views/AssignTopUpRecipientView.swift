@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 import SwiftDashSDK
 
@@ -5,21 +6,35 @@ import SwiftDashSDK
 /// then resumes it. The assignment is permanent, and Platform may already
 /// have used such a lock, so the user confirms both first.
 struct AssignTopUpRecipientView: View {
-    let lock: UnfinishedAssetLock
+    let row: UnfinishedAssetLocksModel.Row
     let wallet: ManagedPlatformWallet
     let network: Network
+    /// Lists the assignment as running, so that nothing resumes the lock and
+    /// the SDK is not rebuilt meanwhile.
+    let topUps: IdentityTopUpCoordinator
     /// Called once the identity is assigned, before the sheet closes.
     let onAssigned: () -> Void
-    /// Called when the sheet closes after an error. An error does not say
-    /// that the lock is still unassigned, so the list is read again before
-    /// another identity is offered.
+    /// Called when the sheet closes after the assignment failed. The error
+    /// does not say that the lock is still unassigned, so the list is read
+    /// again before another identity is offered.
     let onFailed: () -> Void
 
+    private struct Failure {
+        let message: String
+        /// Refused before anything was assigned, so the sheet stays open for
+        /// another choice.
+        let isRefusal: Bool
+    }
+
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var recipient: RecipientSelection?
     @State private var acknowledged = false
     @State private var isAssigning = false
-    @State private var assignError: String?
+    @State private var failure: Failure?
+
+    private var lock: UnfinishedAssetLock { row.lock }
 
     var body: some View {
         NavigationStack {
@@ -79,37 +94,60 @@ struct AssignTopUpRecipientView: View {
             .alert(
                 "Not assigned",
                 isPresented: Binding(
-                    get: { assignError != nil },
-                    set: { if !$0 { assignError = nil } }
-                )
-            ) {
+                    get: { failure != nil },
+                    set: { if !$0 { failure = nil } }
+                ),
+                presenting: failure
+            ) { failure in
                 Button("OK") {
+                    guard !failure.isRefusal else { return }
                     onFailed()
                     dismiss()
                 }
-            } message: {
-                Text(assignError ?? "")
+            } message: { failure in
+                Text(failure.message)
             }
         }
     }
 
     private func assign() {
         guard let recipient, acknowledged, !isAssigning else { return }
+        if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk)
+            ?? Self.refusal(of: recipient.identityId, on: network, in: modelContext) {
+            failure = Failure(message: refusal, isRefusal: true)
+            return
+        }
         isAssigning = true
         Task {
             defer { isAssigning = false }
             do {
-                try await wallet.assignTopUpRecipient(
-                    outPointTxid: lock.outPoint.txid,
-                    outPointVout: lock.outPoint.vout,
-                    identityId: recipient.identityId,
-                    acknowledgeUnknownConsumption: true
-                )
+                try await topUps.run(.resume(row.id)) {
+                    try await wallet.assignTopUpRecipient(
+                        outPointTxid: lock.outPoint.txid,
+                        outPointVout: lock.outPoint.vout,
+                        identityId: recipient.identityId,
+                        acknowledgeUnknownConsumption: true
+                    )
+                }
                 onAssigned()
                 dismiss()
             } catch {
-                assignError = PlatformRefusalText.detail(for: error)
+                failure = Failure(message: PlatformRefusalText.detail(for: error), isRefusal: false)
             }
+        }
+    }
+
+    /// Why the lock must not be assigned to the identity: a recipient this
+    /// device stores as a masternode's voter identity holds only a voting key,
+    /// so the credits could not be spent, and the assignment cannot be undone.
+    /// `nil` when nothing speaks against it.
+    static func refusal(of identityId: Data, on network: Network, in context: ModelContext) -> String? {
+        do {
+            return try PersistentIdentity.isKnownVotingOnlyIdentity(identityId, on: network, in: context)
+                ? PersistentIdentity.votingOnlyRecipientMessage
+                : nil
+        } catch {
+            return "The recipient could not be checked: \(error.localizedDescription)"
         }
     }
 }

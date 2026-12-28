@@ -1,3 +1,4 @@
+import SwiftData
 import XCTest
 import SwiftDashSDK
 @testable import SwiftExampleApp
@@ -282,29 +283,29 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         let row = Row(walletId: walletA, lock: lock(1, .topUpIdentity(identityId: identity)))
         let expected = result()
         let (gate, open) = AsyncStream<Void>.makeStream()
-        var toppedUp: [ManagedPlatformWallet.IdentityTopUpResult] = []
         let task = try XCTUnwrap(coordinator.resume(row.id) {
             for await _ in gate { break }
             return expected
-        } onToppedUp: { toppedUp.append($0) })
+        })
         XCTAssertTrue(coordinator.isRunning(row))
         XCTAssertTrue(coordinator.hasInFlightTopUps)
-        XCTAssertNil(coordinator.resume(row.id) { expected } onToppedUp: { _ in })
+        XCTAssertNil(coordinator.resume(row.id) { expected })
         do {
             _ = try await coordinator.run(.resume(row.id)) { 1 }
             XCTFail("the manual resume must not run beside the first")
         } catch is IdentityTopUpCoordinator.AlreadyResuming {}
         open.yield()
         await task.value
-        XCTAssertEqual(toppedUp, [expected])
         XCTAssertFalse(coordinator.hasInFlightTopUps)
+        XCTAssertEqual(coordinator.endedCount, 1, "only the resume that ran has ended")
         let outcome = try XCTUnwrap(coordinator.outcomes.first)
+        guard case .toppedUp(expected) = outcome.result else { return XCTFail("\(outcome.result)") }
         XCTAssertEqual(coordinator.outcomes.count, 1)
         XCTAssertEqual(outcome.outPoint, row.lock.outPoint)
         coordinator.acknowledge(outcome.id)
         XCTAssertTrue(coordinator.outcomes.isEmpty)
         // An outpoint pays once, so an ended resume never blocks another.
-        XCTAssertNotNil(coordinator.resume(row.id) { expected } onToppedUp: { _ in })
+        XCTAssertNotNil(coordinator.resume(row.id) { expected })
     }
 
     /// The SDK does not name the lock a new top-up builds, so every lock for
@@ -336,12 +337,50 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             throw PlatformWalletError.transactionBroadcastUnconfirmed(
                 "no answer", payment: PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
             )
-        } onToppedUp: { _ in XCTFail("nothing was topped up") }
+        }
         await task?.value
         let outcome = try XCTUnwrap(coordinator.outcomes.first)
         XCTAssertFalse(coordinator.isRunning(row))
         XCTAssertEqual(UnfinishedAssetLocksUpdates.title(of: outcome), "May have gone through")
         let message = UnfinishedAssetLocksUpdates.message(of: outcome, identityLabel: { _ in "" })
         XCTAssertTrue(message.contains("pays only once"), message)
+    }
+
+    /// The list is checked again after each top-up that ends, also when
+    /// another one starts at the same moment and `running` looks the same.
+    func testShouldCountATopUpThatEndsWhileAnotherStarts() async throws {
+        let coordinator = IdentityTopUpCoordinator()
+        let flow = IdentityTopUpCoordinator.Flow.newLock(walletId: walletA, identityId: identity)
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        _ = try await coordinator.run(flow) { 1 }
+        let next = Task { try await coordinator.run(flow) { for await _ in gate { break } } }
+        while !coordinator.hasInFlightTopUps { await Task.yield() }
+        XCTAssertEqual(coordinator.running, [flow])
+        XCTAssertEqual(coordinator.endedCount, 1)
+        open.yield()
+        try await next.value
+        XCTAssertEqual(coordinator.endedCount, 2)
+    }
+
+    // MARK: - assigning a recipient
+
+    /// The assignment cannot be undone, so an identity that could not spend
+    /// the credits is refused before it.
+    func testShouldRefuseToAssignALockToAVotingOnlyIdentity() throws {
+        let container = try DashModelContainer.createInMemory()
+        let context = container.mainContext
+        let voter = PersistentIdentity(identityId: identity, identityType: .masternode, network: .testnet)
+        voter.masternodeRole = .voter
+        context.insert(voter)
+        try context.save()
+
+        XCTAssertEqual(
+            AssignTopUpRecipientView.refusal(of: identity, on: .testnet, in: context),
+            PersistentIdentity.votingOnlyRecipientMessage
+        )
+        XCTAssertNil(
+            AssignTopUpRecipientView.refusal(of: Data(repeating: 9, count: 32), on: .testnet, in: context),
+            "an identity the device does not know is not a voter's"
+        )
     }
 }

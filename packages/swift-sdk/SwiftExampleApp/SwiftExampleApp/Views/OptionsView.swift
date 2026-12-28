@@ -216,13 +216,15 @@ struct OptionsView: View {
                     .pickerStyle(SegmentedPickerStyle())
                     .modifier(
                         NetworkPickerInFlightGate(
-                            coordinator: walletManager.registrationCoordinator,
+                            registrations: walletManager.registrationCoordinator,
+                            topUps: walletManager.identityTopUpCoordinator,
                             isSwitching: appState.isRebuildingSdk
                         )
                     )
 
                     NetworkInFlightFooter(
-                        coordinator: walletManager.registrationCoordinator
+                        registrations: walletManager.registrationCoordinator,
+                        topUps: walletManager.identityTopUpCoordinator
                     )
 
                     if appState.currentNetwork == .regtest && !devnetSettingsNeeded {
@@ -1058,35 +1060,37 @@ struct FeatureRow: View {
     }
 }
 
-/// ViewModifier wrapper that observes the
-/// `RegistrationCoordinator` so the picker's `.disabled(_:)` state
-/// updates reactively when registrations start or finish. A direct
-/// read of `coordinator.hasInFlightRegistrations` from the parent
-/// view's `body` would not subscribe to the coordinator's
+/// ViewModifier wrapper that observes the `RegistrationCoordinator` and the
+/// `IdentityTopUpCoordinator` so the picker's `.disabled(_:)` state
+/// updates reactively when registrations or top-ups start or finish. A
+/// direct read of `hasInFlightRegistrations` from the parent
+/// view's `body` would not subscribe to the coordinators'
 /// `@Published` changes — the env object is the wallet manager, not
-/// the coordinator hung off it.
+/// the coordinators hung off it.
 private struct NetworkPickerInFlightGate: ViewModifier {
-    @ObservedObject var coordinator: RegistrationCoordinator
+    @ObservedObject var registrations: RegistrationCoordinator
+    @ObservedObject var topUps: IdentityTopUpCoordinator
     let isSwitching: Bool
 
     func body(content: Content) -> some View {
-        content.disabled(isSwitching || coordinator.hasInFlightRegistrations)
+        content.disabled(isSwitching || registrations.hasInFlightRegistrations || topUps.hasInFlightTopUps)
     }
 }
 
 /// Inline footer telling the user why the network picker is grayed
-/// out. Visible only while at least one registration is in flight;
-/// observes the coordinator the same way `NetworkPickerInFlightGate`
-/// does so the footer disappears the moment the last registration
-/// terminates.
+/// out. Visible only while at least one registration or top-up is in
+/// flight; observes the coordinators the same way
+/// `NetworkPickerInFlightGate` does so the footer disappears the moment
+/// the last one terminates.
 private struct NetworkInFlightFooter: View {
-    @ObservedObject var coordinator: RegistrationCoordinator
+    @ObservedObject var registrations: RegistrationCoordinator
+    @ObservedObject var topUps: IdentityTopUpCoordinator
 
     var body: some View {
-        if coordinator.hasInFlightRegistrations {
+        if registrations.hasInFlightRegistrations || topUps.hasInFlightTopUps {
             Text(
                 "Network switching is disabled while an identity "
-                + "registration is in flight."
+                + "registration or top-up is in flight."
             )
             .font(.caption2)
             .foregroundColor(.orange)

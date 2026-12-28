@@ -251,9 +251,13 @@ struct UnfinishedAssetLocksUpdates: ViewModifier {
             .onChange(of: storedState) { _, _ in
                 Task { await model.reload(from: wallets) }
             }
-            // A flow that ended may have learned that its lock is used.
-            .onChange(of: registrations.runningSlots.count + topUps.running.count) { before, now in
-                guard now < before else { return }
+            // A flow that ended may have learned that its lock is used. Watched
+            // apart, so one that starts at the same moment does not hide it.
+            .onChange(of: registrations.runningSlots) { before, now in
+                guard !before.isSubset(of: now) else { return }
+                Task { await model.refresh(from: wallets) }
+            }
+            .onChange(of: topUps.endedCount) { _, _ in
                 Task { await model.refresh(from: wallets) }
             }
             .alert(item: outcome) { outcome in
