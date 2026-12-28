@@ -6225,22 +6225,33 @@ mod private_contact_request_error_tests {
     /// Code 131 is ABI, mirrored by hand in the host enums. Nothing was signed or paid, and the
     /// same call is not to be offered as a retry: it would send a private request beside the
     /// public one, which is the user's choice.
+    ///
+    /// Both paths that report it carry it so: the blanket conversion, and the shielded spend
+    /// contract the private send uses, which gives an error it does not name the generic wallet
+    /// operation code.
     #[test]
     fn should_carry_a_delivered_public_request_by_its_own_code() {
-        let result = PlatformWalletFFIResult::from(
-            PlatformWalletError::PublicContactRequestAlreadyDelivered([7; 32].into()),
-        );
-        assert_eq!(
-            result.code,
-            PlatformWalletFFIResultCode::ErrorPublicContactRequestAlreadyDelivered
-        );
-        assert_eq!(result.code as i32, 131);
-        assert_eq!(
-            result.payment_delivery,
-            PlatformWalletFFIPaymentDelivery::NotSent
-        );
-        assert!(!result.retryable);
-        assert!(!result.message.is_null());
+        let delivered =
+            || PlatformWalletError::PublicContactRequestAlreadyDelivered([7; 32].into());
+        let mut results = vec![PlatformWalletFFIResult::from(delivered())];
+        #[cfg(feature = "shielded")]
+        results.push(map_spend_result(
+            Err(delivered()),
+            "private contact request",
+        ));
+        for result in results {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorPublicContactRequestAlreadyDelivered
+            );
+            assert_eq!(result.code as i32, 131);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(!result.retryable);
+            assert!(!result.message.is_null());
+        }
     }
 
     #[test]

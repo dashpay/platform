@@ -3089,6 +3089,101 @@ async fn should_refuse_a_private_send_that_finds_the_unconfirmed_public_request_
         assert!(!recorded.came_privately());
     })
     .await;
+
+    // Told so, the user asks again: this one is sent and paid, beside the public request.
+    let again = alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
+            &alice_signer,
+            &alice_crypto,
+            keep_entry(&paid),
+        )
+        .await;
+    assert_matches!(
+        source_of(&again),
+        Err(PlatformWalletError::PrivateContactRequestPending(recipient))
+            if *recipient == bob.id(),
+        "paid, and not read back yet: {again:?}"
+    );
+    assert_eq!(paid.lock().unwrap().len(), 1, "the second send pays");
+    assert!(signed.load(Ordering::SeqCst) > signatures);
+}
+
+/// The wallet tracks a newer request to the contact than the public one it holds as unconfirmed,
+/// and the read a private send starts with finds the held one on Platform. The newer request
+/// stays the one tracked, and the send is refused all the same, nothing signed or paid: the held
+/// request was delivered, so the two identities are linked on chain.
+#[tokio::test]
+async fn should_refuse_a_private_send_that_finds_the_held_public_request_delivered_beside_a_newer_one(
+) {
+    use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
+
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let signed = Arc::new(AtomicUsize::new(0));
+    let alice_signer = CountingSigner {
+        inner: signer(ALICE_PHRASE, &alice),
+        signed: Arc::clone(&signed),
+    };
+    let (_manager, alice_wallet, _transition, reference) =
+        unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
+    expect_sent_request(
+        &alice_wallet,
+        &alice,
+        &bob,
+        reference,
+        Some(sent_request_document(&alice, &bob, reference)),
+    )
+    .await;
+    let newer = reference + (1 << ACCOUNT_REFERENCE_VERSION_SHIFT);
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        wm.info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .unwrap()
+            .add_sent_contact_request(public_request(&alice, &bob, newer), &iw.persister)
+            .unwrap();
+    }
+    let signatures = signed.load(Ordering::SeqCst);
+
+    let paid = Arc::new(Mutex::new(Vec::new()));
+    let refused = alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
+            &alice_signer,
+            &alice_crypto,
+            keep_entry(&paid),
+        )
+        .await;
+    assert_matches!(
+        &refused,
+        Err(PlatformWalletError::PublicContactRequestAlreadyDelivered(recipient))
+            if *recipient == bob.id()
+    );
+    assert!(paid.lock().unwrap().is_empty(), "nothing is paid");
+    assert_eq!(
+        signed.load(Ordering::SeqCst),
+        signatures,
+        "nothing is signed"
+    );
+    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+    managed(&alice_wallet, ALICE, |managed| {
+        assert_eq!(
+            managed
+                .dashpay()
+                .outgoing_request(&bob.id())
+                .map(|request| request.account_reference),
+            Some(newer),
+            "the newer request stays the one tracked"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

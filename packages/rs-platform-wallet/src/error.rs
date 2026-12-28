@@ -766,7 +766,8 @@ pub enum PlatformWalletError {
     /// cannot undo, so the user is told before they pay for one. The pair is free again: a
     /// private request asked for after this is sent, beside the public one.
     #[error(
-        "a public contact request to {0} was delivered, so the two identities are already linked          on chain; no private request was signed or paid for"
+        "a public contact request to {0} was delivered, so the two identities are already \
+         linked on chain; no private request was signed or paid for"
     )]
     PublicContactRequestAlreadyDelivered(Identifier),
 

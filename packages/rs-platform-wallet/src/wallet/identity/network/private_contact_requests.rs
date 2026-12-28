@@ -736,16 +736,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         self.release_discharged_private_requests().await?;
         // A public request to the recipient whose outcome was not proved, which this read finds on
-        // Platform, is recorded as sent. It publishes the relationship a private request is meant
-        // to keep off chain, so a send is told so before it pays for one. An accept goes on: its
-        // reply is the request just recorded, which the check below adopts.
+        // Platform, is recorded as sent, unless the wallet tracks a newer one. Either way it
+        // publishes the relationship a private request is meant to keep off chain, so a send is
+        // told so before it pays for one. An accept goes on: its reply is the request the wallet
+        // tracks, which the check below adopts.
         let delivered_publicly = Box::pin(self.settle_unconfirmed_public_request_logged(
             sender_identity_id,
             recipient_identity_id,
             false,
         ))
         .await
-        .is_some();
+        .delivered;
         if delivered_publicly && !adopt_reply {
             return Err(PlatformWalletError::PublicContactRequestAlreadyDelivered(
                 *recipient_identity_id,
