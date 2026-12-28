@@ -101,7 +101,7 @@ fn repeated(
 }
 
 /// The levels of a document in the indexes of its own type.
-pub(super) fn own_levels(document_type: DocumentTypeRef, data: SentValues) -> u64 {
+pub fn own_levels(document_type: DocumentTypeRef, data: SentValues) -> u64 {
     let indexes = document_type.indexes().values();
     let levels = indexes.map(|index| repeated(index, document_type, data, |_| true));
     levels.fold(0, u64::saturating_add)

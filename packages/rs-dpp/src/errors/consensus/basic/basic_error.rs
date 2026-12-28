@@ -123,10 +123,11 @@ use crate::consensus::basic::state_transition::{
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
     ShieldedTooManyActionsError, ShieldedZeroAnchorError,
-    StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxSizeExceededError,
-    StateTransitionNotActiveError, StateTransitionTakesTooLongError, TransitionNoInputsError,
-    TransitionNoOutputsError, TransitionOverMaxInputsError, TransitionOverMaxOutputsError,
-    WithdrawalBalanceMismatchError, WithdrawalBelowMinAmountError,
+    StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxExpiringWeightExceededError,
+    StateTransitionMaxSizeExceededError, StateTransitionNotActiveError,
+    StateTransitionTakesTooLongError, TransitionNoInputsError, TransitionNoOutputsError,
+    TransitionOverMaxInputsError, TransitionOverMaxOutputsError, WithdrawalBalanceMismatchError,
+    WithdrawalBelowMinAmountError,
 };
 use crate::consensus::basic::{
     IncompatibleProtocolVersionError, UnsupportedFeatureError, UnsupportedProtocolVersionError,
@@ -991,6 +992,9 @@ pub enum BasicError {
 
     #[error(transparent)]
     StateTransitionMaxExpiringTreesExceededError(StateTransitionMaxExpiringTreesExceededError),
+
+    #[error(transparent)]
+    StateTransitionMaxExpiringWeightExceededError(StateTransitionMaxExpiringWeightExceededError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1402,6 +1406,13 @@ mod tests {
                 StateTransitionMaxExpiringTreesExceededError::new(2, 1)
             )),
             231
+        );
+        // One whose documents expire faster than blocks delete them (protocol version 18).
+        assert_eq!(
+            discriminant_of(BasicError::StateTransitionMaxExpiringWeightExceededError(
+                StateTransitionMaxExpiringWeightExceededError::new(2, 1)
+            )),
+            232
         );
     }
 

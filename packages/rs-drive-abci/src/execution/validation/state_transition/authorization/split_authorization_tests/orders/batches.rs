@@ -1,7 +1,9 @@
 //! Orders with batches of several items, of which all are done or none.
 
 use super::*;
-use dpp::consensus::basic::state_transition::StateTransitionMaxExpiringTreesExceededError;
+use dpp::consensus::basic::state_transition::{
+    StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxExpiringWeightExceededError,
+};
 use dpp::document::DocumentV0Getters;
 use dpp::ProtocolError;
 use drive::drive::RootTree;
@@ -14,6 +16,17 @@ fn wide(p: &Platform, indexes: u32, expires: bool) -> DataContract {
 
 /// The same over so many windows.
 fn wide_over(p: &Platform, indexes: u32, windows: u32, expires: bool) -> DataContract {
+    with_indexes(p, indexes, windows, expires, false)
+}
+
+/// The windows of these may expire, or the documents themselves after an hour.
+fn with_indexes(
+    p: &Platform,
+    indexes: u32,
+    windows: u32,
+    expires: bool,
+    is_brief: bool,
+) -> DataContract {
     let range = 100 * windows;
     let index = |place: u32| {
         let below = (0..9).map(|word| json!({ format!("word{word}"): "asc" }));
@@ -48,6 +61,9 @@ fn wide_over(p: &Platform, indexes: u32, windows: u32, expires: bool) -> DataCon
     if indexes > 0 {
         let indices: Vec<_> = (0..indexes).map(index).collect();
         content["documentSchemas"]["note"]["indices"] = indices.into();
+    }
+    if is_brief {
+        content["documentSchemas"]["note"]["ttl"] = 3_600.into();
     }
     let version = PlatformVersion::latest();
     let contract = DataContract::from_json(content, true, version).unwrap();
@@ -173,6 +189,50 @@ async fn should_refuse_what_creates_more_trees_than_the_largest_document() {
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
     assert_eq!(kept(&built), [1]);
     assert_eq!(crowded_out(&p, &ordered, &[1]), [0]);
+}
+
+/// The documents of one batch that expire may weigh as much as one block deletes. One alone may weigh
+/// more, and those that stay weigh nothing.
+#[tokio::test]
+async fn should_refuse_documents_that_expire_faster_than_blocks_delete_them() {
+    let mut p = platform();
+    ready(&mut p, PlatformVersion::latest());
+    // Ten levels in each window, and the document itself.
+    let contract = with_indexes(&p, 2, 20, false, true);
+    let who = sender(&mut p, 45, dash_to_credits!(50.0));
+    let (two, three) = (
+        wide_notes(&contract, &who, 2).await,
+        wide_notes(&contract, &who, 3).await,
+    );
+    let limits = &PlatformVersion::latest().system_limits;
+    let most = limits.max_document_expiration_weight_per_block.into();
+    let weights = [&two, &three].map(|batch| run_cost(&p, batch).weight);
+    assert_eq!(weights, [802, 1_203]);
+    let said = StateTransitionMaxExpiringWeightExceededError::new(1_203, most);
+    let said = ConsensusError::from(said);
+    let info = said.response_info_with_item_index(None, PlatformVersion::latest());
+    assert_eq!(check_transaction(&p, &two, false), (0, FOR_FEW_ORDERS));
+    assert_eq!(refusal(&p, &three), (said.code(), info.unwrap()));
+
+    // Nobody orders it, and a block leaves it out, whoever did. Nobody is to blame.
+    let turn = next_long_turn(&p);
+    let waiting = [&three[..], &two[..]];
+    let chosen = choose_for(&p, turn, ENDLESS, &waiting, EarlierOrders::default());
+    assert_eq!(chosen, [1]);
+    let ordered = [three, two];
+    let order = order_of(&mut p, &ordered);
+    let order = in_turn(&p, order);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert_eq!(kept(&built), [1]);
+    assert_eq!(crowded_out(&p, &ordered, &[1]), [0]);
+
+    for (indexes, is_brief, count) in [(10, true, 1), (2, false, 3)] {
+        let p = platform();
+        let contract = with_indexes(&p, indexes, 24, false, is_brief);
+        let one = wide_notes(&contract, &who, count).await;
+        assert_eq!(run_cost(&p, &one).weight, 0);
+    }
 }
 
 /// A block that left one out without a reason counts against it, as with all others.

@@ -12,7 +12,8 @@ use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::basic::state_transition::{
-    StateTransitionMaxExpiringTreesExceededError, StateTransitionTakesTooLongError,
+    StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxExpiringWeightExceededError,
+    StateTransitionTakesTooLongError,
 };
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
@@ -98,6 +99,9 @@ where
                         .push(StateTransitionTakesTooLongError::new(cost_us, longest_us).into()),
                     (Length::TooManyTrees { trees, most }, _) => errors.push(
                         StateTransitionMaxExpiringTreesExceededError::new(trees, most).into(),
+                    ),
+                    (Length::TooMuchWeight { weight, most }, _) => errors.push(
+                        StateTransitionMaxExpiringWeightExceededError::new(weight, most).into(),
                     ),
                     (_, Standing::Refused(Some(missing))) => errors.push(
                         IdentityInsufficientBalanceError::new(

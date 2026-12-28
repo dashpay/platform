@@ -4,7 +4,9 @@ pub(super) mod ledger;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::engine::order_rules::bill::Bill;
-use crate::execution::engine::order_rules::run_cost::{most_trees, usual_limit, RunCost};
+use crate::execution::engine::order_rules::run_cost::{
+    most_trees, most_weight, usual_limit, RunCost,
+};
 use crate::execution::engine::order_rules::{
     BlockOrder, Length, OrderChoice, OrderDraft, OrderPick, OrderSpace, Party, Shortage, Standing,
 };
@@ -375,7 +377,9 @@ impl<C: CoreRPCLike> Platform<C> {
             let size = waiting.transaction.len() + waiting.witness.len();
             let own = self.run_cost_v0(&transition, size, platform_version);
             let runs = |own: &RunCost| {
-                !own.is_too_long(&costs) && !own.has_too_many_trees(platform_version)
+                !own.is_too_long(&costs)
+                    && !own.has_too_many_trees(platform_version)
+                    && !own.has_too_much_weight(platform_version)
             };
             let Some(own) = tolerate(own)?.filter(runs) else {
                 choices[index] = OrderChoice::Refused;
@@ -423,6 +427,11 @@ impl<C: CoreRPCLike> Platform<C> {
             Length::TooManyTrees {
                 trees: own.trees,
                 most: most_trees(platform_version),
+            }
+        } else if own.has_too_much_weight(platform_version) {
+            Length::TooMuchWeight {
+                weight: own.weight,
+                most: most_weight(platform_version),
             }
         } else if own.is_long(&costs) {
             Length::Long {

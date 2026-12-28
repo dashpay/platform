@@ -185,6 +185,13 @@ pub(crate) enum Length {
         /// The most that one may cost.
         longest_us: u64,
     },
+    /// None has, as its documents would expire faster than blocks can delete them.
+    TooMuchWeight {
+        /// What those of its documents weigh together that expire.
+        weight: u64,
+        /// The most that they may, unless it is only one.
+        most: u64,
+    },
     /// None has, as it creates more that expires than blocks can remove.
     TooManyTrees {
         /// How many trees it may create that expire.

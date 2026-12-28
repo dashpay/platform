@@ -261,6 +261,7 @@ impl ErrorWithCode for BasicError {
             Self::StateTransitionNotActiveError(_) => 10603,
             Self::StateTransitionTakesTooLongError(_) => 10604,
             Self::StateTransitionMaxExpiringTreesExceededError(_) => 10605,
+            Self::StateTransitionMaxExpiringWeightExceededError(_) => 10606,
 
             // General Errors 10700-10799
             Self::OverflowError(_) => 10700,
