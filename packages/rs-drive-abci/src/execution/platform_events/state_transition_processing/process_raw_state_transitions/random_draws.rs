@@ -8,12 +8,18 @@
 //! execution wrote is not undone for a transition kept for later. A validator counts the same at
 //! the same point, so it refuses exactly the blocks an honest proposer never builds.
 //!
+//! A block may ask for so much work and no more. A transition that asks for more than that by itself
+//! could never be executed, so it is refused as invalid at the same point, and by check tx
+//! ([`RandomDraws::refusal`]).
+//!
 //! Both generations of the loop count so. It is inert before protocol version 17: the limit is
 //! `None` there, and nothing is counted or collected.
 
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
+use dpp::consensus::basic::document::RandomDrawWorkExceededError;
+use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -33,6 +39,18 @@ use drive::grovedb::TransactionArg;
 pub(in crate::execution) struct RandomDraws {
     pub(in crate::execution) requests: Vec<RandomDocumentRequest>,
     pub(in crate::execution) work: u32,
+}
+
+impl RandomDraws {
+    /// Why no block can hold these draws, however empty it is.
+    pub(in crate::execution) fn refusal(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Option<ConsensusError> {
+        let limits = &platform_version.system_limits;
+        let most = limits.max_random_draw_work_per_block?;
+        (self.work > most).then(|| RandomDrawWorkExceededError::new(self.work, most).into())
+    }
 }
 
 /// The most draw work the block of `block_platform_state` may ask the next one for; `None`

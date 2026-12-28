@@ -33,6 +33,7 @@ mod missing_document_type_error;
 mod missing_positions_in_document_type_properties_error;
 mod multiple_batch_shielded_bundles_error;
 mod non_increasing_batch_nonce_error;
+mod random_draw_work_exceeded_error;
 
 pub use batch_document_erase_error::*;
 pub use batch_mint_missing_recipient_error::*;
@@ -69,3 +70,4 @@ pub use missing_document_type_error::*;
 pub use missing_positions_in_document_type_properties_error::*;
 pub use multiple_batch_shielded_bundles_error::*;
 pub use non_increasing_batch_nonce_error::*;
+pub use random_draw_work_exceeded_error::*;

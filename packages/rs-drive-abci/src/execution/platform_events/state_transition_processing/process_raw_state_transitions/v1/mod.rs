@@ -169,6 +169,10 @@ impl<C: CoreRPCLike> Platform<C> {
             } else {
                 RandomDraws::default()
             };
+            if let Some(error) = random_draws.refusal(platform_version) {
+                results.add(StateTransitionExecutionResult::UnpaidConsensusError(error))?;
+                continue;
+            }
             let draw_work_if_executed = random_draw_work.saturating_add(random_draws.work);
             if random_draw_work_limit.is_some_and(|limit| draw_work_if_executed > limit) {
                 results.add(StateTransitionExecutionResult::NotExecuted(

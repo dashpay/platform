@@ -70,7 +70,8 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (128,
 ///    `SYSTEM_LIMITS_V7`, `None` before), counted before a transition is executed: a proposer
 ///    keeps a create that does not fit for a later block, and a validator refuses a block holding
-///    one. It may ask for none when the next block could not carry its seed: under the Tenderdash
+///    one. A batch that asks for more than that by itself is refused
+///    (`RandomDrawWorkExceededError`). It may ask for none when the next block could not carry its seed: under the Tenderdash
 ///    consensus parameters of an earlier version, as the block that switches to this one runs,
 ///    and when it hands the chain over to another quorum. For the latter the next quorum is
 ///    decided before the state transitions (`block_start.decide_validator_set_rotation` 0) and

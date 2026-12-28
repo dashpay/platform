@@ -22,7 +22,9 @@ mod generated_from_random_tests {
     };
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TempPlatform;
+    use dpp::consensus::basic::document::RandomDrawWorkExceededError;
     use dpp::consensus::basic::BasicError;
+    use dpp::consensus::codes::ErrorWithCode;
     use dpp::dashcore::hashes::Hash;
     use dpp::dashcore::{BlockHash, ChainLock, QuorumHash};
     use dpp::dashcore_rpc::Error as CoreRpcError;
@@ -40,6 +42,7 @@ mod generated_from_random_tests {
     };
     use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
     use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+    use dpp::state_transition::batch_transition::BatchTransitionV1;
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -979,6 +982,11 @@ mod generated_from_random_tests {
         })
     }
 
+    /// The genesis block takes no batch of several items.
+    fn takes_batches(block_info: &BlockInfo) -> bool {
+        block_info.height > 1
+    }
+
     #[tokio::test]
     async fn should_leave_a_random_document_out_of_a_block_handing_over_to_another_quorum() {
         let mut fixture = CardFixture::new();
@@ -1218,6 +1226,109 @@ mod generated_from_random_tests {
         let platform = &fixture.platform;
         assert_eq!(check(platform, &other, false).0, 0);
         assert_eq!(first_of(platform, &[&create[0], &other], &[], &left_out), 1);
+    }
+
+    /// So many creates of a card in one batch.
+    async fn batch_of(fixture: &mut CardFixture, count: u64, seed: u64) -> StateTransition {
+        let mut transitions = Vec::new();
+        for number in 0..count {
+            let card = CardFixture::card_data(None, None);
+            let create = fixture.create_transition(card, seed + number).await;
+            let StateTransition::Batch(create) = create else {
+                panic!("expected a batch");
+            };
+            let items = create.transitions_iter();
+            transitions.extend(items.map(|item| item.to_owned_transition()));
+        }
+        let mut batch: StateTransition = BatchTransition::V1(BatchTransitionV1 {
+            owner_id: fixture.identity.id(),
+            transitions,
+            ..Default::default()
+        })
+        .into();
+        batch
+            .sign_external(
+                &fixture.key,
+                &fixture.signer,
+                Some(|_, _| Ok(SecurityLevel::HIGH)),
+            )
+            .await
+            .expect("expected to sign the batch");
+        batch
+    }
+
+    /// No block could ever hold it, so it is refused before it is executed, and what a block can hold
+    /// is not, in whatever form it comes.
+    #[tokio::test]
+    async fn should_refuse_a_transition_that_asks_for_more_draw_work_than_a_block_may() {
+        let mut fixture = CardFixture::with_card(heavy_card_schema());
+        let limits = &PlatformVersion::latest().system_limits;
+        let most = limits.max_random_draw_work_per_block.expect("a limit");
+        let each = limits.max_random_draw_work_per_document.expect("a limit");
+        let fitting = u64::from(most / each);
+        let fits = batch_of(&mut fixture, fitting, 300).await;
+        let too_much = batch_of(&mut fixture, fitting + 1, 400).await;
+        let error = RandomDrawWorkExceededError::new(most + each, most);
+        let error = ConsensusError::from(error);
+        let state = fixture.platform.state.load().as_ref().clone();
+        for split in [false, true] {
+            fixture.split = split;
+            let [fits, too_much] = match split {
+                false => [fits.clone(), too_much.clone()],
+                true => [
+                    fixture.signed_for_split_form(&fits).await,
+                    fixture.signed_for_split_form(&too_much).await,
+                ],
+            };
+            for block_info in blocks().into_iter().filter(takes_batches) {
+                let drawn = fixture.assert_block_leaves_out(&[&fits], &[], &state, &block_info);
+                assert_eq!(drawn.len() as u64, fitting);
+                for proposing in [true, false] {
+                    let transaction = fixture.platform.drive.grove.start_transaction();
+                    let before = fixture.root_hash(&transaction);
+                    let processed = fixture.run_block(
+                        &[&too_much],
+                        &state,
+                        &block_info,
+                        &transaction,
+                        proposing,
+                    );
+                    assert_matches!(
+                        processed.execution_results().as_slice(),
+                        [StateTransitionExecutionResult::UnpaidConsensusError(found)]
+                            if *found == error
+                    );
+                    assert!(processed.random_requests().is_empty());
+                    assert_eq!(fixture.root_hash(&transaction), before);
+                }
+            }
+        }
+        let platform = &fixture.platform;
+        for (batch, code) in [(&fits, 0), (&too_much, error.code())] {
+            let bytes = batch.serialize_to_bytes().expect("expected bytes");
+            for is_again in [false, true] {
+                assert_eq!(check(platform, &bytes, is_again).0, code);
+            }
+        }
+    }
+
+    /// The same draws in two state transitions are not refused: the second one waits for the next
+    /// block.
+    #[tokio::test]
+    async fn should_keep_for_later_what_only_another_block_has_draw_work_for() {
+        let mut fixture = CardFixture::with_card(heavy_card_schema());
+        let limits = &PlatformVersion::latest().system_limits;
+        let fitting = limits.max_random_draw_work_per_block.expect("a limit")
+            / limits.max_random_draw_work_per_document.expect("a limit");
+        let first = batch_of(&mut fixture, fitting.into(), 300).await;
+        let card = CardFixture::card_data(None, None);
+        let second = fixture.create_transition(card, 400).await;
+        let state = fixture.platform.state.load().as_ref().clone();
+        for block_info in blocks().into_iter().filter(takes_batches) {
+            let drawn =
+                fixture.assert_block_leaves_out(&[&first, &second], &[1], &state, &block_info);
+            assert_eq!(drawn.len(), fitting as usize);
+        }
     }
 
     /// Only a create that executes takes work: one refused for a fee leaves its share.
