@@ -34,6 +34,7 @@ use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatu
 use crate::{BlockTime, WalletResult};
 
 mod list;
+mod rule;
 pub use list::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
 
 /// What one read of an outpoint's state on Platform gave.

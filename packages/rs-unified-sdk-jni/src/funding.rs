@@ -2154,8 +2154,8 @@ fn identity_balance_blob(balance: &ShieldedIdentityBalanceFFI) -> Vec<u8> {
 }
 
 /// The received payments as one big-endian BLOB: `u8 isEstablished,
-/// u8 isAccountProved, u64 loneTransferFee, u64 movableCredits,
-/// u64 unspentFromContacts, u32 count`, then for each payment
+/// u8 isAccountProved, u8 isEveryContactKnown, u64 loneTransferFee,
+/// u64 movableCredits, u64 unspentFromContacts, u32 count`, then for each payment
 /// `u8[32] noteCommitment, u8 paidTo (0 other, 1 a contact, 2 an unknown
 /// contact), u8[32] contactId, u64 credits, u64 seenAtHeight, u64 firstSeenMs
 /// (0 unknown), u8 isSpent, u8 needsOthersToSpend`.
@@ -2166,6 +2166,7 @@ fn received_payments_blob(
     let mut blob = vec![
         u8::from(received.is_established),
         u8::from(received.is_account_proved),
+        u8::from(received.is_every_contact_known),
     ];
     for value in [
         received.lone_transfer_fee,
@@ -2805,6 +2806,7 @@ mod tests {
             movable_credits: 6,
             unspent_from_contacts: 7,
             is_established: true,
+            is_every_contact_known: true,
             ..ReceivedShieldedPaymentsFFI::EMPTY
         };
         let payment = ReceivedShieldedPaymentFFI {
@@ -2817,7 +2819,7 @@ mod tests {
             is_spent: true,
             needs_others_to_spend: false,
         };
-        let mut expected = vec![1, 0];
+        let mut expected = vec![1, 0, 1];
         for value in [5u64, 6, 7] {
             expected.extend_from_slice(&value.to_be_bytes());
         }
@@ -2831,7 +2833,7 @@ mod tests {
         expected.extend_from_slice(&[1, 0]);
         assert_eq!(received_payments_blob(&received, &[payment]), expected);
 
-        assert_eq!(received_payments_blob(&received, &[]).len(), 30);
+        assert_eq!(received_payments_blob(&received, &[]).len(), 31);
         for (paid_to, tag) in [
             (PaidShieldedAddressFFI::Other, 0),
             (PaidShieldedAddressFFI::OfUnknownContact, 2),
@@ -2840,7 +2842,7 @@ mod tests {
                 &received,
                 &[ReceivedShieldedPaymentFFI { paid_to, ..payment }],
             );
-            assert_eq!(blob[30 + 32], tag);
+            assert_eq!(blob[31 + 32], tag);
         }
     }
 }

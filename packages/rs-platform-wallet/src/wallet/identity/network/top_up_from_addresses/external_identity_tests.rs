@@ -48,9 +48,10 @@ use dpp::{
     state_transition::{
         identity_topup_from_addresses_transition::{
             methods::IdentityTopUpFromAddressesTransitionMethodsV0,
-            IdentityTopUpFromAddressesTransition,
+            v0::IdentityTopUpFromAddressesTransitionV0, IdentityTopUpFromAddressesTransition,
         },
         split_form::{sign::AddressInput, RawStateTransition},
+        StateTransition,
     },
     version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
     ProtocolError,
@@ -63,7 +64,7 @@ use crate::{
     error::PaymentDelivery,
     outbox::{
         crash_point::Stage,
-        kind::{AddressTopUp, OperationKind},
+        kind::{AddressTopUp, Attribution, Evidence, OperationKind},
         now,
         policy::{ResumePolicy, ResumeSchedule},
         record::{
@@ -76,6 +77,7 @@ use crate::{
     },
     wallet::{
         identity::network::{top_up_intent_key, ConfirmedTopUp, TopUpScope},
+        pending_operations::signed_top_up_credits,
         platform_addresses::{InputSelection, WithdrawalPlan},
     },
 };
@@ -1929,10 +1931,10 @@ async fn should_write_the_spent_address_again_after_a_durable_write_that_failed(
 }
 
 /// The signed nonces are used up and the node tells nothing by the hash:
-/// the identity's proved balance decides. Above what it was before signing,
-/// the top-up is taken to have executed, and a second one is refused.
+/// the identity's proved balance rose by exactly the signed top-up amount,
+/// so the first top-up is taken to have executed and a second one is refused.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_take_a_risen_balance_as_the_first_top_up_once_its_nonces_are_used() {
+async fn should_take_an_exact_balance_rise_as_the_first_top_up_once_its_nonces_are_used() {
     let mut fixture = Fixture::new(true).await;
     let record = fixture.unconfirmed_top_up().await;
     fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
@@ -1963,6 +1965,168 @@ async fn should_take_a_risen_balance_as_the_first_top_up_once_its_nonces_are_use
         after.state
     );
     assert!(after.applied);
+}
+
+impl Fixture {
+    /// What a second top-up is told once the first one's nonces are used up, no block result
+    /// is found by its hash, and Platform proves the identity at `balance`: refused as in
+    /// progress, with the first one's record left open and holding the address.
+    async fn assert_not_known_whether_executed_at(mut self, balance: u64) {
+        let record = self.unconfirmed_top_up().await;
+        self.expect_balance_on_platform(balance).await;
+
+        let refused = self
+            .settle_before_a_second_top_up(&ScriptedReads::answering(
+                TransitionOutcome::ExecutedOrSuperseded {
+                    consumed_by_height: 0,
+                },
+            ))
+            .await
+            .expect_err("refused");
+
+        assert!(
+            matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+                if *operation == record.id.to_string()),
+            "{refused:?}"
+        );
+        let after = self.wallet.stored_operation(record.id);
+        assert_eq!(after.state, OperationState::Dispatched);
+        assert!(!after.applied);
+        assert!(self.address_is_held());
+    }
+}
+
+/// The stored attempt of `raw`, signed at `version`.
+fn attempt_of(raw: RawStateTransition, version: &PlatformVersion) -> Attempt {
+    Attempt {
+        hash: raw.id(),
+        bytes: raw.transaction,
+        witness: raw.witness,
+        protocol_version: version.protocol_version,
+        dispatch: DispatchState::MaybeSent,
+    }
+}
+
+/// The balance rose, by less than the top-up adds: another transition raised it (another
+/// device with the same seed topped the identity up with less, from the same address and
+/// nonce), and nothing shows that this top-up executed. It is not taken as executed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_a_rise_by_another_amount_as_the_top_up() {
+    Fixture::new(true)
+        .await
+        .assert_not_known_whether_executed_at(BALANCE + AMOUNT / 2)
+        .await;
+}
+
+/// The balance rose by more than the top-up adds: a larger top-up from another device is not
+/// taken for this one either.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_a_larger_rise_as_the_top_up() {
+    Fixture::new(true)
+        .await
+        .assert_not_known_whether_executed_at(BALANCE + 2 * AMOUNT)
+        .await;
+}
+
+/// The amount is read from the stored bytes. Bytes that do not decode show none, so the
+/// handler cannot tell, though the balance is the one the record's own top-up leaves.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_a_top_up_whose_stored_bytes_do_not_decode_unattributed() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let OperationKind::IdentityTopUpFromAddresses(top_up) = &record.kind else {
+        panic!("a top-up was recorded: {:?}", record.kind);
+    };
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+    let nonces_used = Evidence::GatesConsumed {
+        consumed_by_height: 0,
+    };
+    let mut undecodable = record.clone();
+    undecodable.attempts[0].bytes.truncate(8);
+
+    let intact = fixture
+        .wallet
+        .attribute_address_top_up(top_up, &record, nonces_used)
+        .await
+        .expect("attributed");
+    let broken = fixture
+        .wallet
+        .attribute_address_top_up(top_up, &undecodable, nonces_used)
+        .await
+        .expect("attributed");
+
+    assert_eq!(intact, Attribution::Landed { height: 0 });
+    assert_eq!(broken, Attribution::Unknown);
+}
+
+/// What Drive adds to the identity is the sum of the inputs less the output, whichever part
+/// of them pays the fee.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_read_the_credits_of_a_signed_top_up_as_its_inputs_less_its_output() {
+    let fixture = Fixture::new(true).await;
+    let version = fixture.sdk.version();
+    let mut record = fixture.unconfirmed_top_up().await;
+    let second_input = PlatformAddress::P2pkh([7; 20]);
+    let signature = AddressWitness::P2pkh {
+        signature: vec![0; 65].into(),
+    };
+    let with_output = StateTransition::from(IdentityTopUpFromAddressesTransition::from(
+        IdentityTopUpFromAddressesTransitionV0 {
+            inputs: BTreeMap::from([(ADDRESS, (1, AMOUNT)), (second_input, (1, AMOUNT))]),
+            output: Some((PlatformAddress::P2pkh([8; 20]), AMOUNT / 4)),
+            identity_id: fixture.target,
+            fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+            user_fee_increase: 0,
+            input_witnesses: vec![signature.clone(), signature],
+        },
+    ));
+    record.attempts = vec![attempt_of(
+        RawStateTransition {
+            transaction: with_output
+                .broadcast_request_for_state_transition()
+                .unwrap()
+                .state_transition,
+            witness: None,
+        },
+        version,
+    )];
+
+    assert_eq!(
+        signed_top_up_credits(&fixture.target, &record),
+        Some(2 * AMOUNT - AMOUNT / 4)
+    );
+    assert_eq!(
+        signed_top_up_credits(&Identifier::from(OWN_IDENTITY), &record),
+        None,
+        "a top-up of another identity"
+    );
+}
+
+/// A record may hold the top-up in both forms, and either may be the one that executed. When
+/// the two would add different amounts, the record shows no single amount.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_read_no_credits_from_attempts_that_disagree_on_the_amount() {
+    let fixture = Fixture::new(true).await;
+    let version = fixture.sdk.version();
+    let target = identity([9; 32]);
+    let mut record = fixture.unconfirmed_top_up().await;
+    assert_eq!(
+        signed_top_up_credits(&fixture.target, &record),
+        Some(AMOUNT)
+    );
+    let same_amount = Fixture::form_with_input(&target, false, version, 1, AMOUNT).await;
+    let other_amount = Fixture::form_with_input(&target, false, version, 1, AMOUNT / 2).await;
+
+    record.attempts.push(attempt_of(same_amount, version));
+    assert_eq!(
+        signed_top_up_credits(&fixture.target, &record),
+        Some(AMOUNT)
+    );
+    record.attempts.push(attempt_of(other_amount, version));
+    assert_eq!(signed_top_up_credits(&fixture.target, &record), None);
+
+    record.attempts.clear();
+    assert_eq!(signed_top_up_credits(&fixture.target, &record), None);
 }
 
 /// The signed nonces are used up and the identity's balance did not rise: nothing shows yet
