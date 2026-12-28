@@ -4750,6 +4750,10 @@ pub(super) fn validate_generated_from_declarations(
 /// properties are (`apply_derived_index_properties`), both after
 /// [`validate_generated_from_declarations`].
 ///
+/// An index holding the property leaves out a document that waits for its draw: it skips
+/// (`skipIfAbsent`) on this property or on another drawn one. So the draw adds the document to
+/// the index and never has an entry to move or to remove.
+///
 /// A create prepays the entries the draw may create in the indexes holding the property,
 /// priced on the document it writes (`prepay_random_document_draw`), so no write
 /// between the create and the draw may make the draw create more: an index holding it may not
@@ -4819,6 +4823,26 @@ pub(super) fn validate_random_declarations_after_moderation(
                 .iter()
                 .any(|property| &property.name == path)
         }) {
+            // The draw then only adds entries to the index, and moves or removes none. The values
+            // of a document are drawn together, so skipping on one of them is enough
+            if !index.skip_if_absent_properties.iter().any(|skipped_on| {
+                is_drawn_at_random(DocumentTypeRef::V2(document_type), skipped_on)
+            }) {
+                let advice = if path.contains('.') {
+                    format!(
+                        "an index can only skip on a property of the document itself, so declare \
+                         \"{path}\" outside its object, or leave it out of the index"
+                    )
+                } else {
+                    format!("add \"skipIfAbsent\": [\"{path}\"] to the index")
+                };
+                return Err(structure_error(format!(
+                    "function {} draws a value once the block is accepted, and index \"{}\" \
+                     holding the property would file a document that waits for its draw under the \
+                     missing value: {advice}",
+                    generated_from.function, index.name
+                )));
+            }
             // A replace or a moderator's change in the block of the create may move a window
             // source it can change before the draw, into more windows than the create's
             if let Some(source) = index

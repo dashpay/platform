@@ -84,7 +84,7 @@ mod tests {
                         "position": 1
                     }
                 },
-                "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
                 "required": ["name"],
                 "additionalProperties": false
             }
@@ -124,6 +124,7 @@ mod tests {
                     "properties": [
                         { "$createdAt": "asc" }, { "rarity": "asc" }, { "name": "asc" }
                     ],
+                    "skipIfAbsent": ["rarity"],
                     "timeRange": window()
                 },
                 {

@@ -332,7 +332,7 @@ mod tests {
             schema
                 .insert(
                     "indices".to_string(),
-                    platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }]),
+                    platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }]),
                 )
                 .expect("the schema is a map");
         }
@@ -348,7 +348,8 @@ mod tests {
                 "indices".to_string(),
                 platform_value!([{
                     "name": "byRarityAndSetName",
-                    "properties": [{ "rarity": "asc" }, { "setId.name": "asc" }]
+                    "properties": [{ "rarity": "asc" }, { "setId.name": "asc" }],
+                    "skipIfAbsent": ["rarity"]
                 }]),
             )
             .expect("the schema is a map");
@@ -445,7 +446,8 @@ mod tests {
                 "indices".to_string(),
                 platform_value!([{
                     "name": "byRarityAndName",
-                    "properties": [{ "rarity": "asc" }, { "name": "asc" }]
+                    "properties": [{ "rarity": "asc" }, { "name": "asc" }],
+                    "skipIfAbsent": ["rarity"]
                 }]),
             )
             .expect("the schema is a map");

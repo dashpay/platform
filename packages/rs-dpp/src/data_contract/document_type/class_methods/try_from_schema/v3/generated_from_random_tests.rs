@@ -312,13 +312,131 @@ fn should_refuse_sys_random_uniform_on_a_property_without_a_bounded_range() {
 
 #[test]
 fn should_admit_sys_random_uniform_in_an_ordinary_index_and_refuse_it_in_a_unique_one() {
-    let indices = |unique: bool| platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "unique": unique }]);
+    let indices = |unique: bool| platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"], "unique": unique }]);
     let document_type = parse(card_schema_with("indices", indices(false)));
     assert!(document_type.as_ref().indexes().contains_key("byRarity"));
 
     expect_refused(
         card_schema_with("indices", indices(true)),
         "may not be in unique index \"byRarity\"",
+    );
+}
+
+/// An index holding a drawn property leaves out a document that waits for it, whatever else it
+/// declares, on every parse.
+#[test]
+fn should_refuse_an_index_that_files_a_document_waiting_for_its_draw() {
+    let rarity = platform_value!({
+        "type": "u8", "minimum": 1, "maximum": 6, "position": 0,
+        "generatedFrom": { "function": UNIFORM, "params": [] }
+    });
+    let mut power = rarity.clone();
+    power
+        .insert("position".to_string(), Value::U8(1))
+        .expect("a map");
+    let schema = |index: Value| {
+        let mut index = index;
+        index
+            .insert("name".to_string(), Value::Text("drawn".to_string()))
+            .expect("a map");
+        platform_value!({
+            "type": "object",
+            "documentsMutable": false,
+            "properties": {
+                "rarity": rarity.clone(),
+                "power": power.clone(),
+                "stats": {
+                    "type": "object",
+                    "properties": { "luck": rarity.clone() },
+                    "additionalProperties": false,
+                    "position": 2
+                },
+                "name": { "type": "string", "maxLength": 32, "position": 3 },
+                "level": { "type": "u8", "minimum": 0, "maximum": 100, "position": 4 },
+                "tags": {
+                    "type": "array", "minItems": 0, "maxItems": 2, "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 8 },
+                    "position": 5
+                }
+            },
+            "indices": [index],
+            "required": ["stats", "level", "$createdAt"],
+            "additionalProperties": false
+        })
+    };
+    let hour = |ttl: bool| {
+        let mut window = platform_value!({ "on": "$createdAt", "range": 3600, "step": 3600 });
+        if ttl {
+            window
+                .insert("ttl".to_string(), Value::U32(3600))
+                .expect("a map");
+        }
+        window
+    };
+    let with = |mut index: Value, skip: Value| {
+        index
+            .insert("skipIfAbsent".to_string(), skip)
+            .expect("a map");
+        index
+    };
+    let by = |name: &str| platform_value!([name]);
+
+    let shapes = [
+        platform_value!({ "properties": [{ "rarity": "asc" }] }),
+        platform_value!({ "properties": [{ "rarity": "asc" }, { "level": "asc" }],
+            "countable": "countable", "rangeCountable": true, "rankedCountable": true }),
+        platform_value!({ "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+            "timeRange": hour(false) }),
+        platform_value!({ "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+            "timeRange": hour(true) }),
+        platform_value!({ "properties": [{ "level": "asc" }, { "rarity": "asc" }],
+            "integerRange": { "on": "level", "range": 20, "step": 10 } }),
+        platform_value!({ "properties": [{ "tags": "asc" }, { "rarity": "asc" }] }),
+    ];
+    for index in shapes {
+        for full_validation in [true, false] {
+            expect_structure_error(
+                parse_dispatched(
+                    schema(index.clone()),
+                    PlatformVersion::latest(),
+                    full_validation,
+                ),
+                "add \"skipIfAbsent\": [\"rarity\"] to the index",
+            );
+        }
+        parse(schema(with(index, by("rarity"))));
+    }
+
+    // Leaving out a document without another value is not enough
+    let with_name = platform_value!({ "properties": [{ "name": "asc" }, { "rarity": "asc" }] });
+    expect_refused(
+        schema(with(with_name.clone(), by("name"))),
+        "would file a document that waits for its draw under the missing value",
+    );
+    parse(schema(with(with_name.clone(), by("rarity"))));
+    parse(schema(with(with_name, Value::Bool(true))));
+    // Nor is leaving out one without any value
+    expect_refused(
+        schema(platform_value!({
+            "properties": [{ "rarity": "asc" }], "nullSearchable": false
+        })),
+        "add \"skipIfAbsent\": [\"rarity\"] to the index",
+    );
+
+    // The values of a document are drawn together, so one of several is enough
+    let several = platform_value!({
+        "properties": [{ "rarity": "asc" }, { "power": "asc" }, { "stats.luck": "asc" }]
+    });
+    expect_refused(schema(several.clone()), "add \"skipIfAbsent\"");
+    for name in ["rarity", "power"] {
+        parse(schema(with(several.clone(), by(name))));
+    }
+
+    // An index can not skip on a member of an object
+    let nested = platform_value!({ "properties": [{ "stats.luck": "asc" }] });
+    expect_refused(
+        schema(nested),
+        "declare \"stats.luck\" outside its object, or leave it out of the index",
     );
 }
 
@@ -525,11 +643,12 @@ fn should_refuse_a_required_property_drawn_at_random_and_an_optional_object_arou
 #[test]
 fn should_count_the_values_drawn_and_the_index_entries_they_move() {
     let work = |indices: Value| parse(card_schema_with("indices", indices)).random_draw_work();
-    let by_rarity = platform_value!({ "name": "byRarity", "properties": [{ "rarity": "asc" }] });
+    let by_rarity = platform_value!({ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] });
     let by_name = platform_value!({ "name": "byName", "properties": [{ "name": "asc" }] });
     let by_name_and_rarity = platform_value!({
         "name": "byNameAndRarity",
-        "properties": [{ "name": "asc" }, { "rarity": "asc" }]
+        "properties": [{ "name": "asc" }, { "rarity": "asc" }],
+        "skipIfAbsent": ["rarity"]
     });
     assert_eq!(parse(card_schema()).random_draw_work(), 1);
     assert_eq!(work(Value::Array(vec![by_name.clone()])), 1);
@@ -547,6 +666,7 @@ fn should_count_the_values_drawn_and_the_index_entries_they_move() {
         platform_value!([{
             "name": "byPriceWindowAndRarity",
             "properties": [{ "price": "asc" }, { "rarity": "asc" }],
+            "skipIfAbsent": ["rarity"],
             "integerRange": { "on": "price", "range": 80u64, "step": 10u64 }
         }]),
     );
@@ -573,7 +693,8 @@ fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registra
         .map(|index| {
             platform_value!({
                 "name": format!("byRarity{index}"),
-                "properties": [{ "rarity": "asc" }, { "name": "asc" }, { format!("extra{index}"): "asc" }]
+                "properties": [{ "rarity": "asc" }, { "name": "asc" }, { format!("extra{index}"): "asc" }],
+                "skipIfAbsent": ["rarity"]
             })
         })
         .collect();
@@ -793,6 +914,7 @@ fn should_refuse_an_index_holding_a_property_drawn_at_random_that_sums_or_window
             platform_value!([{
                 "name": "byRarity",
                 "properties": [{ "rarity": "asc" }],
+                "skipIfAbsent": ["rarity"],
                 "summable": "amount"
             }]),
         ),
@@ -805,6 +927,7 @@ fn should_refuse_an_index_holding_a_property_drawn_at_random_that_sums_or_window
             platform_value!([{
                 "name": "byRarityWindow",
                 "properties": [{ "rarity": "asc" }],
+                "skipIfAbsent": ["rarity"],
                 "integerRange": { "on": "rarity", "range": 20u64, "step": 10u64 }
             }]),
         ),
@@ -822,6 +945,7 @@ fn should_refuse_a_window_index_holding_a_property_drawn_at_random_on_a_mutable_
         platform_value!([{
             "name": "byPriceWindowAndRarity",
             "properties": [{ "price": "asc" }, { "rarity": "asc" }],
+            "skipIfAbsent": ["rarity"],
             "integerRange": { "on": "price", "range": 80u64, "step": 10u64 }
         }]),
     );
@@ -929,7 +1053,7 @@ fn should_refuse_a_property_drawn_at_random_on_a_type_whose_moderators_keep_remo
     let with_moderator_delete = |abilities: Value| {
         let mut schema = card_schema_with(
             "indices",
-            platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }]),
+            platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }]),
         );
         schema
             .insert("moderatorAbilities".to_string(), abilities)
@@ -1093,6 +1217,7 @@ fn should_refuse_a_rule_of_another_type_reading_a_property_drawn_at_random() {
         platform_value!([{
             "name": "byRarity",
             "properties": [{ "rarity": "asc" }],
+            "skipIfAbsent": ["rarity"],
             "countable": "countable"
         }]),
     )]);

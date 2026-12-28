@@ -66,10 +66,11 @@ mod generated_from_random_tests {
             "type": "object",
             "documentsMutable": true,
             "indices": [
-                { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
+                { "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] },
                 {
                     "name": "byRarityAndName",
-                    "properties": [{ "rarity": "asc" }, { "name": "asc" }]
+                    "properties": [{ "rarity": "asc" }, { "name": "asc" }],
+                    "skipIfAbsent": ["rarity"]
                 }
             ],
             "properties": {
@@ -665,6 +666,7 @@ mod generated_from_random_tests {
         schema["indices"] = platform_value!([{
             "name": "byRarityEachHour",
             "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+            "skipIfAbsent": ["rarity"],
             "timeRange": { "on": "$createdAt", "range": 3600, "step": 3600, "ttl": 3600 }
         }]);
         schema["required"] = platform_value!(["name", "$createdAt"]);
@@ -1064,7 +1066,11 @@ mod generated_from_random_tests {
                 .iter()
                 .map(|property| platform_value!({ *property: "asc" }))
                 .collect();
-            platform_value!({ "name": format!("by{}", properties.len()), "properties": properties })
+            platform_value!({
+                "name": format!("by{}", properties.len()),
+                "properties": properties,
+                "skipIfAbsent": ["rarity"]
+            })
         };
         let mut indices: Vec<Value> = [
             &["rarity"][..],

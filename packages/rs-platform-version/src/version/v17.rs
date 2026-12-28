@@ -31,7 +31,8 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    value, written back when left out and refused when sent with another, and keeps a pending
 ///    one pending (`DocumentPropertyNotGeneratedError`); clients leave the property out and take
 ///    it from the proof. Registration refuses it on an indexOnly type, on a type that keeps
-///    history or has a contested index, in a unique index or one that sums, read by a reference
+///    history or has a contested index, in a unique index or one that sums, in an index that does
+///    not leave out a document waiting for its draw (`skipIfAbsent`), read by a reference
 ///    or a rule, by an `encryptedFor` key, or by another type through a reference (a derived
 ///    index property, a lookup, a `where` entry), and on a type one document of which takes more
 ///    draw work than `max_random_draw_work_per_document` (32, `SYSTEM_LIMITS_V7`). A contract

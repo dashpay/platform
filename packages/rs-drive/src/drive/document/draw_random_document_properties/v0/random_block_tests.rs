@@ -165,6 +165,7 @@ fn random_schema(rng: &mut StdRng) -> Value {
         for (keyword, value) in keywords {
             set(&mut index, keyword, value);
         }
+        skip_while_waiting(rng, &properties, &mut index);
         indices.push((properties, index));
     }
     // An index that sums may not hold a drawn property; the draw refreshes what it carries
@@ -201,6 +202,22 @@ fn random_schema(rng: &mut StdRng) -> Value {
         set(&mut schema, "indices", Value::Array(indices));
     }
     schema
+}
+
+/// Has an index holding drawn properties leave out a document that waits for them, as it must:
+/// it skips on one of them, or on both.
+fn skip_while_waiting(rng: &mut StdRng, properties: &[&str], index: &mut Value) {
+    let mut drawn: Vec<&str> = ["rarity", "power"]
+        .into_iter()
+        .filter(|name| properties.contains(name))
+        .collect();
+    if drawn.is_empty() || index.get("skipIfAbsent").expect("a map") == Some(&Value::Bool(true)) {
+        return;
+    }
+    if rng.gen_bool(0.7) {
+        drawn.truncate(1);
+    }
+    set(index, "skipIfAbsent", text_list(&drawn));
 }
 
 /// The properties of an index and the keywords it declares.
@@ -437,6 +454,7 @@ fn indexes_sharing_windows(rng: &mut StdRng) -> Vec<Value> {
                 }
                 _ => {}
             }
+            skip_while_waiting(rng, &properties, &mut index);
             if rng.gen_bool(0.4) {
                 set(
                     &mut index,
