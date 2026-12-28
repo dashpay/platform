@@ -1,0 +1,286 @@
+package org.dashfoundation.example.ui.identity
+
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
+import org.dashfoundation.dashsdk.wallet.ShieldedSpendAmount
+import org.dashfoundation.dashsdk.wallet.ShieldedSpendKind
+import org.dashfoundation.dashsdk.wallet.ShieldedSpendPlan
+import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
+import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.dashpay.ShieldedIdentityBalanceRead
+import org.dashfoundation.example.ui.shielded.BUSY_READ_RETRY_MS
+import org.dashfoundation.example.ui.shielded.ReceivedPaymentsRead
+import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
+import org.dashfoundation.example.ui.wallet.SHIELDED_TRANSFER_NOT_STARTED
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHold
+import org.dashfoundation.example.ui.wallet.ShieldedTransferOutcome
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
+import org.dashfoundation.example.ui.wallet.shieldedTransferPermitted
+import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.toHex
+
+/** The wallet's ordinary shielded account, which the Send form spends from. */
+private const val ORDINARY_SHIELDED_ACCOUNT = 0
+
+/** What moves the private balance is called where a shielded transfer names its recipient. */
+internal const val OWN_SHIELDED_BALANCE = "this wallet's own shielded balance"
+
+/** A shielded transfer of all an identity's [account] can send to [ownAddress], as the user confirms it. */
+internal class PrivateBalanceMove(
+    val account: Int,
+    val ownAddress: ByteArray,
+    val plan: ShieldedSpendPlan,
+    balance: Long,
+) {
+    /** What stays: payments that would cost more to move than they hold, or more than one transfer takes. */
+    val left: Long = (balance - plan.totalInput).coerceAtLeast(0)
+}
+
+/**
+ * What the wallet identity [identityIdHex] was paid privately, as a tip or by a
+ * contact, and the way to make it part of the wallet's shielded balance: a
+ * shielded transfer to the wallet's own address, so that neither the amount nor
+ * the destination becomes public. ← Swift `PrivateBalanceSection.swift`.
+ */
+@Composable
+internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, manager: PlatformWalletManager) {
+    val container = LocalAppContainer.current
+    val scope = rememberCoroutineScope()
+    val identityId = remember(identityIdHex) { identityIdHex.hexToBytes() }
+    val walletKeyHex = walletId.toHex()
+    val syncPasses by remember {
+        container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val coordinator = container.shieldedTransferCoordinator
+    val transfers by coordinator.states.collectAsStateWithLifecycle()
+    val transfer = transfers[walletKeyHex]
+    var reads by remember { mutableIntStateOf(0) }
+    var isPreparing by remember { mutableStateOf(false) }
+    var error by remember(identityIdHex) { mutableStateOf<String?>(null) }
+    var move by remember(identityIdHex) { mutableStateOf<PrivateBalanceMove?>(null) }
+    var isPlanning by remember { mutableStateOf(false) }
+
+    val received = rememberReceivedPayments(manager, walletId, identityIdHex, syncPasses, reads, transfer)
+    val balance by produceState(
+        ShieldedIdentityBalanceRead(), manager, walletKeyHex, identityIdHex, syncPasses, reads, transfer,
+    ) {
+        while (true) {
+            try {
+                value = value.applySuccess(manager.shieldedIdentityBalance(walletId, identityId))
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                value = value.applyFailure(e)
+                if (e !is DashSdkError.PlatformWallet.ShieldedBalanceBusy) break
+                delay(BUSY_READ_RETRY_MS)
+            }
+        }
+    }
+
+    /** Runs [action] and shows why it failed. */
+    fun attempt(setRunning: (Boolean) -> Unit, action: suspend () -> Unit) {
+        setRunning(true)
+        error = null
+        scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "unknown error"
+            } finally {
+                setRunning(false)
+            }
+        }
+    }
+
+    ShieldedTransferHold(transfer, onRelease = { coordinator.release(walletKeyHex) })
+    PrivateBalanceSection(
+        balance = balance,
+        received = received,
+        isMoving = transfer is ShieldedTransferCoordinator.State.InFlight,
+        canMove = shieldedTransferPermitted(transfer) && !isPlanning,
+        isPreparing = isPreparing,
+        error = error,
+        onPrepare = {
+            attempt({ isPreparing = it }) {
+                manager.prepareShieldedIdentityAddress(walletId, identityId)
+                reads++
+            }
+        },
+        onMove = {
+            val available = balance.balance as? ShieldedIdentityBalance.Available
+            if (available != null) {
+                attempt({ isPlanning = it }) {
+                    val own = manager.shieldedDefaultAddress(walletId, ORDINARY_SHIELDED_ACCOUNT)
+                    if (own == null) {
+                        error = "The wallet's shielded balance is not set up yet."
+                        return@attempt
+                    }
+                    val plan = manager.shieldedPlanSpend(
+                        walletId, ShieldedSpendKind.Transfer, ShieldedSpendAmount.SweepAll, available.account,
+                    )
+                    move = PrivateBalanceMove(available.account, own, plan, available.credits)
+                }
+            }
+        },
+    )
+    move?.let { confirmed ->
+        MovePrivateBalanceDialog(
+            confirmed,
+            onDismiss = { move = null },
+            onConfirm = {
+                move = null
+                // The call and its outcome belong to the coordinator, as those of the Send form do
+                val started = coordinator.start(
+                    walletKeyHex,
+                    ShieldedTransferCoordinator.Transfer(OWN_SHIELDED_BALANCE, confirmed.plan.amount),
+                ) {
+                    manager.shieldedTransfer(
+                        walletId = walletId,
+                        recipientRaw43 = confirmed.ownAddress,
+                        amount = confirmed.plan.amount,
+                        account = confirmed.account,
+                        plan = confirmed.plan,
+                    )
+                }
+                if (!started) error = SHIELDED_TRANSFER_NOT_STARTED
+            },
+        )
+    }
+    ShieldedTransferOutcome(transfer, onTold = { coordinator.told(walletKeyHex) }, onLeave = {})
+}
+
+/** The section without the wallet: what it shows for each answer. */
+@Composable
+internal fun PrivateBalanceSection(
+    balance: ShieldedIdentityBalanceRead,
+    received: ReceivedPaymentsRead,
+    isMoving: Boolean,
+    canMove: Boolean,
+    isPreparing: Boolean,
+    error: String?,
+    onPrepare: () -> Unit,
+    onMove: () -> Unit,
+) {
+    FormSection(title = "Private balance") {
+        LabeledContent("Private balance", balance.text, modifier = Modifier.testTag("identity.privateBalance"))
+        Note(
+            "What this identity was paid privately, as a tip or by a contact. It is not part of the wallet's " +
+                "shielded balance.",
+            "identity.privateBalance.about",
+        )
+        if (balance.balance == ShieldedIdentityBalance.Unverified) {
+            TextButton(
+                onClick = onPrepare,
+                enabled = !isPreparing,
+                modifier = Modifier.testTag("identity.privateBalance.prepare"),
+            ) { Text("Prepare this identity's shielded account") }
+        }
+        val credits = (balance.balance as? ShieldedIdentityBalance.Available)?.credits ?: 0
+        val payments = received.received
+        when {
+            isMoving -> {
+                CircularProgressIndicator()
+                Note("A shielded transfer of this wallet is being sent.", "identity.privateBalance.moving")
+            }
+            credits == 0L || payments == null -> Unit
+            payments.movableCredits > 0 -> OutlinedButton(
+                onClick = onMove,
+                enabled = canMove,
+                modifier = Modifier.fillMaxWidth().testTag("identity.privateBalance.move"),
+            ) { Text("Move to the wallet's shielded balance") }
+            else -> Note(
+                "This cannot be moved: a private payment costs at least " +
+                    "${formatCreditsExact(payments.loneTransferFee)}, which takes all of it. It can be moved once " +
+                    "more has arrived.",
+                "identity.privateBalance.belowFee",
+            )
+        }
+        error?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("identity.privateBalance.error"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String, tag: String) = Text(
+    text,
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier = Modifier.testTag(tag),
+)
+
+/** The exact amount and fee of [move], which nothing is sent without. */
+@Composable
+internal fun MovePrivateBalanceDialog(move: PrivateBalanceMove, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Move private balance") },
+        text = {
+            Column {
+                LabeledContent(
+                    "Arrives",
+                    formatCreditsExact(move.plan.amount),
+                    modifier = Modifier.testTag("privateBalance.move.amount"),
+                )
+                LabeledContent(
+                    "Fee",
+                    formatCreditsExact(move.plan.fee),
+                    modifier = Modifier.testTag("privateBalance.move.fee"),
+                )
+                if (move.left > 0) {
+                    LabeledContent(
+                        "Stays here",
+                        formatCreditsExact(move.left),
+                        modifier = Modifier.testTag("privateBalance.move.left"),
+                    )
+                }
+                Note(
+                    "This is a private payment to this wallet's own shielded balance. Neither the amount nor the " +
+                        "destination becomes public.",
+                    "privateBalance.move.about",
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.testTag("privateBalance.move.confirm")) { Text("Move") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("privateBalance.move.cancel")) { Text("Cancel") }
+        },
+    )
+}

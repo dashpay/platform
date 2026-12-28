@@ -1,0 +1,199 @@
+package org.dashfoundation.example.ui.shielded
+
+import android.util.Log
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
+import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
+import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
+import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
+import org.dashfoundation.example.di.AppContainer
+import org.dashfoundation.example.ui.dashpay.dashPayContactNameInText
+import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.toHex
+
+/** The pause before a read that found the wallet busy is made again. */
+internal const val BUSY_READ_RETRY_MS = 2_000L
+
+/**
+ * What the wallet last said of the private payments an identity received
+ * ([PlatformWalletManager.receivedShieldedPayments]). A busy wallet
+ * ([DashSdkError.PlatformWallet.ShieldedBalanceBusy]) keeps the last answer, to
+ * read again; any other failure takes its place.
+ */
+internal data class ReceivedPaymentsRead(
+    val received: ReceivedShieldedPayments? = null,
+    val failure: String? = null,
+    val isBusy: Boolean = false,
+) {
+    fun applySuccess(received: ReceivedShieldedPayments) = ReceivedPaymentsRead(received)
+
+    fun applyFailure(error: Throwable): ReceivedPaymentsRead =
+        if (error is DashSdkError.PlatformWallet.ShieldedBalanceBusy) {
+            copy(isBusy = true)
+        } else {
+            ReceivedPaymentsRead(failure = error.message ?: "unknown error")
+        }
+
+    /** Why the list says nothing of private payments yet, null once it does. */
+    val note: String?
+        get() = when {
+            failure != null -> "Private payments could not be read: $failure"
+            received?.isEstablished == false -> "Private payments are not known yet. A shielded sync reads them."
+            else -> null
+        }
+}
+
+/**
+ * The private payments the wallet's identity [identityIdHex] received, read when
+ * the screen opens and again when one of [reloads] changes, such as the count of
+ * shielded syncs. A busy wallet is asked again after [BUSY_READ_RETRY_MS].
+ */
+@Composable
+internal fun rememberReceivedPayments(
+    manager: PlatformWalletManager?,
+    walletId: ByteArray?,
+    identityIdHex: String,
+    vararg reloads: Any?,
+): ReceivedPaymentsRead = key(manager, identityIdHex) {
+    // Under its own key, so one identity's payments never stand for another's.
+    // A byte array is a new key each time, so the wallet is keyed by its text.
+    val read by produceState(ReceivedPaymentsRead(), walletId?.toHex(), *reloads) {
+        if (manager == null || walletId == null) return@produceState
+        do {
+            value = try {
+                value.applySuccess(manager.receivedShieldedPayments(walletId, identityIdHex.hexToBytes()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                value.applyFailure(e)
+            }
+            if (value.isBusy) delay(BUSY_READ_RETRY_MS)
+        } while (value.isBusy)
+    }
+    read
+}
+
+/** One payment on a contact's page: on the Core chain, or a private one the identity received. */
+internal sealed interface ContactPayment {
+    /** Milliseconds since the Unix epoch, null when it is not known. */
+    val at: Long?
+
+    data class Core(val payment: DashpayPaymentEntity) : ContactPayment {
+        override val at: Long get() = payment.createdAt.time
+    }
+
+    data class Private(val payment: ReceivedShieldedPayment) : ContactPayment {
+        override val at: Long? get() = payment.firstSeenMs
+    }
+}
+
+/**
+ * The payments with [contactId], newest first: those on the Core chain, and the
+ * private ones paid to the address this contact was given. One whose time is not
+ * known, as on a restored wallet, comes last.
+ */
+internal fun contactPayments(
+    core: List<DashpayPaymentEntity>,
+    received: ReceivedShieldedPayments?,
+    contactId: ByteArray,
+): List<ContactPayment> {
+    val address = PaidShieldedAddress.OfContact(contactId)
+    val private = received?.payments.orEmpty().filter { it.paidTo == address }.map(ContactPayment::Private)
+    return (core.map(ContactPayment::Core) + private).sortedByDescending { it.at ?: Long.MIN_VALUE }
+}
+
+/** Shown with a private payment that its receiver cannot use alone. */
+internal const val NEEDS_OTHERS_NOTE =
+    "This is not more than the fee of a private payment, so it cannot be spent on its own."
+
+/** Shown on a contact's page, whose list has only the private payments that were received. */
+internal const val SENT_PRIVATELY_NOTE = "Private payments you sent are listed in Shielded Activity only."
+
+/** Where a received private payment arrived, for a row of Shielded Activity. */
+internal data class PrivatePaymentOrigin(
+    val paidTo: PaidShieldedAddress,
+    /** The identity that received it. */
+    val identityName: String,
+    /** The contact, where [paidTo] names one. */
+    val contactName: String?,
+) {
+    /** It says whose address was paid. That is not who paid: anyone who knows the address can. */
+    val text: String
+        get() = when (paidTo) {
+            is PaidShieldedAddress.OfContact -> "At the private address $identityName gave $contactName"
+            PaidShieldedAddress.OfUnknownContact ->
+                "At a private address $identityName gave a contact. Read the contact requests to see which."
+            PaidShieldedAddress.Other -> "At the private address of $identityName"
+        }
+}
+
+/**
+ * The origin of each private payment that [identities] (lowercase hex id to name)
+ * received, by its note commitment in lowercase hex. An identity that cannot be
+ * read is left out. A busy wallet fails the whole read, to be made again.
+ */
+internal suspend fun privatePaymentOrigins(
+    identities: Map<String, String>,
+    read: suspend (identityId: ByteArray) -> ReceivedShieldedPayments,
+    contactName: suspend (identityId: ByteArray, contactId: ByteArray) -> String,
+): Map<String, PrivatePaymentOrigin> = buildMap {
+    for ((identityIdHex, identityName) in identities) {
+        val identityId = identityIdHex.hexToBytes()
+        val received = try {
+            read(identityId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DashSdkError.PlatformWallet.ShieldedBalanceBusy) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Shielded", "Could not read the private payments of an identity", e)
+            continue
+        }
+        val names = mutableMapOf<PaidShieldedAddress, String>()
+        for (payment in received.payments) {
+            val paidTo = payment.paidTo
+            val name = (paidTo as? PaidShieldedAddress.OfContact)?.let {
+                names.getOrPut(it) { contactName(identityId, it.contactId) }
+            }
+            put(payment.noteCommitment.toHex(), PrivatePaymentOrigin(paidTo, identityName, name))
+        }
+    }
+}
+
+/** The origin of the payment [row] stands for, null for any other row. */
+internal fun Map<String, PrivatePaymentOrigin>.of(row: ShieldedActivityEntity): PrivatePaymentOrigin? {
+    if (row.kindTag != KIND_RECEIVED) return null
+    return row.noteCmxs.asList().chunked(NOTE_COMMITMENT_BYTES)
+        .firstNotNullOfOrNull { this[it.toByteArray().toHex()] }
+}
+
+/** `ShieldedActivityKind::Received`. */
+internal const val KIND_RECEIVED = 2
+
+private const val NOTE_COMMITMENT_BYTES = 32
+
+/** What the app calls the contact [contactId] of the identity [identityId] in a sentence. */
+internal suspend fun AppContainer.contactNameInText(
+    network: Network,
+    identityId: ByteArray,
+    contactId: ByteArray,
+): String {
+    val dao = database.dashpayDao()
+    return dashPayContactNameInText(
+        contactId = contactId,
+        alias = dao.observeContactRequests(identityId).first()
+            .firstNotNullOfOrNull { row -> row.contactAlias.takeIf { row.contactIdentityId.contentEquals(contactId) } },
+        profileDisplayName = dao.observeContactProfile(identityId, contactId).first()?.displayName,
+        dpnsLabel = dashPayContactMetaStore.dpnsHint(network, identityId, contactId),
+    )
+}

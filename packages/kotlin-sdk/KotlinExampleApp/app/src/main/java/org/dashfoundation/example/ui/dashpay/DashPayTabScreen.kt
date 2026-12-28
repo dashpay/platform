@@ -49,6 +49,8 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -75,6 +77,8 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
@@ -557,12 +561,33 @@ private fun BalanceRow(
             0L
         }
     }
+    val container = LocalAppContainer.current
+    val syncPasses by remember {
+        container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val received = rememberReceivedPayments(
+        manager.takeIf { container.shieldedService.isAvailable }, walletId, identityId.toHex(), syncPasses, isSyncing,
+    )
     FormSection {
         LabeledContent(
             label = "Received from contacts",
             value = formatDuffs(receivedDuffs),
             modifier = Modifier.testTag("dashpay.receivedBalance"),
         )
+        // Credits in the identity's own shielded account, never coins: they
+        // stand on their own and are not added to the line above.
+        val payments = received.received
+        if (payments != null) {
+            LabeledContent(
+                label = "Received privately from contacts",
+                value = if (payments.isEstablished) {
+                    formatCreditsExact(payments.unspentFromContacts)
+                } else {
+                    "Not known yet"
+                },
+                modifier = Modifier.testTag("dashpay.receivedPrivately"),
+            )
+        }
     }
 }
 

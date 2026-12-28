@@ -320,6 +320,12 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                 )
             }
 
+            val ownWalletId = identity?.walletId
+            val ownManager = manager
+            if (hasLoadedWallet && ownWalletId != null && ownManager != null && container.shieldedService.isAvailable) {
+                IdentityPrivateBalance(identityIdHex, ownWalletId, ownManager)
+            }
+
             FormSection(title = "DPNS Names") {
                 dpnsNames.forEach { name ->
                     val isMain = identity?.mainDpnsName == name.label

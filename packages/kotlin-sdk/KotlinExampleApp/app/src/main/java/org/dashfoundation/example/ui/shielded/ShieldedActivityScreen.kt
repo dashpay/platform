@@ -33,13 +33,16 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryRecord
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.hexToBytes
@@ -91,6 +94,10 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
     var recovery by remember(manager, walletIdHex) {
         mutableStateOf(RecoveryReadState<ShieldedIdentityDebitRecoveryRecord>())
     }
+    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
+    // Whose address each received private payment was paid to. The rows do not
+    // hold it: the wallet tells it from the contact requests it knows now.
+    var origins by remember(manager, walletIdHex) { mutableStateOf(emptyMap<String, PrivatePaymentOrigin>()) }
     var readEpoch by remember { mutableIntStateOf(0) }
     var checkStatus by remember { mutableStateOf<CheckNowStatus>(CheckNowStatus.Idle) }
     var isChecking by remember { mutableStateOf(false) }
@@ -116,6 +123,21 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
             throw e
         } catch (e: Exception) {
             recovery.applyFailure(e.message ?: "unknown error")
+        }
+    }
+    LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch) {
+        val activeManager = manager?.takeIf { hasShielded } ?: return@LaunchedEffect
+        while (true) {
+            try {
+                origins = privatePaymentOrigins(
+                    identities = identityLabels,
+                    read = { activeManager.receivedShieldedPayments(walletId, it) },
+                    contactName = { identity, contact -> container.contactNameInText(network, identity, contact) },
+                )
+                break
+            } catch (e: DashSdkError.PlatformWallet.ShieldedBalanceBusy) {
+                delay(BUSY_READ_RETRY_MS)
+            }
         }
     }
     // A finished sync pass is what resends and resolves the records.
@@ -206,15 +228,11 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
             }
             if (pending.isNotEmpty()) {
                 item { SectionHeader("PENDING") }
-                items(pending, key = { it.entryId.joinToString("") { b -> "%02x".format(b) } + "-p" }) {
-                    ActivityRow(it)
-                }
+                items(pending, key = { activityRowKey(it, "p") }) { ActivityRow(it, origins.of(it)) }
             }
             if (history.isNotEmpty()) {
                 item { SectionHeader("HISTORY") }
-                items(history, key = { it.entryId.joinToString("") { b -> "%02x".format(b) } + "-h" }) {
-                    ActivityRow(it)
-                }
+                items(history, key = { activityRowKey(it, "h") }) { ActivityRow(it, origins.of(it)) }
             }
         }
     }
@@ -235,9 +253,16 @@ private fun SectionHeader(text: String) {
     )
 }
 
+/**
+ * The list key of [row]. The account is part of it: a transfer between two
+ * accounts of one wallet is a row of each, and both can have one `entryId`.
+ */
+internal fun activityRowKey(row: ShieldedActivityEntity, section: String): String =
+    "${row.accountIndex}-${row.entryId.toHex()}-$section"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ActivityRow(row: ShieldedActivityEntity) {
+internal fun ActivityRow(row: ShieldedActivityEntity, origin: PrivatePaymentOrigin?) {
     Card(modifier = Modifier.testTag("shieldedActivity.row")) {
         ListItem(
             headlineContent = { Text(kindLabel(row.kindTag)) },
@@ -247,10 +272,13 @@ private fun ActivityRow(row: ShieldedActivityEntity) {
                 // private document payment (type 29) moves no value and
                 // costs only its fee.
                 val fee = activityFeeText(row.hasFee, row.fee)
-                Text(
-                    listOfNotNull(supportingText(row.kindTag, row.status), fee)
-                        .joinToString("\n"),
-                )
+                Column {
+                    Text(
+                        listOfNotNull(supportingText(row.kindTag, row.status), fee)
+                            .joinToString("\n"),
+                    )
+                    origin?.let { Text(it.text, modifier = Modifier.testTag("shieldedActivity.origin")) }
+                }
             },
             trailingContent = {
                 Text(activityAmountText(row.kindTag, row.direction, row.amount, row.hasFee))

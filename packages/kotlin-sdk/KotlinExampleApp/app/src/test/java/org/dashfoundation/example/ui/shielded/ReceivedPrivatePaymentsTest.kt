@@ -1,0 +1,164 @@
+package org.dashfoundation.example.ui.shielded
+
+import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
+import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
+import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
+import org.dashfoundation.example.util.toHex
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.util.Date
+
+/** What the app makes of the private payments an identity received (TEST_PLAN DP-69). */
+@RunWith(RobolectricTestRunner::class)
+class ReceivedPrivatePaymentsTest {
+
+    private val alice = id(1)
+    private val bob = id(2)
+    private val carol = id(3)
+
+    private fun id(byte: Int) = ByteArray(32) { byte.toByte() }
+
+    private fun payment(note: Int, paidTo: PaidShieldedAddress, seenAt: Long? = null) =
+        ReceivedShieldedPayment(id(note), paidTo, credits = note.toLong(), 77, seenAt, false, false)
+
+    private fun received(vararg payments: ReceivedShieldedPayment, isEstablished: Boolean = true) =
+        ReceivedShieldedPayments(isEstablished, true, 5, 0, 0, payments.toList())
+
+    private fun core(txid: String, at: Long) = DashpayPaymentEntity(
+        ownerIdentityId = alice,
+        counterpartyIdentityId = bob,
+        txid = txid,
+        amountDuffs = 1,
+        directionRaw = 1,
+        statusRaw = 1,
+        networkRaw = 1,
+        createdAt = Date(at),
+    )
+
+    private fun row(kind: Int, vararg notes: Int, account: Int = 0) = ShieldedActivityEntity(
+        walletId = id(9),
+        accountIndex = account,
+        entryId = id(8),
+        kindTag = kind,
+        direction = 0,
+        status = 1,
+        amount = 1,
+        fee = 0,
+        hasFee = false,
+        blockHeight = 0,
+        hasBlockHeight = false,
+        createdAtMs = 0,
+        noteCmxs = notes.map(::id).fold(ByteArray(0), ByteArray::plus),
+    )
+
+    @Test
+    fun `should list the private payments of the contact alone among its Core payments, newest first`() {
+        val toBob = PaidShieldedAddress.OfContact(bob)
+        val newest = payment(11, toBob, seenAt = 30)
+        val undated = payment(12, toBob)
+        val payments = contactPayments(
+            core = listOf(core("old", 10), core("new", 20)),
+            received = received(
+                undated,
+                payment(13, PaidShieldedAddress.OfContact(carol), seenAt = 40),
+                payment(14, PaidShieldedAddress.OfUnknownContact, seenAt = 40),
+                payment(15, PaidShieldedAddress.Other, seenAt = 40),
+                newest,
+            ),
+            contactId = bob,
+        )
+        assertEquals(
+            listOf("private 11", "core new", "core old", "private 12"),
+            payments.map {
+                when (it) {
+                    is ContactPayment.Core -> "core ${it.payment.txid}"
+                    is ContactPayment.Private -> "private ${it.payment.credits}"
+                }
+            },
+        )
+    }
+
+    @Test
+    fun `should keep the last answer while the wallet is busy and drop it for a failure`() {
+        val known = received(payment(11, PaidShieldedAddress.Other))
+        val read = ReceivedPaymentsRead().applySuccess(known)
+        assertNull(read.note)
+        val busy = read.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("busy"))
+        assertEquals(ReceivedPaymentsRead(known, isBusy = true), busy)
+        assertEquals(read, busy.applySuccess(known))
+        val failed = busy.applyFailure(DashSdkError.PlatformWallet.WalletOperation("no store"))
+        assertEquals("Private payments could not be read: no store", failed.note)
+        assertNull(failed.received)
+        assertEquals(
+            "Private payments are not known yet. A shielded sync reads them.",
+            ReceivedPaymentsRead(received(isEstablished = false)).note,
+        )
+    }
+
+    @Test
+    fun `should name whose address a received row was paid to, and nothing for another row`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val origins = privatePaymentOrigins(
+            identities = mapOf(alice.toHex() to "alice", carol.toHex() to "carol"),
+            read = { identity ->
+                if (identity.contentEquals(alice)) {
+                    received(
+                        payment(11, PaidShieldedAddress.OfContact(bob)),
+                        payment(12, PaidShieldedAddress.OfContact(bob)),
+                        payment(13, PaidShieldedAddress.OfUnknownContact),
+                        payment(14, PaidShieldedAddress.Other),
+                    )
+                } else {
+                    throw DashSdkError.NotFound("not held")
+                }
+            },
+            contactName = { owner, contact ->
+                asked += "${owner.toHex().take(2)} ${contact.toHex().take(2)}"
+                "Bob"
+            },
+        )
+        assertEquals(listOf("01 02"), asked)
+        assertEquals("At the private address alice gave Bob", origins.of(row(KIND_RECEIVED, 11))?.text)
+        // A row an older version made of several receipts
+        assertEquals("At the private address alice gave Bob", origins.of(row(KIND_RECEIVED, 99, 12))?.text)
+        assertEquals(
+            "At a private address alice gave a contact. Read the contact requests to see which.",
+            origins.of(row(KIND_RECEIVED, 13))?.text,
+        )
+        assertEquals("At the private address of alice", origins.of(row(KIND_RECEIVED, 14))?.text)
+        assertNull(origins.of(row(KIND_RECEIVED, 99)))
+        assertNull("a send's change", origins.of(row(kind = 3, 11)))
+    }
+
+    @Test
+    fun `should make the whole read again when the wallet is busy`() {
+        assertThrows(DashSdkError.PlatformWallet.ShieldedBalanceBusy::class.java) {
+            runBlocking {
+                privatePaymentOrigins(
+                    identities = mapOf(alice.toHex() to "alice"),
+                    read = { throw DashSdkError.PlatformWallet.ShieldedBalanceBusy("busy") },
+                    contactName = { _, _ -> "Bob" },
+                )
+            }
+        }
+    }
+
+    /** Moving a private balance is a row of each account, and a list with one key twice crashes. */
+    @Test
+    fun `should give the two rows of a transfer within the wallet keys of their own`() {
+        val identityAccount = 0x4000_0002
+        assertNotEquals(
+            activityRowKey(row(kind = 3, 11, account = identityAccount), "h"),
+            activityRowKey(row(KIND_RECEIVED, 11), "h"),
+        )
+    }
+}
