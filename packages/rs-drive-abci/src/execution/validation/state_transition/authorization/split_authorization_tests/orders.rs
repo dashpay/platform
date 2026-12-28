@@ -1,5 +1,6 @@
 //! Orders of blocks: what goes into one, whether to vote for it, and the block that comes of it.
 
+mod batches;
 mod expiry;
 
 use super::proposals::{finalize, prepare, process_at, ready};

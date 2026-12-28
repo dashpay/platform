@@ -19,7 +19,7 @@ use dpp::version::{OrderCosts, PlatformVersion, ProtocolVersion};
 use drive::grovedb::TransactionArg;
 
 pub use bill::Bill;
-pub(crate) use bill::Bills;
+pub(crate) use bill::{BatchCharges, Bills, Charge};
 pub(crate) use run_cost::{Entry, ReadCost, RunRoom};
 pub(crate) use slow_runs::SlowRuns;
 pub(crate) use v0::static_cost;

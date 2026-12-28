@@ -4,6 +4,7 @@ use super::scopes::Trial;
 #[cfg(test)]
 use super::tests::take_batch_item_processing_overrun;
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::engine::order_rules::{BatchCharges, Charge};
 use crate::execution::platform_events::state_transition_processing::execute_event::BatchSettlement;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -62,6 +63,8 @@ pub(crate) struct Settlement {
     // Admission can price the entire batch without writing. Hold the maximum
     // over every prefix so the reported shortfall covers a complete retry.
     admission_requirement: Option<Credits>,
+    // The same for the budget of the signing key.
+    admission_budget: Credits,
     /// Opening balance less the estimates and transfers already assigned to this sponsor.
     pub sponsors: BTreeMap<Identifier, Credits>,
     sponsor_order: Vec<Identifier>,
@@ -132,6 +135,7 @@ impl Settlement {
         )?;
         Ok(Self {
             admission_requirement: tx.is_none().then_some(0),
+            admission_budget: 0,
             sponsors,
             sponsor_order: vec![],
             payers: BTreeMap::new(),
@@ -172,6 +176,7 @@ impl Settlement {
             );
         }
         let key = self.key?;
+        self.admission_budget = self.admission_budget.max(budget);
         let remaining = key.remaining_budget?;
         (remaining == 0 || remaining < budget).then(|| {
             StateError::IdentityPublicKeyBudgetExceededError(
@@ -385,6 +390,33 @@ impl Settlement {
         (required > self.balance).then(|| {
             IdentityInsufficientBalanceError::new(self.signer, self.balance, required).into()
         })
+    }
+
+    /// What each payer may have to pay, for whoever orders the batch before it runs.
+    pub(crate) fn charges(&self) -> BatchCharges {
+        let charge = |payer: &Payer| {
+            let total = payer.estimate.total_base_fee();
+            Charge {
+                total: total.saturating_add(payer.actions),
+                metered: total.saturating_sub(payer.fixed),
+            }
+        };
+        let sponsors = self.sponsor_order.iter();
+        BatchCharges {
+            signer: self.signer,
+            asked: self.admission_requirement.unwrap_or_default(),
+            budget: self.admission_budget,
+            overhead: self.overhead.total_base_fee(),
+            own: self
+                .payers
+                .get(&self.signer)
+                .map(charge)
+                .unwrap_or_default(),
+            sponsors: sponsors
+                .filter_map(|id| Some((*id, charge(self.payers.get(id)?))))
+                .collect(),
+            increase: self.increase,
+        }
     }
 
     pub(super) fn apply<C: CoreRPCLike>(

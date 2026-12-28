@@ -7,6 +7,7 @@ use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::v0::{committed_nonce, gas_wanted_without_reservations};
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::gates;
+use crate::execution::engine::order_rules::Bill;
 use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{
@@ -28,6 +29,7 @@ use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::ConsensusError;
+use dpp::fee::Credits;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 use dpp::validation::ConsensusValidationResult;
@@ -160,6 +162,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let epoch = platform.state.last_committed_block_epoch_ref();
         let mut bounds = vec![];
         let mut first_shortfall = None;
+        let mut state_reads: Credits = 0;
         for view in views {
             let index = view.member_index;
             result.item_index = Some(
@@ -221,6 +224,7 @@ impl<C: CoreRPCLike> Platform<C> {
             let action = prepared.into_data()?;
             let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
             bounds.extend(reservation.bounds.iter().cloned());
+            state_reads = state_reads.saturating_add(reservation.state_reads);
             context.add_operations(reservation.into_operations());
             let event = ExecutionEvent::create_from_state_transition_action(
                 action,
@@ -247,6 +251,16 @@ impl<C: CoreRPCLike> Platform<C> {
         result.fee_result = Some(estimate);
         if let Some(error) = settlement.admission_shortfall() {
             return Ok(vec![error]);
+        }
+        let engine = &platform_version.drive_abci.methods.engine;
+        if engine.order_rules.is_some() {
+            result.bill = Some(Bill::of_batch(
+                platform.drive,
+                input.state_transition(),
+                settlement.charges(),
+                state_reads,
+                platform_version,
+            )?);
         }
         Ok(vec![])
     }

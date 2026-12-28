@@ -85,6 +85,30 @@ pub(super) struct Owed {
     pub(super) needs: Credits,
 }
 
+/// What one payer of a batch may have to pay by the estimates.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Charge {
+    /// All of it, without what a signer adds to be first.
+    pub(crate) total: Credits,
+    /// The part that depends on what a block does.
+    pub(crate) metered: Credits,
+}
+
+/// What `check_tx` found that a batch of several items may cost.
+#[derive(Debug, Clone)]
+pub(crate) struct BatchCharges {
+    pub(crate) signer: Identifier,
+    /// What `check_tx` asks for of the signer, whether all goes well or an item is refused.
+    pub(crate) asked: Credits,
+    /// The same of the budget of its key.
+    pub(crate) budget: Credits,
+    /// What it takes to check the batch as a whole.
+    pub(crate) overhead: Credits,
+    pub(crate) own: Charge,
+    pub(crate) sponsors: Vec<(Identifier, Charge)>,
+    pub(crate) increase: UserFeeIncrease,
+}
+
 /// What a transition can cost, and whom.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bill {
@@ -302,6 +326,58 @@ impl Bill {
             | ExecutionEvent::PaidFromAssetLockWithoutIdentity { .. }
             | ExecutionEvent::PaidFromAssetLockToPool { .. }
             | ExecutionEvent::Free { .. } => Self::default(),
+        })
+    }
+
+    /// The same for a batch of several items, which may have several sponsors. Its signer has to hold
+    /// what a refusal costs, however much sponsors pay when all goes well.
+    pub(in crate::execution) fn of_batch(
+        drive: &Drive,
+        transition: &StateTransition,
+        charges: BatchCharges,
+        reads: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, Error> {
+        let spare = |metered: Credits| {
+            metered
+                .saturating_add(charges.overhead)
+                .saturating_mul(TIMES - 1)
+                .saturating_add(SPARE)
+                .saturating_add(reads)
+        };
+        let sponsored = charges.sponsors.iter().map(|(_, charge)| charge.metered);
+        let metered = sponsored.fold(charges.own.metered, u64::saturating_add);
+        let raised = raised(spare(metered), charges.increase);
+        let raise = raised.saturating_sub(spare(metered));
+        let least = least_balance(transition, charges.signer, platform_version)?;
+        let key = signing_key(drive, transition, charges.signer, platform_version)?;
+        let signer = Payer::Identity(charges.signer.to_buffer());
+        let own = Owed {
+            payer: signer,
+            asked: charges.asked.max(least),
+            needs: charges.asked.max(least).saturating_add(raised),
+        };
+        let mut owed = vec![own];
+        owed.extend(key.budgeted.map(|id| Owed {
+            payer: Payer::Key(signer.id(), id),
+            asked: charges.budget,
+            needs: charges.budget.saturating_add(raise),
+        }));
+        let refusal = match charges.sponsors.is_empty() {
+            true => Vec::new(),
+            false => vec![Owed { asked: 0, ..own }],
+        };
+        owed.extend(charges.sponsors.iter().map(|(id, charge)| Owed {
+            payer: Payer::Identity(id.to_buffer()),
+            asked: charge.total,
+            needs: charge.total.saturating_add(spare(charge.metered)),
+        }));
+        Ok(Self {
+            owed,
+            refusal,
+            is_tight: false,
+            expires_at: key.expires_at,
+            is_long: false,
         })
     }
 

@@ -8,6 +8,7 @@ use crate::execution::engine::order_rules::run_cost::{most_trees, usual_limit, R
 use crate::execution::engine::order_rules::{
     BlockOrder, Length, OrderChoice, OrderDraft, OrderPick, OrderSpace, Party, Shortage, Standing,
 };
+use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -126,8 +127,8 @@ impl<C: CoreRPCLike> Platform<C> {
             let Some(transition) = transition else {
                 continue;
             };
-            // Room for draws can be missing, which is nobody's fault.
-            if self.draw_work_of(&transition, platform_version)? == 0 {
+            let draws = self.draw_work_of(&transition, platform_version)?;
+            if !may_lack_room(&transition, draws, platform_version) {
                 tolerate(ledger.blame(&transition))?;
             }
         }
@@ -230,8 +231,8 @@ impl<C: CoreRPCLike> Platform<C> {
             };
             // The block would leave out what the next one has no room to draw.
             let draws = self.draw_work_of(&transition, platform_version)?;
-            // One with draws may have been left out for want of room, which is nobody's fault.
-            if tries >= MOST_TRIES && draws == 0 {
+            let may_lack_room = may_lack_room(&transition, draws, platform_version);
+            if tries >= MOST_TRIES && !may_lack_room {
                 choices[index] = OrderChoice::Refused;
                 continue;
             }
@@ -240,7 +241,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let bill = self.bills.get(&hash_single(waiting.transaction));
             // Nobody knows whether the room was missing or somebody who pays.
-            if tries > 0 && draws > 0 {
+            if tries > 0 && may_lack_room {
                 let is_blamed = is_blamed(&mut ledger, &transition)?;
                 let rank = rank(&transition, bill.as_deref(), is_blamed);
                 doubtful.push((rank, (index, transition, own, bill, draws)));
@@ -580,6 +581,16 @@ impl<C: CoreRPCLike> Platform<C> {
         let result = transition.validate_basic_structure(self.config.network, platform_version);
         result.is_ok_and(|result| result.is_valid())
     }
+}
+
+/// Whether a block may have left a transition out for what others did. It takes only so many draws, and
+/// it runs no more batches of several items when it had to undo too many.
+fn may_lack_room(
+    transition: &StateTransition,
+    draws: u32,
+    platform_version: &PlatformVersion,
+) -> bool {
+    draws > 0 || eligible(transition, platform_version)
 }
 
 /// What a proposer finds about a transition. What is itself at fault is refused.
