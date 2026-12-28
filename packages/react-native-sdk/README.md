@@ -1003,8 +1003,12 @@ batch error other than a failed resolution has no Rust `code` and no
 other fields are those of the SDK error the batch error wraps.
 
 On PV16, `executeBatch` can sign and send 2 to 10 items. A paid refusal
-rolls back item writes but can still consume fees and nonces. PV1–15
-allow one item, below the SDK's two-item minimum. Rust checks the count
+rolls back item writes but charges fees and consumes only the first item's
+nonce. After an uncertain submission, check `listPendingBatches` for the
+original wallet and signer, including after a restart. The example screen's
+local guard cannot establish that an earlier attempt has settled.
+
+PV1–15 allow one item, below the SDK's two-item minimum. Rust checks the count
 against the SDK's current protocol version. An over-limit batch within the
 parser's 64-item limit and with a store available fails before signing
 with `consensusCode` 10412 (`MaxDocumentsTransitionsExceededError`),

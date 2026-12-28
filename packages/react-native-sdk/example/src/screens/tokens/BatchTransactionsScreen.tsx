@@ -322,12 +322,13 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           style={[styles.notice, { color: palette.error }]}
         >
           On PV16, the wallet can sign and send 2 to 10 items together. A paid
-          refusal rolls back the item changes but can still cost fees and
-          consume nonces. PV1–15 allow only one item, below the two-item
+          refusal rolls back item changes but charges fees and consumes only
+          the first item’s nonce. PV1–15 allow one item, below the two-item
           minimum. The SDK can reject an oversized batch locally before
           signing, but a node can also return code 10412 after signing.
-          Check batchMayStillExecute and the pending list. Never sign again
-          while the batch may still execute.
+          Check batchMayStillExecute and the pending list for the original
+          wallet and signer, including after a restart. Never sign again while
+          the batch may still execute.
         </IdText>
         <IdText
           testID="batch-store-note"

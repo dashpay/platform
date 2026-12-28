@@ -14,8 +14,9 @@ item's write.
 Drive runs the items in GroveDB undo scopes. Once every item succeeds, Drive
 keeps all the writes. If an item is refused after earlier items have run,
 Drive rewinds the trial, discarding the earlier items' writes before settling a
-paid refusal. The refusal can still debit fees and consume the first nonce in
-each affected contract's reserved range.
+paid refusal. Settlement charges fees and consumes only the first item's
+nonce, even when the batch spans several contracts. A paid refusal does
+not prove that any other contract's nonce advanced.
 
 PV16 raises `SystemLimits::max_transitions_in_documents_batch` from one
 item in PV1–15 to ten items for V1 batches. V0 batches still take one item.
