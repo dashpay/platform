@@ -18,7 +18,7 @@ use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::key_admission::network_has_key_exchanges_at;
 use crate::wallet::identity::network::master_key_lookup::test_support::{
     expect_hash160_holders_at_index, expect_index_lookups, planted_hash160_identity,
-    post_quantum_identity,
+    post_quantum_identity, too_many_hash160_holders,
 };
 use crate::wallet::identity::network::new_identity_keys::new_identity_funding_minimum;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
@@ -480,6 +480,26 @@ async fn should_skip_a_slot_a_planted_identity_names_the_wallets_key_at() {
         .unwrap();
     sdk.mock_verified_protocol_version(latest()).unwrap();
     expect_hash160_holders_at_index(&mut sdk, &seed(), network, 0, &[planted]).await;
+    expect_index_lookups(&mut sdk, &seed(), network, 1, &[]).await;
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    assert_eq!(provision(wallet.identity(), false).await, 1);
+}
+
+/// Anyone can register more identities with the hash of the wallet's key than a lookup reads. That
+/// slot is passed over and does not keep the wallet from provisioning another.
+#[tokio::test]
+async fn should_skip_a_slot_whose_hash_too_many_identities_hold() {
+    let network = dashcore::Network::Testnet;
+    let holders = too_many_hash160_holders(&seed(), network, 0);
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(network)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(latest()).unwrap();
+    expect_hash160_holders_at_index(&mut sdk, &seed(), network, 0, &holders).await;
     expect_index_lookups(&mut sdk, &seed(), network, 1, &[]).await;
     let (manager, wallet_id) =
         test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;

@@ -5,6 +5,7 @@ use super::{
             bip32_identity, expect_hash160_holders_at_index, expect_index_lookups,
             expect_one_index_lookup, forget_top_up_accounts, hash160_identity,
             planted_hash160_identity, post_quantum_identity, restored_wallet,
+            too_many_hash160_holders,
         },
     },
     breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally,
@@ -1026,6 +1027,37 @@ async fn should_sign_past_another_clients_nonce_after_a_rescan_of_a_held_identit
     assert!(scan().await.is_empty(), "the identity is held already");
 
     assert_eq!(next_transition_nonce(&sdk).await, 13);
+}
+
+/// Anyone can register more identities with the hash of the wallet's key than a lookup reads. The
+/// scan goes on past that index and is complete, since a later one would read no further.
+#[tokio::test]
+async fn should_scan_on_past_an_index_whose_hash_too_many_identities_hold() {
+    const SEED: [u8; 64] = [7; 64];
+    let network = Network::Testnet;
+    let own = post_quantum_identity(&SEED, network, 1, 0xA1);
+    let holders = too_many_hash160_holders(&SEED, network, 0);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_hash160_holders_at_index(&mut sdk, &SEED, network, 0, &holders).await;
+    let at_index = [(NEW_IDENTITY_MASTER_KEY_TYPE, own.clone())];
+    expect_index_lookups(&mut sdk, &SEED, network, 1, &at_index).await;
+    expect_index_lookups(&mut sdk, &SEED, network, 2, &[]).await;
+    let (wallet, _) = restored_wallet(sdk, &SEED, network).await;
+    let options = IdentityDiscoveryOptions {
+        start_index: Some(0),
+        gap_limit: 1,
+    };
+    let discovered = wallet.identity().discover_from_seed(options, &SEED).await;
+    let ids: Vec<_> = discovered.unwrap().iter().map(Identity::id).collect();
+    assert_eq!(ids, vec![own.id()]);
+    let wm = wallet.identity().core.wallet_manager.read().await;
+    let manager = &wm.info(&wallet.wallet_id()).identity_manager;
+    assert!(
+        manager
+            .identity_scan_state(&wallet.wallet_id())
+            .unwrap()
+            .complete
+    );
 }
 
 #[tokio::test]

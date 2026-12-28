@@ -7,8 +7,10 @@ use dash_sdk::platform::identity_keys::{
 };
 use dash_sdk::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
 use dash_sdk::Sdk;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+use dpp::identity::identity_public_key::accessors::v0::{
+    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+};
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -137,6 +139,28 @@ pub(crate) fn planted_hash160_identity(
     .into();
     planted.public_keys_mut().insert(2, foreign);
     planted
+}
+
+/// One identity more than a lookup reads, each holding the hash of the wallet's secp256k1 MASTER
+/// key in another role, so that the lookup finds none and cannot tell that there is none.
+pub(crate) fn too_many_hash160_holders(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+) -> Vec<Identity> {
+    let mut holder = hash160_identity(seed, network, identity_index, 0);
+    let master = holder.public_keys()[&0].data().clone();
+    holder.public_keys_mut().remove(&0);
+    if let Some(high) = holder.public_keys_mut().get_mut(&1) {
+        high.set_data(master);
+    }
+    (0..=100)
+        .map(|id| {
+            let mut holder = holder.clone();
+            holder.set_id(Identifier::from([id; 32]));
+            holder
+        })
+        .collect()
 }
 
 /// Answers the lookup by the hash-only key `key_hash` with `holders`, one to a query.

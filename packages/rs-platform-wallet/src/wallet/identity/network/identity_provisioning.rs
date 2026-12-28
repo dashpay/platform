@@ -257,6 +257,15 @@ impl IdentityWallet {
             );
             return Ok(false);
         }
+        if lookup.too_many_holders {
+            // Not known to be free, and asking again would not tell
+            tracing::info!(
+                identity_index,
+                "too many identities hold a key of the slot the wallet would provision; another \
+                 slot is taken"
+            );
+            return Ok(false);
+        }
         match lookup.unanswered.into_iter().next() {
             None => Ok(true),
             Some((_, error)) => Err(PlatformWalletError::Sdk(error).before_dispatch()),

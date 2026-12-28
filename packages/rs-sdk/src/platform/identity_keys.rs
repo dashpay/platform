@@ -521,6 +521,10 @@ mod derivation {
         /// identity naming the hash of someone else's key, so such an identity is not taken for
         /// the seed's ([`look_up_seed_identity_index`]).
         pub unverified: Vec<Identifier>,
+        /// Whether more identities hold a hash-only MASTER key of the seed than a lookup reads.
+        /// Those it read are in `found` and `unverified`, and the key is among the `unanswered`.
+        /// Unlike a query that failed, asking again does not help.
+        pub too_many_holders: bool,
     }
 
     impl IdentityIndexLookup {
@@ -1149,6 +1153,7 @@ mod derivation {
             found: Vec::new(),
             unanswered: Vec::new(),
             unverified: Vec::new(),
+            too_many_holders: false,
         };
         for (asked, answer) in answers {
             match answer {
@@ -1179,8 +1184,10 @@ mod derivation {
     ///
     /// An identity found by a hash-only MASTER key counts as the seed's only when the seed gives
     /// every key that can sign for it ([`IdentityIndexLookup::unverified`] has
-    /// the others). Of several, the one with the most credits comes first, since a wallet that
-    /// holds one identity at an index takes the first.
+    /// the others). Of several found that way, the one with the most credits comes first, since a
+    /// wallet that holds one identity at an index takes the first and anyone can register one
+    /// more. Those found by the [`master_key_hashes`], which only the seed's holder can register,
+    /// stay in the order of the key types.
     pub async fn look_up_seed_identity_index(
         sdk: &Sdk,
         seed: &[u8; 64],
@@ -1197,6 +1204,7 @@ mod derivation {
             found: Vec::new(),
             unanswered: Vec::new(),
             unverified: Vec::new(),
+            too_many_holders: false,
         };
         let answers = join_all(
             hash_only
@@ -1204,8 +1212,9 @@ mod derivation {
                 .map(|asked| identities_naming_master_key(sdk, asked)),
         )
         .await;
-        for (asked, (identities, error)) in hash_only.iter().zip(answers) {
-            for (identity, metadata) in identities {
+        for (asked, (holders, error)) in hash_only.iter().zip(answers) {
+            lookup.too_many_holders |= holders.go_on;
+            for (identity, metadata) in holders.identities {
                 if gives_every_signing_key(
                     seed,
                     network,
@@ -1236,13 +1245,21 @@ mod derivation {
         Ok(lookup)
     }
 
+    /// The identities read that name a hash-only key as their MASTER key.
+    #[derive(Default)]
+    struct HashOnlyHolders {
+        identities: Vec<(Identity, ResponseMetadata)>,
+        /// Whether there are more holders than a lookup reads.
+        go_on: bool,
+    }
+
     /// The identities that name the hash-only key `asked` as their MASTER key, read one proved
     /// query after the other, and the error that ended the reading early, if one did.
     async fn identities_naming_master_key(
         sdk: &Sdk,
         asked: &MasterKeyHash,
-    ) -> (Vec<(Identity, ResponseMetadata)>, Option<Error>) {
-        let mut identities = Vec::new();
+    ) -> (HashOnlyHolders, Option<Error>) {
+        let mut holders = HashOnlyHolders::default();
         let mut after = None;
         // One query more than the identities read: it tells the last one from a list that goes on
         for _ in 0..=HASH_ONLY_MASTER_KEY_MAX_IDENTITIES {
@@ -1254,20 +1271,22 @@ mod derivation {
                 Ok((Some(identity), metadata)) => {
                     after = Some(identity.id().to_buffer());
                     if names_master_key(&identity, asked) {
-                        identities.push((identity, metadata));
+                        holders.identities.push((identity, metadata));
                     }
                 }
-                Ok((None, _)) => return (identities, None),
+                Ok((None, _)) => return (holders, None),
                 // Which of several holders comes first is known only once all are read
-                Err(error) => return (Vec::new(), Some(error)),
+                Err(error) => return (HashOnlyHolders::default(), Some(error)),
             }
         }
         let error = Error::Generic(format!(
             "more than {HASH_ONLY_MASTER_KEY_MAX_IDENTITIES} identities hold the {} key",
             asked.key_type
         ));
-        // Reading again would not end either, so those read are kept
-        (identities, Some(error))
+        // Reading again would not end either, so those read are kept: dropping them would let
+        // anyone hide an identity for good by registering more with its hash
+        holders.go_on = true;
+        (holders, Some(error))
     }
 
     /// Whether the seed gives, at `identity_index`, every key of `identity` that can sign for it
@@ -1355,7 +1374,8 @@ mod derivation {
     /// of the first run of `gap_limit` empty indices, the empty indices between identities
     /// included. A caller that wants shorter calls passes a small gap limit and goes on from
     /// the index after the last identity found. A query that fails ends the search with its
-    /// error.
+    /// error. An index whose hash-only key more identities hold than a lookup reads
+    /// ([`IdentityIndexLookup::too_many_holders`]) counts as used and does not end it.
     ///
     /// Proofs authenticate the answers, not the questions: the nodes answering learn the
     /// hashes of the master keys asked for, the empty indices at the end included, so they can
@@ -1381,8 +1401,17 @@ mod derivation {
             let lookup =
                 look_up_seed_identity_index(sdk, seed, sdk.network, identity_index).await?;
             let is_empty_index = lookup.is_empty_index();
-            if let Some((_, error)) = lookup.unanswered.into_iter().next() {
-                return Err(error);
+            if let Some((key_type, error)) = lookup.unanswered.into_iter().next() {
+                // Anyone can register that many identities: they must not end the search
+                if !lookup.too_many_holders {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    identity_index,
+                    %key_type,
+                    %error,
+                    "not every identity holding a key of the seed was read"
+                );
             }
             for identity_id in &lookup.unverified {
                 tracing::warn!(
@@ -2667,7 +2696,35 @@ mod tests {
                 let lookup = look_up_index_0(&sdk).await;
                 assert_eq!(lookup.found.len(), count);
                 assert_eq!(lookup.unanswered.len(), unanswered);
+                assert_eq!(lookup.too_many_holders, unanswered == 1);
             }
+        }
+
+        /// Anyone can register more identities with the hash of the seed's key than a lookup
+        /// reads, in any role. The search goes on past that index and finds the ones after it.
+        #[tokio::test]
+        async fn should_search_on_past_an_index_whose_hash_too_many_identities_hold() {
+            let elsewhere = |id: u8| {
+                let mut key = hash160_key(0, SecurityLevel::HIGH);
+                key.set_id(1);
+                identity_of(id, 0, vec![key])
+            };
+            let holders = (0..=HASH_ONLY_MASTER_KEY_MAX_IDENTITIES)
+                .map(|id| elsewhere(id as u8))
+                .collect();
+            let mut sdk = sdk_with_hash160_holders(holders).await;
+            let own = identity_at(1);
+            expect_lookups(&mut sdk, 1, &[(NEW_IDENTITY_MASTER_KEY_TYPE, own.clone())]).await;
+            expect_lookups(&mut sdk, 2, &[]).await;
+
+            let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .expect("searches");
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                (found[0].identity_index, found[0].identity.id()),
+                (1, own.id())
+            );
         }
 
         fn mock_sdk() -> crate::Sdk {
