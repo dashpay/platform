@@ -656,11 +656,14 @@ internal fun PrivatePaymentRow(payment: ReceivedShieldedPayment) {
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                if (payment.isSpent) "Spent" else "Not spent",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // Not said of the others that they are not: a payment that is not settled may be spending one
+            if (payment.isSpent) {
+                Text(
+                    "Spent",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

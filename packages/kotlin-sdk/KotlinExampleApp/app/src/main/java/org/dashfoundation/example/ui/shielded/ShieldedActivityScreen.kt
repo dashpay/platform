@@ -98,6 +98,7 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
     // Whose address each received private payment was paid to. The rows do not
     // hold it: the wallet tells it from the contact requests it knows now.
     var origins by remember(manager, walletIdHex) { mutableStateOf(emptyMap<String, PrivatePaymentOrigin>()) }
+    val requestReads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     var readEpoch by remember { mutableIntStateOf(0) }
     var checkStatus by remember { mutableStateOf<CheckNowStatus>(CheckNowStatus.Idle) }
     var isChecking by remember { mutableStateOf(false) }
@@ -125,7 +126,7 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
             recovery.applyFailure(e.message ?: "unknown error")
         }
     }
-    LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch) {
+    LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch, requestReads) {
         val activeManager = manager?.takeIf { hasShielded } ?: return@LaunchedEffect
         val wallet = activeManager.wallet(walletId) ?: return@LaunchedEffect
         while (true) {

@@ -7,7 +7,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.example.ui.shielded.ReceivedPaymentsRead
 import org.junit.Assert.assertEquals
@@ -46,6 +49,24 @@ class PrivatePaymentsNotesTest {
             compose.waitForIdle()
             note.assertDoesNotExist()
         }
+    }
+
+    /** The wallet knows only what its scan saw spent. A transfer that may have been sent can be spending the rest. */
+    @Test
+    fun `should say of a payment that it was spent, and never that it was not`() {
+        var isSpent by mutableStateOf(false)
+        compose.setContent {
+            PrivatePaymentRow(
+                ReceivedShieldedPayment(
+                    ByteArray(32), PaidShieldedAddress.Other, 1_000_000_000, 77, null, isSpent, needsOthersToSpend = false,
+                ),
+            )
+        }
+        compose.onNodeWithText("0.01 DASH").assertIsDisplayed()
+        compose.onNodeWithText("spent", substring = true, ignoreCase = true).assertDoesNotExist()
+        isSpent = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Spent").assertIsDisplayed()
     }
 
     @Test

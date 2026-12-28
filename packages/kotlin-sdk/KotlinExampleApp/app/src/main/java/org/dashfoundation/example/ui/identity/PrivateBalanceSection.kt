@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
@@ -110,6 +111,16 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
         }
     }
 
+    // The balance leaves out what an unsettled payment holds, as a move that may have been sent does
+    val account = when (val known = balance.balance) {
+        is ShieldedIdentityBalance.Available -> known.account
+        is ShieldedIdentityBalance.Unavailable -> known.account
+        ShieldedIdentityBalance.Unverified, null -> null
+    }
+    val held by remember(walletKeyHex, account) {
+        account?.let { container.shieldedService.accountReservedCredits(walletId, it) } ?: flowOf(0L)
+    }.collectAsStateWithLifecycle(initialValue = 0L)
+
     /** Runs [action] and shows why it failed. */
     fun attempt(setRunning: (Boolean) -> Unit, action: suspend () -> Unit) {
         setRunning(true)
@@ -145,6 +156,7 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
     ) { isMoving, isPermitted ->
         PrivateBalanceSection(
             balance = balance,
+            held = held,
             received = received,
             isMoving = isMoving,
             canMove = isPermitted && !isPlanning,
@@ -229,6 +241,7 @@ internal fun PrivateBalanceTransfer(
 @Composable
 internal fun PrivateBalanceSection(
     balance: ShieldedIdentityBalanceRead,
+    held: Long,
     received: ReceivedPaymentsRead,
     isMoving: Boolean,
     canMove: Boolean,
@@ -239,6 +252,13 @@ internal fun PrivateBalanceSection(
 ) {
     FormSection(title = "Private balance") {
         LabeledContent("Private balance", balance.text, modifier = Modifier.testTag("identity.privateBalance"))
+        if (held > 0) {
+            LabeledContent(
+                "Private, held by an unsettled payment",
+                formatCreditsExact(held),
+                modifier = Modifier.testTag("identity.privateBalance.held"),
+            )
+        }
         Note(
             "What this identity was paid privately, as a tip or by a contact. It is not part of the wallet's " +
                 "shielded balance.",
@@ -272,6 +292,8 @@ internal fun PrivateBalanceSection(
                 enabled = canMove,
                 modifier = Modifier.fillMaxWidth().testTag("identity.privateBalance.move"),
             ) { Text("Move to the wallet's shielded balance") }
+            // Nor does an older answer that a busy wallet left standing speak for what arrived since
+            received.isBusy -> Unit
             else -> Note(
                 "This cannot be moved: a private payment costs at least " +
                     "${formatCreditsExact(payments.loneTransferFee)}, which takes all of it. It can be moved once " +

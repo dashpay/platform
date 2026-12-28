@@ -46,14 +46,18 @@ class PrivateBalanceSectionTest {
     private var canMove by mutableStateOf(true)
     private var isAccountProved by mutableStateOf(true)
     private var failure by mutableStateOf<String?>(null)
+    private var isBusy by mutableStateOf(false)
+    private var held by mutableStateOf(0L)
     private var prepares = 0
     private var moves = 0
 
     private fun setContent() = compose.setContent {
         PrivateBalanceSection(
             balance = ShieldedIdentityBalanceRead(balance),
+            held = held,
             received = failure?.let { ReceivedPaymentsRead(failure = it) } ?: ReceivedPaymentsRead(
                 ReceivedShieldedPayments(true, isAccountProved, true, 150_000_000, movable, 0, emptyList()),
+                isBusy = isBusy,
             ),
             isMoving = isMoving,
             canMove = canMove,
@@ -106,6 +110,10 @@ class PrivateBalanceSectionTest {
         setContent()
         node(".move").assertDoesNotExist()
         node(".belowFee").assertTextContains("at least 0.0015 DASH", substring = true)
+        isBusy = true
+        compose.waitForIdle()
+        node(".belowFee").assertDoesNotExist()
+        isBusy = false
         balance = available(0)
         compose.waitForIdle()
         node(".belowFee").assertDoesNotExist()
@@ -131,6 +139,17 @@ class PrivateBalanceSectionTest {
         balance = available(0)
         compose.waitForIdle()
         node(".notRead").assertDoesNotExist()
+    }
+
+    @Test
+    fun `should show what an unsettled payment holds beside a balance that leaves it out`() {
+        balance = available(0)
+        setContent()
+        node(".held").assertDoesNotExist()
+        held = 1_000_000_000
+        compose.waitForIdle()
+        node(".held").assertExists()
+        compose.onNodeWithText("0.01 DASH", useUnmergedTree = true).assertExists()
     }
 
     private val plan = ShieldedSpendPlan(
@@ -166,6 +185,7 @@ class PrivateBalanceSectionTest {
                 ) { isMoving, isPermitted ->
                     PrivateBalanceSection(
                         balance = ShieldedIdentityBalanceRead(balance),
+                        held = held,
                         received = ReceivedPaymentsRead(
                             ReceivedShieldedPayments(true, true, true, 150_000_000, movable, 0, emptyList()),
                         ),
