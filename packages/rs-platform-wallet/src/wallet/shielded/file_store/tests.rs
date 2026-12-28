@@ -26,7 +26,9 @@ fn redrive_roundtrip_rehydration_and_resolution() {
         assert!(store
             .set_redrive_attempts(id, &redrive.activity_id, 1)
             .unwrap());
+        assert_eq!(store.redrive_attempts(id, &redrive.activity_id), Some(1));
         assert!(!store.set_redrive_attempts(id, &[9u8; 32], 1).unwrap());
+        assert_eq!(store.redrive_attempts(id, &[9u8; 32]), None);
     }
     {
         let store = fixtures::open_store(&path);

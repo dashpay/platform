@@ -1986,18 +1986,19 @@ impl ShieldedStore for FileBackedShieldedStore {
             .collect())
     }
 
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32> {
+        self.subwallets
+            .get(&id)
+            .and_then(|sw| sw.redrive_attempts(activity_id))
+    }
+
     fn set_redrive_attempts(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
         attempts: u32,
     ) -> Result<bool, Self::Error> {
-        if self
-            .subwallets
-            .get(&id)
-            .and_then(|sw| sw.redrive_attempts(activity_id))
-            .is_none()
-        {
+        if self.redrive_attempts(id, activity_id).is_none() {
             return Ok(false);
         }
         {

@@ -810,6 +810,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
         wallet_id: WalletId,
     ) -> Result<Vec<(SubwalletId, PendingRedrive)>, Self::Error>;
 
+    /// The attempt count ([`PendingRedrive::attempts`]) of `id`'s redrive keyed by `activity_id`,
+    /// read without copying the record, or `None` when there is no such record.
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32>;
+
     /// Set the attempt count ([`PendingRedrive::attempts`]) of `id`'s redrive keyed by
     /// `activity_id` to `attempts`, durably where the backend persists the record. Returns whether
     /// there is such a record. The caller computes the count from the record under the same store
@@ -1694,6 +1698,12 @@ impl ShieldedStore for InMemoryShieldedStore {
                     .map(|redrive| (*id, redrive))
             })
             .collect())
+    }
+
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32> {
+        self.subwallets
+            .get(&id)
+            .and_then(|sw| sw.redrive_attempts(activity_id))
     }
 
     fn set_redrive_attempts(

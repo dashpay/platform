@@ -668,18 +668,10 @@ async fn count_identity_redrive<S: ShieldedStore>(
     activity_id: &[u8; 32],
 ) {
     let mut store = store.write().await;
-    let counted = store.pending_redrives(id).and_then(|records| {
-        let live = records
-            .iter()
-            .find(|record| record.activity_id == *activity_id);
-        match live {
-            Some(live) => {
-                store.set_redrive_attempts(id, activity_id, live.attempts.saturating_add(1))
-            }
-            None => Ok(false),
-        }
-    });
-    if let Err(e) = counted {
+    let Some(attempts) = store.redrive_attempts(id, activity_id) else {
+        return;
+    };
+    if let Err(e) = store.set_redrive_attempts(id, activity_id, attempts.saturating_add(1)) {
         warn!(
             error = %e,
             "identity redrive: failed to persist the attempt counter"
