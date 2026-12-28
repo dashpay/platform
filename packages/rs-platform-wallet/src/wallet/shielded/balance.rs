@@ -26,6 +26,11 @@ pub struct ShieldedLocalAccountBalance {
     /// Unspent credits excluding notes reserved by pending spends. This is the
     /// same local ledger used by note selection, not a promise of network freshness.
     pub spendable_credits: u64,
+    /// Unspent credits reserved by spends that are not settled yet: one in progress, or one that
+    /// may have been sent and is sent again by later syncs. Not in [`Self::spendable_credits`].
+    /// They leave once a scan sees them spent, or become spendable again once the spend can no
+    /// longer execute.
+    pub reserved_credits: u64,
     /// Exclusive scan watermark. `None` means no completed scan is known;
     /// `Some(0)` preserves a completed scan of an empty shielded pool.
     pub last_scanned_index: Option<u64>,
@@ -51,6 +56,9 @@ pub struct ShieldedLocalBalanceSnapshot {
 pub struct ShieldedOrdinaryBalance {
     /// Spendable credits of the wallet's ordinary accounts.
     pub spendable_credits: u64,
+    /// Credits of the wallet's ordinary accounts that spends not settled yet hold
+    /// ([`ShieldedLocalAccountBalance::reserved_credits`]). Not in [`Self::spendable_credits`].
+    pub reserved_credits: u64,
     /// Whether every ordinary account's ledger rests on a restored history or
     /// a completed scan ([`ShieldedBalanceSource`] other than `NoHistory`).
     pub established: bool,
@@ -61,7 +69,7 @@ impl ShieldedLocalBalanceSnapshot {
     /// each of their ledgers is established. Identity accounts ([`is_shielded_identity_account`])
     /// are bound and scanned with the wallet, but an ordinary send cannot spend their notes, so
     /// they are left out. A host shows this and does not add up accounts or notes itself. Rejects a
-    /// total that does not fit in `u64`.
+    /// spendable or reserved total that does not fit in `u64`.
     pub fn ordinary_balance(&self) -> Result<ShieldedOrdinaryBalance, PlatformWalletError> {
         self.accounts
             .iter()
@@ -69,19 +77,20 @@ impl ShieldedLocalBalanceSnapshot {
             .try_fold(
                 ShieldedOrdinaryBalance {
                     spendable_credits: 0,
+                    reserved_credits: 0,
                     established: true,
                 },
                 |total, (_, balance)| {
-                    let spendable_credits = total
-                        .spendable_credits
-                        .checked_add(balance.spendable_credits)
-                        .ok_or_else(|| {
+                    let sum = |total: u64, credits: u64| {
+                        total.checked_add(credits).ok_or_else(|| {
                             PlatformWalletError::ShieldedStoreError(
                                 "wallet-wide shielded balance exceeds u64".to_string(),
                             )
-                        })?;
+                        })
+                    };
                     Ok(ShieldedOrdinaryBalance {
-                        spendable_credits,
+                        spendable_credits: sum(total.spendable_credits, balance.spendable_credits)?,
+                        reserved_credits: sum(total.reserved_credits, balance.reserved_credits)?,
                         established: total.established && balance.is_established(),
                     })
                 },

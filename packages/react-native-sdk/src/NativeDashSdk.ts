@@ -59,6 +59,7 @@ export type NativeDashPayProfile = {
 export type NativeShieldedAccountBalance = {
   account: number;
   spendableCredits: string;
+  reservedCredits: string;
   established: boolean;
   lastScannedIndex: string | null;
   source: string;
@@ -68,6 +69,7 @@ export type NativeShieldedAccountBalance = {
 export type NativeShieldedBalanceState = {
   kind: string;
   ordinarySpendableCredits?: string;
+  ordinaryReservedCredits?: string;
   ordinaryBalanceEstablished?: boolean;
   accounts?: Array<NativeShieldedAccountBalance>;
 };

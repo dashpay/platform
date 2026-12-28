@@ -104,8 +104,9 @@ export const cases: ForwardCase[] = [
     state: {
       kind: 'ready',
       ordinarySpendableCredits: '9007199254740993',
+      ordinaryReservedCredits: '9007199254740995',
       ordinaryBalanceEstablished: true,
-      accounts: [{ account: 0, spendableCredits: '9007199254740993', established: true, lastScannedIndex: '12', source: 'scannedThisSession' }],
+      accounts: [{ account: 0, spendableCredits: '9007199254740993', reservedCredits: '9007199254740995', established: true, lastScannedIndex: '12', source: 'scannedThisSession' }],
     },
   }),
   forward('shieldedActivity', [M, W], 'shieldedActivity', [M, W], [

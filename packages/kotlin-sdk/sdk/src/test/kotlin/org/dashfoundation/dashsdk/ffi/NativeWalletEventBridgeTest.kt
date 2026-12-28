@@ -12,13 +12,14 @@ class NativeWalletEventBridgeTest {
 
     @Test
     fun shouldDeclareTheShieldedBalanceCallbackWithTheDescriptorRustCalls() {
-        // `([BJIJZ[J)V` in `rs-unified-sdk-jni/src/events.rs`
+        // `([BJIJJZ[J)V` in `rs-unified-sdk-jni/src/events.rs`
         // (`SHIELDED_BALANCE_CHANGED_DESCRIPTOR`).
         val method = NativeWalletEventBridge::class.java.getMethod(
             "onShieldedBalanceChanged",
             ByteArray::class.java,
             Long::class.javaPrimitiveType,
             Int::class.javaPrimitiveType,
+            Long::class.javaPrimitiveType,
             Long::class.javaPrimitiveType,
             Boolean::class.javaPrimitiveType,
             LongArray::class.java,

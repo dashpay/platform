@@ -1906,7 +1906,8 @@ pub struct ShieldedTokenSpendPreview {
 /// notes: a zero amount, an unshield above the most one transition moves
 /// (`MAX_DISTRIBUTION_PARAM`), too few tokens
 /// ([`PlatformWalletError::TokenShieldedInsufficientBalance`]), too few credits for the fee
-/// ([`PlatformWalletError::ShieldedInsufficientBalance`]), or more notes than fit
+/// ([`PlatformWalletError::ShieldedInsufficientBalance`], or
+/// [`PlatformWalletError::ShieldedBalanceHeld`] while others are held), or more notes than fit
 /// ([`PlatformWalletError::ShieldedTooManyNotes`]). The spend itself may still be refused for what
 /// this does not read: the network, the token's configuration, the anchors.
 pub async fn token_pool_spend_preview<S>(
@@ -1944,7 +1945,8 @@ where
         2,
         token_spend_fee(kind, token_actions, token_contract_position, amount),
         platform_version,
-    )?;
+    )
+    .map_err(|e| name_held_credits(e, &*store, id))?;
     if selected.len() > max_fee_notes {
         return Err(PlatformWalletError::ShieldedTooManyNotes {
             required_notes: selected.len(),
@@ -3605,9 +3607,13 @@ pub async fn plan_spend<S: ShieldedStore>(
     kind: ShieldedSpendKind,
     amount: ShieldedSpendAmount,
 ) -> WalletResult<ShieldedSpendPlan> {
-    let (unspent, version) =
-        planning_notes(sdk, store, SubwalletId::new(wallet_id, account)).await?;
+    let PlanningNotes {
+        unspent,
+        held,
+        version,
+    } = planning_notes(sdk, store, SubwalletId::new(wallet_id, account)).await?;
     note_selection::plan_spend(&unspent, kind, amount, version)
+        .map_err(|e| with_held_credits(e, held))
 }
 
 /// Plan the same Core output that [`withdraw_with_plan`] will price.
@@ -3619,9 +3625,14 @@ pub async fn plan_withdrawal<S: ShieldedStore>(
     amount: ShieldedSpendAmount,
     core_fee_per_byte: u32,
 ) -> WalletResult<ShieldedSpendPlan> {
-    let (unspent, version) = planning_notes(sdk, store, id).await?;
+    let PlanningNotes {
+        unspent,
+        held,
+        version,
+    } = planning_notes(sdk, store, id).await?;
     let script = CoreScript::from_bytes(to_address.script_pubkey().to_bytes());
     note_selection::plan_withdrawal(&unspent, &script, amount, core_fee_per_byte, version)
+        .map_err(|e| with_held_credits(e, held))
 }
 
 /// How long a fee preview waits to learn the network's protocol version.
@@ -3656,23 +3667,38 @@ pub(crate) async fn learn_network_version(sdk: &dash_sdk::Sdk) {
     }
 }
 
-/// The unspent notes to plan with and the version to price at, the network's
-/// ([`learn_network_version`]).
+/// What a spend is planned from, read under one store guard.
+struct PlanningNotes {
+    /// The notes the spend can select.
+    unspent: Vec<ShieldedNote>,
+    /// The credits of the account's other unspent notes, which pending spends reserve.
+    held: u64,
+    /// The version to price at, the network's ([`learn_network_version`]).
+    version: &'static PlatformVersion,
+}
+
 async fn planning_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
-) -> WalletResult<(Vec<ShieldedNote>, &'static PlatformVersion)> {
+) -> WalletResult<PlanningNotes> {
     learn_network_version(sdk).await;
     let version = sdk.version();
     ensure_plan_version_matches_network(sdk, version)?;
-    let unspent = store
-        .read()
-        .await
-        .get_unspent_notes(id)
-        .map_err(PlatformWalletError::shielded_store)?;
+    let (unspent, held) = {
+        let store = store.read().await;
+        let unspent = store
+            .get_unspent_notes(id)
+            .map_err(PlatformWalletError::shielded_store)?;
+        // Read for the text of a refusal only: a sum that does not read holds back no plan.
+        (unspent, store.reserved_balance(id).unwrap_or(0))
+    };
     ensure_plan_version_matches_network(sdk, version)?;
-    Ok((unspent, version))
+    Ok(PlanningNotes {
+        unspent,
+        held,
+        version,
+    })
 }
 
 fn payment_address_to_orchard(addr: &PaymentAddress) -> WalletResult<OrchardAddress> {

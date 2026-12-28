@@ -984,6 +984,7 @@ class ContactRequestOutcomesTest {
         fun refusal(error: (Throwable) -> DashSdkError, retryable: Boolean = false) =
             ContactRequestSubmissionOutcome.of(error(classed(PaymentDelivery.NOT_SENT, retryable)), KEY_EXCHANGE)
         val messages = mapOf(
+            refusal({ DashSdkError.PlatformWallet.ShieldedBalanceHeld("130", it) }) to "held by an earlier payment",
             refusal({ DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds("120", it) }) to "no shielded funds",
             refusal({ DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown("121", it) }) to "shielded sync",
             refusal({ DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing("122", it) }) to
