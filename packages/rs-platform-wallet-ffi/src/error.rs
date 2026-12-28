@@ -266,6 +266,10 @@ pub enum PlatformWalletFFIResultCode {
     /// and does not need to add funds.
     ErrorCoreInsufficientFunds = 22,
     /// Existing-lock recovery referenced an outpoint not owned/tracked by the wallet.
+    ///
+    /// `platform_wallet_acknowledge_unfinished_asset_lock` also returns it for a
+    /// tracked lock that no refusal (132) has named since it was built or the
+    /// wallet was loaded. The message says so.
     ErrorAssetLockNotTracked = 23,
     /// Asset-lock funding cannot reuse this one-shot output. A claim or
     /// top-up reclaim that finds the invitation's identity before signing
@@ -2511,7 +2515,8 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::CoreFundsAwaitingFinality { .. } => {
                 PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
             }
-            PlatformWalletError::AssetLockNotTracked(..) => {
+            PlatformWalletError::AssetLockNotTracked(..)
+            | PlatformWalletError::UnfinishedAssetLockNotNamed(..) => {
                 PlatformWalletFFIResultCode::ErrorAssetLockNotTracked
             }
             // A DashPay invitation link for the other network: definitive, so
@@ -3873,6 +3878,10 @@ mod tests {
         let cases = [
             (
                 PlatformWalletError::AssetLockNotTracked(out_point),
+                PlatformWalletFFIResultCode::ErrorAssetLockNotTracked,
+            ),
+            (
+                PlatformWalletError::UnfinishedAssetLockNotNamed(out_point),
                 PlatformWalletFFIResultCode::ErrorAssetLockNotTracked,
             ),
             (

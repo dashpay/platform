@@ -462,6 +462,17 @@ pub enum PlatformWalletError {
     #[error("Asset lock {0} is not tracked by this wallet")]
     AssetLockNotTracked(dashcore::OutPoint),
 
+    /// [`IdentityWallet::acknowledge_unfinished_lock`] was asked about a lock no refusal
+    /// ([`Self::UnfinishedAssetLocks`]) has named since it was built or the wallet was loaded. The
+    /// warning was about an earlier lock at the same outpoint, so nothing was recorded.
+    ///
+    /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+    #[error(
+        "no refused payment has named asset lock {0} since it was built or the wallet was loaded, \
+         so there is nothing to agree to; start the payment again"
+    )]
+    UnfinishedAssetLockNotNamed(dashcore::OutPoint),
+
     /// A one-shot asset lock outpoint cannot be reused. This can come from a local `Consumed`
     /// tombstone or an unauthenticated Platform consumption report; callers must not infer
     /// completion of the requested operation from this signal alone.

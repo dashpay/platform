@@ -188,10 +188,10 @@ impl IdentityWallet {
     /// # Errors
     ///
     /// Nothing is recorded, and there is nothing to agree to:
-    /// - [`PlatformWalletError::AssetLockNotTracked`] for a lock this wallet does not track, and for
-    ///   one no refusal has named since it was built or the wallet was loaded: the warning was about
-    ///   an earlier lock at this outpoint. A new payment is refused with a warning of its own when
-    ///   this one stands against it.
+    /// - [`PlatformWalletError::AssetLockNotTracked`] for a lock this wallet does not track.
+    /// - [`PlatformWalletError::UnfinishedAssetLockNotNamed`] for one no refusal has named since it
+    ///   was built or the wallet was loaded: the warning was about an earlier lock at this outpoint.
+    ///   A new payment is refused with a warning of its own when this one stands against it.
     /// - [`PlatformWalletError::AssetLockAlreadyConsumed`] for a lock that was used meanwhile. The
     ///   payment it was built for may have gone through, so look before paying again.
     /// - [`PlatformWalletError::InvalidParameter`] for a lock that funds no registration or top-up
@@ -220,7 +220,7 @@ impl IdentityWallet {
             ))
         })?;
         if !self.refused_beside().contains(out_point) {
-            return Err(PlatformWalletError::AssetLockNotTracked(*out_point));
+            return Err(PlatformWalletError::UnfinishedAssetLockNotNamed(*out_point));
         }
         acknowledged.insert(*out_point);
         Ok(())

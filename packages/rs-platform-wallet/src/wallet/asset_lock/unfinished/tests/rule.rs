@@ -473,7 +473,7 @@ async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_a
         .unwrap();
     tracking.put_row(row).await;
 
-    assert_not_tracked(tracking.acknowledge(out_point()).await, out_point());
+    assert_not_named(tracking.acknowledge(out_point()).await);
     assert!(!tracking.listed().await[0].acknowledged);
     assert_eq!(
         tracking.refusal_of(Registration).await,
@@ -481,9 +481,9 @@ async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_a
     );
 }
 
-fn assert_not_tracked(answer: WalletResult<()>, out_point: OutPoint) {
+fn assert_not_named(answer: WalletResult<()>) {
     assert!(
-        matches!(answer, Err(PlatformWalletError::AssetLockNotTracked(lock)) if lock == out_point),
+        matches!(answer, Err(PlatformWalletError::UnfinishedAssetLockNotNamed(lock)) if lock == out_point()),
         "{answer:?}"
     );
 }
@@ -499,7 +499,7 @@ async fn should_not_take_the_answer_to_an_old_warning_for_a_lock_built_again_at_
     );
     tracking.build_again_for(&registered_identity()).await;
 
-    assert_not_tracked(tracking.acknowledge(out_point()).await, out_point());
+    assert_not_named(tracking.acknowledge(out_point()).await);
 
     assert!(!tracking.listed().await[0].acknowledged);
     // A warning about the new lock is another matter.
@@ -534,9 +534,12 @@ async fn should_ask_about_a_lock_built_again_at_the_outpoint_of_an_acknowledged_
 #[tokio::test]
 async fn should_acknowledge_only_an_unfinished_lock_of_a_registration_or_top_up() {
     let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
-    for not_named in [other_out_point(0x90), out_point()] {
-        assert_not_tracked(tracking.acknowledge(not_named).await, not_named);
-    }
+    assert_not_named(tracking.acknowledge(out_point()).await);
+    let unknown = other_out_point(0x90);
+    assert!(matches!(
+        tracking.acknowledge(unknown).await,
+        Err(PlatformWalletError::AssetLockNotTracked(lock)) if lock == unknown
+    ));
 
     let used = Tracking::lock(Platform::default(), IdentityTopUp, Consumed).await;
     assert!(matches!(

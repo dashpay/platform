@@ -375,7 +375,9 @@ impl PlatformWalletError {
             Self::UnfinishedAssetLocks {
                 top_up_to_resume: None,
                 ..
-            } => ErrorClass::not_sent(),
+            }
+            // Only the acknowledgement is refused: the lock itself can still be resumed.
+            | Self::UnfinishedAssetLockNotNamed(_) => ErrorClass::not_sent(),
             Self::AssetLockNotChainLocked {
                 after_broadcast: false,
                 ..
