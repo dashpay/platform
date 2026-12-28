@@ -1017,6 +1017,22 @@ class DashSdkErrorTest {
         assertFalse("saving again meets the same refusal", mapped.isRetryable)
     }
 
+    /**
+     * A payment refused while an unsettled one holds other shielded notes
+     * keeps its own code, so the app can say where they are; not retryable.
+     */
+    @Test
+    fun shouldReportAHeldShieldedBalanceByItsOwnCode() {
+        val detail = "Insufficient shielded balance: available 1, required 2; 3 more is held"
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 130, detail, 0, 0, NOT_SENT, false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedBalanceHeld)
+        assertEquals(detail, mapped.message)
+        assertFalse("the same payment meets the same refusal", mapped.isRetryable)
+    }
+
     @Test
     fun consumedShieldedIdentityCreateCode91MapsTyped() {
         val detail = "Shielded identity create did not create its identity"

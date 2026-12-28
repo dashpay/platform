@@ -1116,6 +1116,34 @@ export function acceptPrivateContactRequest(
 }
 
 /**
+ * Accepts a contact request with a `contactRequest` document, for an ordinary
+ * document fee, and never pays from the shielded balance. Where the request came
+ * privately the wallet refuses it with nothing sent: it rejects with `domain`
+ * `wallet`, `code` 68 and `delivery` `notSent`. Then ask the user, and call
+ * `acceptPrivateContactRequest`.
+ *
+ * `acceptContactRequest` pays for a private reply in that case instead, also where
+ * the wallet finds the private request only during that call. So use this one
+ * for an accept whose cost the user was not told. When the wallet holds no
+ * incoming request from that sender, the module rejects with a `bridge` error
+ * without calling accept (as `acceptContactRequest` does).
+ * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
+ * `ManagedPlatformWallet.acceptContactRequest(_:signer:)`.
+ * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+ * `dashpay.acceptContactRequest(request, signerHandle, coreSignerHandle)`.
+ */
+export function acceptPublicContactRequest(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  senderIdentityId: IdentityId,
+): Promise<void> {
+  return call(
+    () => NativeDashSdkDashPay.acceptPublicContactRequest(managerId, walletId, ourIdentityId, senderIdentityId),
+  );
+}
+
+/**
  * What a contact request from `identityId` waits for, as the wallet decides
  * it. Not a pure read: a journal record discharged since is applied first.
  * Rejects for an identity the wallet does not hold.

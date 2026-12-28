@@ -154,8 +154,19 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
         let old_data_contract = &contract_fetch_info.contract;
 
         // Here we do validations that consider the old data contract
-        let validation_result =
+        let mut validation_result =
             old_data_contract.validate_update(new_data_contract, block_info, platform_version)?;
+
+        // The tokens the update adds follow the rules of a new token. Edited in place: the
+        // method's gate, `validate_added_tokens`, is `None` before protocol version 16, so it
+        // refuses nothing there
+        if validation_result.is_valid() {
+            validation_result = old_data_contract.validate_added_tokens(
+                new_data_contract,
+                platform.config.network,
+                platform_version,
+            )?;
+        }
 
         if !validation_result.is_valid() {
             let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(

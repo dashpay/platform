@@ -4239,6 +4239,110 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A record saved before records carried their anchor's height, its tries used up by a version
+/// that stopped after them: the first sync pass notes the height of a set that holds the anchor,
+/// and the passes from the next stretch of blocks on send the spend again.
+#[tokio::test]
+async fn should_send_an_old_exhausted_spend_again_in_a_later_sync_pass() {
+    use crate::broadcast_outcome::test_sdks::sdk_accepting;
+    use crate::wallet::shielded::rebroadcast_pace::{MAX_REBROADCASTS, REBROADCAST_REFILL_BLOCKS};
+    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use drive_proof_verifier::types::{
+        NoParamQuery, ShieldedAnchors, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
+    };
+
+    const FIRST_HEIGHT: u64 = 50;
+    let tries = u32::try_from(MAX_REBROADCASTS).unwrap();
+    let anchor = [0xD2u8; 32];
+    let nullifier = [0xD1u8; 32];
+    let activity_id = [0xD3u8; 32];
+    let transition = StateTransition::from(ShieldedTransferTransitionV0 {
+        actions: vec![],
+        value_balance: 0,
+        anchor,
+        proof: vec![],
+        binding_signature: [0; 64],
+    });
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    let id = SubwalletId::new([0x11; 32], 0);
+    let dir = temp_dir("old_exhausted_spend");
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        let mut store = fixtures::open_store(dir.join("tree.sqlite"));
+        store
+            .arm_redrive(
+                id,
+                PendingRedrive {
+                    attempts: tries,
+                    ..fixtures::redrive(
+                        activity_id,
+                        anchor,
+                        vec![nullifier],
+                        transition.serialize_to_bytes().unwrap(),
+                    )
+                },
+            )
+            .unwrap();
+    }
+
+    for (height, sent, attempts) in [
+        (FIRST_HEIGHT, 0, tries),
+        (FIRST_HEIGHT + REBROADCAST_REFILL_BLOCKS - 1, 0, tries),
+        (FIRST_HEIGHT + REBROADCAST_REFILL_BLOCKS, 1, tries + 1),
+    ] {
+        let mut sdk = sdk_accepting(&transition);
+        let count = 2048
+            * u32::from(
+                sdk.version()
+                    .drive_abci
+                    .query
+                    .shielded_queries
+                    .max_query_chunks,
+            );
+        for chunk in 0..16 {
+            sdk.mock()
+                .expect_fetch(
+                    ShieldedEncryptedNotesQuery {
+                        start_index: u64::from(count) * chunk,
+                        count,
+                    },
+                    Some(ShieldedEncryptedNotes {
+                        notes: Vec::new(),
+                        total_count: 0,
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        sdk.mock()
+            .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![anchor])))
+            .await
+            .unwrap();
+        sdk.mock().set_response_height(height);
+        let coordinator = coordinator_with_one_wallet_on(&dir, sdk.clone()).await;
+
+        coordinator.sync(true, &CancellationToken::new()).await;
+
+        assert_eq!(
+            sdk.mock().request_count(&request).await,
+            sent,
+            "at height {height}"
+        );
+        let store = coordinator.store.read().await;
+        let records = store.pending_redrives(id).unwrap();
+        assert_eq!(records.len(), 1, "at height {height}");
+        assert_eq!(records[0].attempts, attempts, "at height {height}");
+        assert_eq!(records[0].anchor_height, Some(FIRST_HEIGHT));
+        assert_eq!(
+            store.stale_pending_spends(id).unwrap().len(),
+            1,
+            "its note stays reserved"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_set() {
     use super::super::activity::{ShieldedActivityEntry, ShieldedActivityKind};

@@ -62,6 +62,14 @@ export const KEY_EXCHANGE_ERROR_CODES = {
   requestsUsedUp: 128,
 } as const;
 
+/**
+ * The wallet code of a payment refused because the account's free shielded notes do not cover it
+ * while others are held by a payment that is not settled yet. The held amount is not gone: it is
+ * `reservedCredits` of the shielded balance. Nothing was sent. Not retryable as it is: a shielded
+ * sync settles the earlier payment. Never offer to pay that one again.
+ */
+export const SHIELDED_BALANCE_HELD_ERROR_CODE = 130;
+
 /** One of {@link KEY_EXCHANGE_ERROR_CODES}. */
 export type KeyExchangeErrorCode = (typeof KEY_EXCHANGE_ERROR_CODES)[keyof typeof KEY_EXCHANGE_ERROR_CODES];
 

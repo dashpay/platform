@@ -149,7 +149,7 @@ abstract class NativeWalletEventBridge {
 
     /**
      * `on_shielded_balance_changed_fn`, one wallet's shielded balance state
-     * after it changed. Descriptor `([BJIJZ[J)V`.
+     * after it changed. Descriptor `([BJIJJZ[J)V`.
      *
      * @param walletId 32-byte wallet id.
      * @param revision counts this wallet's updates, starting at 1.
@@ -157,20 +157,23 @@ abstract class NativeWalletEventBridge {
      *   arguments carry numbers only when ready.
      * @param ordinarySpendableCredits spendable credits of the wallet's
      *   ordinary accounts (identity accounts left out), a `u64` bit pattern.
+     * @param ordinaryReservedCredits credits of the ordinary accounts held by
+     *   payments that are not settled yet; not in the spendable credits.
      * @param ordinaryBalanceEstablished whether every ordinary account has
      *   evidence behind its amount; when false the credits are not the
      *   wallet's balance.
-     * @param accounts every bound account as rows of six values: account
+     * @param accounts every bound account as rows of seven values: account
      *   index, spendable credits, established (0 or 1: whether Rust takes
      *   the credits for a known amount), has last scanned index (0 or 1),
      *   last scanned index, source (0 no history, 1 restored, 2 scanned
-     *   this session). Empty unless ready.
+     *   this session), reserved credits. Empty unless ready.
      */
     open fun onShieldedBalanceChanged(
         walletId: ByteArray,
         revision: Long,
         status: Int,
         ordinarySpendableCredits: Long,
+        ordinaryReservedCredits: Long,
         ordinaryBalanceEstablished: Boolean,
         accounts: LongArray,
     ) {

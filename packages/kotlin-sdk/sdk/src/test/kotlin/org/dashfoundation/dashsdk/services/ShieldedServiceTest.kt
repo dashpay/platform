@@ -185,6 +185,31 @@ class ShieldedServiceTest {
     }
 
     @Test
+    fun shouldShowWhatUnsettledPaymentsHoldNextToTheBalance() = runTest {
+        val held = ShieldedLocalBalanceSnapshot(
+            ordinarySpendableCredits = 12,
+            ordinaryBalanceEstablished = true,
+            accounts = mapOf(
+                0 to ShieldedLocalAccountBalance(
+                    spendableCredits = 12,
+                    established = true,
+                    lastScannedIndex = 1,
+                    source = ShieldedBalanceSource.SCANNED_THIS_SESSION,
+                    reservedCredits = 1_000,
+                ),
+            ),
+            ordinaryReservedCredits = 1_000,
+        )
+        announce(ShieldedBalanceUpdate(walletId, 1, ShieldedLocalBalanceState.Ready(held)))
+        assertEquals(12L, service.ordinaryBalance(walletId).first())
+        assertEquals(1_000L, service.ordinaryReservedCredits(walletId).first())
+        assertEquals(1_000L, service.accountReservedCredits(walletId, 0).first())
+        // An account that is not bound and a wallet not announced hold nothing known.
+        assertEquals(0L, service.accountReservedCredits(walletId, 9).first())
+        assertEquals(0L, service.ordinaryReservedCredits(otherWallet).first())
+    }
+
+    @Test
     fun shouldNotShowABalanceThatIsNotEstablishedOrHasNoNumbers() = runTest {
         // Readable but never scanned: zero credits without evidence.
         announce(update(1, 0, established = false, accounts = arrayOf(0 to 0)))

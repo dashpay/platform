@@ -503,7 +503,7 @@ final class ContactRequestOutcomesTests: XCTestCase {
     }
 
     func testShouldAcceptACollisionPrivatelyWhenSendPrivatelyIsOn() {
-        let accept = CollisionAccept.of(sendPrivately: true)
+        let accept = CollisionAccept.of(route: .classical, repliesPrivately: false, sendPrivately: true)
         XCTAssertEqual(accept, .privateReply)
         XCTAssertEqual(accept.buttonTitle, "Accept privately")
         XCTAssertEqual(
@@ -514,9 +514,16 @@ final class ContactRequestOutcomesTests: XCTestCase {
         )
     }
 
-    func testShouldAcceptACollisionInKindWhenSendPrivatelyIsOff() {
-        let accept = CollisionAccept.of(sendPrivately: false)
-        XCTAssertEqual(accept, .replyInKind)
+    /// A request that came privately is answered privately all the same, and the
+    /// alert says that it costs.
+    func testShouldSayThatTheAnswerToAPrivateRequestIsPaidWhenSendPrivatelyIsOff() {
+        XCTAssertEqual(CollisionAccept.of(route: .classical, repliesPrivately: true), .privateReply)
+    }
+
+    func testShouldAcceptACollisionPubliclyWhenTheRequestIsPublicAndSendPrivatelyIsOff() {
+        let accept = CollisionAccept.of(route: .classical, repliesPrivately: false)
+        XCTAssertEqual(accept, .publicReply)
+        XCTAssertFalse(accept.isPaidFromShieldedBalance)
         XCTAssertEqual(accept.buttonTitle, "Accept")
         XCTAssertEqual(accept.message, "This person already sent you a request. Accept it instead?")
     }
