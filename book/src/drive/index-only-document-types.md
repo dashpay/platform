@@ -354,6 +354,10 @@ sentinel disappears (see the absence-aware `where` below).
   basic structure, keeping check_tx behavior aligned with pre-4.2
   software.
 - **Replace / transfer / purchase / price** are structurally impossible.
+  Each needs a stored row, and a fetch by id has no tree to read. From
+  protocol version 16 the batch transformer refuses them (10404) before it
+  reads a document. At versions 14 and 15 the read itself fails, as an
+  internal error.
 
 ## Entries that outlive a delete (outlivesDelete)
 
