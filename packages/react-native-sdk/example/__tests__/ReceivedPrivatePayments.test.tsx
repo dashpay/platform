@@ -6,6 +6,7 @@
  * @format
  */
 
+import { act } from 'react-test-renderer';
 import { DashSdkError } from '@dashevo/react-native-sdk';
 import type {
   PaidShieldedAddress,
@@ -112,9 +113,9 @@ test('should write credits exactly and say whose address was paid, never who pai
 });
 
 test('should say whose address a received activity entry was paid to, and nothing on another entry', async () => {
-  const entry = (kind: number, note: string) => ({
+  const entry = (kind: number, ...notes: string[]) => ({
     account: ACCOUNT,
-    entryId: note.repeat(32),
+    entryId: notes[0].repeat(32),
     kind,
     direction: 0,
     status: 1,
@@ -126,12 +127,16 @@ test('should say whose address a received activity entry was paid to, and nothin
     counterparty: null,
     memo: null,
     memoText: null,
-    noteCommitments: [note.repeat(32)],
+    noteCommitments: notes.map(note => note.repeat(32)),
   });
   nativeModule.shieldedActivity.mockResolvedValue([
     entry(2, '01'),
     entry(3, '02'),
     entry(2, '99'),
+    // Several payments in one entry: to two contacts, one not listed, to one
+    entry(2, '02', '03'),
+    entry(2, '02', '99'),
+    entry(2, '04', '04'),
   ]);
   await open('shielded');
   await press('shieldedActivity-button');
@@ -140,6 +145,8 @@ test('should say whose address a received activity entry was paid to, and nothin
   const rows = text('shieldedActivity-rows');
   expect(rows).toContain(`at the private address given to ${BOB}`);
   expect(rows).not.toContain(CAROL);
+  expect(rows.match(/private address/g)).toHaveLength(2);
+  expect(rows).toContain("at the identity's own private address");
   expect(text('receivedShieldedPayments-count')).toBe('rows: 4');
 });
 
@@ -192,6 +199,23 @@ test('should not say that a contact paid nothing while the contact of a payment 
     'Received privately (1)',
   );
   expect(isShown('dashpay.detail.privatePayments.note')).toBe(false);
+});
+
+test('should not count the private payments of a contact before a sync read the account', async () => {
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...received,
+    isEstablished: false,
+    isEveryContactKnown: true,
+    payments: [],
+  });
+  await open('dashpay-contact', { contactId: BOB });
+  await press('dashpay.detail.privatePayments.read-button');
+  expect(text('dashpay.detail.privatePayments-rows')).toBe(
+    'Received privately',
+  );
+  expect(text('dashpay.detail.privatePayments.note')).toBe(
+    'Private payments are not known yet. A shielded sync reads them.',
+  );
 });
 
 test('should say that a contact paid nothing once every contact is known', async () => {
@@ -291,6 +315,15 @@ test('should say that a balance the fee would take cannot be moved, and never sh
   await press('identity.privateBalance.move-button');
   expect(nativeCalls().shieldedTransfer).toBeUndefined();
 
+  // Without the proof it is 0 for another reason
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...received,
+    isAccountProved: false,
+    movableCredits: '0',
+  });
+  await press('identity.privateBalance.read-button');
+  expect(isShown('identity.privateBalance.belowFee')).toBe(false);
+
   nativeModule.shieldedIdentityBalance.mockResolvedValue({
     kind: 'unverified',
   });
@@ -304,17 +337,102 @@ test('should hold the wallet after a move that may have been sent, until the use
   await open('shielded');
   await readAndMove();
   expect(text('identity.privateBalance.held')).toContain(
+    'The private payment of 0.0085 DASH',
+  );
+  expect(text('identity.privateBalance.held')).toContain(
     'may have gone through',
   );
 
-  // Also on a screen opened again
+  // Also on a screen opened again, after a read and a sync
   await open('shielded');
+  await press('syncShieldedNow-button');
   await readAndMove();
   expect(nativeCalls().shieldedTransfer).toHaveLength(1);
+
+  // The same wallet, its id typed in the other letter case
+  await type('session-walletId-input', W.toUpperCase());
+  await readAndMove();
+  expect(nativeCalls().shieldedTransfer).toHaveLength(1);
+  expect(isShown('identity.privateBalance.held')).toBe(true);
+
   await press('identity.privateBalance.release-button');
   expect(isShown('identity.privateBalance.held')).toBe(false);
   await press('identity.privateBalance.move-button');
   expect(nativeCalls().shieldedTransfer).toHaveLength(2);
+});
+
+test("should hold a move that Platform refused too, and give the refusal in place of 'may have gone through'", async () => {
+  nativeModule.shieldedTransfer.mockRejectedValueOnce(
+    new DashSdkError({
+      code: 18,
+      message: 'refused',
+      delivery: 'maybeSent',
+      platformRefusal: true,
+    } as never),
+  );
+  await open('shielded');
+  await readAndMove();
+  const held = text('identity.privateBalance.held');
+  expect(held).toContain('Platform refused this');
+  expect(held).not.toContain('may have gone through');
+});
+
+test('should not send again what was read before a move that may have been sent', async () => {
+  nativeModule.shieldedTransfer.mockRejectedValueOnce(failed('maybeSent'));
+  await open('shielded');
+  await readAndMove();
+  await press('identity.privateBalance.release-button');
+  expect(text('identity.privateBalance')).toBe('Not read yet');
+  await press('identity.privateBalance.move-button');
+  expect(nativeCalls().shieldedTransfer).toHaveLength(1);
+
+  // The wallet leaves out the notes of a payment that is not settled
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...received,
+    movableCredits: '50000000',
+  });
+  await readAndMove();
+  expect(nativeCalls().shieldedTransfer[1]).toStrictEqual([
+    'm',
+    { walletId: W, account: ACCOUNT, recipient: OWN, amount: '50000000' },
+  ]);
+});
+
+test('should say on a screen opened again that a move runs, and drop what was read meanwhile', async () => {
+  let end = () => {};
+  nativeModule.shieldedTransfer.mockReturnValueOnce(
+    new Promise(resolve => {
+      end = () => resolve(null);
+    }),
+  );
+  await open('shielded');
+  await readAndMove();
+  await open('shielded');
+  await readAndMove();
+  expect(text('identity.privateBalance.moving')).toContain('0.0085 DASH');
+  expect(text('identity.privateBalance')).toBe('0.01 DASH');
+  expect(nativeCalls().shieldedTransfer).toHaveLength(1);
+
+  await act(async () => end());
+  expect(isShown('identity.privateBalance.moving')).toBe(false);
+  expect(isShown('identity.privateBalance.held')).toBe(false);
+  expect(text('identity.privateBalance')).toBe('Not read yet');
+});
+
+test('should offer nothing from a balance that changed while it was read', async () => {
+  await open('shielded');
+  await press('identity.privateBalance.read-button');
+  nativeModule.shieldedIdentityBalance.mockResolvedValueOnce({
+    kind: 'available',
+    account: ACCOUNT,
+    credits: '5',
+  });
+  await readAndMove();
+  expect(text('identity.privateBalance.read-output')).toContain(
+    'The balance changed while it was read',
+  );
+  expect(text('identity.privateBalance')).toBe('Not read yet');
+  expect(nativeCalls().shieldedTransfer).toBeUndefined();
 });
 
 test('should leave the way free after a move that sent nothing', async () => {

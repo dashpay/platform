@@ -43,7 +43,7 @@ import {
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { PrivateBalance } from './PrivateBalance';
-import { originText, paymentOfEntry } from './receivedPayments';
+import { originOfEntry, originText } from './receivedPayments';
 import { Rows, rowsOf, short } from './Rows';
 
 /**
@@ -54,10 +54,12 @@ function activityLabel(
   entry: ShieldedActivityEntry,
   received: ReceivedShieldedPayments | null,
 ): string {
-  const payment = paymentOfEntry(received, entry);
+  const origin = originOfEntry(received, entry);
   return [
-    `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${entry.kind}, direction ${entry.direction}, ${short(entry.entryId)}`,
-    ...(payment === undefined ? [] : [originText(payment.paidTo)]),
+    `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${
+      entry.kind
+    }, direction ${entry.direction}, ${short(entry.entryId)}`,
+    ...(origin === null ? [] : [origin]),
   ].join(', ');
 }
 

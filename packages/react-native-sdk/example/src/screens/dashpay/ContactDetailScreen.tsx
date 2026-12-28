@@ -39,12 +39,13 @@ import { useSession } from '../../session';
 import {
   creditsToDash,
   NEEDS_OTHERS_NOTE,
+  NOT_KNOWN_YET_NOTE,
   paymentsOfContact,
 } from '../shielded/receivedPayments';
 import { StartSpv } from '../sync/StartSpv';
 import { Flow } from '../wallet/parts';
 import { RotationSection, useContactCheck } from './RotationSection';
-import { Buttons } from './ContactRequestParts';
+import { Buttons, Message } from './ContactRequestParts';
 import { Rows } from './Rows';
 import { UnnamedPayments } from './UnnamedPayments';
 
@@ -217,6 +218,11 @@ export function ContactDetailScreen({ params }: ScreenProps) {
               : null
           }
         />
+        {received?.isEstablished === false ? (
+          <Message testID="dashpay.detail.privatePayments.note" tone="waiting">
+            {NOT_KNOWN_YET_NOTE}
+          </Message>
+        ) : null}
         {received?.isEstablished && !received.isEveryContactKnown ? (
           <UnnamedPayments
             name="dashpay.detail.privatePayments"

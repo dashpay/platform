@@ -559,8 +559,10 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
 - `movableCredits` of that answer is what arrives when the whole balance is moved to the
   wallet's ordinary shielded balance: `shieldedTransfer` of exactly that amount, from the
   `account` of `shieldedIdentityBalance` to `shieldedDefaultAddress(manager, walletId, 0)`. It
-  is `"0"` when the fee would take everything, and `loneTransferFee` is then the amount to
-  name. Do not offer an unshield or a withdrawal for this: both make the amount public.
+  is `"0"` when the fee would take everything, when pending spends hold the notes, and while the
+  account is not proved. Only while `shieldedIdentityBalance` is `available` and more than `"0"`
+  is it the fee, and `loneTransferFee` is then the amount to name. Do not offer an unshield or a
+  withdrawal for this: both make the amount public.
 - `shieldedDefaultAddress(manager, walletId, account)` is the default address of a bound
   account, or `null` when the account is not bound.
 

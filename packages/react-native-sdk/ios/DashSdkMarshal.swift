@@ -298,9 +298,7 @@ enum DashSdkMarshal {
             "paidTo": paidTo,
             "credits": decimal(payment.credits),
             "seenAtHeight": decimal(payment.seenAtHeight),
-            "firstSeenMs": orNull(payment.firstSeen.map {
-                decimal(UInt64(($0.timeIntervalSince1970 * 1_000).rounded()))
-            }),
+            "firstSeenMs": DashSdkSyncMarshal.unixMilliseconds(payment.firstSeen),
             "isSpent": payment.isSpent,
             "needsOthersToSpend": payment.needsOthersToSpend,
         ]

@@ -7,8 +7,8 @@
  * testIDs: `identity.privateBalance`, `identity.privateBalance.belowFee`,
  * `privateBalance.move.amount`, `privateBalance.move.rest`, and the flows
  * `identity.privateBalance.read` and `identity.privateBalance.move`. While a move
- * may have been sent: `identity.privateBalance.held` with
- * `identity.privateBalance.release-button`.
+ * runs: `identity.privateBalance.moving`. While one may have been sent:
+ * `identity.privateBalance.held` with `identity.privateBalance.release-button`.
  */
 import React from 'react';
 import {
@@ -30,7 +30,7 @@ import {
   creditsToDash,
   movePrivateBalance,
   releaseMove,
-  useMove,
+  useMoves,
 } from './receivedPayments';
 
 interface Read {
@@ -48,10 +48,12 @@ export function PrivateBalance({
   identityId: string;
 }) {
   const palette = usePalette();
+  const { current: move, sent } = useMoves(walletId);
+  // A move that was sent, or may have been, drops what was read before it: the
+  // next one sends what the wallet says after it.
   const [read, setRead] = useScoped<Read>(
-    `${managerId}\n${walletId}\n${identityId}`,
+    `${managerId}\n${walletId}\n${identityId}\n${sent}`,
   );
-  const move = useMove(walletId);
   const balance = read?.balance ?? null;
   const received = read?.received ?? null;
   const belowFee = belowFeeText(balance, received);
@@ -67,10 +69,20 @@ export function PrivateBalance({
       : null;
 
   const readAgain = async () => {
-    const [nextBalance, nextReceived] = await Promise.all([
-      shieldedIdentityBalance(managerId, walletId, identityId),
-      receivedShieldedPayments(managerId, walletId, identityId),
-    ]);
+    const readBalance = () =>
+      shieldedIdentityBalance(managerId, walletId, identityId);
+    const before = await readBalance();
+    const nextReceived = await receivedShieldedPayments(
+      managerId,
+      walletId,
+      identityId,
+    );
+    const nextBalance = await readBalance();
+    // Two reads: only of one moment do they say what stays and what the fee takes
+    if (balanceText(before) !== balanceText(nextBalance)) {
+      setRead(null);
+      throw new Error('The balance changed while it was read. Read it again.');
+    }
     setRead({ balance: nextBalance, received: nextReceived });
     return nextBalance;
   };
@@ -101,20 +113,34 @@ export function PrivateBalance({
           />
           <Line
             testID="privateBalance.move.rest"
-            label="Fee, and payments not worth moving"
+            label="Fee, and payments that stay here"
             value={creditsToDash(movable.rest)}
           />
         </>
       )}
       <Flow name="identity.privateBalance.read" title="Read" run={readAgain} />
+      {move?.kind === 'running' ? (
+        <IdText
+          testID="identity.privateBalance.moving"
+          style={{ color: palette.running }}
+        >
+          {`A private payment of ${creditsToDash(
+            move.amount,
+          )} to the wallet's shielded balance is being sent.`}
+        </IdText>
+      ) : null}
       {move?.kind === 'held' ? (
         <>
           <IdText
             testID="identity.privateBalance.held"
             style={{ color: palette.error }}
           >
-            {`${
-              move.refusal ?? 'The private payment may have gone through.'
+            {`The private payment of ${creditsToDash(
+              move.amount,
+            )} to the wallet's shielded balance${
+              move.refusal === null
+                ? ' may have gone through.'
+                : `: ${move.refusal}`
             } (${
               move.message
             }) Check the shielded activity after a sync: no other move starts until this one is released.`}
@@ -130,7 +156,7 @@ export function PrivateBalance({
         name="identity.privateBalance.move"
         title="Move to the wallet's shielded balance"
         pays
-        disabled={movable === null || move !== undefined}
+        disabled={movable === null || move !== null}
         run={async () => {
           if (movable === null) {
             throw new Error('Nothing to move was read.');
@@ -141,7 +167,6 @@ export function PrivateBalance({
             account: movable.account,
             amount: movable.amount,
           });
-          setRead(null);
           return `${creditsToDash(
             movable.amount,
           )} moved. A shielded sync shows it in the wallet's shielded balance.`;
