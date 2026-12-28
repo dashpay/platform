@@ -6,12 +6,9 @@
  * the wallet still holds unresolved (`listPendingBatches`), and settle one by
  * proof (`resolvePendingBatch`).
  *
- * At the top, `batch-limit-note` says that no batch executes today (no
- * protocol version accepts a documents batch of more than one transition,
- * and both SDKs take at least two items) and `batch-store-note` that the
- * calls need `configureShielded` on the manager. The button still makes the call,
- * so the refusal comes from the SDK and `executeBatch-output` shows it as it
- * came; the app checks no item count.
+ * `batch-limit-note` explains PV16 execution and fees. `batch-store-note`
+ * explains how to open the durable store. The SDK checks the item count
+ * and `executeBatch-output` displays its result.
  *
  * Whether the last batch may still execute is shown next
  * (`batch-mayStillExecute-status`, and the warning `batch-doNotResign`).
@@ -319,21 +316,16 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
   return (
     <>
-      <Section title="No batch executes today" testID="batch-notice-section">
+      <Section title="Batch limits and fees" testID="batch-notice-section">
         <IdText
           testID="batch-limit-note"
           style={[styles.notice, { color: palette.error }]}
         >
-          No protocol version released so far accepts a documents batch of more
-          than one transition (max_transitions_in_documents_batch is 1 in every
-          one), and both SDKs take at least two items. So the SDK refuses every
-          batch, before signing anything, until a protocol version raises that
-          limit, in the order Rust checks: no item (or more than 64) with the
-          parser's refusal, one item with the two-item minimum, two or more
-          without a pending-batch store with wallet code 110, and otherwise
-          consensus code 10412 (MaxDocumentsTransitionsExceededError), each with
-          batchMayStillExecute false. The button still makes the call;
-          executeBatch's output shows the refusal as it came.
+          On PV16, the wallet can sign and send 2 to 10 items together. A paid
+          refusal rolls back the item changes but can still cost fees and
+          consume nonces. PV1–15 allow only one item, below the two-item
+          minimum. Consensus code 10412 means the batch exceeds the SDK’s
+          current protocol limit and was refused before signing.
         </IdText>
         <IdText
           testID="batch-store-note"
@@ -614,7 +606,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
       <Action
         call="executeBatch"
-        note="Passes the whole list to the SDK, which refuses it today (see the top). Once a protocol version accepts batches, the wallet signs it once with its key choice and sends it. Tap an item above to remove it before sending."
+        note="Sends the whole list to the wallet for signing and submission. Tap an item above to remove it before sending."
         run={() => {
           if (sending.current) {
             return Promise.reject(new Error(SENDING_REFUSAL));
