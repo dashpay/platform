@@ -12,11 +12,11 @@ import { ActivityIndicator, View } from 'react-native';
 import { AnswerInView, useAnswers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import { useScoped } from '../../scoped';
+import { AcceptQuestion } from './AcceptQuestion';
 import {
   Buttons,
   HeldRequestRetry,
   Message,
-  Question,
   RequestSyncButton,
   useHold,
   useIsMounted,
@@ -266,24 +266,14 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         />
       ) : null}
       {isAsking === true && offers.submit ? (
-        <Question
-          title="Accept privately?"
-          text={`You answer ${contactName} with a private request. It is paid from this wallet's shielded balance.`}
-          answers={[
-            {
-              testID: 'dashpay.request.keyExchange.accept',
-              title: 'Accept',
-              onPress: () => {
-                setIsAsking(null);
-                sendReply(pair, contactName);
-              },
-            },
-            {
-              testID: 'dashpay.request.keyExchange.cancel',
-              title: 'Cancel',
-              onPress: () => setIsAsking(null),
-            },
-          ]}
+        <AcceptQuestion
+          testID="dashpay.request.keyExchange"
+          contactName={contactName}
+          onAccept={() => {
+            setIsAsking(null);
+            sendReply(pair, contactName);
+          }}
+          onCancel={() => setIsAsking(null)}
         />
       ) : null}
     </Section>

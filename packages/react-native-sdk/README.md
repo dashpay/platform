@@ -600,7 +600,8 @@ if (route === 'keyExchange') {
 ```
 
 - `classical` names the older calls: `sendContactRequest`,
-  `sendPrivateContactRequest`, `acceptContactRequest`. `keyExchangeKeysMissing`
+  `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
+  `acceptPrivateContactRequest`. `keyExchangeKeysMissing`
   and `classicalKeysMissing` name keys the identity has to add first
   (`prepareKeyExchangeKeys`, `prepareClassicalDashPayKeys`). Pass the prepared
   rows to `updateIdentity` unchanged, one kind at a time: until one update has
@@ -608,6 +609,13 @@ if (route === 'keyExchange') {
 - To accept, call `acceptContactRequestThroughKeyExchange` where the route is
   `keyExchange`. Look at `contactLists` after the sync first: a sender who is
   `established` by then was answered before, and there is nothing to pay.
+- Where the route is `classical`, the answer to a request that came privately is
+  paid from the shielded balance too: `privateContact` says so
+  (`receivedPrivately`). Ask the user, then call `acceptPrivateContactRequest`.
+  Else call `acceptPublicContactRequest`, which never pays from the shielded
+  balance: it rejects with `wallet` code 68 and nothing sent where the wallet finds
+  a private request only then. `acceptContactRequest` picks the reply itself, and
+  pays for a private one.
 - `intent: 'rotation'` gives a contact a new shielded address. Offer it only
   where `latestContactRequests` says `rotation: 'possible'`. `notReadYet` asks for
   a sync first; the other values name why none can follow. Every call can pay, a
@@ -1020,7 +1028,8 @@ Where the two SDKs differ, the difference is passed on, not hidden:
 
 - For an identity the wallet does not hold, `getOwnProfile`, `contactLists`,
   `privateContact` and `keyExchangeRequestPending` reject on iOS and resolve
-  `null`, `false` or empty lists on Android. `acceptContactRequest` and
+  `null`, `false` or empty lists on Android. `acceptContactRequest`,
+  `acceptPublicContactRequest` and
   `acceptContactRequestThroughKeyExchange` reject on both, with the SDK's
   `wallet` error on iOS and a `bridge` error on Android.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
@@ -1045,7 +1054,7 @@ The module itself rejects, as `bridge` errors: an unknown manager id, a second
 `openManager` for a network that already has an open manager, an argument or
 field that is missing, `null` or of the wrong type, a number that is not a
 whole number in range, a value that is not hex of the length its type has or
-not a decimal number, and `acceptContactRequest` when the wallet holds no
+not a decimal number, and the accept calls when the wallet holds no
 incoming request from that sender.
 
 On iOS:
