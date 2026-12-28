@@ -105,7 +105,7 @@ internal fun PayPrivatelySection(state: PayPrivatelyState?, onPay: () -> Unit, o
                 ContactRequestReadState.Reading, ContactRequestReadState.Complete ->
                     read.text(isListEmpty = true).orEmpty() to "reading"
                 is ContactRequestReadState.Incomplete ->
-                    read.reason to if (read.hasFailed) "readFailed" else "readIncomplete"
+                    read.textOnAForm.orEmpty() to if (read.hasFailed) "readFailed" else "readIncomplete"
             }
             Text(
                 text,

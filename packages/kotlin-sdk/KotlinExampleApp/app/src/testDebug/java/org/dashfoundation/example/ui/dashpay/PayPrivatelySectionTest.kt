@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -148,7 +147,8 @@ class PayPrivatelySectionTest {
         setContent()
         val failure = "Contact requests could not be read, so this list may be incomplete. no node answered"
         show(withoutAddress, ContactRequestReadState.Incomplete(failure, hasFailed = true))
-        node(".readFailed").assertTextContains(failure)
+        // The page has no list.
+        node(".readFailed").assertTextEquals("Contact requests could not be read. no node answered")
         node(".read").assertTextEquals("Read again").performClick()
         assertEquals(1, reads)
     }
