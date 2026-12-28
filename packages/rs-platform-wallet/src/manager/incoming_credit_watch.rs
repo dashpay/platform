@@ -55,6 +55,10 @@
 //! - a match every source leaves out is missing with no gap, and a source that is slow to
 //!   send checkpoints holds the resume heights back;
 //! - history further behind than 50,000 blocks is not replayed: it is a gap.
+//! - a wallet whose store keeps failing rejoins the subscription after each backoff at its own
+//!   durable heights, so every rejoin replays the others from there, and a node that refuses
+//!   that start (one keeping fewer blocks than the window) holds the others back with it,
+//!   until the failing wallet's heights fall behind the window and it is placed.
 //!
 //! # Own senders
 //!
