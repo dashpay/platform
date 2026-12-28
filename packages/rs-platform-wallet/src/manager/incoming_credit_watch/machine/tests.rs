@@ -430,6 +430,54 @@ fn should_cover_an_owed_row_with_the_placements_gap() {
     assert_eq!(raised_to(&raise), Some(window + 11));
 }
 
+/// An identity forgotten while it owes a row owes nothing once held again: it is new.
+#[test]
+fn should_forget_what_a_forgotten_identity_owed() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    machine.on(forget(7), now);
+    let later = now + FIRST_BACKOFF;
+    machine.on(Event::Due, later);
+    machine.on(start(&[(7, &[G1])]), later);
+    let placed = stores(&machine.on(Event::Tip(Some(100_001)), later));
+    answer(&mut machine, G1, true, later);
+    let window = 100_001 - REPLAY_BLOCKS;
+    assert_eq!(
+        placed[0].1.resume_heights,
+        BTreeMap::from([(id(7), window)])
+    );
+    machine.on(Event::Restart, later);
+    machine.on(
+        Event::Opened {
+            from: Some(window),
+            result: Ok(()),
+        },
+        later,
+    );
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(window + 10), later + RAISE_INTERVAL)),
+        Some(window + 11)
+    );
+}
+
+/// A raise whose store failed owes nothing: the rows through its checkpoint are durable.
+#[test]
+fn should_owe_nothing_for_a_failed_raise() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), now)),
+        Some(301)
+    );
+    answer(&mut machine, G1, false, now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 201, later);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(250), later)),
+        Some(301)
+    );
+}
+
 /// A row below its identity's durable height that is dropped is not owed: raises go on.
 #[test]
 fn should_not_owe_a_row_below_the_durable_height() {
