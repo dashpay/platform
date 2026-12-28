@@ -1065,16 +1065,17 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       must increase in wire order per contract across documents and tokens. At most one
 ///       shielded bundle is allowed, including document payments. History erasure must
 ///       stand alone and a token mint must name its recipient.
-///     - The network cap remains one item and `process_batch` is `None`.
-///       The limit of four paid rewinds per block is therefore unused.
+///     - `max_transitions_in_documents_batch: 10` admits up to ten V1 items. For two or more,
+///       `process_batch: Some(0)` executes each item in order and rewinds the trial on
+///       refusal. `max_paid_rewinds_per_block: Some(4)` limits paid rewinds across the block.
 ///
 /// 35. **Batch signer floor and fee settlement**. Batch `identity_minimum_balance_pre_check`
 ///     2 retains the single-item sponsorship rules. For multiple items the signer must cover
 ///     the unsponsored floor, including bundle verification, the flat rewind and the archive
 ///     charge for transaction and declared witness bytes. On success a sole sponsor covering
 ///     every item can also pay shared processing and archive charges together. The signer
-///     pays any bid. The batch settlement in `execute_event` 3 stays inactive
-///     with `max_transitions_in_documents_batch: 1` and `process_batch: None`.
+///     pays any bid. Generation 3 of `execute_event` settles the batch once, after
+///     all items succeed or the trial is rewound for a paid refusal.
 ///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
 ///
 /// 36. **State before a block**. Not consensus: it selects what a node proves for a waiting
@@ -1090,10 +1091,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     client reads none from it.
 ///     - A batch of several items is read in the shape its proof after the block is read in,
 ///       one result per item (`VerifiedBatchFinalState`), from the proof the merged prover
-///       (`prove_batch_state_transition`, note 34) makes of the same query a block earlier.
-///       A key several items name is read once, as the block before left it. While
-///       `max_transitions_in_documents_batch` is 1 no such batch executes and no node proves
-///       one, so this part stays inactive with the rest of multi-item execution.
+///       (`prove_batch_state_transition: Some(0)`) makes of the same query a block earlier.
+///       A key several items name is read once, as the block before left it.
 ///
 /// 37. **An identity's proof names its keys**. Not consensus: it selects what a node proves
 ///     for a client. `prove_state_transition` 2 (`DRIVE_VERSION_V11`) proves a state transition
@@ -1330,9 +1329,55 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       refused without a fee, and a possible recipient for new tokens
 ///       (`NewTokensDestinationIdentityOptionRequiredError`, 10265), refused with one. A
 ///       group action is checked when it is proposed and at every vote.
+///
+/// 57. **The contracts one document write reads through its references are limited**. A
+///     reference to another contract, or to a document of one, reads that contract. From this
+///     version the references of one document write read at most
+///     `max_referenced_contracts_per_document` different contracts (16, `SYSTEM_LIMITS_V6`),
+///     each counted once however many references name it, those a replace clears included. The
+///     write that reaches one more is refused with `DocumentReferencesTooManyContractsError`
+///     (40157) before that contract is read (`document_reference_validation` 2), whatever
+///     another operand of an `anyOf` would find, and pays for what was read. Registration and
+///     update refuse a document type whose references, with the roles its permission rules
+///     name, name more than 16 other contracts (`validate_other_contracts_named` Some(0),
+///     10231). A stored contract over it can be read but cannot be updated from protocol
+///     version 16. A reference whose contract the document names is counted when the
+///     document is written.
+///
+/// 58. **Expired time range windows are removed after a block, prepaid by who fills them**.
+///     Under a `timeRange` index that declares a `ttl`, protocol versions 14 and 15 have every
+///     write of a document of the type first drop trees of expired windows, up to a budget
+///     taken from the index structure, and charge nobody for it. From this version:
+///     - A write drops none (`min_time_range_ttl_drop_operations_per_write` is `None` in
+///       `SYSTEM_LIMITS_V6`).
+///     - A write that creates a tree in a window adds an entry for the window to a queue
+///       of windows under `Misc`, keyed by the time the window expires, unless the queue
+///       holds it already, and a write that creates a tree
+///       under such an index, or a queue entry, pays what its removal will cost as
+///       processing (`add_time_range_ttl_write_operations` `Some(0)`, `DRIVE_VERSION_V11`;
+///       the `time_range_ttl` group of `FEE_VERSION5`: 500,000 credits, 50,000 for every
+///       tree on the path to where it is created, and 1,200,000 more for a group of a
+///       ranked index). A write into trees that exist pays nothing more than before. An
+///       estimate counts every tree the write could create.
+///     - After a block's state transitions and its expired documents,
+///       `drain_expired_time_range_windows` `Some(0)` (`DRIVE_ABCI_METHOD_VERSIONS_V12`)
+///       takes the queue entries whose time has passed, oldest first, drops the expired
+///       windows of each one's grid a tree at a time and removes the entry once nothing
+///       expired is left under the grid, spending at most 1,024 trees and entries per block
+///       (`max_time_range_ttl_drops_per_block`, `SYSTEM_LIMITS_V6`). So an index that no
+///       write reaches again loses its expired windows too.
+///     - `create_initial_state_structure` 5 creates the queue, empty, and the first block of
+///       this version inserts it through the same helper
+///       (`Drive::insert_time_range_ttl_windows_tree`). A window created before this version
+///       has no entry until a write adds a tree to it; it also goes when a later window of
+///       its grid expires. One stays when no write creates a tree in its grid again: a
+///       delete, or any write that creates none, queues nothing.
+///
+///     No query can address an expired window at any of these versions, so what a client
+///     reads does not change. What a write under such an index pays does.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    fee_version: FEE_VERSION5,
+    fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
     consensus: ConsensusVersions {
         // changed: full consensus parameter commitment and segregated witness (note 48)
         tenderdash_consensus_version: 3,
@@ -1345,9 +1390,9 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         }),
         evidence: PLATFORM_V15.consensus.evidence,
     },
-    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword, and update_contract 4 and update_description 1 delete the search entries of what a contract no longer lists (note 51); create_key_tree_with_keys 1 lists a masternode identity by its owner and payout keys (note 53)
+    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword, and update_contract 4 and update_description 1 delete the search entries of what a contract no longer lists (note 51); create_key_tree_with_keys 1 lists a masternode identity by its owner and payout keys (note 53); the time_range_ttl methods are Some(0): the queue of time range windows, what a write adds to it and prepays, and the removal of expired windows (note 58)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: witness handling and consensus parameters (note 48), execute_event 3 pays storage refunds only to registered identities and validate_fees_of_event 2 reserves the balance reads (note 44). masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: process_batch: Some(0) executes multi-item V1 batches atomically (note 34), witness handling and consensus parameters (note 48), execute_event 3 pays storage refunds only to registered identities and validate_fees_of_event 2 reserves the balance reads (note 44). masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19); drain_expired_time_range_windows Some(0) removes expired time range windows after a block's state transitions (note 58)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
@@ -1368,7 +1413,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25); the keyword search contract v2, whose documents may leave state (note 51)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_referenced_contracts_per_document holds the references of one document write to 16 different contracts (note 57); max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_transitions_in_documents_batch: 10 admits multi-item V1 batches with max_paid_rewinds_per_block: Some(4) (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54); min_time_range_ttl_drop_operations_per_write is None and max_time_range_ttl_drops_per_block is 1,024: expired time range windows are removed after a block, not inside writes (note 58)
 };
 
 #[cfg(test)]

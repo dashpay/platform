@@ -24,6 +24,8 @@ pub mod validate_keywords;
 #[cfg(feature = "validation")]
 pub mod validate_no_transient_summed_property;
 #[cfg(feature = "validation")]
+pub mod validate_other_contracts_named;
+#[cfg(feature = "validation")]
 pub mod validate_schema_patterns;
 #[cfg(feature = "validation")]
 pub mod validate_update;

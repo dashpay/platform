@@ -732,21 +732,17 @@ mod tests {
         assert!(!Drive::state_transition_may_have_merged_proof(&v0_two_item));
 
         let latest = PlatformVersion::latest();
-        let mut active_producer = latest.clone();
-        active_producer
-            .system_limits
-            .max_transitions_in_documents_batch = 10;
+        let mut capped = latest.clone();
+        capped.system_limits.max_transitions_in_documents_batch = 1;
 
         // Active producer + latest verifier (gen 2) selects merged proof
-        assert!(Drive::state_transition_expects_merged_proof(
-            &multi_item,
-            &active_producer,
-            latest
-        )
-        .expect("known versions"));
+        assert!(
+            Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+                .expect("known versions")
+        );
         // Cap = 1 keeps singleton layout
         assert!(
-            !Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+            !Drive::state_transition_expects_merged_proof(&multi_item, &capped, latest)
                 .expect("known versions")
         );
         // Older verifier generation (0 or 1) keeps singleton layout
@@ -760,7 +756,7 @@ mod tests {
                 .verify_state_transition_was_executed_with_proof = old_gen;
             assert!(!Drive::state_transition_expects_merged_proof(
                 &multi_item,
-                &active_producer,
+                latest,
                 &old_verifier,
             )
             .expect("old verifier generation"));
@@ -776,7 +772,7 @@ mod tests {
         assert!(matches!(
             Drive::state_transition_expects_merged_proof(
                 &multi_item,
-                &active_producer,
+                latest,
                 &unknown_verifier,
             ),
             Err(Error::Drive(DriveError::UnknownVersionMismatch {
@@ -786,7 +782,7 @@ mod tests {
             })) if method == "verify_state_transition_was_executed_with_proof"
         ));
         // Unknown multi-item prover generation is rejected via merged_batch
-        let mut unknown_prover = active_producer;
+        let mut unknown_prover = latest.clone();
         unknown_prover
             .drive
             .methods

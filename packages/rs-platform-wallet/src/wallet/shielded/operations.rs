@@ -2685,11 +2685,14 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
         None,
     )
     .await
+    .map(drop)
 }
 
 /// A plan that no longer holds is refused at the reservation, before any note is claimed;
 /// `once_claimed` then runs all the same, and its refusal is returned instead, so the plan is the
 /// last check either way.
+///
+/// Returns the transfer's history id ([`ProvedSpend::activity_id`]).
 ///
 /// `tip`, for a transfer that pays a tip, is staged with the transfer's record
 /// ([`ShieldedStore::arm_tip_redrive`]), and decided with it.
@@ -2713,7 +2716,7 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
     tip: Option<&TipStage>,
-) -> WalletResult<()>
+) -> WalletResult<[u8; 32]>
 where
     S: ShieldedStore,
     P: OrchardProver,
@@ -2738,7 +2741,7 @@ where
         tip,
     )
     .await
-    .map(drop)
+    .map(|spend| spend.activity_id)
 }
 
 /// Withdraw funds from `account`'s shielded notes to a Core L1 address.

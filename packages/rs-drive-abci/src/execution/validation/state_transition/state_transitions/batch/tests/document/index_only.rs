@@ -1286,13 +1286,9 @@ pub(super) mod index_only_tests {
     /// probe refuses a collision with committed state, while a pair that
     /// shares no entry passes untouched.
     ///
-    /// Driven through the transformer and the batch state validation
-    /// directly: `max_transitions_in_documents_batch` is 1 at every
-    /// protocol version, so `process_raw_state_transitions` refuses any
-    /// two-transition batch at basic structure (pinned by
-    /// `ranked_group_drain`) and this shape cannot reach the write path
-    /// from the network today. The tracker is what keeps that true for
-    /// indexOnly types on the day the cap is raised.
+    /// Drive the shared validation pass directly. Through PV15 only one
+    /// item is admitted, and PV16 applies each atomic item before the next
+    /// state probe, so collisions across items are visible in the transaction.
     #[tokio::test]
     async fn test_colliding_index_only_creates_in_one_batch_are_refused() {
         use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
@@ -2076,6 +2072,17 @@ mod index_only_executed_proof_tests {
         let result =
             process_and_commit_at(&platform, &platform_state, &trigger, &now, platform_version);
         assert_eq!(result.valid_count(), 1, "{:?}", result.execution_results());
+        // The end of that block drops the bucket that expired by then.
+        let transaction = platform.drive.grove.start_transaction();
+        platform
+            .drain_expired_time_range_windows(&now, &transaction, platform_version)
+            .expect("expected the block end to remove expired windows");
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the block end");
 
         let dt = contract.document_type_for_name("beat").unwrap();
         let (paths, _) = Drive::index_only_entry_paths_and_key(

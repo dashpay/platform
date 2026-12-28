@@ -63,7 +63,8 @@ use super::{
 ///   against a reference reading `$actorId` with the identity signing it, which generation 1
 ///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
 ///   `notEqual` or `contains` bound naming the actor read it, while every place naming
-///   `$ownerId` reads the owner as generation 1 reads the writer. It also bills the elements
+///   `$ownerId` reads the owner as generation 1 reads the writer. The references of one write
+///   read at most `max_referenced_contracts_per_document` different contracts. It also bills the elements
 ///   of a list an `inList` reference or role leaf collects, `where_list_credits_per_element`
 ///   each, once per list for a write's references and once for a decision's role leaves,
 ///   before the value is checked, which generation 1 does not. A role leaf finding a document

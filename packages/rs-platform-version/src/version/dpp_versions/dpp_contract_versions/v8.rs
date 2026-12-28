@@ -144,6 +144,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_gained_requirements: Some(1),
         validate_distinct_index_properties: Some(0), // registration and update (note 50)
         validate_added_tokens: Some(0), // an update holds the tokens it adds to the rules of a new token (note 56)
+        validate_other_contracts_named: Some(0), // registration and update (note 57)
         validate_compiled_size: 1,
         validate_document: 3,
         validate_new_contract_description: 1,

@@ -1,4 +1,4 @@
-//! Drive the split atomic batch through the ABCI handlers while the production cap is closed.
+//! Drive the split atomic batch through the ABCI handlers at the latest protocol version.
 
 #[allow(dead_code)]
 #[path = "strategy_tests/witness_blocks.rs"]
@@ -52,7 +52,7 @@ use drive_abci::test::helpers::execution_proofs::{
 use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use tenderdash_abci::proto::abci::{
     response_process_proposal::ProposalStatus, tx_record::TxAction, ExecTxResult,
     RequestPrepareProposal, RequestProcessProposal,
@@ -317,23 +317,6 @@ fn refusal_item_index(result: &ExecTxResult) -> ciborium::Value {
         .clone()
 }
 
-/// The split version with the cap on a batch's items opened and its execution enabled. The
-/// tests of this file share it: the mock versions of a process are replaced once.
-fn open_cap_version() -> &'static PlatformVersion {
-    static REPLACED: Once = Once::new();
-    REPLACED.call_once(|| {
-        let mut version = witness_blocks::VERSION.clone();
-        version.system_limits.max_transitions_in_documents_batch = 10;
-        version
-            .drive_abci
-            .methods
-            .state_transition_processing
-            .process_batch = Some(0);
-        PlatformVersion::replace_test_versions(vec![version]);
-    });
-    PlatformVersion::get(witness_blocks::VERSION.protocol_version).unwrap()
-}
-
 fn committed_root(platform: &Platform, platform_version: &PlatformVersion) -> [u8; 32] {
     platform
         .drive
@@ -374,8 +357,8 @@ fn note_states(result: StateTransitionProofResult, contract: &DataContract) -> V
 
 #[tokio::test]
 async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch_of_two_items() {
-    let platform_version = open_cap_version();
-    let (mut owner, signer, _) = witness_blocks::create(12).await;
+    let platform_version = PlatformVersion::latest();
+    let (mut owner, signer, _) = witness_blocks::create_for_version(12, platform_version).await;
     owner.set_balance(START_BALANCE);
     let contract = contract(&owner, platform_version);
     let platform = setup(&owner, &contract, platform_version);
@@ -402,7 +385,12 @@ async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch
     register_state_transition_execution_proof(&platform, hash, [9; 16]);
 
     let height = 3;
-    let request = witness_blocks::proposal(height, GENESIS_MS + 3000 * 2, vec![batch]);
+    let request = witness_blocks::proposal_for_version(
+        height,
+        GENESIS_MS + 3000 * 2,
+        vec![batch],
+        platform_version,
+    );
     let root_before = committed_root(&platform, platform_version);
     let prepared = {
         let app = App::new(&platform.platform);
@@ -505,8 +493,8 @@ async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch
 
 #[tokio::test]
 async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witnesses() {
-    let platform_version = open_cap_version();
-    let (mut owner, signer, _) = witness_blocks::create(11).await;
+    let platform_version = PlatformVersion::latest();
+    let (mut owner, signer, _) = witness_blocks::create_for_version(11, platform_version).await;
     owner.set_balance(START_BALANCE);
     let contract = contract(&owner, platform_version);
     let platform = setup(&owner, &contract, platform_version);
@@ -516,8 +504,12 @@ async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witn
         (4, 3, ["conflict", "conflict"], 40105, 3),
     ] {
         let batch = signed_batch(&owner, &signer, &contract, tags, nonce, platform_version).await;
-        let request =
-            witness_blocks::proposal(height, GENESIS_MS + 3000 * (height as u64 - 1), vec![batch]);
+        let request = witness_blocks::proposal_for_version(
+            height,
+            GENESIS_MS + 3000 * (height as u64 - 1),
+            vec![batch],
+            platform_version,
+        );
         let before = outcome(&platform, None, &owner, &contract, platform_version);
 
         let (prepared, expected) = {
