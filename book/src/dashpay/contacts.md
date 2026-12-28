@@ -93,6 +93,12 @@ It gives the privacy of a shielded payment without publishing an address. The re
 never hands the same address to two contacts, so it can also tell who paid, which a payment
 to the profile's shielded address cannot.
 
+The Rust wallet adds the address by itself, also in the first request of an identity that was
+just registered or found. It leaves the field out only for a wallet with no shielded side, for
+an identity the wallet's recovery phrase does not prove to be its own, and on a network whose
+contract does not have the field. If it cannot make an address the request should carry, it
+refuses the request and sends nothing.
+
 ### Requests nobody else can see
 
 A `contactRequest` is a public document: its contents are encrypted, and that A sent B a
