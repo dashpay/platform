@@ -1,0 +1,80 @@
+--- a/grove/storage/src/rocksdb_storage/storage.rs
++++ b/grove/storage/src/rocksdb_storage/storage.rs
+@@ -175,6 +175,11 @@
+ }
+
+ impl<'db> Tx<'db> {
++    /// Reserve only this benchmark transaction before any filler writes.
++    pub fn wb_reserve(&mut self, bytes: usize) {
++        self.tx.wb_reserve(bytes);
++    }
++
+     /// Wrap a plain transaction (reads latest committed state).
+     pub(crate) fn new_plain(storage: &'db RocksDbStorage, tx: RawTx<'db>) -> Self {
+         Tx {
+--- a/rocksdb/src/transactions/transaction.rs
++++ b/rocksdb/src/transactions/transaction.rs
+@@ -117,6 +117,11 @@
+ }
+
+ impl<DB> Transaction<'_, DB> {
++    /// Reserve the live transaction batch before its first write.
++    pub fn wb_reserve(&mut self, bytes: usize) {
++        unsafe { ffi::rocksdb_wb_reserve(self.inner, bytes) }
++    }
++
+     /// Write all batched keys to the DB atomically.
+     ///
+     /// May return any error that could be returned by `DB::write`.
+--- a/sys/rocksdb/db/c.cc
++++ b/sys/rocksdb/db/c.cc
+@@ -12413,6 +12413,13 @@
+   SaveError(errptr, txn->rep->Prepare());
+ }
+
++void rocksdb_wb_reserve(rocksdb_transaction_t* txn, size_t bytes) {
++  auto* wb = txn->rep->GetWriteBatch()->GetWriteBatch();
++  // Data() aliases rep_ on a mutable, exclusively borrowed batch. Keep
++  // the class definition identical in every translation unit.
++  const_cast<std::string&>(wb->Data()).reserve(bytes);
++}
++
+ rocksdb_writebatch_wi_t* rocksdb_transaction_get_writebatch_wi(
+     rocksdb_transaction_t* txn) {
+   rocksdb_writebatch_wi_t* wi =
+--- a/sys/rocksdb/include/rocksdb/c.h
++++ b/sys/rocksdb/include/rocksdb/c.h
+@@ -4234,6 +4234,9 @@
+ extern ROCKSDB_LIBRARY_API void rocksdb_transaction_destroy(
+     rocksdb_transaction_t* txn);
+
++extern ROCKSDB_LIBRARY_API void rocksdb_wb_reserve(rocksdb_transaction_t* txn,
++                                                   size_t bytes);
++
+ extern ROCKSDB_LIBRARY_API rocksdb_writebatch_wi_t*
+ rocksdb_transaction_get_writebatch_wi(rocksdb_transaction_t* txn);
+
+--- a/sys/build.rs
++++ b/sys/build.rs
+@@ -370,12 +370,16 @@
+         // link libatomic required to build for riscv64gc
+         println!("cargo:rustc-link-lib=atomic");
+     }
+-    for file in lib_sources {
+-        config.file(format!("rocksdb/{file}"));
+-    }
+-
+-    config.file("build_version.cc");
++    // The manifest contains the unchanged members of this run's stock
++    // archive. Keep cc's flags, includes, target and feature selection.
++    println!("cargo:rerun-if-env-changed=WB_OBJECTS");
++    let manifest = env::var("WB_OBJECTS").unwrap();
++    println!("cargo:rerun-if-changed={manifest}");
++    for object in fs::read_to_string(manifest).unwrap().lines() {
++        config.object(object);
++    }
++    config.file("rocksdb/db/c.cc");
+
+     config.cpp(true);
+
+     if !target.contains("windows") {

@@ -91,3 +91,41 @@ matching filler for comparison.
 `analyze.py` and `compare.py` also retain the original archive readers for
 the prototype's paired logs and separate counter passes. The Linux runner
 uses only the single timed benchmark binary.
+
+## Short WriteBatch diagnostic
+
+Use the same prerequisites above, Python 3.9+ and an empty output directory
+outside the checkout. Allow 15 GiB of scratch space. From a fresh public clone
+of `bench/grovedb-undo-journal-gate1-3-wb-diag` with its history, run
+
+```bash
+env UNDO_OUT="$PWD/../wb-results" ./scripts/undo-journal/run_linux_wb_diag.sh
+```
+
+Plan for **10–15 minutes to build and 15–25 minutes to measure** on the
+8-vCPU Linux sandbox. This is an estimate from the earlier 370-second stock
+build, archived replay times and a reduced macOS rehearsal. The runner records
+actual wall times. The full run stops after 59 minutes if incomplete.
+Add `--smoke` on Linux or macOS to build all three binaries
+and run F4 tiny N=10 with one warm-up and two pairs at both 16/100 and 4/8.
+
+The builder exports the pinned Platform tree into `$UNDO_OUT/platform`.
+Only that export gets temporary test entries and lockfiles. The stock build
+uses the pinned unmodified GroveDB and registry crates. The other two builds
+patch disposable copies, reusing unchanged stock RocksDB objects. No private
+checkout, node, credentials or preloaded Cargo cache is required.
+
+- `WB_TRACE.csv` records live batch snapshots, pointer changes, journal
+  counters and page faults per phase. Linux uses thread faults and macOS uses
+  process faults. Trace times are diagnostic only. The 4/8 proposer sweep tries
+  each nonempty prefix through the fitted count, including outer position 8.
+- `RESERVE_AB.csv` compares stock and reserve with tracing compiled out. One
+  process per arm keeps the fixture warm. Requests execute serially in AB/BA
+  order for five warm-ups and 30 retained pairs. Each fixture reserves the
+  largest observed fitted batch across roles and bare controls plus 65,536
+  bytes before filler. A trace twin checks for zero further relocations.
+  After timing, each arm commits one extra replay per role to a disposable
+  checkpoint. Its sequence delta independently checks the trace record count.
+- Return both CSVs, `DIAG_SUMMARY.md` and `host_info.txt`. Raw requests,
+  responses and build output are under `logs/`. Keep these synthetic results
+  separate from production qualification and policy estimates.

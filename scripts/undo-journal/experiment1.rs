@@ -717,6 +717,7 @@ fn nonce(d: &Data, t: &Tx, g: &Group, paid: bool, fee: u64) {
             .unwrap();
     }
 }
+#[allow(unexpected_cfgs)]
 fn trial(
     journal: bool,
     d: &Data,
@@ -787,6 +788,12 @@ fn trial(
         cut += 1;
     }
     assert!(cut >= keep);
+    #[cfg(wb_diag)]
+    if let Some(limit) = prefix_limit() {
+        assert!(limit > 0 && limit <= cut);
+        cut = limit;
+        a.prefix = sum(&d.prefix[..cut]);
+    }
     a.total = a.prefix.plus(a.early).plus(base).plus(a.suffix);
     let avail = a.prefix.plus(a.early).plus(a.suffix);
     a.fit = ((BLOCK.saturating_sub(avail.bytes)) / a.group.bytes)
@@ -798,6 +805,29 @@ fn trial(
     }
     let pref = &d.prefix[..cut];
     let t = p.drive.grove.start_transaction();
+    #[cfg(wb_reserve)]
+    let (t, reserve_ns) = {
+        let mut t = t;
+        let bytes = args("WB_RESERVE_BYTES", 0);
+        let ns = if bytes > 0 {
+            timed(|| t.wb_reserve(bytes)).0
+        } else {
+            0
+        };
+        (t, ns)
+    };
+    #[cfg(wb_trace)]
+    let mut trace = Trace::new(&t, num);
+    macro_rules! phase {
+        ($name:literal, $call:expr) => {{
+            #[cfg(wb_trace)]
+            let pre = trace.before(&t);
+            let result = $call;
+            #[cfg(wb_trace)]
+            trace.after(&t, pre, $name, a.items_ns.len());
+            result
+        }};
+    }
     a.r0 = rss();
     a.lo = peak();
     a.sample();
@@ -877,7 +907,7 @@ fn trial(
             a.set_ns.push(timed(begin).0);
             a.marks_after += 1;
         }
-        let (dt, (pr, st)) = timed(|| exec(p, &t, &g.raw, false));
+        let (dt, (pr, st)) = phase!("items", timed(|| exec(p, &t, &g.raw, false)));
         a.items_ns.push(dt);
         a.group_fees.push((pr, st));
         assert_ne!(start, root(p, &t));
@@ -907,7 +937,7 @@ fn trial(
         } else {
             Ok(())
         };
-        a.rb_ns.push(timed(rewind).0);
+        a.rb_ns.push(phase!("rewind", timed(rewind).0));
         a.marks_after -= 1;
         assert_eq!(root(p, &t), start);
         a.sample();
@@ -915,7 +945,8 @@ fn trial(
             assert_eq!(a.paid, 0);
             a.internals += 1;
             if journal {
-                a.close_ns.push(timed(|| t.finish_undo_scope().unwrap()).0);
+                a.close_ns
+                    .push(phase!("close", timed(|| t.finish_undo_scope().unwrap()).0));
                 a.marks_after -= 1;
             }
             continue;
@@ -923,26 +954,27 @@ fn trial(
         if role == "Plose" || full {
             assert_eq!(a.paid, 0);
             assert!(paid_limit > 0);
-            nonce(d, &t, g, false, 0);
+            phase!("settlement", nonce(d, &t, g, false, 0));
             assert_ne!(start, root(p, &t));
             a.nonce_dirty = true;
             let failure: Result<(), &str> = Err("settlement stopped after nonce");
             if failure.is_err() {
-                a.outer_ns = timed(rewind).0;
+                a.outer_ns = phase!("outer", timed(rewind).0);
                 a.outer += 1;
                 a.marks_after -= 1;
                 assert_eq!(root(p, &t), start);
             }
         } else if replay {
             if a.paid < paid_limit {
-                nonce(d, &t, g, true, fee + pr);
+                phase!("settlement", nonce(d, &t, g, true, fee + pr));
                 assert_ne!(start, root(p, &t));
                 a.paid += 1;
             } else {
                 a.delayed += 1;
             }
             if journal && proposer {
-                a.close_ns.push(timed(|| t.finish_undo_scope().unwrap()).0);
+                a.close_ns
+                    .push(phase!("close", timed(|| t.finish_undo_scope().unwrap()).0));
                 a.marks_after -= 1;
             }
         }
@@ -970,6 +1002,17 @@ fn trial(
         assert_eq!(a.paid, paid_limit.min(num));
         assert_eq!(a.paid + a.delayed, num);
     }
+    #[cfg(wb_trace)]
+    trace.finish(&t);
+    #[cfg(wb_reserve)]
+    println!("SETUP {reserve_ns}");
+    #[cfg(wb_diag)]
+    if verifying() {
+        t.commit().unwrap();
+    } else {
+        drop(t);
+    }
+    #[cfg(not(wb_diag))]
     drop(t);
     say(serde_json::to_value(a).unwrap());
 }

@@ -1,0 +1,336 @@
+--- a/grove/storage/src/rocksdb_storage/storage.rs
++++ b/grove/storage/src/rocksdb_storage/storage.rs
+@@ -175,6 +175,16 @@
+ }
+
+ impl<'db> Tx<'db> {
++    /// Select the live batch on the benchmark thread.
++    pub fn wb_watch(&self) {
++        self.tx.wb_watch();
++    }
++
++    /// Size, capacity, address, count and pointer changes since selection.
++    pub fn wb_read(&self) -> [u64; 5] {
++        self.tx.wb_read()
++    }
++
+     /// Reserve only this benchmark transaction before any filler writes.
+     pub fn wb_reserve(&mut self, bytes: usize) {
+         self.tx.wb_reserve(bytes);
+--- a/grove/storage/src/rocksdb_storage/storage/undo.rs
++++ b/grove/storage/src/rocksdb_storage/storage/undo.rs
+@@ -50,6 +50,7 @@
+ #[derive(Default)]
+ pub(super) struct State {
+     scopes: Vec<Scope>,
++    last_rewind: [usize; 7],
+     poisoned: bool,
+     #[cfg(test)]
+     fail_on_key: Option<Vec<u8>>,
+@@ -167,6 +168,11 @@
+ }
+
+ impl Tx<'_> {
++    /// Images and compensation calls for the last popped undo scope.
++    pub fn wb_undo(&self) -> [usize; 7] {
++        self.undo.borrow().last_rewind
++    }
++
+     /// Whether a failed undo replay or a native savepoint pushed inside an
+     /// undo scope has made the transaction unsafe to reuse. If true, discard
+     /// the transaction or perform a full [`Tx::rollback`] before reuse.
+@@ -228,16 +234,30 @@
+         let Scope { images, .. } = state.pop()?;
+         state.poisoned = true;
+         let handles = families(&self.storage.db);
++        let mut stats = [images.len(), 0, 0, 0, 0, 0, 0];
++        for ((_, key), old) in &images {
++            stats[1] += usize::from(old.is_none());
++            stats[2] += usize::from(old.is_some());
++            stats[3] += key.len();
++            stats[4] += old.as_ref().map_or(0, Vec::len);
++        }
+         for ((slot, key), value) in images.into_iter().rev() {
+             #[cfg(test)]
+             if state.fail_on_key.as_ref() == Some(&key) {
+                 return Err(StorageError("injected compensating write error".into()));
+             }
+             match value {
+-                Some(value) => self.tx.put_cf(handles[slot], key, value)?,
+-                None => self.tx.delete_cf(handles[slot], key)?,
+-            }
+-        }
++                Some(value) => {
++                    self.tx.put_cf(handles[slot], key, value)?;
++                    stats[5] += 1;
++                }
++                None => {
++                    self.tx.delete_cf(handles[slot], key)?;
++                    stats[6] += 1;
++                }
++            }
++        }
++        state.last_rewind = stats;
+         // The child's cache was dropped with its scope. The parent's cache
+         // describes the restored state and is usable only after full replay.
+         state.poisoned = false;
+--- a/rocksdb/src/transactions/transaction.rs
++++ b/rocksdb/src/transactions/transaction.rs
+@@ -117,6 +117,19 @@
+ }
+
+ impl<DB> Transaction<'_, DB> {
++    /// Select this live batch on the benchmark thread.
++    pub fn wb_watch(&self) {
++        unsafe { ffi::rocksdb_wb_watch(self.inner) }
++    }
++
++    /// Snapshot POD fields without taking ownership of the write batch.
++    pub fn wb_read(&self) -> [u64; 5] {
++        let s = unsafe { ffi::rocksdb_wb_read(self.inner) };
++        assert_eq!(s.records, u64::from(s.wb_count), "unobserved batch operation");
++        [s.rep_size as u64, s.rep_capacity as u64, s.rep_data_ptr as u64,
++         s.records, s.relocations]
++    }
++
+     /// Reserve the live transaction batch before its first write.
+     pub fn wb_reserve(&mut self, bytes: usize) {
+         unsafe { ffi::rocksdb_wb_reserve(self.inner, bytes) }
+--- a/sys/rocksdb/db/c.cc
++++ b/sys/rocksdb/db/c.cc
+@@ -245,6 +245,12 @@
+   result.start_sequence = wal_file.StartSequence();
+   result.size_file_bytes = wal_file.SizeFileBytes();
+   return result;
++}
++
++namespace ROCKSDB_NAMESPACE {
++void WatchBatch(const WriteBatch* wb);
++uint64_t BatchMoves(const WriteBatch* wb);
++uint64_t BatchRecords(const WriteBatch* wb);
+ }
+
+ extern "C" {
+@@ -12420,6 +12426,18 @@
+   const_cast<std::string&>(wb->Data()).reserve(bytes);
+ }
+
++void rocksdb_wb_watch(rocksdb_transaction_t* txn) {
++  ROCKSDB_NAMESPACE::WatchBatch(txn->rep->GetWriteBatch()->GetWriteBatch());
++}
++
++rocksdb_wb_stats_t rocksdb_wb_read(rocksdb_transaction_t* txn) {
++  const auto* wb = txn->rep->GetWriteBatch()->GetWriteBatch();
++  const auto& s = wb->Data();
++  return {s.size(), s.capacity(), reinterpret_cast<uintptr_t>(s.data()),
++          wb->Count(), ROCKSDB_NAMESPACE::BatchMoves(wb),
++          ROCKSDB_NAMESPACE::BatchRecords(wb)};
++}
++
+ rocksdb_writebatch_wi_t* rocksdb_transaction_get_writebatch_wi(
+     rocksdb_transaction_t* txn) {
+   rocksdb_writebatch_wi_t* wi =
+--- a/sys/rocksdb/db/write_batch.cc
++++ b/sys/rocksdb/db/write_batch.cc
+@@ -73,6 +73,53 @@
+ #include "util/string_util.h"
+
+ namespace ROCKSDB_NAMESPACE {
++
++// Only the benchmark transaction on this thread is observed. Ignore
++// scratch WriteBatches, including those replayed into the transaction.
++namespace {
++struct BatchWatch {
++  const WriteBatch* batch;
++  uintptr_t ptr;
++  uint64_t moves;
++  uint64_t records;
++};
++thread_local BatchWatch watch{};
++
++void Observe(const WriteBatch* wb) {
++  if (wb != watch.batch) return;
++  auto ptr = reinterpret_cast<uintptr_t>(wb->Data().data());
++  watch.moves += ptr != watch.ptr;
++  watch.ptr = ptr;
++}
++
++// Mirror util/coding.h, sampling after the length and each payload.
++void TracedSlice(WriteBatch* wb, std::string* dst, const SliceParts& parts) {
++  size_t size = 0;
++  for (int i = 0; i < parts.num_parts; ++i) size += parts.parts[i].size();
++  PutVarint32(dst, static_cast<uint32_t>(size));
++  Observe(wb);
++  for (int i = 0; i < parts.num_parts; ++i) {
++    dst->append(parts.parts[i].data(), parts.parts[i].size());
++    Observe(wb);
++  }
++}
++
++void TracedSlice(WriteBatch* wb, std::string* dst, const Slice& slice) {
++  TracedSlice(wb, dst, SliceParts(&slice, 1));
++}
++}  // namespace
++
++void WatchBatch(const WriteBatch* wb) {
++  watch = {wb, reinterpret_cast<uintptr_t>(wb->Data().data()), 0, 0};
++}
++
++uint64_t BatchMoves(const WriteBatch* wb) {
++  return wb == watch.batch ? watch.moves : UINT64_MAX;
++}
++
++uint64_t BatchRecords(const WriteBatch* wb) {
++  return wb == watch.batch ? watch.records : UINT64_MAX;
++}
+
+ // anon namespace for file-local types
+ namespace {
+@@ -868,12 +915,16 @@
+   WriteBatchInternal::SetCount(b, WriteBatchInternal::Count(b) + 1);
+   if (column_family_id == 0) {
+     b->rep_.push_back(static_cast<char>(kTypeValue));
++    Observe(b);
+   } else {
+     b->rep_.push_back(static_cast<char>(kTypeColumnFamilyValue));
++    Observe(b);
+     PutVarint32(&b->rep_, column_family_id);
+-  }
+-  PutLengthPrefixedSlice(&b->rep_, key);
+-  PutLengthPrefixedSlice(&b->rep_, value);
++    Observe(b);
++  }
++  TracedSlice(b, &b->rep_, key);
++  TracedSlice(b, &b->rep_, value);
++  if (b == watch.batch) ++watch.records;
+   b->content_flags_.store(
+       b->content_flags_.load(std::memory_order_relaxed) | ContentFlags::HAS_PUT,
+       std::memory_order_relaxed);
+@@ -1032,12 +1083,16 @@
+   WriteBatchInternal::SetCount(b, WriteBatchInternal::Count(b) + 1);
+   if (column_family_id == 0) {
+     b->rep_.push_back(static_cast<char>(kTypeValue));
++    Observe(b);
+   } else {
+     b->rep_.push_back(static_cast<char>(kTypeColumnFamilyValue));
++    Observe(b);
+     PutVarint32(&b->rep_, column_family_id);
+-  }
+-  PutLengthPrefixedSliceParts(&b->rep_, key);
+-  PutLengthPrefixedSliceParts(&b->rep_, value);
++    Observe(b);
++  }
++  TracedSlice(b, &b->rep_, key);
++  TracedSlice(b, &b->rep_, value);
++  if (b == watch.batch) ++watch.records;
+   b->content_flags_.store(
+       b->content_flags_.load(std::memory_order_relaxed) | ContentFlags::HAS_PUT,
+       std::memory_order_relaxed);
+@@ -1287,11 +1342,15 @@
+   WriteBatchInternal::SetCount(b, WriteBatchInternal::Count(b) + 1);
+   if (column_family_id == 0) {
+     b->rep_.push_back(static_cast<char>(kTypeDeletion));
++    Observe(b);
+   } else {
+     b->rep_.push_back(static_cast<char>(kTypeColumnFamilyDeletion));
++    Observe(b);
+     PutVarint32(&b->rep_, column_family_id);
+-  }
+-  PutLengthPrefixedSlice(&b->rep_, key);
++    Observe(b);
++  }
++  TracedSlice(b, &b->rep_, key);
++  if (b == watch.batch) ++watch.records;
+   b->content_flags_.store(b->content_flags_.load(std::memory_order_relaxed) |
+                               ContentFlags::HAS_DELETE,
+                           std::memory_order_relaxed);
+@@ -1363,11 +1422,15 @@
+   WriteBatchInternal::SetCount(b, WriteBatchInternal::Count(b) + 1);
+   if (column_family_id == 0) {
+     b->rep_.push_back(static_cast<char>(kTypeDeletion));
++    Observe(b);
+   } else {
+     b->rep_.push_back(static_cast<char>(kTypeColumnFamilyDeletion));
++    Observe(b);
+     PutVarint32(&b->rep_, column_family_id);
+-  }
+-  PutLengthPrefixedSliceParts(&b->rep_, key);
++    Observe(b);
++  }
++  TracedSlice(b, &b->rep_, key);
++  if (b == watch.batch) ++watch.records;
+   b->content_flags_.store(b->content_flags_.load(std::memory_order_relaxed) |
+                               ContentFlags::HAS_DELETE,
+                           std::memory_order_relaxed);
+@@ -1705,12 +1768,16 @@
+   WriteBatchInternal::SetCount(b, WriteBatchInternal::Count(b) + 1);
+   if (column_family_id == 0) {
+     b->rep_.push_back(static_cast<char>(kTypeMerge));
++    Observe(b);
+   } else {
+     b->rep_.push_back(static_cast<char>(kTypeColumnFamilyMerge));
++    Observe(b);
+     PutVarint32(&b->rep_, column_family_id);
+-  }
+-  PutLengthPrefixedSlice(&b->rep_, key);
+-  PutLengthPrefixedSlice(&b->rep_, value);
++    Observe(b);
++  }
++  TracedSlice(b, &b->rep_, key);
++  TracedSlice(b, &b->rep_, value);
++  if (b == watch.batch) ++watch.records;
+   b->content_flags_.store(b->content_flags_.load(std::memory_order_relaxed) |
+                               ContentFlags::HAS_MERGE,
+                           std::memory_order_relaxed);
+@@ -1785,12 +1852,16 @@
+   WriteBatchInternal::SetCount(b, WriteBatchInternal::Count(b) + 1);
+   if (column_family_id == 0) {
+     b->rep_.push_back(static_cast<char>(kTypeMerge));
++    Observe(b);
+   } else {
+     b->rep_.push_back(static_cast<char>(kTypeColumnFamilyMerge));
++    Observe(b);
+     PutVarint32(&b->rep_, column_family_id);
+-  }
+-  PutLengthPrefixedSliceParts(&b->rep_, key);
+-  PutLengthPrefixedSliceParts(&b->rep_, value);
++    Observe(b);
++  }
++  TracedSlice(b, &b->rep_, key);
++  TracedSlice(b, &b->rep_, value);
++  if (b == watch.batch) ++watch.records;
+   b->content_flags_.store(b->content_flags_.load(std::memory_order_relaxed) |
+                               ContentFlags::HAS_MERGE,
+                           std::memory_order_relaxed);
+--- a/sys/rocksdb/include/rocksdb/c.h
++++ b/sys/rocksdb/include/rocksdb/c.h
+@@ -4237,6 +4237,18 @@
+ extern ROCKSDB_LIBRARY_API void rocksdb_wb_reserve(rocksdb_transaction_t* txn,
+                                                    size_t bytes);
+
++typedef struct {
++  size_t rep_size;
++  size_t rep_capacity;
++  uintptr_t rep_data_ptr;
++  uint32_t wb_count;
++  uint64_t relocations;
++  uint64_t records;
++} rocksdb_wb_stats_t;
++extern ROCKSDB_LIBRARY_API void rocksdb_wb_watch(rocksdb_transaction_t* txn);
++extern ROCKSDB_LIBRARY_API rocksdb_wb_stats_t rocksdb_wb_read(
++    rocksdb_transaction_t* txn);
++
+ extern ROCKSDB_LIBRARY_API rocksdb_writebatch_wi_t*
+ rocksdb_transaction_get_writebatch_wi(rocksdb_transaction_t* txn);
+
+--- a/sys/build.rs
++++ b/sys/build.rs
+@@ -379,7 +379,8 @@
+         config.object(object);
+     }
+     config.file("rocksdb/db/c.cc");
++    config.file("rocksdb/db/write_batch.cc");
+
+     config.cpp(true);
+
+     if !target.contains("windows") {
