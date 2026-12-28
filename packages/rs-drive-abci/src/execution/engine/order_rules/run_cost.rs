@@ -1941,6 +1941,23 @@ mod tests {
         assert!(come <= go.unwrap().into(), "{come}");
     }
 
+    /// So do they delete documents that expire. Each weighs itself and the index levels that it counted
+    /// when it was written.
+    #[test]
+    fn should_delete_documents_as_fast_as_they_can_come_to_expire() {
+        let version = PlatformVersion::latest();
+        let (costs, limits) = (costs(), &version.system_limits);
+        let count =
+            |levels: u32| costs.limit / (costs.transition + levels * costs.index_level_written);
+        assert!(count(0) <= limits.max_document_expirations_per_block.into());
+        let usual = (0..=200).map(|levels| count(levels) * (1 + levels)).max();
+        // An index has ten properties at most.
+        let largest = 1 + u32::from(limits.max_index_entries_per_document.unwrap()) * 10;
+        let come = usual.unwrap() + largest.div_ceil(LONG_TURNS as u32);
+        let go = limits.max_document_expiration_weight_per_block;
+        assert!(come <= go, "{come}");
+    }
+
     #[test]
     fn should_leave_out_what_creates_too_many_trees() {
         let most = most_trees(PlatformVersion::latest());

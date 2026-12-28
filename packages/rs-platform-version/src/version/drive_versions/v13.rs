@@ -1,5 +1,6 @@
 use crate::version::drive_versions::drive_document_method_versions::{
-    DriveDocumentMethodVersions, DriveDocumentTimeRangeTtlMethodVersions,
+    DriveDocumentExpirationMethodVersions, DriveDocumentMethodVersions,
+    DriveDocumentTimeRangeTtlMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityMethodVersions, DriveIdentityWithdrawalMethodVersions,
@@ -29,9 +30,15 @@ use crate::version::drive_versions::{
 /// * `drain_due_time_range_windows` 1: what the end of a block drops of expired windows goes in one
 ///   batch, as a block has to run in a fraction of a second. There are fewer in each block, and more
 ///   when the oldest window is late (`SYSTEM_LIMITS_V8`).
+/// * `remove_expired_documents` 1: an expired document weighs the index levels that it has itself, as
+///   an order counted them when it was written, and no more all those of its type.
 pub const DRIVE_VERSION_V13: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
         document: DriveDocumentMethodVersions {
+            expiration: DriveDocumentExpirationMethodVersions {
+                remove_expired_documents: 1, // changed in v13: weighs what a document really has
+                ..DRIVE_VERSION_V12.methods.document.expiration
+            },
             time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
                 add_time_range_ttl_write_operations: Some(1), // changed in v13: an entry of the queue tells the lifetime of its grid
                 drain_due_time_range_windows: Some(1),        // changed in v13: in one batch

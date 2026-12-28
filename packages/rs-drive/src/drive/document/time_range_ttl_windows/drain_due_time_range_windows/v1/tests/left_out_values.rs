@@ -1,7 +1,8 @@
 //! What is counted for documents that leave values out, against what they write.
 
 use super::*;
-use crate::drive::document::index_levels::IndexLevels;
+use crate::drive::document::expiration::pricing::document_type_weighted_index_levels;
+use crate::drive::document::index_levels::{own_levels, IndexLevels};
 use rand::seq::SliceRandom;
 
 const QUOTE: [u8; 32] = [5; 32];
@@ -223,6 +224,12 @@ fn check_some_types(seed: u64) -> ([u64; 4], BTreeSet<String>) {
             }
             counted += levels.written;
             allowed += IndexLevels::of_new_document(&contract, document_type, None).written;
+
+            // Once it expires it weighs no more than it counted, with its drawn value too.
+            let mut stored = note.properties().clone();
+            stored.insert("drawn".to_string(), Value::U64(1));
+            assert!(own_levels(document_type, Some(&stored)) <= levels.written);
+            assert!(levels.written <= document_type_weighted_index_levels(document_type));
         }
     }
     ([exact, fewer, counted, allowed], needed)

@@ -718,7 +718,8 @@ pub struct SystemLimits {
     /// index levels of its type (every index counts its properties, times the overlapping
     /// windows of a `timeRange` or `integerRange` index, an index naming a typed array its
     /// levels from the array on once per element `maxItems` allows), the measure its prepaid
-    /// deletion fee is sized by.
+    /// deletion fee is sized by. From protocol version 18 on it weighs only the levels that it can
+    /// have with its own values.
     /// The cleanup stops before a document that would pass it, except the block's first, so
     /// the backlog always drains.
     ///

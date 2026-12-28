@@ -80,6 +80,23 @@ fn setup(ttl_seconds: u32) -> (Drive, DataContract) {
     setup_contract(contract_with_ttl(ttl_seconds))
 }
 
+/// Puts another version of a contract into the state.
+fn setup_again(drive: &Drive, contract: &DataContract) {
+    let flags = StorageFlags::optional_default_as_cow();
+    let block = BlockInfo::default();
+    drive
+        .apply_contract(
+            contract,
+            block,
+            true,
+            flags,
+            None,
+            PlatformVersion::latest(),
+        )
+        .expect("contract applies");
+    drive.cache.data_contracts.clear();
+}
+
 /// A drive holding `contract`.
 fn setup_contract(contract: DataContract) -> (Drive, DataContract) {
     let platform_version = PlatformVersion::latest();
@@ -1201,6 +1218,89 @@ fn should_weigh_an_expiring_indexed_array_by_its_element_fan_out() {
     );
     assert_eq!(remove_expired(&drive, expires_at, 128).deleted_documents, 1);
     assert!(!expiry_tree_exists(&drive, expires_at));
+}
+
+/// From protocol version 18 on a document weighs only the levels that it can have with its own values,
+/// whichever version it was written at, and whatever its type allows by the time it expires.
+#[test]
+fn should_weigh_an_expired_document_by_what_it_has() {
+    let versions = [17, 18].map(|version| PlatformVersion::get(version).expect("version"));
+    let contract_with = |most_tags: u32| {
+        let schemas = platform_value!({ "note": {
+            "type": "object", "documentsMutable": true, "ttl": TWO_WEEKS_S,
+            "properties": {
+                "group": { "type": "string", "maxLength": 20, "position": 0 },
+                "tags": {
+                    "type": "array", "maxItems": most_tags, "position": 1,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 10 },
+                },
+            },
+            "indices": [
+                {
+                    "name": "byGroup", "skipIfAbsent": true,
+                    "timeRange": { "on": "$createdAt", "range": 3, "step": 1 },
+                    "properties": [{ "$createdAt": "asc" }, { "group": "asc" }],
+                },
+                { "name": "byTag", "properties": [{ "tags": "asc" }, { "$createdAt": "asc" }] },
+            ],
+            "required": ["$createdAt"],
+            "additionalProperties": false,
+        } });
+        let factory = DataContractFactory::new(17).expect("factory");
+        let id = Identifier::from([9; 32]);
+        let contract = factory.create_with_value_config(id, 0, schemas, None, None);
+        contract.expect("contract").data_contract_owned()
+    };
+    // The index by group is over three windows. The one by tags has two levels for each tag.
+    for (names, own) in [
+        (&[][..], 1),
+        (&["group"], 1 + 6),
+        (&["tags"], 1 + 2),
+        (&["group", "tags"], 1 + 6 + 2),
+    ] {
+        for written_at in versions {
+            for tags_later in [4, 6] {
+                let (drive, contract) = setup_contract(contract_with(4));
+                for marker in 0..3 {
+                    let mut document = tagged(marker, START_MS, &[]);
+                    let values = names.iter().map(|name| {
+                        let text = Value::Text("a".to_string());
+                        let value = match *name {
+                            "tags" => Value::Array(vec![text]),
+                            _ => text,
+                        };
+                        (name.to_string(), value)
+                    });
+                    document.set_properties(values.collect());
+                    insert_at_version(&drive, &contract, "note", &document, true, written_at);
+                }
+                if tags_later != 4 {
+                    let mut changed = contract_with(tags_later);
+                    changed.set_version(2);
+                    setup_again(&drive, &changed);
+                }
+                let of_the_type = 1 + 6 + 2 * tags_later;
+                for (version, weight) in versions.into_iter().zip([of_the_type, own]) {
+                    for (budget, count) in [(2 * weight, 2), (3 * weight - 1, 2), (3 * weight, 3)] {
+                        let transaction = drive.grove.start_transaction();
+                        let removed = drive.remove_expired_documents(
+                            &block_at(START_MS + u64::from(TWO_WEEKS_S) * 1000),
+                            128,
+                            budget,
+                            Some(&transaction),
+                            version,
+                        );
+                        let removed = removed.expect("cleanup runs").deleted_documents;
+                        let version = version.protocol_version;
+                        assert_eq!(
+                            removed, count,
+                            "{names:?}, {tags_later}, {budget} in {version}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

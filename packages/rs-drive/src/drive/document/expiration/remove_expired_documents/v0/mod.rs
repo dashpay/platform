@@ -16,6 +16,7 @@ use crate::util::storage_flags::StorageFlags;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::version::PlatformVersion;
@@ -28,7 +29,7 @@ struct ExpiredDocumentToDelete {
     contract: Arc<DataContractFetchInfo>,
     document: Document,
     storage_flags: Option<StorageFlags>,
-    /// 1 plus the weighted index levels of its type
+    /// 1 plus the index levels it weighs
     weight: u64,
 }
 
@@ -39,6 +40,26 @@ impl Drive {
         block_info: &BlockInfo,
         limit: u16,
         weight_budget: u32,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<RemovedExpiredDocuments, Error> {
+        self.remove_expired_documents_weighing(
+            block_info,
+            limit,
+            weight_budget,
+            |document_type, _| document_type_weighted_index_levels(document_type),
+            transaction,
+            platform_version,
+        )
+    }
+
+    /// Removes expired documents, each of which weighs 1 plus the index levels that `levels_of` tells.
+    pub(super) fn remove_expired_documents_weighing(
+        &self,
+        block_info: &BlockInfo,
+        limit: u16,
+        weight_budget: u32,
+        levels_of: impl Fn(DocumentTypeRef, &Document) -> u64,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<RemovedExpiredDocuments, Error> {
@@ -58,8 +79,12 @@ impl Drive {
         let mut operations: Vec<LowLevelDriveOperation> = vec![];
         let mut weight: u64 = 0;
         for expired_document in &expired {
-            let to_delete =
-                self.expired_document_to_delete(expired_document, transaction, platform_version)?;
+            let to_delete = self.expired_document_to_delete(
+                expired_document,
+                &levels_of,
+                transaction,
+                platform_version,
+            )?;
             // An orphan's removal weighs 1. The block's first removal always runs, so the
             // backlog drains whatever a document weighs.
             let removal_weight = to_delete.as_ref().map_or(1, |to_delete| to_delete.weight);
@@ -134,6 +159,7 @@ impl Drive {
     fn expired_document_to_delete(
         &self,
         expired_document: &ExpiredDocument,
+        levels_of: impl Fn(DocumentTypeRef, &Document) -> u64,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ExpiredDocumentToDelete>, Error> {
@@ -202,7 +228,7 @@ impl Drive {
         if document_expires_at(created_at, ttl_seconds)? != expired_document.expires_at_ms {
             return orphan("the document expires at another time than its entry");
         }
-        let weight = document_type_weighted_index_levels(document_type).saturating_add(1);
+        let weight = levels_of(document_type, &document).saturating_add(1);
         Ok(Some(ExpiredDocumentToDelete {
             contract,
             document,

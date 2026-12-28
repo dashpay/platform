@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -20,8 +21,8 @@ pub struct RemovedExpiredDocuments {
 impl Drive {
     /// Deletes up to `limit` documents whose time to live has passed at the block's time,
     /// oldest first, stopping before one that would take the block's removals past
-    /// `weight_budget` (each weighs 1 plus the weighted index levels of its type; the first
-    /// always runs). Nobody pays: the documents prepaid their deletion when they were
+    /// `weight_budget` (each weighs 1 plus its index levels: in version 0 all of its type, from
+    /// version 1 on those that it can have with its values; the first always runs). Nobody pays: the documents prepaid their deletion when they were
     /// created. Every removal goes into one batch in `transaction`, each built against those
     /// queued before it; the entries of the deleted documents go with them, and the tree of
     /// an expiry time with its last entry.
@@ -58,9 +59,16 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.remove_expired_documents_v1(
+                block_info,
+                limit,
+                weight_budget,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "remove_expired_documents".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
