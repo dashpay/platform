@@ -4931,7 +4931,7 @@ async fn confirm_flips_sent_payment_pending_to_confirmed() {
 
 /// The records of a store that is behind the wallet may be of blocks a fork has dropped.
 #[tokio::test]
-async fn should_read_no_payment_evidence_from_a_store_that_owes_a_write() {
+async fn should_read_no_payment_evidence_from_a_store_that_is_behind_the_wallet() {
     use crate::wallet::identity::types::dashpay::payment::PaymentEntry;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -4971,23 +4971,29 @@ async fn should_read_no_payment_evidence_from_a_store_that_owes_a_write() {
         .unwrap()
         .insert(record.txid, record);
 
-    *persister.store_failure_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
-    *persister.allow_stores_then_fail.lock().unwrap() = Some(0);
-    wallet
-        .persister()
-        .store_or_owe(PlatformWalletChangeSet {
-            core: Some(crate::changeset::CoreChangeSet {
-                last_processed_height: Some(1),
+    // Owed, then refused for good: the store never catches up, and takes later writes again.
+    for refusal in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        *persister.store_failure_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
+        *persister.allow_stores_then_fail.lock().unwrap() = Some(0);
+        wallet
+            .persister()
+            .store_or_owe(PlatformWalletChangeSet {
+                core: Some(crate::changeset::CoreChangeSet {
+                    last_processed_height: Some(1),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        })
-        .unwrap_err();
+            })
+            .unwrap_err();
+        *persister.store_failure_kind.lock().unwrap() = Some(refusal);
+        assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 0);
+        *persister.allow_stores_then_fail.lock().unwrap() = None;
+        if refusal == PersistenceErrorKind::Transient {
+            wallet.persister().settle().unwrap();
+        }
+    }
     assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 0);
     assert_eq!(*persister.get_core_tx_record_calls.lock().unwrap(), 0);
-
-    *persister.allow_stores_then_fail.lock().unwrap() = None;
-    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 1);
 }
 
 /// The evidence for a confirmation is read before the wallet is locked. A fork in between may have

@@ -755,8 +755,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         if pending.is_empty() {
             return Ok(0);
         }
-        // A fork the store still owes would leave records of blocks that are gone.
-        if let Err(error) = self.persister.write_owed() {
+        // A fork the store has not taken, or never will, leaves records of blocks that are gone.
+        if let Err(error) = self.persister.settle() {
             tracing::debug!(%error, "sent payments wait: the store is behind the wallet");
             return Ok(0);
         }
