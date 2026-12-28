@@ -4050,6 +4050,26 @@ describe('every accept that is paid from the shielded balance', () => {
     },
   );
 
+  test('should not leave the question about one contact open where the next press, for a busy one, is refused', async () => {
+    const CAROL = '33'.repeat(32);
+    cameAs(true);
+    heldThroughKeyExchange();
+    await openAddContact();
+    await onContacts('acceptContactRequest')();
+    await type('acceptContactRequest-senderIdentityId-input', CAROL);
+    await press('acceptContactRequest-button');
+    expect(isShown('acceptContactRequest-question.accept')).toBe(true);
+
+    await type('acceptContactRequest-senderIdentityId-input', BOB);
+    await press('acceptContactRequest-button');
+    expect(text('acceptContactRequest-output')).toContain(
+      'Nothing new was sent.',
+    );
+    expect(isShown('acceptContactRequest-question.accept')).toBe(false);
+    expect(text('inflight-status')).toBe('in flight: 0');
+    expect(nativeCalls().acceptContactRequest).toBeUndefined();
+  });
+
   test('should make one accept where the button is pressed again while the wallet is asked', async () => {
     const first = deferred<null>();
     nativeModule.privateContact.mockReturnValueOnce(first.promise);

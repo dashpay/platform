@@ -67,7 +67,6 @@ export function useAcceptQuestion(testID: string): {
 
   const settle = (pair: ContactPair, isPaid: () => Promise<boolean>) =>
     new Promise<boolean>((resolve, reject) => {
-      giveUp.current?.();
       const end = (settled: () => void) => {
         if (giveUp.current === stop) {
           giveUp.current = null;
@@ -97,9 +96,12 @@ export function useAcceptQuestion(testID: string): {
     });
 
   return {
-    // Nobody is asked about an accept that would be refused.
-    ask: (pair, isPaid) =>
-      contactRequests.unlessBusy(pair, () => settle(pair, isPaid)),
+    ask: (pair, isPaid) => {
+      // Also where this press is refused: the one before can be about another contact.
+      giveUp.current?.();
+      // Nobody is asked about an accept that would be refused.
+      return contactRequests.unlessBusy(pair, () => settle(pair, isPaid));
+    },
     question:
       shown === null ? null : (
         <AcceptQuestion
