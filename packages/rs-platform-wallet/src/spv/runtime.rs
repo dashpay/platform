@@ -854,42 +854,20 @@ impl SpvRuntime {
             .map(|summaries| masternodes_by_voting_key(&summaries, voting_key_id))
     }
 
-    /// Snapshot of the latest local masternode list, even during sync, as typed
-    /// summaries.
-    pub async fn masternode_list_summaries(&self) -> Option<Vec<MasternodeListSummary>> {
-        let list = {
-            let client_guard = self.client.read().await;
-            client_guard.as_ref()?.latest_masternode_list().await?
-        };
-        Some(MasternodeListSummary::all_from_list(&list))
-    }
-
-    /// [`Self::masternode_list_summaries`], but only while the list follows
-    /// the chain ([`Self::check_masternode_list`]). The plain read also returns a list
-    /// restored from disk while sync is still catching up, and a transaction
-    /// that restates an entry's fields must not copy them from such a list.
-    pub(crate) async fn current_masternode_list_summaries(
-        &self,
-    ) -> Option<Vec<MasternodeListSummary>> {
-        self.current_masternode_list()
-            .await
-            .ok()
-            .map(|list| list.summaries)
-    }
-
     pub(crate) fn current_masternode_list_summaries_blocking(
         &self,
     ) -> WalletResult<Vec<MasternodeListSummary>> {
         block_on(self.current_masternode_list()).map(|list| list.summaries)
     }
 
-    async fn read_current_list(&self) -> WalletResult<MasternodeList> {
+    /// Read a list accepted by dash-spv's freshness checks, preserving any refusal reason.
+    pub(crate) async fn read_current_list(&self) -> MasternodeListResult<MasternodeList> {
         let client_guard = self.client.read().await;
         let read = match client_guard.as_ref() {
             Some(client) => client.current_masternode_list().await,
             None => Err(MasternodeListNotCurrentError::NotRunning),
         };
-        Ok(read.inspect_err(|reason| tracing::debug!(%reason, "masternode list refused"))?)
+        read.inspect_err(|reason| tracing::debug!(%reason, "masternode list refused"))
     }
 
     /// The list and its height when [`Self::check_masternode_list`] passes at read time.

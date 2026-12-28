@@ -307,7 +307,8 @@ describe('the tracked list', () => {
     nativeModule.locateMasternode.mockRejectedValue(
       rejection({
         code: 46,
-        message: 'the masternode list is not available yet',
+        message:
+          'the masternode list is not available yet: Masternode list sync has not caught up',
       }),
     );
     await open('trackedMasternodes');
@@ -315,7 +316,7 @@ describe('the tracked list', () => {
     await press('trackedMasternodes.searchButton');
 
     expect(text('trackedMasternodes.searchError')).toBe(
-      'the masternode list is not available yet',
+      'the masternode list is not available yet: Masternode list sync has not caught up',
     );
     expect(inputValue('trackedMasternodes.searchField')).toBe(MASK.repeat(3));
     expect(shown('trackedMasternodes.noMatches')).toBe(false);
