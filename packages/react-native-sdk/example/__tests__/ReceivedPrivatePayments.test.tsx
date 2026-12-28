@@ -154,12 +154,34 @@ test("should list the private payments of the contact alone on the contact's pag
   await open('dashpay-contact', { contactId: BOB });
   await press('dashpay.detail.privatePayments.read-button');
   expect(text('dashpay.detail.privatePayments-row-0-title')).toBe(
-    'received 0.00123 DASH, not spent',
+    'received 0.00123 DASH',
   );
   const list = text('dashpay.detail.privatePayments-rows');
   expect(list).toContain('Received privately (1)');
   expect(list).toContain('Date not known');
   expect(list).toContain('cannot be spent on its own');
+});
+
+/** A move that may have been sent holds a payment that is not known to be spent, nor to be there. */
+test('should say that a payment was spent, and never that one was not', async () => {
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...received,
+    payments: [
+      { ...payment('01', { kind: 'contact', contactId: BOB }), isSpent: true },
+      payment('02', { kind: 'contact', contactId: BOB }),
+    ],
+  });
+  await open('dashpay-contact', { contactId: BOB });
+  await press('dashpay.detail.privatePayments.read-button');
+  const list = text('dashpay.detail.privatePayments-rows');
+  expect(list).toContain('received 0.00000000007 DASH, spent');
+  expect(list).not.toContain('not spent');
+
+  await open('shielded');
+  await press('receivedShieldedPayments-button');
+  const rows = text('receivedShieldedPayments-rows');
+  expect(rows).toContain(`given to ${BOB}, spent`);
+  expect(rows).not.toContain('not spent');
 });
 
 /** After a restart the wallet does not know the addresses of earlier requests until they are read. */
@@ -359,6 +381,44 @@ test('should hold the wallet after a move that may have been sent, until the use
   expect(isShown('identity.privateBalance.held')).toBe(false);
   await press('identity.privateBalance.move-button');
   expect(nativeCalls().shieldedTransfer).toHaveLength(2);
+});
+
+/** The app forgets its hold with a restart, so the page would show 0 and no reason. */
+test('should show what an unsettled payment holds of the private balance', async () => {
+  const reserved = (account: number, credits: string) => ({
+    account,
+    spendableCredits: '0',
+    reservedCredits: credits,
+    established: true,
+    lastScannedIndex: '9',
+    source: 'restored' as const,
+  });
+  const state = (credits: string) => ({
+    walletId: W,
+    revision: '3',
+    state: {
+      kind: 'ready' as const,
+      ordinarySpendableCredits: '0',
+      ordinaryReservedCredits: '4',
+      ordinaryBalanceEstablished: true,
+      accounts: [reserved(0, '4'), reserved(ACCOUNT, credits)],
+    },
+  });
+  nativeModule.shieldedIdentityBalance.mockResolvedValue({
+    kind: 'available',
+    account: ACCOUNT,
+    credits: '0',
+  });
+  nativeModule.shieldedBalance.mockResolvedValue(state('1000000000'));
+  await open('shielded');
+  await press('identity.privateBalance.read-button');
+  expect(text('identity.privateBalance')).toBe('0 DASH');
+  expect(text('identity.privateBalance.reserved')).toContain('0.01 DASH');
+
+  // Settled: no line, and nothing of the wallet's own account
+  nativeModule.shieldedBalance.mockResolvedValue(state('0'));
+  await press('identity.privateBalance.read-button');
+  expect(isShown('identity.privateBalance.reserved')).toBe(false);
 });
 
 test("should hold a move that Platform refused too, and give the refusal in place of 'may have gone through'", async () => {

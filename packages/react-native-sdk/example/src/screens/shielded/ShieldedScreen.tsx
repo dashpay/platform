@@ -43,7 +43,7 @@ import {
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { PrivateBalance } from './PrivateBalance';
-import { originOfEntry, originText } from './receivedPayments';
+import { originOfEntry, originText, spentText } from './receivedPayments';
 import { Rows, rowsOf, short } from './Rows';
 
 /**
@@ -247,9 +247,9 @@ export function ShieldedScreen() {
         title="Private payment"
         rows={received?.payments ?? []}
         label={payment =>
-          `${payment.credits} credits ${originText(payment.paidTo)}, ${
-            payment.isSpent ? 'spent' : 'not spent'
-          }`
+          `${payment.credits} credits ${originText(payment.paidTo)}${spentText(
+            payment,
+          )}`
         }
       />
 

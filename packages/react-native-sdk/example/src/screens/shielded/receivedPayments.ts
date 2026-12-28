@@ -14,6 +14,7 @@ import type {
   ReceivedShieldedPayment,
   ReceivedShieldedPayments,
   ShieldedActivityEntry,
+  ShieldedBalanceState,
   ShieldedIdentityBalance,
 } from '@dashevo/react-native-sdk';
 import { platformRefusalNote } from '../../format';
@@ -47,6 +48,14 @@ export function originText(paidTo: PaidShieldedAddress): string {
     default:
       return "at the identity's own private address";
   }
+}
+
+/**
+ * Follows a payment that is known to be spent. The other case is not said: one that
+ * a move holds which may have been sent is not known to be spent, nor to be there.
+ */
+export function spentText(payment: ReceivedShieldedPayment): string {
+  return payment.isSpent ? ', spent' : '';
 }
 
 /** Shown with a payment that its receiver cannot use alone. */
@@ -135,6 +144,21 @@ export function balanceText(balance: ShieldedIdentityBalance | null): string {
     default:
       return 'Not read yet';
   }
+}
+
+/**
+ * Credits of `account` that a payment holds which is not settled yet, `null` where
+ * none are. The private balance leaves them out, and they are not gone.
+ */
+export function reservedOf(
+  state: ShieldedBalanceState | undefined,
+  account: number,
+): string | null {
+  const credits =
+    state?.kind === 'ready'
+      ? state.accounts.find(row => row.account === account)?.reservedCredits
+      : undefined;
+  return credits === undefined || credits === '0' ? null : credits;
 }
 
 /** Why nothing can be moved although there is a balance, `null` where that is not so. */

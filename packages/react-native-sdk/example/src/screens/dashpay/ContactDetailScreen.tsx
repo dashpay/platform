@@ -41,6 +41,7 @@ import {
   NEEDS_OTHERS_NOTE,
   NOT_KNOWN_YET_NOTE,
   paymentsOfContact,
+  spentText,
 } from '../shielded/receivedPayments';
 import { StartSpv } from '../sync/StartSpv';
 import { Flow } from '../wallet/parts';
@@ -198,9 +199,9 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           title="Received privately"
           rows={receivedPrivately.map(payment => ({
             key: payment.noteCommitment,
-            title: `received ${creditsToDash(payment.credits)}, ${
-              payment.isSpent ? 'spent' : 'not spent'
-            }`,
+            title: `received ${creditsToDash(payment.credits)}${spentText(
+              payment,
+            )}`,
             detail: [
               payment.firstSeenMs === null
                 ? 'Date not known'

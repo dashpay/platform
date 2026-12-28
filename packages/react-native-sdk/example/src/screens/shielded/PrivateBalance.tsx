@@ -4,7 +4,8 @@
  * page of the reference apps offers it (`PrivateBalanceSection`). Both are read
  * by a button, as this app makes no call by itself.
  *
- * testIDs: `identity.privateBalance`, `identity.privateBalance.belowFee`,
+ * testIDs: `identity.privateBalance`, `identity.privateBalance.reserved`,
+ * `identity.privateBalance.belowFee`,
  * `privateBalance.move.amount`, `privateBalance.move.rest`, and the flows
  * `identity.privateBalance.read` and `identity.privateBalance.move`. While a move
  * runs: `identity.privateBalance.moving`. While one may have been sent:
@@ -13,6 +14,7 @@
 import React from 'react';
 import {
   receivedShieldedPayments,
+  shieldedBalance,
   shieldedIdentityBalance,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -30,12 +32,15 @@ import {
   creditsToDash,
   movePrivateBalance,
   releaseMove,
+  reservedOf,
   useMoves,
 } from './receivedPayments';
 
 interface Read {
   balance: ShieldedIdentityBalance;
   received: ReceivedShieldedPayments;
+  /** What an unsettled payment holds of it, not in the balance. */
+  reserved: string | null;
 }
 
 export function PrivateBalance({
@@ -56,6 +61,7 @@ export function PrivateBalance({
   );
   const balance = read?.balance ?? null;
   const received = read?.received ?? null;
+  const reserved = read?.reserved ?? null;
   const belowFee = belowFeeText(balance, received);
   const movable =
     balance?.kind === 'available' && (received?.movableCredits ?? '0') !== '0'
@@ -77,13 +83,21 @@ export function PrivateBalance({
       walletId,
       identityId,
     );
+    const wallet = await shieldedBalance(managerId, walletId);
     const nextBalance = await readBalance();
     // Two reads: only of one moment do they say what stays and what the fee takes
     if (balanceText(before) !== balanceText(nextBalance)) {
       setRead(null);
       throw new Error('The balance changed while it was read. Read it again.');
     }
-    setRead({ balance: nextBalance, received: nextReceived });
+    setRead({
+      balance: nextBalance,
+      received: nextReceived,
+      reserved:
+        nextBalance.kind === 'available'
+          ? reservedOf(wallet?.state, nextBalance.account)
+          : null,
+    });
     return nextBalance;
   };
 
@@ -97,6 +111,13 @@ export function PrivateBalance({
         label="Private balance"
         value={balanceText(balance)}
       />
+      {reserved === null ? null : (
+        <Line
+          testID="identity.privateBalance.reserved"
+          label="Held by a payment that is not settled yet"
+          value={creditsToDash(reserved)}
+        />
+      )}
       {belowFee === null ? null : (
         <Line
           testID="identity.privateBalance.belowFee"
