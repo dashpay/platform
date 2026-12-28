@@ -199,7 +199,10 @@ extension ManagedPlatformWallet {
     /// is loaded again; nothing is stored or sent.
     ///
     /// Throws, with nothing recorded: `assetLockNotTracked` for a lock the
-    /// wallet does not track; `assetLockAlreadyConsumed` for one that was used
+    /// wallet does not track, and for one no refusal has named since it was
+    /// built or the wallet was loaded: the warning was about an earlier lock at
+    /// this outpoint, and a new payment is refused again when this one stands
+    /// against it; `assetLockAlreadyConsumed` for one that was used
     /// meanwhile, whose payment may have gone through, so read the wallet's
     /// identities again before paying; `invalidParameter` for one that funds
     /// no registration or top-up of an identity.

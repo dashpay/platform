@@ -18,9 +18,10 @@ struct UnfinishedLockRefusal: Equatable, Sendable {
 
     /// Records the user's "pay anyway" for every lock the refusal named.
     ///
-    /// A lock used meanwhile, or no longer tracked, refuses no payment, so
-    /// there is nothing to agree to and the others follow. Any other error
-    /// ends it: the new payment would only be refused again.
+    /// A lock used meanwhile, or no longer the one the refusal named, leaves
+    /// nothing to agree to, and the others follow: Rust judges the new payment
+    /// afresh and refuses it again if it has to. Any other error ends it: the
+    /// new payment would only be refused again.
     static func acknowledge(
         _ outPoints: [String],
         with acknowledge: @MainActor (AssetLockBuiltOutPoint) async throws -> Void

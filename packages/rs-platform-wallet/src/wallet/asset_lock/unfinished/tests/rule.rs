@@ -75,11 +75,29 @@ impl Tracking {
         self.refusal(payment, Some(&wallet_seed)).await
     }
 
+    /// Acknowledge the lock at [`out_point`], which a refusal of `payment` names.
+    async fn acknowledge_for(&self, payment: NewLockPayment) {
+        let refusal = self.refusal_of(payment).await.expect("a refusal");
+        assert_eq!(refusal.out_points, [out_point()]);
+        self.acknowledge(out_point()).await.unwrap();
+    }
+
     async fn acknowledge(&self, out_point: OutPoint) -> WalletResult<()> {
         self.wallet
             .identity()
             .acknowledge_unfinished_lock(&out_point)
             .await
+    }
+
+    /// Remove the lock at [`out_point`], as a rejected broadcast does, and build it again there as
+    /// a top-up of `identity`.
+    async fn build_again_for(&self, identity: &Identity) {
+        let mut rebuilt = self.row().await;
+        rebuilt.identity_recipient = Some(identity.id());
+        let asset_locks = self.wallet.asset_locks();
+        asset_locks.untrack_asset_lock(&out_point()).await;
+        assert_eq!(self.listed().await, []);
+        asset_locks.track_asset_lock(rebuilt).await;
     }
 
     /// Record `identity_id` as the one the lock at [`out_point`] pays.
@@ -417,7 +435,7 @@ async fn should_let_a_payment_pass_beside_an_acknowledged_lock_until_another_is_
     let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
     assert!(!tracking.listed().await[0].acknowledged);
 
-    tracking.acknowledge(out_point()).await.unwrap();
+    tracking.acknowledge_for(Registration).await;
 
     assert_eq!(tracking.refusal_of(Registration).await, None);
     // Still there to resume.
@@ -435,7 +453,7 @@ async fn should_let_a_payment_pass_beside_an_acknowledged_lock_until_another_is_
 #[tokio::test]
 async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_again() {
     let mut tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
-    tracking.acknowledge(out_point()).await.unwrap();
+    tracking.acknowledge_for(Registration).await;
     let row = tracking.row().await;
 
     tracking
@@ -455,6 +473,7 @@ async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_a
         .unwrap();
     tracking.put_row(row).await;
 
+    assert_not_tracked(tracking.acknowledge(out_point()).await, out_point());
     assert!(!tracking.listed().await[0].acknowledged);
     assert_eq!(
         tracking.refusal_of(Registration).await,
@@ -462,23 +481,48 @@ async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_a
     );
 }
 
+fn assert_not_tracked(answer: WalletResult<()>, out_point: OutPoint) {
+    assert!(
+        matches!(answer, Err(PlatformWalletError::AssetLockNotTracked(lock)) if lock == out_point),
+        "{answer:?}"
+    );
+}
+
+/// The lock is rejected and built again for another identity while the warning is open.
+#[tokio::test]
+async fn should_not_take_the_answer_to_an_old_warning_for_a_lock_built_again_at_its_outpoint() {
+    let tracking = Tracking::lock(Platform::default(), IdentityTopUpNotBound, Built).await;
+    tracking.record_recipient(another_identity().id()).await;
+    assert_eq!(
+        tracking.refusal_of(top_up_of(&another_identity())).await,
+        held_on(out_point())
+    );
+    tracking.build_again_for(&registered_identity()).await;
+
+    assert_not_tracked(tracking.acknowledge(out_point()).await, out_point());
+
+    assert!(!tracking.listed().await[0].acknowledged);
+    // A warning about the new lock is another matter.
+    tracking
+        .acknowledge_for(top_up_of(&registered_identity()))
+        .await;
+    assert!(tracking.listed().await[0].acknowledged);
+}
+
 /// Rejection cleanup removes a lock, and a build for another identity can recreate its outpoint.
 #[tokio::test]
 async fn should_ask_about_a_lock_built_again_at_the_outpoint_of_an_acknowledged_one() {
     let tracking = Tracking::lock(Platform::default(), IdentityTopUpNotBound, Built).await;
     tracking.record_recipient(another_identity().id()).await;
-    tracking.acknowledge(out_point()).await.unwrap();
+    tracking
+        .acknowledge_for(top_up_of(&another_identity()))
+        .await;
     assert_eq!(
         tracking.refusal_of(top_up_of(&another_identity())).await,
         None
     );
 
-    let mut rebuilt = tracking.row().await;
-    rebuilt.identity_recipient = Some(registered_identity().id());
-    let asset_locks = tracking.wallet.asset_locks();
-    asset_locks.untrack_asset_lock(&out_point()).await;
-    assert_eq!(tracking.listed().await, []);
-    asset_locks.track_asset_lock(rebuilt).await;
+    tracking.build_again_for(&registered_identity()).await;
 
     assert!(!tracking.listed().await[0].acknowledged);
     assert_eq!(
@@ -490,11 +534,9 @@ async fn should_ask_about_a_lock_built_again_at_the_outpoint_of_an_acknowledged_
 #[tokio::test]
 async fn should_acknowledge_only_an_unfinished_lock_of_a_registration_or_top_up() {
     let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
-    let unknown = other_out_point(0x90);
-    assert!(matches!(
-        tracking.acknowledge(unknown).await,
-        Err(PlatformWalletError::AssetLockNotTracked(lock)) if lock == unknown
-    ));
+    for not_named in [other_out_point(0x90), out_point()] {
+        assert_not_tracked(tracking.acknowledge(not_named).await, not_named);
+    }
 
     let used = Tracking::lock(Platform::default(), IdentityTopUp, Consumed).await;
     assert!(matches!(
