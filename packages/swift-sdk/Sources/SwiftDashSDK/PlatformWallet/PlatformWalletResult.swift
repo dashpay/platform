@@ -1467,10 +1467,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// execute can pay twice. Nothing was built or sent. Read what takes each
     /// lock further from `ManagedPlatformWallet.unfinishedAssetLocks()`: resume
     /// one, or warn the user, acknowledge every one of them
-    /// (`acknowledgeUnfinishedAssetLock`) and call again. `payment` is
-    /// `.notSent` for a registration, whose slot is free again; a refused
-    /// top-up names the lock to resume (`.lockHeld`) when there is one. So
-    /// recognise the refusal by this case, not by its class.
+    /// (`acknowledgeUnfinishedAssetLock`, which also says when not to pay) and
+    /// call again. `payment` is `.notSent` for a registration, whose slot is
+    /// free again; a refused top-up names the lock to resume (`.lockHeld`) when
+    /// there is one. So recognise the refusal by this case, not by its class.
     case unfinishedAssetLocks(outPoints: [String], payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than

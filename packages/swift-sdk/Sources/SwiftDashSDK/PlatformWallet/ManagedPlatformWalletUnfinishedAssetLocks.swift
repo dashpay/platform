@@ -198,14 +198,20 @@ extension ManagedPlatformWallet {
     /// and can still be resumed. It holds for this lock only, until the wallet
     /// is loaded again; nothing is stored or sent.
     ///
-    /// Throws, with nothing recorded: `assetLockNotTracked` for a lock the
-    /// wallet does not track, and for one no refusal has named since it was
-    /// built or the wallet was loaded: the warning was about an earlier lock at
-    /// this outpoint, and a new payment is refused again when this one stands
-    /// against it; `assetLockAlreadyConsumed` for one that was used
-    /// meanwhile, whose payment may have gone through, so read the wallet's
-    /// identities again before paying; `invalidParameter` for one that funds
-    /// no registration or top-up of an identity.
+    /// Throws, with nothing recorded. The first two need opposite answers from
+    /// the app:
+    /// - `assetLockNotTracked`: pass over this lock and go on. The wallet does
+    ///   not track it, or no refusal has named it since it was built or the
+    ///   wallet was loaded: the warning was about an earlier lock at this
+    ///   outpoint. The new payment is refused again when this one stands
+    ///   against it.
+    /// - `assetLockAlreadyConsumed`: stop, do not pay. The lock was used
+    ///   meanwhile, so its payment may have gone through, and the wallet no
+    ///   longer refuses a new one beside it. Tell the user, and pay only when
+    ///   they confirm again. The lock keeps throwing this, so pass over it
+    ///   then.
+    /// - `invalidParameter`: the lock funds no registration or top-up of an
+    ///   identity.
     public func acknowledgeUnfinishedAssetLock(outPoint: AssetLockBuiltOutPoint) async throws {
         let handle = self.handle
         try await Task.detached(priority: .userInitiated) { [self] in

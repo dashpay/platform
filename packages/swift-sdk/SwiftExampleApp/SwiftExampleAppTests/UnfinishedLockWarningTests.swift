@@ -194,11 +194,14 @@ final class UnfinishedLockWarningTests: XCTestCase {
 
     // MARK: - pay anyway
 
-    /// A lock used or dropped meanwhile refuses nothing, so the ones after it
-    /// are still acknowledged and the payment goes on.
+    /// A lock that is gone, or used as the warning said, refuses nothing, so
+    /// the ones after it are still acknowledged and the payment goes on.
     func testShouldAcknowledgeEveryLockAndPassOverTheOnesThatAreGone() async throws {
         var asked: [AssetLockBuiltOutPoint] = []
-        try await UnfinishedLockRefusal.acknowledge(refusal(naming: [1, 2, 3]).outPoints) { lock in
+        try await UnfinishedLockRefusal.acknowledge(
+            refusal(naming: [1, 2, 3]).outPoints,
+            shownAsFinished: [outPoint(1).outPointHex]
+        ) { lock in
             asked.append(lock)
             if lock == self.outPoint(1) { throw PlatformWalletError.assetLockAlreadyConsumed("used") }
             if lock == self.outPoint(2) { throw PlatformWalletError.assetLockNotTracked("gone") }
@@ -206,10 +209,43 @@ final class UnfinishedLockWarningTests: XCTestCase {
         XCTAssertEqual(asked, [outPoint(1), outPoint(2), outPoint(3)])
     }
 
+    /// The wallet can settle a lock in the background while the warning still
+    /// shows it as unfinished. Rust no longer counts a used lock, so nothing
+    /// but this stops a second payment the user did not agree to.
+    func testShouldNotPayWhenALockShownAsUnfinishedWasUsed() async throws {
+        let refusal = refusal(.topUp, naming: [1])
+        let used: @MainActor (AssetLockBuiltOutPoint) async throws -> Void = { _ in
+            throw PlatformWalletError.assetLockAlreadyConsumed("used")
+        }
+        func shownAsFinished(_ rows: [Row], readFailed: Bool = false) -> Set<String> {
+            let warnings = UnfinishedLockWarning.warnings(
+                for: refusal, rows: rows, readFailed: readFailed, isRunning: { _ in false }
+            )
+            return Set(warnings.filter(\.saysFinished).map(\.outPoint))
+        }
+        let listed = row(1, .topUpIdentity(identityId: identity))
+        for shown in [shownAsFinished([listed]), shownAsFinished([], readFailed: true)] {
+            do {
+                try await UnfinishedLockRefusal.acknowledge(
+                    refusal.outPoints, shownAsFinished: shown, with: used
+                )
+                XCTFail("the user has not been told that the lock was used")
+            } catch let error as UnfinishedLockRefusal.UsedMeanwhile {
+                XCTAssertTrue(error.localizedDescription.contains("may have gone through"), error.localizedDescription)
+            }
+        }
+        // The list read again leaves the used lock out, and the user agrees to that.
+        try await UnfinishedLockRefusal.acknowledge(
+            refusal.outPoints, shownAsFinished: shownAsFinished([]), with: used
+        )
+    }
+
     func testShouldNotPayWhenAnAcknowledgementFails() async {
         var asked = 0
         do {
-            try await UnfinishedLockRefusal.acknowledge(refusal(naming: [1, 2]).outPoints) { _ in
+            try await UnfinishedLockRefusal.acknowledge(
+                refusal(naming: [1, 2]).outPoints, shownAsFinished: []
+            ) { _ in
                 asked += 1
                 throw PlatformWalletError.invalidParameter("not an identity lock")
             }
@@ -220,7 +256,7 @@ final class UnfinishedLockWarningTests: XCTestCase {
         }
         XCTAssertEqual(asked, 1)
         do {
-            try await UnfinishedLockRefusal.acknowledge(["not an outpoint"]) { _ in }
+            try await UnfinishedLockRefusal.acknowledge(["not an outpoint"], shownAsFinished: []) { _ in }
             XCTFail("text that names no lock acknowledges nothing")
         } catch {}
     }

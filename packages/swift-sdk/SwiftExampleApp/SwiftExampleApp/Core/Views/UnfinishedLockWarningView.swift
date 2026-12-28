@@ -12,8 +12,9 @@ struct UnfinishedLockWarningView: View {
     struct Actions {
         /// Takes the row's lock further through the app's resume.
         let resume: (Row) -> Void
-        /// Acknowledges the locks and starts the payment again.
-        let payAnyway: () async throws -> Void
+        /// Acknowledges the locks and starts the payment again. Takes the
+        /// outpoints the warning showed as finished when the user tapped.
+        let payAnyway: (_ shownAsFinished: Set<String>) async throws -> Void
     }
 
     let refusal: UnfinishedLockRefusal
@@ -144,15 +145,20 @@ struct UnfinishedLockWarningView: View {
 
     @ViewBuilder
     private func payAnywayButton(_ actions: Actions) -> some View {
+        let shownAsFinished = Set(warnings.filter(\.saysFinished).map(\.outPoint))
         Button {
             isPaying = true
             payError = nil
             Task {
                 defer { isPaying = false }
                 do {
-                    try await actions.payAnyway()
+                    try await actions.payAnyway(shownAsFinished)
                 } catch {
                     payError = error.localizedDescription
+                    // The wallet may have settled a lock in the background
+                    // since the last read. The next tap is about what the
+                    // warning shows then.
+                    await model.reload(from: manager.walletsInFixedOrder)
                 }
             }
         } label: {
@@ -164,7 +170,7 @@ struct UnfinishedLockWarningView: View {
         .disabled(isPaying || !hasRead)
         .accessibilityIdentifier("unfinishedWarning.payAnyway")
         if let payError {
-            Text("Nothing was paid: \(payError)")
+            Text("No new payment was made: \(payError)")
                 .font(.footnote)
                 .foregroundColor(.red)
                 .accessibilityIdentifier("unfinishedWarning.error")
