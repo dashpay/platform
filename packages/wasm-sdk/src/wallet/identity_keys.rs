@@ -355,15 +355,14 @@ impl WasmSdk {
     /// indices in a row hold none. The index is looked up by the `ML_DSA_65_ECDSA_P384` key
     /// `newIdentityKeys` registers, by the secp256k1 key of a wallet's BIP32 identity path
     /// (every identity a wallet registered before protocol version 16 carries it), and by a
-    /// MASTER key of each other post-quantum signature type the seed derives and Platform
-    /// indexes by its hash (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_44`). Where none of these
-    /// finds an identity, it is looked up by the hash of the secp256k1 key (`ECDSA_HASH160`), which
-    /// older versions of Dash Evo Tool registered. Anyone can register an identity naming a hash,
-    /// so one found by it is returned only when the seed gives every key that can sign for it; its
-    /// index counts as used either way. Resolves to the identities found, in index order, each with
-    /// its index. Identities registered at the same index with MASTER keys of different types are
-    /// all returned, under that index, except one found only by the hash, which is not looked for
-    /// where another was found.
+    /// MASTER key of each other type the seed derives and Platform takes a new MASTER key of
+    /// (`SLH_DSA_SHA2_128S`). Where none of these finds an identity, it is looked up by the hash of
+    /// the secp256k1 key (`ECDSA_HASH160`), which older versions of Dash Evo Tool registered.
+    /// Anyone can register an identity naming a hash, so one found by it is returned only when the
+    /// seed gives every key that can sign for it; its index counts as used either way. Resolves to
+    /// the identities found, in index order, each with its index. Identities registered at the
+    /// same index with MASTER keys of different types are all returned, under that index, except
+    /// one found only by the hash, which is not looked for where another was found.
     ///
     /// Finding an identity is not having its keys: `identitySignerFromSeed` signs with the keys
     /// of the seed's own trees, and holds none for an identity registered with the BIP32

@@ -390,7 +390,9 @@ mod tests {
             KeyType::EDDSA_25519_HASH160 as u8,
             KeyType::ML_KEM_768 as u8,
             KeyType::ML_KEM_768_ECDH_P384 as u8,
-            14,
+            // Signs, and the wallet derives no key of the type.
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 as u8,
+            15,
             0xFF,
         ] {
             assert_eq!(
@@ -502,7 +504,8 @@ mod tests {
                 "predicate and sign export disagree for key type {key_type} ({code:?})"
             );
             // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
-            // ML_DSA_65_HASH256, ECDSA_P384, ML_DSA_65_ECDSA_P384 and ML_DSA_44.
+            // ML_DSA_65_HASH256, ECDSA_P384, ML_DSA_65_ECDSA_P384 and ML_DSA_44. Not
+            // ML_DSA_65_ECDSA_P384_HASH256 (14), which signs but is not derived.
             assert_eq!(
                 signs,
                 [0, 2, 5, 8, 9, 10, 11, 12].contains(&key_type),

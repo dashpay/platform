@@ -1219,7 +1219,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
     ErrorInvitationVoucherTooSmall = 109,
 
-    /// The wallet has no durable pending-batch store.
+    /// The wallet has no durable pending-batch store available: its manager has not configured
+    /// shielded support (`platform_wallet_manager_configure_shielded`, which a build without
+    /// the `shielded` feature does not have) and no Rust caller attached one. Once configured,
+    /// every wallet of the manager has the store, with no shielded binding.
     ErrorPendingBatchStoreUnavailable = 110,
     /// No stored batch matches this wallet, identity and intent.
     ErrorPendingBatchNotFound = 111,
@@ -1327,7 +1330,7 @@ pub enum PlatformWalletFFIResultCode {
     /// refuse a key an identity update adds or the limits a key limits update
     /// would leave a key with: a key type that may no longer be added (an
     /// `ECDSA_HASH160` key from protocol version 16, consensus error 10541),
-    /// or a temporary classical key with a total budget or an expiry beyond
+    /// a MASTER key of a type that may not be one (10543), or a temporary classical key with a total budget or an expiry beyond
     /// what such a key may carry (10542, and 40223, which the network charges
     /// for). Refused before anything was signed or sent: not sent, nothing
     /// was charged. Not retryable as it is: the host changes the key or the
@@ -2636,6 +2639,10 @@ impl PlatformWalletFFIResult {
             // same class the boundary itself rejects with this code, so both
             // sides agree instead of one reporting a not-found or an internal
             // failure for a bad argument.
+            // The caller named a key the wallet does not disable; the text says why.
+            PlatformWalletError::IdentityKeyDisableRefused(_) => {
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            }
             PlatformWalletError::InvalidParameter(..) => {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             }
@@ -3279,6 +3286,7 @@ mod tests {
     use platform_wallet::spv::MasternodeListNotCurrentError::{
         BehindTip, Disabled, NotRunning, Syncing, TipStale,
     };
+    use platform_wallet::wallet::identity::network::KeyDisableRefusal;
     use std::ffi::CStr;
 
     #[test]
@@ -4212,6 +4220,10 @@ mod tests {
             (
                 PlatformWalletError::IdentityKeysUpdateRefused("refused".into()),
                 PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused,
+            ),
+            (
+                KeyDisableRefusal::LastTransferKey { key_id: 3 }.into(),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
             ),
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),

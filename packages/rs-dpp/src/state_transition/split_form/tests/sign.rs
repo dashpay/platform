@@ -111,6 +111,9 @@ fn valid(key: &IdentityPublicKey, data: &[u8], sig: &[u8]) -> bool {
         KeyType::ML_DSA_65_ECDSA_P384 => {
             strict::verify_ml_dsa_65_ecdsa_p384(data, sig, pk, &[]).is_ok()
         }
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+            strict::verify_ml_dsa_65_ecdsa_p384_hash256(data, sig, pk).is_ok()
+        }
         KeyType::BLS12_381 => strict::verify_bls(data, sig, pk).is_ok(),
         KeyType::ML_DSA_44 => strict::verify_ml_dsa_44(data, sig, pk, &[]).is_ok(),
         KeyType::ML_DSA_65 => strict::verify_ml_dsa_65(data, sig, pk, &[]).is_ok(),
@@ -177,6 +180,11 @@ async fn should_normalize_external_p384() {
 #[tokio::test]
 async fn should_normalize_external_composite() {
     external_p384(KeyType::ML_DSA_65_ECDSA_P384, 80).await;
+}
+
+#[tokio::test]
+async fn should_normalize_an_external_composite_behind_its_public_key() {
+    external_p384(KeyType::ML_DSA_65_ECDSA_P384_HASH256, 80).await;
 }
 
 async fn external_p384(ty: KeyType, len: usize) {
@@ -254,6 +262,7 @@ async fn should_sign_the_declared_identity_key_for_every_scheme() {
     for (ty, len) in FULL_KEYS.into_iter().chain([
         (KeyType::ECDSA_HASH160, 32),
         (KeyType::ML_DSA_65_HASH256, 32),
+        (KeyType::ML_DSA_65_ECDSA_P384_HASH256, 80),
     ]) {
         let sk = vec![5; len];
         let key = key(ty, &sk);

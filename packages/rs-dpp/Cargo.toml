@@ -19,7 +19,7 @@ authors = [
 # which ML_KEM_768 and ML_KEM_1024 key data is an encapsulation key (the FIPS 203 section 7.2
 # check), its `ecdsa-p384` module decides which ECDSA_P384 keys are points of the curve and which
 # of their signatures verify, its `ml-dsa-ecdsa-p384` module decides which ML_DSA_65_ECDSA_P384
-# composite signatures verify, its `ml-kem-ecdh-p384` module decides which ML_KEM_768_ECDH_P384
+# and ML_DSA_65_ECDSA_P384_HASH256 composite signatures verify, its `ml-kem-ecdh-p384` module decides which ML_KEM_768_ECDH_P384
 # key data is a composite encapsulation key, and each derives the key pair of a seed or a private
 # key. It pins the scheme crates exactly; see the pinned vectors in src/util/ml_dsa_65.rs,
 # src/util/ml_dsa_44.rs, src/util/slh_dsa_sha2_128s.rs, src/util/ml_kem.rs, src/util/ecdsa_p384.rs,

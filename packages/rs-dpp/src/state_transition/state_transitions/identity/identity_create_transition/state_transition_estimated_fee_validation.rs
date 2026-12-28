@@ -313,35 +313,35 @@ mod tests {
     }
 
     /// A key's proof of possession is counted at what execution charges for it
-    /// (`KeyType::proof_of_possession_verify_cost`): nothing for an `ML_DSA_65_HASH256` key,
-    /// which is added without a signature, though a signature made with one costs its full
-    /// rate.
+    /// (`KeyType::proof_of_possession_verify_cost`): nothing for an `ML_DSA_65_HASH256` or an
+    /// `ML_DSA_65_ECDSA_P384_HASH256` key, which is added without a signature, though a
+    /// signature made with one costs its full rate.
     #[test]
     fn should_count_no_proof_of_possession_for_a_key_added_without_one() {
         let latest = PlatformVersion::latest();
-        let hash_key = key(0, KeyType::ML_DSA_65_HASH256, None);
-        assert!(
-            KeyType::ML_DSA_65_HASH256
-                .signature_verify_cost(latest)
-                .expect("a cost")
-                > 0
-        );
-        let storage = &latest.fee_version.storage;
-        let stored_bytes = IDENTITY_STORAGE_BYTES
-            + ASSET_LOCK_OUTPOINT_STORAGE_BYTES
-            + hash_key.serialize_to_bytes().expect("serializes").len() as u64
-            + KEY_STORAGE_OVERHEAD_BYTES;
-        let fee = stored_bytes * storage.storage_disk_usage_credit_per_byte
-            + stored_bytes
-                * storage.storage_processing_credit_per_byte
-                * PROCESSING_CHARGES_PER_STORED_BYTE;
-        assert_eq!(
-            IdentityCreateTransition::estimated_fee_for_keys([&hash_key], 0, latest)
-                .expect("an estimate"),
-            fee + fee * ESTIMATE_MARGIN_PERCENT / 100
-                + (512 + hash_key.serialize_to_bytes().unwrap().len() as u64)
-                    * latest.fee_version.archive.transaction_credit_per_byte
-        );
+        for key_type in [
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+        ] {
+            let hash_key = key(0, key_type, None);
+            assert!(key_type.signature_verify_cost(latest).expect("a cost") > 0);
+            let storage = &latest.fee_version.storage;
+            let stored_bytes = IDENTITY_STORAGE_BYTES
+                + ASSET_LOCK_OUTPOINT_STORAGE_BYTES
+                + hash_key.serialize_to_bytes().expect("serializes").len() as u64
+                + KEY_STORAGE_OVERHEAD_BYTES;
+            let fee = stored_bytes * storage.storage_disk_usage_credit_per_byte
+                + stored_bytes
+                    * storage.storage_processing_credit_per_byte
+                    * PROCESSING_CHARGES_PER_STORED_BYTE;
+            assert_eq!(
+                IdentityCreateTransition::estimated_fee_for_keys([&hash_key], 0, latest)
+                    .expect("an estimate"),
+                fee + fee * ESTIMATE_MARGIN_PERCENT / 100
+                    + (512 + hash_key.serialize_to_bytes().unwrap().len() as u64)
+                        * latest.fee_version.archive.transaction_credit_per_byte
+            );
+        }
     }
 
     /// The funding estimate is never below the version's processing floor, nor below the fee

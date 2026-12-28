@@ -10,7 +10,7 @@ use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
-use dpp::util::{ecdsa_p384, ml_dsa_65};
+use dpp::util::{ecdsa_p384, ml_dsa_65, slh_dsa_sha2_128s};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use test_case::test_case;
@@ -32,7 +32,7 @@ fn sdk_on(network: Option<u32>) -> Sdk {
 /// A new identity with one AUTHENTICATION MASTER key of `key_type`.
 fn identity_with_master_key(key_type: KeyType) -> Identity {
     let data = match key_type {
-        KeyType::ML_DSA_65 => ml_dsa_65::public_key_from_seed(&[3; 32]),
+        KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
         _ => vec![2; 33],
     };
     let key: IdentityPublicKey = IdentityPublicKeyV0 {
@@ -84,7 +84,7 @@ async fn should_check_at_the_networks_proved_version_not_the_sdks() {
         .expect("a classical master key is taken at 15");
     assert!(std::ptr::eq(checked.identity(), &classical));
 
-    let post_quantum = identity_with_master_key(KeyType::ML_DSA_65);
+    let post_quantum = identity_with_master_key(KeyType::SLH_DSA_SHA2_128S);
     let refused = CheckedIdentityCreate::check_now(&sdk, &post_quantum).await;
     assert!(
         matches!(
@@ -100,7 +100,7 @@ async fn should_check_at_the_networks_proved_version_not_the_sdks() {
     let sdk = sdk_on(Some(16));
     CheckedIdentityCreate::check_now(&sdk, &post_quantum)
         .await
-        .expect("an ML_DSA_65 master key is taken at 16");
+        .expect("an SLH_DSA_SHA2_128S master key is taken at 16");
 }
 
 /// With no proved version the keys cannot be checked, so nothing goes ahead: a mock SDK with no
@@ -108,7 +108,7 @@ async fn should_check_at_the_networks_proved_version_not_the_sdks() {
 #[tokio::test]
 async fn should_refuse_when_the_networks_version_cannot_be_proved() {
     let sdk = sdk_on(None);
-    let identity = identity_with_master_key(KeyType::ML_DSA_65);
+    let identity = identity_with_master_key(KeyType::SLH_DSA_SHA2_128S);
     let refused = CheckedIdentityCreate::check_now(&sdk, &identity).await;
     assert!(
         matches!(
@@ -130,7 +130,7 @@ async fn should_check_temporary_bounds_before_creating_an_identity() {
             .max_temporary_classical_key_lifetime_ms
             .unwrap();
     sdk.mock_verified_block_time(now).unwrap();
-    let mut identity = identity_with_master_key(KeyType::ML_DSA_65);
+    let mut identity = identity_with_master_key(KeyType::SLH_DSA_SHA2_128S);
     let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 1,
         purpose: Purpose::AUTHENTICATION,
@@ -223,7 +223,7 @@ async fn should_check_expiry_on_create_even_without_temporary_bounds(
     let mut identity = identity_with_master_key(if network <= 15 {
         KeyType::ECDSA_SECP256K1
     } else {
-        KeyType::ML_DSA_65
+        KeyType::SLH_DSA_SHA2_128S
     });
     let sdk = sdk_on(Some(network));
     identity.add_public_key(key.clone().with_limits(None, Some(u64::MAX)));

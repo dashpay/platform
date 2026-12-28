@@ -108,7 +108,7 @@ export type ShieldedIdentityKeyBounds =
  * One public key of an identity to register: Swift
  * `ManagedPlatformWallet.IdentityPubkey`, Kotlin `IdentityPubkey`. The
  * numbers are the protocol's: `keyType` as rs-dpp numbers `KeyType`
- * (0 ECDSA_SECP256K1 ... 13 ML_KEM_768_ECDH_P384), `purpose` (0 AUTHENTICATION ...
+ * (0 ECDSA_SECP256K1 ... 14 ML_DSA_65_ECDSA_P384_HASH256), `purpose` (0 AUTHENTICATION ...
  * 6 OWNER) and `securityLevel` (0 MASTER ... 3 MEDIUM).
  */
 export interface ShieldedIdentityKey {

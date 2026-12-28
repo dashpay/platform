@@ -678,6 +678,13 @@ pub unsafe extern "C" fn platform_wallet_manager_prepare_shielded_identity_addre
 /// `ErrorWalletOperation`: the SQLite handle is opened once and
 /// can't be repointed mid-flight.
 ///
+/// The same file keeps the atomic batches the manager's wallets sign.
+/// From this call on the batch calls (`platform_wallet_batch_execute`
+/// and the three `platform_wallet_batch_*_pending` calls) work for
+/// every wallet of the manager, the ones created or loaded later
+/// included, with no `bind_shielded` and no seed. Before it they
+/// return `ErrorPendingBatchStoreUnavailable` (110).
+///
 /// # Safety
 /// - `db_path_cstr` must be a valid NUL-terminated UTF-8 C string.
 #[no_mangle]

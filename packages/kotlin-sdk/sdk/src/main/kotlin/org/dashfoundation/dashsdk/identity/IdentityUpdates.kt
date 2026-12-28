@@ -77,13 +77,14 @@ enum class KeyType(val ffiValue: Int) {
     /**
      * Post-quantum composite of [ML_DSA_65] and [ECDSA_P384] (RFC 10073), from
      * protocol version 16; a signature is valid only when both halves verify.
-     * Allowed wherever [ML_DSA_65] is: every signing purpose and security
-     * level, MASTER included, never ENCRYPTION or DECRYPTION. Its data is the
+     * Allowed for every signing purpose at the security levels Platform gives
+     * that purpose (TRANSFER at CRITICAL only), never ENCRYPTION or
+     * DECRYPTION; the type of a new identity's MASTER key. Its data is the
      * 2,001-byte public key (the 1,952-byte ML-DSA-65 key, then the 49-byte
      * compressed P-384 point), its private key 80 bytes (the 32-byte ML-DSA-65
      * seed, then the 48-byte P-384 scalar), and each of its signatures is
-     * 3,405 bytes. The wallet derives it from its seed and stores its private
-     * key, but does not sign with this type yet.
+     * 3,405 bytes. The wallet derives it from its seed and signs with the
+     * stored private key, through Rust.
      */
     ML_DSA_65_ECDSA_P384(11),
 
@@ -110,6 +111,15 @@ enum class KeyType(val ffiValue: Int) {
      * key.
      */
     ML_KEM_768_ECDH_P384(13),
+
+    /**
+     * The hashed form of [ML_DSA_65_ECDSA_P384], from protocol version 16. Its
+     * data is the 32-byte SHA-256 of the 2,001-byte composite public key, and
+     * a signature carries the public key in front of the signature, 5,406
+     * bytes. The wallet does not derive this type; a stored private key (the
+     * same 80 bytes as [ML_DSA_65_ECDSA_P384]) signs with it, through Rust.
+     */
+    ML_DSA_65_ECDSA_P384_HASH256(14),
 }
 
 /**
@@ -337,6 +347,23 @@ class IdentityUpdates internal constructor(
         keyIds: List<Int>,
         signerHandle: Long,
     ) = update(walletHandle, identityId, emptyList(), keyIds, signerHandle)
+
+    /**
+     * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null
+     * when it may be: port of Swift's
+     * `ManagedPlatformWallet.identityKeyDisableRefusal(identityId:keyId:)`, bridging
+     * `platform_wallet_identity_key_disable_refusal`. Every rule is Rust's, judged on the
+     * identity as the wallet holds it; [update] refreshes the identity and checks again before
+     * anything is signed. Throws when the wallet or the identity is unknown.
+     */
+    suspend fun keyDisableRefusal(walletHandle: Long, identityId: ByteArray, keyId: Int): String? {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        require(keyId >= 0) { "keyId must be non-negative, got $keyId" }
+        return gate.op {
+            mapNativeErrors { TransactionsNative.identityKeyDisableRefusal(walletHandle, id, keyId) }
+        }
+    }
 
     /**
      * Add [addPublicKeys] and/or disable [disablePublicKeyIds] on

@@ -2,7 +2,6 @@
 
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::SignerRef;
-use super::signing_key::{CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS};
 use crate::WalletResult;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -29,7 +28,8 @@ use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_contract::{
-    ensure_private_document_entries_fit, PutContract,
+    ensure_private_document_entries_fit, PutContract, CONTRACT_CREATE_SIGNING_LEVELS,
+    CONTRACT_UPDATE_SIGNING_LEVELS,
 };
 use dash_sdk::platform::Fetch;
 
@@ -54,7 +54,10 @@ fn contract_signing_key(
             purposes: vec![Purpose::AUTHENTICATION],
             security_levels: security_levels.to_vec(),
             key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: format!("a contract-{transition} state transition"),
+            transition: format!(
+                "a contract-{transition} state transition, which no key with a budget or an \
+                 expiry can sign"
+            ),
         })
 }
 

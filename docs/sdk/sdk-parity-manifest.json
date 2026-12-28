@@ -10449,13 +10449,13 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:), resolvePendingBatch(identityId:intentId:) and retryPendingBatch(identityId:intentId:) wrap the three exports. Rust retries the stored transaction with its optional witness. Swift checks both ids for 32 bytes, reads firstContract in BatchIntent.WalletRecord and maps codes 110 to 113 to typed PlatformWalletError cases. BatchError.resolutionFailed carries the wallet error and any returned record. Its mayStillExecute follows Rust's MaybeSent class even for a seemingly settled record and defaults to true for a locally rejected id. BatchTransactionsView lists records before enabling signing and offers resolution on tap (DOC-21). Retry is SDK-only. Unit tests cover stored pairs, older attempts, error codes and id checks. Recovery after restart remains unverified on the simulator and network."
+          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:), resolvePendingBatch(identityId:intentId:) and retryPendingBatch(identityId:intentId:) wrap the three exports. Rust retries the stored transaction with its optional witness. Swift checks both ids for 32 bytes, reads firstContract in BatchIntent.WalletRecord and maps codes 110 to 113 to typed PlatformWalletError cases. BatchError.resolutionFailed carries the wallet error and any returned record. Its mayStillExecute follows Rust's MaybeSent class even for a seemingly settled record and defaults to true for a locally rejected id. BatchTransactionsView lists records before enabling signing and offers resolution on tap (DOC-21). The records are in the shielded store PlatformWalletManager.configureShielded(dbPath:) opens, which every wallet of the manager reads with no bindShielded. Retry is SDK-only. Unit tests cover stored pairs, older attempts, error codes and id checks. Recovery after restart remains unverified on the simulator and network."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.listPendingBatches, resolvePendingBatch and retryPendingBatch bridge the three exports through rs-unified-sdk-jni. Rust retries the stored transaction with its optional witness. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes. BatchException.mayStillExecute follows Rust's MaybeSent class on failed resolution. BatchTransactionsScreen lists records and offers resolution on tap. Retry is SDK-only. Unit tests cover stored pairs and older attempts, and FfiSmokeTest checks the JNI bindings. Recovery after restart remains unverified on the emulator and network."
+          "reason": "PlatformWalletManager.listPendingBatches, resolvePendingBatch and retryPendingBatch bridge the three exports through rs-unified-sdk-jni. Rust retries the stored transaction with its optional witness. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes. BatchException.mayStillExecute follows Rust's MaybeSent class on failed resolution. BatchTransactionsScreen lists records and offers resolution on tap. The records are in the shielded store PlatformWalletManager.configureShielded opens, which every wallet of the manager reads with no bindShielded. Retry is SDK-only. Unit tests cover stored pairs and older attempts, and FfiSmokeTest checks the JNI bindings. Recovery after restart remains unverified on the emulator and network."
         }
       },
       "verification": [
@@ -10465,6 +10465,14 @@
           "file": "packages/rs-platform-wallet-ffi/src/batch/tests.rs",
           "id": "should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_proof",
           "command": "cargo test -p platform-wallet-ffi --lib batch",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/batch/tests.rs",
+          "id": "should_list_and_settle_a_batch_once_shielded_is_configured_with_no_bind",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib batch",
           "covers_restart": false
         },
         {

@@ -623,6 +623,13 @@ extension PlatformWalletManager {
     /// is a no-op; a second call with a different `dbPath`
     /// throws — the SQLite handle is opened once per manager and
     /// can't be repointed mid-flight.
+    ///
+    /// The same file keeps the atomic batches the manager's wallets
+    /// sign. From this call on `executeBatch`, `listPendingBatches`,
+    /// `retryPendingBatch` and `resolvePendingBatch` work for every
+    /// wallet of the manager, the ones created or loaded later
+    /// included, with no `bindShielded` and no seed. Before it they
+    /// throw `.pendingBatchStoreUnavailable` (code 110).
     public func configureShielded(dbPath: String) throws {
         try ensureShieldedLifecycleAllowed("configureShielded")
         try dbPath.withCString { dbPathPtr in

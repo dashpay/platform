@@ -240,6 +240,23 @@ mod tests {
             "ML_DSA_65_ECDSA_P384 with a private key of 32 bytes"
         );
 
+        let hashed_data = key_data(
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            &COMPOSITE_PRIVATE_KEY,
+        );
+        let hashed = KeyType::ML_DSA_65_ECDSA_P384_HASH256 as u8;
+        assert_eq!(check(hashed, &hashed_data, &COMPOSITE_PRIVATE_KEY), Matches);
+        assert_eq!(
+            check(hashed, &hashed_data, &OTHER_COMPOSITE_PRIVATE_KEY),
+            DoesNotMatch,
+            "ML_DSA_65_ECDSA_P384_HASH256 with another private key"
+        );
+        assert_eq!(
+            check(hashed, &hashed_data, &PRIVATE_KEY),
+            DoesNotMatch,
+            "ML_DSA_65_ECDSA_P384_HASH256 with a private key of 32 bytes"
+        );
+
         let kem_composite_data =
             key_data(KeyType::ML_KEM_768_ECDH_P384, &KEM_COMPOSITE_PRIVATE_KEY);
         let kem_composite = KeyType::ML_KEM_768_ECDH_P384 as u8;

@@ -24,6 +24,7 @@ use crate::wallet::identity::crypto::contact_info::UnreadableContactInfo;
 
 use crate::changeset::PersistenceError;
 use crate::spv::MasternodeListNotCurrentError;
+use crate::wallet::identity::network::KeyDisableRefusal;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -1228,6 +1229,12 @@ pub enum PlatformWalletError {
     #[error("{0}")]
     IdentityKeysUpdateRefused(String),
 
+    /// The wallet does not disable a key an identity update names: the last full authentication
+    /// key of a security level, or the last transfer key that can sign. Client policy, refused
+    /// before a nonce is taken or anything is signed.
+    #[error(transparent)]
+    IdentityKeyDisableRefused(#[from] KeyDisableRefusal),
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -1668,12 +1675,14 @@ pub enum PlatformWalletError {
 
     /// The wallet has no durable store for the batches it signs, so a signed batch would
     /// leave nothing that outlives the process to hold its attempts and nonces until a proof
-    /// resolves it. Refused before anything is reserved or signed. A wallet bound to a
-    /// shielded store keeps its batches there; any other attaches a durable store first
-    /// (`PlatformWallet::set_pending_batch_store`).
+    /// resolves it. Refused before anything is reserved or signed. Every wallet of a manager
+    /// keeps its batches in the shielded store once
+    /// `PlatformWalletManager::configure_shielded` has succeeded, with no shielded binding. In
+    /// any build, with or without the `shielded` feature, a host can attach a durable store of
+    /// its own instead (`PlatformWallet::set_pending_batch_store`).
     #[error(
         "Signing a batch needs a durable pending-batch store, so the signed batch outlives a \
-         restart: bind the wallet's shielded store or attach one"
+         restart: configure shielded support on the wallet manager or attach a store"
     )]
     PendingBatchStoreUnavailable,
 
