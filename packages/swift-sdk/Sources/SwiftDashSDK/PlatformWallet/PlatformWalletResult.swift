@@ -639,6 +639,20 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// retryable as it is: a shielded sync settles the earlier payment. Never
     /// offer to pay that one again.
     case errorShieldedBalanceHeld = 130
+    /// A private contact request was asked for while a public one to the same
+    /// identity had no proved outcome (`errorPublicContactRequestUnconfirmed`,
+    /// 76), and the wallet's read proved the public one on Platform. The
+    /// wallet recorded it as sent, and signed and paid for nothing: the two
+    /// identities are linked on chain already, which a private request cannot
+    /// undo. Not retryable as it is: the same call, made again, sends a
+    /// private request as well, which is the user's choice.
+    case errorPublicContactRequestAlreadyDelivered = 131
+    /// A new identity registration or top-up was refused because earlier
+    /// asset locks of the wallet for the same purpose are unfinished. Refused
+    /// before anything was built or sent. Not retryable as it is: resume one
+    /// of the locks, or acknowledge them all and call again. The message is
+    /// JSON (`outPoints`); the typed case decodes it. No call returns it yet.
+    case errorUnfinishedAssetLocks = 132
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -880,6 +894,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorContactInfoNotFullyReadable
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BALANCE_HELD:
             self = .errorShieldedBalanceHeld
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PUBLIC_CONTACT_REQUEST_ALREADY_DELIVERED:
+            self = .errorPublicContactRequestAlreadyDelivered
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNFINISHED_ASSET_LOCKS:
+            self = .errorUnfinishedAssetLocks
         default:
             self = .errorUnknown
         }
@@ -1433,6 +1451,23 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// amount is not gone: a shielded sync settles that payment. Nothing was
     /// sent. Never offer to pay the earlier one again.
     case shieldedBalanceHeld(String, payment: PlatformPaymentClass? = nil)
+    /// `PlatformWalletManager.sendPrivateContactRequest` was asked for while
+    /// a public request to the same identity had no proved outcome, and the
+    /// wallet's read proved the public one on Platform (code 131). The wallet
+    /// recorded it as sent, and signed and paid for nothing: the two
+    /// identities are linked on chain already, which a private request cannot
+    /// undo. Say that the public request was delivered and let the user
+    /// choose whether to send a private one too; the same call, made again,
+    /// sends it.
+    case publicContactRequestAlreadyDelivered(String, payment: PlatformPaymentClass? = nil)
+    /// A new identity registration or top-up was refused because the asset
+    /// locks at `outPoints` (`"<txid>:<vout>"`, the txid in display order, as
+    /// Rust sends it) were funded earlier for the same purpose and are
+    /// unfinished (code 132). Paying with a new lock beside one that may still
+    /// execute can pay twice. Nothing was built or sent. `payment` names the
+    /// lock to resume (`.lockHeld`), or is `.notSent` when none of them is
+    /// known to be resumable. No call reports it yet.
+    case unfinishedAssetLocks(outPoints: [String], payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -2043,6 +2078,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeRequestsUsedUp(_, let payment),
              .contactInfoNotFullyReadable(_, let payment),
              .shieldedBalanceHeld(_, let payment),
+             .publicContactRequestAlreadyDelivered(_, let payment),
+             .unfinishedAssetLocks(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -2204,6 +2241,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .keyExchangeRequestsUsedUp: return .errorKeyExchangeRequestsUsedUp
         case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
         case .shieldedBalanceHeld: return .errorShieldedBalanceHeld
+        case .publicContactRequestAlreadyDelivered: return .errorPublicContactRequestAlreadyDelivered
+        case .unfinishedAssetLocks: return .errorUnfinishedAssetLocks
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2316,6 +2355,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeRequestsUsedUp(let m, _),
              .contactInfoNotFullyReadable(let m, _),
              .shieldedBalanceHeld(let m, _),
+             .publicContactRequestAlreadyDelivered(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2418,6 +2458,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             return "The keys \(keys) are not the keys this wallet derives at identity slot "
                 + "\(identityIndex), the slot asset lock \(outPoint) registers. Derive the keys "
                 + "at that slot again and resume the lock with them."
+        case .unfinishedAssetLocks(let outPoints, _):
+            return "An earlier payment of the same kind is unfinished: asset lock "
+                + outPoints.joined(separator: ", ")
+                + ". A new payment could pay twice. Nothing was sent."
         case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _):
             return "The fee would be up to \(feeCredits) credits, above the approved "
                 + "\(maxFeeCredits) credits."
@@ -2638,6 +2682,16 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .contactInfoNotFullyReadable(detail, payment: payment)
         case .errorShieldedBalanceHeld:
             self = .shieldedBalanceHeld(detail, payment: payment)
+        case .errorPublicContactRequestAlreadyDelivered:
+            self = .publicContactRequestAlreadyDelivered(detail, payment: payment)
+        case .errorUnfinishedAssetLocks:
+            // JSON detail, decoded like code 105: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = UnfinishedAssetLocksDetail.decode(detail) {
+                self = .unfinishedAssetLocks(outPoints: d.outPoints, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -2989,6 +3043,17 @@ private struct IdentityKeysNotDerivedAtSlotDetail: Decodable {
     static func decode(_ message: String?) -> IdentityKeysNotDerivedAtSlotDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityKeysNotDerivedAtSlotDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 132 puts in the result
+/// `message`: `{"outPoints":["<txid>:<vout>",...]}`.
+private struct UnfinishedAssetLocksDetail: Decodable {
+    let outPoints: [String]
+
+    static func decode(_ message: String?) -> UnfinishedAssetLocksDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(UnfinishedAssetLocksDetail.self, from: data)
     }
 }
 

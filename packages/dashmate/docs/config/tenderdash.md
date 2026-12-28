@@ -279,3 +279,8 @@ when `initialProtocolVersion` differs. If the field is absent, dashmate encodes 
 3. The default for new chains, currently `16`.
 
 Mainnet and testnet always start at protocol version 1.
+
+When dashmate upgrades a configuration from 5.1 or earlier that does not state a version, it
+pins `15` on local network nodes and devnets, and `16` on the `local` preset that new local
+networks are created from. A positive legacy `app_version` is used instead where the genesis has one.
+See [local networks and devnets upgraded from 5.1](../update.md#local-networks-and-devnets-upgraded-from-51).

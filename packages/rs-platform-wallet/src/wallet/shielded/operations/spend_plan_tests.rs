@@ -1857,6 +1857,7 @@ async fn should_cancel_archive_document_creation_when_the_anchor_read_moves_the_
         },
         PrivateDocumentPurpose::Entry,
         &PaymentStarted::default(),
+        None,
         &UnreachableProver,
     )
     .await

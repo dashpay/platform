@@ -11,6 +11,8 @@
 
 use super::*;
 
+mod refused_actions;
+
 pub(super) mod index_only_tests {
     use super::*;
     use crate::platform_types::platform_state::PlatformState;
@@ -1286,13 +1288,9 @@ pub(super) mod index_only_tests {
     /// probe refuses a collision with committed state, while a pair that
     /// shares no entry passes untouched.
     ///
-    /// Driven through the transformer and the batch state validation
-    /// directly: `max_transitions_in_documents_batch` is 1 at every
-    /// protocol version, so `process_raw_state_transitions` refuses any
-    /// two-transition batch at basic structure (pinned by
-    /// `ranked_group_drain`) and this shape cannot reach the write path
-    /// from the network today. The tracker is what keeps that true for
-    /// indexOnly types on the day the cap is raised.
+    /// Drive the shared validation pass directly. Through PV15 only one
+    /// item is admitted, and PV16 applies each atomic item before the next
+    /// state probe, so collisions across items are visible in the transaction.
     #[tokio::test]
     async fn test_colliding_index_only_creates_in_one_batch_are_refused() {
         use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;

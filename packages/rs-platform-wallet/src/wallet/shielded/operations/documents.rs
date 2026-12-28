@@ -108,6 +108,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     append: PrivateDocumentAppend,
     purpose: PrivateDocumentPurpose,
     payment_started: &PaymentStarted,
+    dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
 ) -> WalletResult<ResponseMetadata> {
     let private_contact = purpose.paid_contact_request();
@@ -221,6 +222,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     submit_private_document_payment(
         PrivateDocumentSubmission {
             store,
+            dispatch,
             persister,
             wallet_id,
             id,
@@ -360,6 +362,8 @@ pub(in crate::wallet::shielded) async fn record_pending_private_document_create<
 /// ([`submit_private_document_payment`]).
 pub(super) struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
     pub(super) store: &'a Arc<RwLock<S>>,
+    /// The host's hook, awaited before the broadcast when set.
+    pub(super) dispatch: Option<&'a dyn ShieldedDispatch>,
     pub(super) persister: Option<&'a WalletPersister>,
     pub(super) wallet_id: WalletId,
     pub(super) id: SubwalletId,
@@ -386,6 +390,7 @@ where
 {
     let PrivateDocumentSubmission {
         store,
+        dispatch,
         persister,
         wallet_id,
         id,
@@ -422,6 +427,17 @@ where
         pair_hold.saved();
         if anchored {
             reservation.hand_over();
+        }
+        if let Some(hook) = dispatch {
+            await_dispatch(
+                SpendDispatch::of_credit_spend(hook),
+                id,
+                pending_entry.as_ref().map(|entry| entry.id),
+                anchor,
+                selected_notes,
+                &state_transition,
+            )
+            .await?;
         }
         trace!("PrivateDocumentCreateFromShieldedPool: state transition saved, broadcasting...");
         broadcast(state_transition).await
@@ -664,6 +680,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
     submit_private_document_payment(
         PrivateDocumentSubmission {
             store,
+            dispatch: None,
             persister,
             wallet_id,
             id,

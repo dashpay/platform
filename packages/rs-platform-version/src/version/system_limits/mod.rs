@@ -294,7 +294,9 @@ pub struct SystemLimits {
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
     ///
-    /// This cap is load-bearing for state correctness, not merely a size or throughput limit.
+    /// Through protocol version 15 the cap is one. From protocol version 16 V1 admits
+    /// up to ten items, and `process_batch` applies each item separately in wire order
+    /// within a single atomic trial. V0 still admits one. The distinction matters because
     /// `BatchTransitionAction::into_high_level_drive_operations` flattens every transition of a
     /// batch into one `Vec<DriveOperation>`, and `apply_drive_operations` turns that vector into
     /// a single GroveDB batch. Within one such batch the ordinary document Add/Update/Delete
@@ -302,18 +304,13 @@ pub struct SystemLimits {
     /// has become empty and should be removed sees committed state plus only the operations of
     /// its own conversion.
     ///
-    /// While the cap is 1, no two document operations can share a GroveDB batch *by way of a
-    /// batch state transition*, so on that route the blindness has nothing to act on. Raise it
-    /// and two operations that jointly empty a group each observe the other's document still
-    /// committed, each conclude the group is not yet empty, and the group tree survives with no
-    /// documents behind it. On a ranked index that leftover tree is mirrored into the aggregate
-    /// secondary, so the group keeps ranking with a zero aggregate — sorting ahead of every
-    /// group with a positive one — and, because primary and secondary agree that the empty
-    /// group exists, the state is internally consistent: integrity verification passes and
-    /// proofs attest the wrong ranking against the live root hash.
+    /// Two deletes flattened together can each see the other's document and leave an
+    /// empty group that still ranks at zero. The ignored cases in Drive's
+    /// `batched_group_drain` exercise that shared write path directly. In an atomic batch
+    /// the second delete sees the first through the transaction instead. The same ordering
+    /// protects counter moves, pool balances and aggregate reads across items.
     ///
-    /// The cap is not the only thing standing between that machinery and a live path, and a
-    /// reader raising it needs to know what the others are:
+    /// Other write paths have their own rules:
     ///
     /// * `Drive::update_contract_keywords_operations` puts N document deletes and M adds in one
     ///   batch over a single shared index group. Up to protocol version 15 the deletes are
@@ -328,45 +325,6 @@ pub struct SystemLimits {
     ///   the accumulated operations through, so document operations in *that* variant do see
     ///   their siblings — which is why the withdrawal paths batch many documents safely. It is
     ///   not a drop-in for batch transitions: it carries no delete variant.
-    /// * A `summableOffCountIndex` counter is read and rewritten by each document conversion
-    ///   (`Drive::add_summable_off_count_counter_operations`). Two documents of one batch in one
-    ///   counter group, which a source keyed by more than its owner admits (a terminal such as
-    ///   `["$ownerId", "emoji"]`), would each read the stored count and write the same next
-    ///   value, losing one move; the group's last delete would then find the counter at zero
-    ///   and fail. Protocol version 14's batch methods refuse such a batch instead
-    ///   (`Drive::refuse_repeated_counter_moves`), but per document type, not per group, and
-    ///   as an internal error: with the cap raised, two likes of different posts, or two posts
-    ///   each preallocating their own counters, would pass validation (the within-batch entry
-    ///   tracker does not claim counter groups) and then fail as an internal error, dropping a
-    ///   valid transition unpaid. Raising the cap therefore needs the counter moves folded
-    ///   across the documents of a batch (one read and one write per counter) in place of
-    ///   that refusal.
-    ///
-    /// * Token shielded pool validation runs against the pre-batch transaction. Its accepted-action
-    ///   tracker refuses cross-candidate `(token_id, nullifier)` overlap for spends, outputs-only
-    ///   dummy nullifiers and shielded document payments, before document triggers. Only finally
-    ///   accepted pool writers reserve nullifiers; a non-closing group action is checked but
-    ///   reserves nothing. This closes the nullifier dependency on the cap, including pure
-    ///   shielded transfers whose pool total never changes. Pool balance writes remain absolute:
-    ///   repeated pool-total writes are refused by `refuse_repeated_token_balance_writes` as an
-    ///   internal error. Raising the cap still requires delta-based pool balance writes and a
-    ///   review of the other balance, nonce, counter and group dependencies above.
-    ///
-    /// * The batch minimum balance pre-check reserves the compute fee of every shielded pool
-    ///   bundle a batch carries, on top of `document_batch_sub_transition` per sub-transition.
-    ///   It refuses nobody who could have paid only because a bundle-carrying sub-transition's
-    ///   metered fee is itself far above that flat minimum: the band the floor newly refuses is
-    ///   `metered_fee < flat_minimum` wide, and one pool action's ~550 metered storage bytes
-    ///   price it two orders of magnitude above the 100,000 flat minimum, so the band is empty.
-    ///   A cap above one does not by itself change that — the floor and the charge are both
-    ///   per sub-transition — but a later change that lets a batch carry a bundle alongside
-    ///   sub-transitions cheaper than the flat minimum would reopen it, and the floor would
-    ///   then start refusing batches that fee validation would have executed. Recheck the
-    ///   inequality rather than assuming it.
-    ///
-    /// Five cases in `rs-drive`'s `batched_group_drain` suite are `#[ignore]`d for exactly this
-    /// reason; the rest of that suite runs. Anyone raising this cap should un-ignore those five
-    /// first and make them pass.
     pub max_transitions_in_documents_batch: u16,
     /// Maximum paid multi-item batch rewinds per block, read by
     /// `process_batch` when set to `Some(0)`.
@@ -907,12 +865,10 @@ mod tests {
     use crate::version::protocol_version::PLATFORM_VERSIONS;
     use crate::version::{PlatformVersion, LATEST_VERSION};
 
-    /// The cap is what keeps two document operations out of a shared GroveDB batch, and with
-    /// them the phantom index groups described on `max_transitions_in_documents_batch`. It has
-    /// been 1 since the first mainnet release; a version that relaxes it must be a deliberate,
-    /// reviewed decision rather than a copy-paste into a new `SYSTEM_LIMITS_V*`.
+    /// Historical blocks must replay with the single-item path. Protocol version 16
+    /// is the first to admit multi-item batches and to execute each item separately.
     #[test]
-    fn documents_batch_is_capped_at_one_transition_at_every_protocol_version() {
+    fn should_preserve_the_documents_batch_activation_boundary() {
         // The loop below only inspects what the registry holds, so the registry
         // has to be known complete first. `LATEST_VERSION` is declared
         // independently of `PLATFORM_VERSIONS`, which is what makes it a usable
@@ -927,41 +883,85 @@ mod tests {
             "the protocol version registry does not hold every declared version, so the cap \
              would go unchecked on the ones it is missing"
         );
-        for platform_version in PLATFORM_VERSIONS {
-            assert_eq!(
-                platform_version
-                    .system_limits
-                    .max_transitions_in_documents_batch,
-                1,
-                "protocol version {} allows more than one transition per documents batch; \
-                 token shielded pools rely on this cap for two separate properties, so read \
-                 the documentation on SystemLimits::max_transitions_in_documents_batch \
-                 for what that exposes",
-                platform_version.protocol_version
-            );
+        for (index, version) in PLATFORM_VERSIONS.iter().enumerate() {
+            let protocol = version.protocol_version;
+            assert_eq!(protocol as usize, index + 1);
+            let limits = &version.system_limits;
+            let processing = &version.drive_abci.methods.state_transition_processing;
+            if protocol <= 15 {
+                assert_eq!(limits.max_transitions_in_documents_batch, 1, "PV{protocol}");
+                assert_eq!(processing.process_batch, None, "PV{protocol}");
+                assert_eq!(limits.max_paid_rewinds_per_block, None, "PV{protocol}");
+            } else if protocol == 16 {
+                assert_eq!(limits.max_transitions_in_documents_batch, 10);
+                assert_eq!(processing.process_batch, Some(0));
+                assert_eq!(limits.max_paid_rewinds_per_block, Some(4));
+                assert_eq!(
+                    version.drive.methods.prove.prove_batch_state_transition,
+                    Some(0)
+                );
+            }
         }
     }
 
-    /// The mock versions are never live, but they do execute state transitions
-    /// in drive-abci's protocol-upgrade suite, and one of them hand-writes its
-    /// `SystemLimits` rather than reusing a `SYSTEM_LIMITS_V*` — so it is the
-    /// one place the loop above cannot reach. A mock at a raised cap would
-    /// surface the phantom-group defect there as an unexplained failure.
-    ///
-    /// `PLATFORM_TEST_VERSIONS` is a process-global `OnceLock`, so if another
-    /// test in this binary initialised it first this asserts over whatever is
-    /// actually in use rather than over the defaults named here. That is the
-    /// more useful of the two, and deliberate.
+    /// Admission and execution must agree. The executor requires ordered nonces,
+    /// a funded refusal, a rewind budget, fee settlement and a merged state proof.
+    #[test]
+    fn should_select_multi_item_batch_rules_together() {
+        for version in PLATFORM_VERSIONS {
+            let protocol = version.protocol_version;
+            let limits = &version.system_limits;
+            let processing = &version.drive_abci.methods.state_transition_processing;
+            let multi_item = limits.max_transitions_in_documents_batch > 1;
+            assert_eq!(
+                processing.process_batch.is_some(),
+                multi_item,
+                "PV{protocol}"
+            );
+            if !multi_item {
+                continue;
+            }
+            let validation = &version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition;
+            let structure = version
+                .dpp
+                .state_transitions
+                .documents
+                .documents_batch_transition
+                .validation
+                .validate_base_structure;
+            let proof = version.drive.methods.prove.prove_batch_state_transition;
+            assert!(limits.max_paid_rewinds_per_block.is_some(), "PV{protocol}");
+            assert!(proof.is_some(), "PV{protocol}");
+            assert!(structure >= 1, "PV{protocol}");
+            assert_eq!(
+                validation.identity_minimum_balance_pre_check, 2,
+                "PV{protocol}"
+            );
+            assert!(validation.revision >= 1, "PV{protocol}");
+            assert!(
+                processing.process_raw_state_transitions >= 1,
+                "PV{protocol}"
+            );
+            assert!(
+                version.drive_abci.methods.engine.check_tx >= 1,
+                "PV{protocol}"
+            );
+            assert!(processing.validate_fees_of_event >= 2, "PV{protocol}");
+            assert!(processing.execute_event >= 3, "PV{protocol}");
+        }
+    }
+
+    /// Exercise every default upgrade fixture without initializing the shared mock registry.
     #[cfg(feature = "mock-versions")]
     #[test]
-    fn mock_platform_versions_carry_the_same_documents_batch_cap() {
-        use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
-        use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
-        use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
-        use crate::version::protocol_version::PLATFORM_TEST_VERSIONS;
+    fn should_keep_mock_platform_versions_at_one_item_without_a_batch_executor() {
+        use crate::version::protocol_version::DEFAULT_PLATFORM_TEST_VERSIONS;
 
-        let versions = PLATFORM_TEST_VERSIONS
-            .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4]);
+        let versions = DEFAULT_PLATFORM_TEST_VERSIONS;
         assert!(
             !versions.is_empty(),
             "the mock version registry is empty; this test would assert nothing"
@@ -972,10 +972,16 @@ mod tests {
                     .system_limits
                     .max_transitions_in_documents_batch,
                 1,
-                "mock platform version {} allows more than one transition per documents \
-                 batch; token shielded pools rely on this cap for two separate properties, so \
-                 read SystemLimits::max_transitions_in_documents_batch",
+                "mock protocol version {}",
                 platform_version.protocol_version
+            );
+            assert_eq!(
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .process_batch,
+                None
             );
         }
     }

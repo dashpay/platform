@@ -121,9 +121,9 @@ pub enum PlatformWalletError {
         reason: UnreadableContactInfo,
     },
 
-    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
-    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
-    /// its contract bounds.
+    /// Automatic selection found no key of the identity eligible to sign `transition` under
+    /// the wallet's policy (one of `purposes`, `security_levels` and `key_types`, enabled,
+    /// inside its contract bounds) and its local clock (unexpired).
     #[error(
         "identity {identity_id} has no usable key with purpose in {purposes:?} \
          of type {key_types:?} at security level {security_levels:?} to sign {transition}"
@@ -486,6 +486,31 @@ pub enum PlatformWalletError {
     )]
     AssetLockConsumptionUnknown(dashcore::OutPoint),
 
+    /// A new identity registration or top-up was refused because earlier asset locks of this
+    /// wallet for the same purpose are unfinished: any registration lock for a registration, the
+    /// locks that pay the same identity for a top-up. Funding a new lock beside one that may still
+    /// execute can pay twice. Nothing was built, signed or sent.
+    ///
+    /// Each lock is one [`IdentityWallet::unfinished_locks`] lists, with what takes it further. A
+    /// caller that wants to pay with a new lock anyway acknowledges every one of them first
+    /// ([`IdentityWallet::acknowledge_unfinished_lock`]).
+    ///
+    /// [`IdentityWallet::unfinished_locks`]: crate::IdentityWallet::unfinished_locks
+    /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+    #[error(
+        "this wallet has not finished an earlier payment of the same kind, paid with asset locks \
+         {}; resume one of them, or acknowledge them to pay with a new one. Nothing was sent",
+        joined(.out_points)
+    )]
+    UnfinishedAssetLocks {
+        /// Every lock that blocks the payment, in the order of the list.
+        out_points: Vec<dashcore::OutPoint>,
+        /// The first of them a resume pays with, reported as the held lock. `None` when no resume
+        /// is known to take any of them on: another identity is in the slot a registration lock
+        /// registers, or Platform may already have used the lock.
+        resumable: Option<dashcore::OutPoint>,
+    },
+
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
     #[error(
@@ -758,6 +783,18 @@ pub enum PlatformWalletError {
          proved yet; sync contact requests to settle it"
     )]
     PublicContactRequestUnconfirmed(Identifier),
+
+    /// A private contact request to this identity was asked for while a public one to it had no
+    /// proved outcome, and the read the send starts with proved that public request on Platform.
+    /// The wallet recorded it as sent, and signed and paid for nothing: a `contactRequest`
+    /// document already names both identities on chain, which a private request sent after it
+    /// cannot undo, so the user is told before they pay for one. The pair is free again: a
+    /// private request asked for after this is sent, beside the public one.
+    #[error(
+        "a public contact request to {0} was delivered, so the two identities are already \
+         linked on chain; no private request was signed or paid for"
+    )]
+    PublicContactRequestAlreadyDelivered(Identifier),
 
     /// A store of DashPay's private contact requests was not read to its end for this identity
     /// before a contact request from it, public or private, or an acceptance, was decided: a
@@ -1620,6 +1657,12 @@ pub enum PlatformWalletError {
     )]
     ShieldedSpendNotExecuted { operation: &'static str },
 
+    /// The host's dispatch hook refused a shielded spend before its first
+    /// broadcast (`wallet::shielded::dispatch::ShieldedDispatch`). Nothing was
+    /// sent: the spend's record was retired and its notes released.
+    #[error("Shielded spend was not sent: {reason}")]
+    ShieldedDispatchRefused { reason: String },
+
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
@@ -1687,6 +1730,15 @@ pub enum PlatformWalletError {
 
     #[error("Shielded sub-wallet not bound: call bind_shielded first")]
     ShieldedNotBound,
+
+    /// A shielded spend's `*_with_keyset` entry point was handed an Orchard
+    /// keyset that does not match `account`'s bound keys, so it was refused
+    /// before anything was parsed, built, proven or written. The keyset may
+    /// come from another seed, account or network, or be inconsistent in its
+    /// own fields: nothing was reserved or recorded, and the spend can be
+    /// retried with the account's own keyset.
+    #[error("Shielded keyset does not match the bound keys for shielded account {account}")]
+    ShieldedKeysetMismatch { account: u32 },
 
     /// The wallet has no durable store for the batches it signs, so a signed batch would
     /// leave nothing that outlives the process to hold its attempts and nonces until a proof
@@ -2079,6 +2131,11 @@ pub enum PlatformWalletError {
     },
 }
 
+fn joined(out_points: &[dashcore::OutPoint]) -> String {
+    let out_points: Vec<String> = out_points.iter().map(ToString::to_string).collect();
+    out_points.join(", ")
+}
+
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
 /// `proved_at_height`, or the page of its entry.
 fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
@@ -2376,7 +2433,8 @@ pub enum PaymentDelivery {
     /// The payment holds the tracked asset lock at this outpoint: the lock may be on the network
     /// and its funds have left the spendable balance. The payment goes on by resuming this lock,
     /// never by funding a new one, so the failed operation is not retryable: the resume is the way
-    /// on.
+    /// on. For a new payment refused beside unfinished locks
+    /// ([`PlatformWalletError::UnfinishedAssetLocks`]) it is the earlier payment's lock.
     LockHeld(dashcore::OutPoint),
 }
 

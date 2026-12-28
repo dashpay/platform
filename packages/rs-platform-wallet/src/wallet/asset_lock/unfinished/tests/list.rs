@@ -10,20 +10,7 @@ const EVERY_LOCK_ANSWERED: UnfinishedLocksRefresh = UnfinishedLocksRefresh {
     not_served: 0,
 };
 
-/// An identity other than the one the lock at [`out_point`] registers.
-fn another_identity() -> Identity {
-    fixtures::identity(Identifier::from([0x55; 32]), Default::default())
-}
-
-fn other_out_point(tag: u8) -> OutPoint {
-    OutPoint::new(Txid::from([tag; 32]), 0)
-}
-
 impl Tracking {
-    async fn listed(&self) -> Vec<UnfinishedLock> {
-        self.wallet.identity().unfinished_locks().await.unwrap()
-    }
-
     async fn listed_action(&self) -> Option<UnfinishedLockAction> {
         self.listed().await.first().map(|lock| lock.action)
     }
@@ -34,21 +21,6 @@ impl Tracking {
             .refresh_unfinished_locks()
             .await
             .unwrap()
-    }
-
-    /// Track a second lock like the one at [`out_point`], for which Platform answers `state`, or
-    /// gives no answer.
-    async fn also_track(&self, out_point: OutPoint, state: Option<StoredAssetLockInfo>) {
-        let mut row = self.row().await;
-        row.out_point = out_point;
-        self.put_row(row).await;
-        if let Some(state) = state {
-            let mut sdk = self.wallet.sdk().clone();
-            sdk.mock()
-                .expect_fetch(out_point, Some(state))
-                .await
-                .unwrap();
-        }
     }
 }
 
@@ -86,6 +58,7 @@ async fn should_list_every_identity_lock_that_is_not_consumed() {
                     status: status.clone(),
                     amount_duffs: 1_000_000,
                     action,
+                    acknowledged: false,
                 }]
             );
         }
@@ -146,6 +119,52 @@ async fn should_offer_the_resume_of_a_lock_whose_own_identity_the_wallet_holds()
     elsewhere.hold(another_identity()).await;
     elsewhere.hold_at(registered_identity(), SLOT + 1).await;
     assert_eq!(elsewhere.listed_action().await, resume);
+}
+
+#[tokio::test]
+async fn should_offer_a_free_slot_for_a_registration_lock_whose_slot_is_not_known() {
+    // The second as a build before the unknown slot recorded it, with another identity there.
+    for recorded in [UNKNOWN_REGISTRATION_SLOT, 0] {
+        let tracking = Tracking::lock(
+            Platform::default(),
+            IdentityRegistration,
+            RecoveredFromChain,
+        )
+        .await;
+        tracking.record_slot(recorded).await;
+        assert_eq!(
+            tracking.listed_action().await,
+            Some(RegisterIdentity { identity_index: 0 })
+        );
+
+        tracking.hold_at(another_identity(), 0).await;
+        // Another lock is for slot 1.
+        let mut other = tracking.row().await;
+        other.out_point = other_out_point(0x72);
+        other.identity_index = 1;
+        tracking.put_row(other).await;
+        let offered = Some(RegisterIdentity { identity_index: 2 });
+        assert_eq!(tracking.listed_action().await, offered);
+
+        // The snapshot the hosts resume from names the same slot.
+        let (manager, wallet_id) = (Arc::clone(&tracking.manager), tracking.wallet.wallet_id());
+        let shown: Vec<_> =
+            tokio::task::spawn_blocking(move || manager.tracked_asset_locks_blocking(&wallet_id))
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|lock| (lock.outpoint, lock.registration_index))
+                .collect();
+        assert_eq!(shown, [(out_point(), 2), (other_out_point(0x72), 1)]);
+
+        tracking.hold(registered_identity()).await;
+        assert_eq!(
+            tracking.listed_action().await,
+            Some(RegisterIdentity {
+                identity_index: if recorded == 0 { 0 } else { SLOT }
+            })
+        );
+    }
 }
 
 #[tokio::test]

@@ -185,6 +185,12 @@ export interface TrackedAssetLock {
   fundingType: number;
   /** 0 built, 1 broadcast, 2 InstantSend locked, 3 ChainLocked, 5 recovered from chain; others on iOS. */
   status: number;
+  /**
+   * The identity slot to resume the lock at. After a restore a registration
+   * lock does not say which slot it was made for: this is then the lowest slot
+   * the wallet has free, the same for several such locks, so read the list
+   * again after each resume.
+   */
   registrationIndex: number;
   instantLockPresent: boolean;
   chainLockHeight: number;
@@ -726,7 +732,9 @@ export function trackedAssetLocks(
  * the wallet (Rust, beneath both SDKs) refuses, before the lock is relayed or
  * anything is signed,
  *
- * - a slot that is not the tracked lock's `registrationIndex`: a `wallet`
+ * - for a lock found again after a restore, whose slot is not known: a slot
+ *   that already has an identity or an unfinished registration;
+ * - for any other lock, a slot that is not its `registrationIndex`: a `wallet`
  *   error with `code` 114, `delivery` `notSent`, not
  *   retryable; the lock stays tracked, so resume it with its
  *   `registrationIndex` and the keys of that slot;

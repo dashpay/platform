@@ -74,7 +74,7 @@ pub use wallet::asset_lock::manager::AssetLockManager;
 pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{
     AssetLockBuiltObserver, AssetLockFunding, UnfinishedLock, UnfinishedLockAction,
-    UnfinishedLocksRefresh,
+    UnfinishedLocksRefresh, UNKNOWN_REGISTRATION_SLOT,
 };
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
@@ -193,6 +193,10 @@ pub use wallet::identity::types::dashpay::payment_address::{
     ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
 };
 
+#[cfg(feature = "shielded")]
+pub use wallet::shielded::received_payments::{
+    PaidShieldedAddress, ReceivedShieldedPayment, ReceivedShieldedPayments,
+};
 #[cfg(feature = "shielded")]
 pub use wallet::shielded::tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,

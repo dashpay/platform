@@ -394,7 +394,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
         val receivedPrivately: Boolean,
         /** This identity's request to the contact went privately. */
         val sentPrivately: Boolean,
-        /** The 43-byte Orchard address the contact asked to be paid at privately. */
+        /**
+         * The 43-byte Orchard address the contact asked to be paid at privately,
+         * as far as the requests were read. It can be stored from an earlier launch.
+         */
         val shieldedAddress: ByteArray?,
     ) {
         override fun equals(other: Any?): Boolean =
@@ -677,8 +680,12 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * How [ourIdentityId] and [contactId] exchanged private contact
      * requests: whether the contact's request came privately, whether ours
      * went privately, and the shielded address the contact asked to be paid
-     * at (only when its request came privately, and only once a private
-     * sync this launch has read it). Null when neither tracked request
+     * at (only when its request came privately, and only once a sync has read
+     * it). The wallet stores that address, so after a launch it is the one of
+     * an earlier run, which the contact may have replaced since: before paying
+     * it, sync the contact requests
+     * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests])
+     * and check that the sync read all. Null when neither tracked request
      * between them came or went privately, or the identity isn't managed by
      * this wallet. Read from a fresh managed-identity snapshot; local read.
      * ← Swift `ManagedIdentity.privateContact(contactId:)`

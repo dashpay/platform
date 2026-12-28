@@ -354,6 +354,10 @@ sentinel disappears (see the absence-aware `where` below).
   basic structure, keeping check_tx behavior aligned with pre-4.2
   software.
 - **Replace / transfer / purchase / price** are structurally impossible.
+  Each needs a stored row, and a fetch by id has no tree to read. From
+  protocol version 16 the batch transformer refuses them (10404) before it
+  reads a document. At versions 14 and 15 the read itself fails, as an
+  internal error.
 
 ## Entries that outlive a delete (outlivesDelete)
 
@@ -578,13 +582,12 @@ The write path (`add_summable_off_count_counter_operations`):
   that keep them matched the row commitment. A preallocated index keeps
   the counter at zero; any other removes it with its last document and
   prunes the trees it leaves empty, up to the document type.
-- **Once per batch**: a counter is written at most once per batch, because
-  a documents batch carries one transition. A source keyed by more than its
-  owner (a terminal such as `["$ownerId", "emoji"]`) holds several entries
-  of one owner in one group, and each document is converted on its own, so
-  raising that cap needs the counter moves folded across documents first.
-  A second write within one conversion is refused as corrupted code
-  execution.
+- **Once per item.** Through PV15 a batch holds one item. PV16 applies
+  atomic items separately, so two documents moving the same counter see
+  successive values in the transaction. This matters for sources keyed
+  by more than their owner, such as `["$ownerId", "emoji"]`. A second
+  write to the same counter within one conversion is still refused as
+  corrupted code execution.
 - **Storage**: a `SumItem` is charged a fixed 11 bytes plus flags whatever
   its value, so a rewrite stores nothing new, and it keeps the flags of the
   first document that paid for it.

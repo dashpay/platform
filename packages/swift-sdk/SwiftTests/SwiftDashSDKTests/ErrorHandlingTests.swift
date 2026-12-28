@@ -466,7 +466,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...130)
+        known.formUnion(109...132)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1240,6 +1240,25 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(error.resultCode, .errorShieldedBalanceHeld)
     }
 
+    /// A private request refused because the public one it waited on was
+    /// delivered keeps its own code and typed case, so the app can say the
+    /// two identities are linked on chain already.
+    func testShouldReportADeliveredPublicContactRequestByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PUBLIC_CONTACT_REQUEST_ALREADY_DELIVERED
+        )
+        XCTAssertEqual(code, .errorPublicContactRequestAlreadyDelivered)
+        XCTAssertEqual(code.rawValue, 131)
+        let detail = "a public contact request to 9fRYTJZW was delivered"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .publicContactRequestAlreadyDelivered(let message, _) = error else {
+            return XCTFail("lost typed delivered public request error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.errorDescription, detail)
+        XCTAssertEqual(error.resultCode, .errorPublicContactRequestAlreadyDelivered)
+    }
+
     /// Each key exchange refusal a host acts on differently has its own code
     /// and typed case (120 to 128), with Rust's message, and maps back to its
     /// code.
@@ -1593,6 +1612,39 @@ final class ErrorHandlingTests: XCTestCase {
             error.errorDescription,
             "Asset lock \(outPoint) funds the registration of identity slot 2, not 5. "
                 + "Nothing was sent; resume it with the slot it was built for."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// A payment refused beside unfinished locks keeps its own code (132), and
+    /// the typed case carries every one of them from the JSON detail, with Rust's
+    /// class.
+    func testShouldReportEveryUnfinishedLockARefusedPaymentNames() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNFINISHED_ASSET_LOCKS
+        )
+        XCTAssertEqual(code, .errorUnfinishedAssetLocks)
+        XCTAssertEqual(code.rawValue, 132)
+        let outPoint = Self.registrationLockOutPoint
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"outPoints":["\#(outPoint)","cd:0"]}"#,
+            payment: notSent
+        )
+        guard case .unfinishedAssetLocks(let outPoints, _) = error else {
+            return XCTFail("lost typed unfinished asset locks error, got \(error)")
+        }
+        XCTAssertEqual(outPoints, [outPoint, "cd:0"])
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(error.resultCode, .errorUnfinishedAssetLocks)
+        XCTAssertEqual(
+            error.errorDescription,
+            "An earlier payment of the same kind is unfinished: asset lock \(outPoint), cd:0. "
+                + "A new payment could pay twice. Nothing was sent."
         )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
             return XCTFail("a malformed detail must degrade to unknown")

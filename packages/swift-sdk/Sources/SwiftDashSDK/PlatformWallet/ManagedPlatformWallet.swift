@@ -7352,9 +7352,10 @@ extension ManagedPlatformWallet {
     /// Caller MUST derive `identityPubkeys` and store their private keys
     /// in the Keychain BEFORE calling this, the same precondition as
     /// `registerIdentityWithFunding`: for an ordinary registration lock with
-    /// `prePersistIdentityKeysForRegistration(identityIndex:)` at the lock's
-    /// recorded slot, which is the only slot it pays for (provisioning picks
-    /// another slot, which the lock refuses). Only an invitation reclaimed
+    /// `prePersistIdentityKeysForRegistration(identityIndex:)` at the slot
+    /// `PlatformWalletManager.trackedAssetLocks(for:)` gives for the lock
+    /// (`registrationIndex`; provisioning picks another slot, which the lock
+    /// refuses). Only an invitation reclaimed
     /// with `consumeInvitationVoucher: true` registers at a new slot, and
     /// takes `provisionNewIdentity(withClassicalDashPayKeys: false)`.
     ///
@@ -7375,7 +7376,9 @@ extension ManagedPlatformWallet {
     ///   (`PlatformWalletError.assetLockRegistrationSlotMismatch`, code 114,
     ///   not sent, the lock still tracked): resume it with the recorded slot.
     ///   An invitation lock reclaimed with `consumeInvitationVoucher: true`
-    ///   registers at any slot.
+    ///   registers at any slot. A lock rebuilt from the chain, whose slot is not
+    ///   known, takes any slot with no identity in the wallet or on Platform and
+    ///   no other unfinished registration, and records it before anything is sent.
     /// - `identityPubkeys` that are not all the keys the wallet derives at
     ///   that slot for their key ids and types
     ///   (`PlatformWalletError.identityKeysNotDerivedAtSlot`, code 115, the
@@ -7655,6 +7658,11 @@ extension ManagedPlatformWallet {
     public struct IdentityTopUpResult: Equatable, Sendable {
         public let identityId: Data
         public let newBalance: UInt64
+
+        public init(identityId: Data, newBalance: UInt64) {
+            self.identityId = identityId
+            self.newBalance = newBalance
+        }
     }
 
     /// Top up someone else's identity — `identityId` (32 bytes), one this
