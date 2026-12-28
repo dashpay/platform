@@ -23,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::changeset::changeset::{
     coalesce_account_records, fold_same_txid_records, merge_payment_overlays, AssetLockChangeSet,
-    CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet, SweepBatch,
-    UtxoCreditVerdict,
+    ChainTruncation, CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet,
+    SweepBatch, UtxoCreditVerdict,
 };
 use crate::changeset::commit_queue::CommitQueue;
 use crate::changeset::merge::Merge;
@@ -120,6 +120,10 @@ pub(crate) enum Round {
 pub(crate) trait RoundStore {
     fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round;
 
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> Round;
+
+    fn stores_truncations(&self) -> bool;
+
     fn capabilities(&self) -> PersistenceCapabilities;
 }
 
@@ -129,6 +133,17 @@ impl<P: PlatformWalletPersistence + ?Sized> RoundStore for P {
             Ok(()) => Round::Stored,
             Err(error) => Round::Refused(error),
         }
+    }
+
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> Round {
+        match self.store_chain_truncation(wallet_id, &truncation) {
+            Ok(()) => Round::Stored,
+            Err(error) => Round::Refused(error),
+        }
+    }
+
+    fn stores_truncations(&self) -> bool {
+        self.stores_chain_truncations()
     }
 
     fn capabilities(&self) -> PersistenceCapabilities {
@@ -156,6 +171,21 @@ impl RoundStore for CommitQueue {
             Err(_) if commits.is_retired() => Round::WalletRemoved,
             Err(error) => Round::Refused(error),
         }
+    }
+
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> Round {
+        let Some(commits) = self.registered(&wallet_id) else {
+            return Round::WalletRemoved;
+        };
+        match commits.commit_or_owe_truncation(truncation) {
+            Ok(()) => Round::Stored,
+            Err(_) if commits.is_retired() => Round::WalletRemoved,
+            Err(error) => Round::Refused(error),
+        }
+    }
+
+    fn stores_truncations(&self) -> bool {
+        self.backend().stores_chain_truncations()
     }
 
     fn capabilities(&self) -> PersistenceCapabilities {
@@ -280,6 +310,7 @@ pub struct RewindBarrier {
     epoch: u64,
     generation_base: u64,
     account_registrations: u64,
+    truncations: u64,
 }
 
 impl RewindBarrier {
@@ -325,6 +356,15 @@ impl RewindBarrier {
 
     pub(crate) fn generation_base(&self) -> u64 {
         self.generation_base
+    }
+
+    /// Counts the forks the wallet followed, whether or not one lowered its scan cursor.
+    pub(crate) fn note_truncated(&mut self) {
+        self.truncations = self.truncations.wrapping_add(1);
+    }
+
+    pub(crate) fn truncations(&self) -> u64 {
+        self.truncations
     }
 
     pub(crate) fn note_account_registered(&mut self) {
@@ -518,9 +558,13 @@ async fn run_wallet_event_adapter<P>(
     // back out — and released before the task parks for the next event, since
     // an idle adapter must hold nothing (issue #4133).
     let mut drain_persister: Option<Arc<P>> = None;
+    // The fork the last drain stopped at. What came before it is committed by now.
+    let mut next_fork: Option<WalletEvent> = None;
 
     loop {
-        let first = if cancel.is_cancelled() {
+        let first = if let Some(fork) = next_fork.take() {
+            Some(fork)
+        } else if cancel.is_cancelled() {
             match receiver.try_recv() {
                 Ok(event) => Some(event),
                 Err(_) => break,
@@ -562,6 +606,20 @@ async fn run_wallet_event_adapter<P>(
         // Registering a wallet takes this lock too, so what is projected for a wallet removed
         // meanwhile is not committed to one registered again under its id.
         let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
+        if let Some((wallet_id, truncation)) = chain_truncation(&event) {
+            // Before the event is projected with the rest, so a payment it returns to pending is
+            // not confirmed again from a record the store still holds.
+            commit_truncation(
+                &persister_for_commit,
+                wallet_id,
+                truncation,
+                &fault,
+                &sync_fault,
+                &freeze_logged,
+                &mut cursors,
+            )
+            .await;
+        }
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
@@ -569,6 +627,10 @@ async fn run_wallet_event_adapter<P>(
         let mut folded = 1usize;
         while folded < ADAPTER_STORE_BATCH_LIMIT {
             match receiver.try_recv() {
+                Ok(fork @ WalletEvent::ChainTruncated { .. }) => {
+                    next_fork = Some(fork);
+                    break;
+                }
                 Ok(event) => {
                     project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch)
                         .await;
@@ -679,6 +741,100 @@ async fn run_wallet_event_adapter<P>(
         }
     }
     tracing::debug!("wallet-event adapter task exiting");
+}
+
+/// The fork `event` reports, as a store follows it.
+fn chain_truncation(event: &WalletEvent) -> Option<(WalletId, ChainTruncation)> {
+    match event {
+        WalletEvent::ChainTruncated {
+            wallet_id,
+            height,
+            txids,
+            unconfirmed_txids,
+            restored_outpoints,
+            ..
+        } => Some((
+            *wallet_id,
+            ChainTruncation {
+                height: *height,
+                txids: txids.clone(),
+                unconfirmed_txids: unconfirmed_txids.clone(),
+                restored_outpoints: restored_outpoints.clone(),
+            },
+        )),
+        _ => None,
+    }
+}
+
+/// Have the store follow a fork, in a write of its own.
+///
+/// A refusal is treated as for a round of changes: the wallet's sync height is held back, and the
+/// commit queue writes a truncation that may still land before anything later of the wallet.
+async fn commit_truncation<P>(
+    persister: &Arc<P>,
+    wallet_id: WalletId,
+    truncation: ChainTruncation,
+    fault: &Arc<Mutex<AdapterFaultState>>,
+    sync_fault: &AtomicBool,
+    freeze_logged: &AtomicBool,
+    cursors: &mut BTreeMap<WalletId, DurableCursor>,
+) where
+    P: RoundStore + Send + Sync + 'static,
+{
+    let height = truncation.height;
+    if !persister.stores_truncations() {
+        tracing::warn!(
+            wallet_id = %hex::encode(wallet_id),
+            height,
+            "the store cannot follow a chain fork; it keeps the replaced blocks until a rescan"
+        );
+        return;
+    }
+    tracing::info!(
+        wallet_id = %hex::encode(wallet_id),
+        height,
+        removed = truncation.txids.len(),
+        unconfirmed = truncation.unconfirmed_txids.len(),
+        restored = truncation.restored_outpoints.len(),
+        "the store follows a chain fork"
+    );
+    let store = Arc::clone(persister);
+    let failure =
+        match tokio::task::spawn_blocking(move || store.commit_truncation(wallet_id, truncation))
+            .await
+        {
+            Ok(Round::Stored) => {
+                if let Some(cursor) = cursors.get_mut(&wallet_id) {
+                    if cursor.height > height {
+                        *cursor = DurableCursor::at(height);
+                    }
+                }
+                return;
+            }
+            Ok(Round::WalletRemoved) => return,
+            Ok(Round::Refused(error)) => error.to_string(),
+            Err(panic) => panic.to_string(),
+        };
+    fault
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .fault_wallet(wallet_id, sync_fault);
+    if !freeze_logged.swap(true, Ordering::Relaxed) {
+        log::error!(
+            "SYNC WATERMARK FROZEN: the store did not follow a chain fork at height {} for wallet \
+             {} ({}); its sync height is held back (dashpay/platform#5380). syncFaultDetected() \
+             is latched.",
+            height,
+            hex::encode(wallet_id),
+            failure
+        );
+    }
+    tracing::error!(
+        wallet_id = %hex::encode(wallet_id),
+        height,
+        error = %failure,
+        "the store did not follow a chain fork"
+    );
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1252,32 +1408,8 @@ async fn build_core_changeset(
                 ..CoreChangeSet::default()
             }
         }
-        WalletEvent::ChainTruncated {
-            height,
-            txids,
-            unconfirmed_txids,
-            restored_outpoints,
-            ..
-        } => {
-            // TODO(#5380): mirror the truncation to the persister. The wallet
-            // has already dropped these records in memory, but `CoreChangeSet`
-            // cannot express it: the heights are monotonic-max on merge, a
-            // `SweepBatch` needs a winning transaction, and nothing demotes a
-            // confirmed record to unconfirmed. Until it can, the stored rows
-            // keep the replaced branch, and this arm does not lower the stored
-            // sync height: `PlatformWalletInfo::truncate_above` notes the
-            // truncation as an in-memory rewind instead, which the next
-            // DashPay backfill record round carries to the host unless a
-            // new-branch advance reaches it first.
-            tracing::warn!(
-                height,
-                removed = txids.len(),
-                unconfirmed = unconfirmed_txids.len(),
-                restored = restored_outpoints.len(),
-                "Chain truncation is not mirrored to the persister; stored wallet state keeps the replaced branch"
-            );
-            CoreChangeSet::default()
-        }
+        // Stored before this, in a write of its own (`commit_truncation`).
+        WalletEvent::ChainTruncated { .. } => CoreChangeSet::default(),
         WalletEvent::SyncHeightAdvanced { wallet_id, height } => {
             // A watermark queued before a rewind must not land after it.
             // `reconcile_dashpay_rescan` lowers the in-memory cursor and
@@ -1332,13 +1464,15 @@ enum SentPaymentEvidence {
     /// The transaction reached a context that is final for DashPay display —
     /// mined, or InstantSend-locked.
     Final,
+    /// A fork took the block that held the transaction, and no InstantSend lock keeps it.
+    Unmined,
 }
 
 fn next_sent_payment_status(
     current: PaymentStatus,
     evidence: SentPaymentEvidence,
 ) -> Option<PaymentStatus> {
-    use SentPaymentEvidence::{Final, Swept};
+    use SentPaymentEvidence::{Final, Swept, Unmined};
     match (current, evidence) {
         (PaymentStatus::Pending, Swept) => Some(PaymentStatus::Failed),
         (PaymentStatus::Confirmed, Swept) => Some(PaymentStatus::Failed),
@@ -1346,6 +1480,8 @@ fn next_sent_payment_status(
         (PaymentStatus::Pending, Final) => Some(PaymentStatus::Confirmed),
         (PaymentStatus::Failed, Final) => Some(PaymentStatus::Confirmed),
         (PaymentStatus::Confirmed, Final) => None,
+        (PaymentStatus::Confirmed, Unmined) => Some(PaymentStatus::Pending),
+        (PaymentStatus::Pending | PaymentStatus::Failed, Unmined) => None,
     }
 }
 
@@ -1376,11 +1512,13 @@ fn sent_payment_evidence(event: &WalletEvent) -> Vec<(String, SentPaymentEvidenc
         WalletEvent::BlockProcessed {
             inserted, updated, ..
         } => finality(inserted.iter().chain(updated.iter())),
-        // TODO(#5380): a payment whose confirmation a truncation undid keeps
-        // the verdict it already has.
-        WalletEvent::SyncHeightAdvanced { .. }
-        | WalletEvent::ChainLockProcessed { .. }
-        | WalletEvent::ChainTruncated { .. } => Vec::new(),
+        WalletEvent::ChainTruncated { txids, .. } => txids
+            .iter()
+            .map(|txid| (txid.to_string(), SentPaymentEvidence::Unmined))
+            .collect(),
+        WalletEvent::SyncHeightAdvanced { .. } | WalletEvent::ChainLockProcessed { .. } => {
+            Vec::new()
+        }
     }
 }
 
@@ -1862,6 +2000,9 @@ mod swept_transaction_projection_tests;
 
 #[cfg(test)]
 mod sent_payment_verdict_tests;
+
+#[cfg(test)]
+mod chain_truncation_tests;
 
 #[cfg(test)]
 mod contact_watch_only_projection_tests;

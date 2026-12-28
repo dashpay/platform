@@ -441,9 +441,8 @@ pub fn classify_outpoints(
 /// below `chain_locked` — the wallet's last applied ChainLock. Records the ChainLock already
 /// dropped are not here: what they spent is in `PlatformWalletInfo::finalized_spends`. Such a spend
 /// is final: `truncate_above` refuses to drop a block the wallet's ChainLock covers, so no fork can
-/// take the spender away and give the coin back after the store has marked it spent (a truncation
-/// reaches no persistence round, dashpay/platform#5380, so a store row marked spent for a spender
-/// the fork dropped would never be marked unspent again). A mempool spend, an IS-locked spend, a
+/// take the spender away and give the coin back after the store has marked it spent (a store
+/// that cannot follow a fork would never mark such a row unspent again). A mempool spend, an IS-locked spend, a
 /// spend in a block no ChainLock covers yet, and a released loser input all leave a coin absent
 /// from `utxos` too, and none of those is a verdict; the last but one earns it in a later run, once
 /// a ChainLock reaches its block.

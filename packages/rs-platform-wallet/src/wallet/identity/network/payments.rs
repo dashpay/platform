@@ -732,7 +732,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn reconcile_sent_payments(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
-        let pending: Vec<(Identifier, String)> = {
+        let (pending, truncations): (Vec<(Identifier, String)>, u64) = {
             let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
@@ -749,7 +749,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
                 }
             }
-            out
+            (out, info.rewind_barrier.truncations())
         };
 
         let mut confirmed = 0usize;
@@ -777,7 +777,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if sent_payment_status_for_record(&record) != PaymentStatus::Confirmed {
                 continue;
             }
-            if confirm_sent_payment_by_txid(self.core.ledger(), &self.persister, &txid_str).await {
+            if confirm_sent_payment_by_txid(
+                self.core.ledger(),
+                &self.persister,
+                &txid_str,
+                truncations,
+            )
+            .await
+            {
                 confirmed += 1;
             }
         }
@@ -944,10 +951,15 @@ pub(crate) fn sent_payment_status_for_record(
 }
 
 /// Whether a pending sent payment `txid` was confirmed and stored.
+///
+/// `truncations` is the wallet's count of followed forks from before the evidence was read. A fork
+/// since then may have taken the block the evidence stands on, so the payment stays pending and the
+/// next sweep reads again.
 async fn confirm_sent_payment_by_txid(
     ledger: &WalletLedger,
     persister: &crate::wallet::persister::WalletPersister,
     txid: &str,
+    truncations: u64,
 ) -> bool {
     use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
@@ -955,6 +967,9 @@ async fn confirm_sent_payment_by_txid(
         return false;
     };
     let info = &mut *info;
+    if info.rewind_barrier.truncations() != truncations {
+        return false;
+    }
 
     for owner in info.identity_manager.identity_ids() {
         let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {

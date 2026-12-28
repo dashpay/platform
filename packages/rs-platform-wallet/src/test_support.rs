@@ -953,7 +953,7 @@ pub mod persistence_conformance;
 mod persister_doubles_guard;
 pub mod persisters;
 
-pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};
+pub use persisters::{Gate, GatedPersister, RecordedWrite, RecordingPersister, RecordingStore};
 
 #[cfg(test)]
 macro_rules! noop_persistence {

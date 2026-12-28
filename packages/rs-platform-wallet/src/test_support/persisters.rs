@@ -12,7 +12,8 @@ use key_wallet::managed_account::transaction_record::TransactionRecord;
 use crate::changeset::changeset::DpnsNameStateEntry;
 use crate::changeset::traits::{ListedCoreTxid, PersistenceError, PersistenceErrorKind};
 use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ChainTruncation, ClientStartState, PersistenceCapabilities, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use crate::masternode::TrackedMasternode;
 use crate::wallet::platform_wallet::WalletId;
@@ -44,6 +45,15 @@ impl RecordingStore {
     }
 }
 
+/// One write a [`RecordingPersister`] took.
+#[derive(Clone, Debug)]
+pub enum RecordedWrite {
+    /// A `store`.
+    Changes(Box<PlatformWalletChangeSet>),
+    /// A `store_chain_truncation`.
+    Truncation(ChainTruncation),
+}
+
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 
 /// A persister that records every changeset it is handed and commits the ones it was not told to
@@ -52,9 +62,11 @@ pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     capabilities: PersistenceCapabilities,
     read_only: bool,
+    follows_forks: bool,
     start_state: Option<StartStateFactory>,
     tracked_masternodes: Vec<TrackedMasternode>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
+    writes: Mutex<Vec<RecordedWrite>>,
     next_store_failure: Mutex<Option<PersistenceErrorKind>>,
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
@@ -78,9 +90,11 @@ impl RecordingPersister {
             store,
             capabilities: PersistenceCapabilities::NONE,
             read_only: false,
+            follows_forks: false,
             start_state: None,
             tracked_masternodes: Vec::new(),
             stored: Mutex::default(),
+            writes: Mutex::default(),
             next_store_failure: Mutex::default(),
             store_refusal: Mutex::default(),
             next_load_failure: Mutex::default(),
@@ -98,6 +112,23 @@ impl RecordingPersister {
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
         self
+    }
+
+    /// Follow chain forks, as a backend that takes a truncation does.
+    pub fn following_forks(mut self) -> Self {
+        self.follows_forks = true;
+        self
+    }
+
+    /// Every write that was taken, truncations included, in order.
+    pub fn writes(&self) -> Vec<RecordedWrite> {
+        locked(&self.writes).clone()
+    }
+
+    fn refusal(&self) -> Option<PersistenceErrorKind> {
+        locked(&self.next_store_failure)
+            .take()
+            .or(*locked(&self.store_refusal))
     }
 
     /// Hand back what `start_state` builds from every `load`.
@@ -176,16 +207,30 @@ impl PlatformWalletPersistence for RecordingPersister {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         locked(&self.stored).push((wallet_id, changeset.clone()));
-        let refusal = locked(&self.next_store_failure)
-            .take()
-            .or(*locked(&self.store_refusal));
-        if let Some(kind) = refusal {
+        if let Some(kind) = self.refusal() {
             return Err(refused(kind, "the store was refused"));
         }
+        locked(&self.writes).push(RecordedWrite::Changes(Box::new(changeset.clone())));
         locked(&self.store.committed)
             .entry(wallet_id)
             .or_default()
             .push(changeset);
+        Ok(())
+    }
+
+    fn stores_chain_truncations(&self) -> bool {
+        self.follows_forks
+    }
+
+    fn store_chain_truncation(
+        &self,
+        _wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<(), PersistenceError> {
+        if let Some(kind) = self.refusal() {
+            return Err(refused(kind, "the truncation was refused"));
+        }
+        locked(&self.writes).push(RecordedWrite::Truncation(truncation.clone()));
         Ok(())
     }
 
@@ -297,6 +342,19 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
 
     fn stores_dashpay_backfill(&self) -> bool {
         self.inner.stores_dashpay_backfill()
+    }
+
+    fn stores_chain_truncations(&self) -> bool {
+        self.inner.stores_chain_truncations()
+    }
+
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<(), PersistenceError> {
+        self.gate.pass();
+        self.inner.store_chain_truncation(wallet_id, truncation)
     }
 
     fn persists_durably(&self) -> bool {

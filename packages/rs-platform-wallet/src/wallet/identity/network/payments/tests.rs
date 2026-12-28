@@ -4908,18 +4908,49 @@ async fn confirm_flips_sent_payment_pending_to_confirmed() {
         PaymentStatus::Pending
     );
 
-    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid, 0).await;
     let entry = read_entry(iw, &wallet_id, &owner, &txid).await;
     assert_eq!(entry.status, PaymentStatus::Confirmed);
     assert_eq!(entry.direction, PaymentDirection::Sent);
     assert_eq!(entry.amount_duffs, 50_000);
     assert_eq!(entry.memo.as_deref(), Some("dinner"));
 
-    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid, 0).await;
     assert_eq!(
         read_entry(iw, &wallet_id, &owner, &txid).await.status,
         PaymentStatus::Confirmed
     );
+}
+
+/// The evidence for a confirmation is read before the wallet is locked. A fork in between may have
+/// dropped the block it stands on.
+#[tokio::test]
+async fn should_not_confirm_a_sent_payment_on_evidence_from_before_a_fork() {
+    use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
+
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
+    let txid = "a".repeat(64);
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let iw = wallet.identity();
+    let p = fixtures::writer(wallet_id, &persister);
+    let read_at = {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(identifier(0xAA), wallet_id, &p);
+        info.managed_mut(&owner)
+            .record_dashpay_payment(txid.clone(), PaymentEntry::new_sent(contact, 1, None), &p)
+            .unwrap();
+        let read_at = info.rewind_barrier.truncations();
+        info.core_wallet.metadata.last_processed_height = 101;
+        key_wallet_manager::WalletInterface::truncate_above(&mut *wm, 100).unwrap();
+        read_at
+    };
+
+    assert!(!super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid, read_at).await);
+
+    let wm = iw.core.wallet_manager.read().await;
+    let payments = &wm.info(&wallet_id).managed(&owner).dashpay().payments;
+    assert_eq!(payments[&txid].status, PaymentStatus::Pending);
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use crate::changeset::changeset::PlatformWalletChangeSet;
+use crate::changeset::changeset::{ChainTruncation, PlatformWalletChangeSet};
 use crate::changeset::merge::Merge;
 use crate::changeset::traits::{PersistenceError, PersistenceErrorKind, PlatformWalletPersistence};
 use crate::wallet::platform_wallet::WalletId;
@@ -43,10 +43,30 @@ pub(crate) struct WalletCommits {
     /// lands.
     retired: AtomicBool,
     /// Oldest first. Taken with the turn held.
-    owed: Mutex<VecDeque<PlatformWalletChangeSet>>,
+    owed: Mutex<VecDeque<Owed>>,
     /// Set when an owed change was refused for good and dropped: memory holds what the disk never
     /// will, until the wallet is loaded again.
     lost: AtomicBool,
+}
+
+/// A write a wallet owes its backend.
+enum Owed {
+    Changes(Box<PlatformWalletChangeSet>),
+    /// Kept apart from the changes, which could not be merged across it.
+    Truncation(ChainTruncation),
+}
+
+impl Owed {
+    fn write(
+        &self,
+        backend: &dyn PlatformWalletPersistence,
+        wallet_id: WalletId,
+    ) -> Result<(), PersistenceError> {
+        match self {
+            Self::Changes(changeset) => backend.store(wallet_id, (**changeset).clone()),
+            Self::Truncation(truncation) => backend.store_chain_truncation(wallet_id, truncation),
+        }
+    }
 }
 
 /// What became of the changes a wallet owed. Ordered from best to worst.
@@ -168,17 +188,39 @@ impl WalletCommits {
         changeset: PlatformWalletChangeSet,
         part: impl FnOnce(PlatformWalletChangeSet) -> PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        self.write_or_owe(
+            Owed::Changes(Box::new(changeset)),
+            |refused| match refused {
+                Owed::Changes(changeset) => {
+                    let part = part(*changeset);
+                    (!part.is_empty()).then(|| Owed::Changes(Box::new(part)))
+                }
+                truncation => Some(truncation),
+            },
+        )
+    }
+
+    /// [`Self::commit_or_owe`] for a fork: the wallet already follows it in memory.
+    pub(crate) fn commit_or_owe_truncation(
+        &self,
+        truncation: ChainTruncation,
+    ) -> Result<(), PersistenceError> {
+        self.write_or_owe(Owed::Truncation(truncation), Some)
+    }
+
+    fn write_or_owe(
+        &self,
+        write: Owed,
+        to_owe: impl FnOnce(Owed) -> Option<Owed>,
+    ) -> Result<(), PersistenceError> {
         let _turn = locked(&self.turn);
         let mut owed = locked(&self.owed);
         let refused = self.write_owed(&mut owed).and_then(|()| {
             self.refuse_once_retired()?;
-            self.backend.store(self.wallet_id, changeset.clone())
+            write.write(self.backend.as_ref(), self.wallet_id)
         });
         if refused.as_ref().is_err_and(PersistenceError::is_reissuable) {
-            let part = part(changeset);
-            if !part.is_empty() {
-                owed.push_back(part);
-            }
+            owed.extend(to_owe(write));
         }
         refused
     }
@@ -264,20 +306,17 @@ impl WalletCommits {
         Ok(())
     }
 
-    fn write_owed(
-        &self,
-        owed: &mut VecDeque<PlatformWalletChangeSet>,
-    ) -> Result<(), PersistenceError> {
+    fn write_owed(&self, owed: &mut VecDeque<Owed>) -> Result<(), PersistenceError> {
         // Taken out while it is written, so one whose store panics is not tried again.
-        while let Some(changeset) = owed.pop_front() {
+        while let Some(write) = owed.pop_front() {
             if let Err(retired) = self.refuse_once_retired() {
                 owed.clear();
                 return Err(retired);
             }
-            match self.backend.store(self.wallet_id, changeset.clone()) {
+            match write.write(self.backend.as_ref(), self.wallet_id) {
                 Ok(()) => {}
                 Err(error) if error.is_reissuable() => {
-                    owed.push_front(changeset);
+                    owed.push_front(write);
                     return Err(error);
                 }
                 Err(error) => {

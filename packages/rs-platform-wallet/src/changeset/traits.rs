@@ -2,7 +2,7 @@
 
 use std::error::Error as StdError;
 
-use crate::changeset::changeset::{DpnsNameStateEntry, PlatformWalletChangeSet};
+use crate::changeset::changeset::{ChainTruncation, DpnsNameStateEntry, PlatformWalletChangeSet};
 use crate::changeset::client_start_state::ClientStartState;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
 use crate::changeset::wallet_accounting::{UnaccountedHistory, WalletAccounting};
@@ -310,6 +310,14 @@ pub trait PlatformWalletPersistence: Send + Sync {
         false
     }
 
+    /// Whether [`store_chain_truncation`](Self::store_chain_truncation) follows a fork.
+    ///
+    /// **Fail-closed:** the default is `false`. Such a backend is not told about a fork and keeps
+    /// the replaced blocks until a rescan.
+    fn stores_chain_truncations(&self) -> bool {
+        false
+    }
+
     /// Whether this backend serves a read-only view and refuses every
     /// [`store`](Self::store) — a storage backend opened to recover a damaged database, for example.
     ///
@@ -369,6 +377,34 @@ pub trait PlatformWalletPersistence: Send + Sync {
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError>;
+
+    /// Follow a fork: take the blocks above `truncation.height` out of what the store holds of
+    /// `wallet_id`, in one step that either happens whole or not at all.
+    ///
+    /// - A transaction stored above the height goes, with every coin it created. One that is
+    ///   InstantSend-locked, by [`ChainTruncation::unconfirmed_txids`] or by a lock the store
+    ///   holds, stays as unconfirmed, with its coins.
+    /// - [`ChainTruncation::restored_outpoints`] become unspent. No other coin does: the wallet
+    ///   does not hold it, so it would not see it spent again.
+    /// - The stored `synced_height` and `last_processed_height` come down to the height when they
+    ///   are above it.
+    ///
+    /// A fork is a write of its own and is never merged into a changeset: what is stored before it
+    /// belongs to the replaced blocks and what is stored after it to the new ones. Applying the
+    /// same truncation twice in a row changes nothing more.
+    ///
+    /// The contract of [`store`](Self::store) holds for `Ok`, for `Err` and its kinds, for the
+    /// order of a wallet's writes and for reentrancy. The default refuses.
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<(), PersistenceError> {
+        let _ = (wallet_id, truncation);
+        Err(PersistenceError::backend(
+            "this backend cannot follow a chain fork",
+        ))
+    }
 
     /// Drop what the store holds of `wallet_id`'s platform address state, in one step that either
     /// happens whole or not at all: the wallet's `P2pkh` balance rows, its sync watermark, and the
