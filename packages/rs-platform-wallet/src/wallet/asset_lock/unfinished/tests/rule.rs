@@ -4,24 +4,27 @@ use crate::wallet::asset_lock::unfinished::rule::NewLockPayment;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use NewLockPayment::{Registration, TopUp};
 
-/// The locks a refusal names, and the one it holds the payment on.
+/// The locks a refusal names, and the class the payer reads.
 #[derive(Debug, PartialEq)]
 struct Refusal {
     out_points: Vec<OutPoint>,
-    resumable: Option<OutPoint>,
+    delivery: PaymentDelivery,
 }
 
-fn refused_for(out_point: OutPoint) -> Option<Refusal> {
+/// A refused top-up goes on with the resume of `out_point`.
+fn held_on(out_point: OutPoint) -> Option<Refusal> {
     Some(Refusal {
         out_points: vec![out_point],
-        resumable: Some(out_point),
+        delivery: PaymentDelivery::LockHeld(out_point),
     })
 }
 
-fn refused_without_a_resume(out_point: OutPoint) -> Option<Refusal> {
+/// A refused registration never holds the earlier lock, and a refused top-up does not when no
+/// resume is known to take it on.
+fn not_sent_beside(out_point: OutPoint) -> Option<Refusal> {
     Some(Refusal {
         out_points: vec![out_point],
-        resumable: None,
+        delivery: PaymentDelivery::NotSent,
     })
 }
 
@@ -44,21 +47,14 @@ impl Tracking {
             .refuse_beside_an_unfinished_lock(payment, key_seed)
             .await;
         let error = match answer {
-            Ok(()) => return None,
+            Ok(_) => return None,
             Err(error) => error,
         };
         let delivery = error.payment_delivery();
-        let PlatformWalletError::UnfinishedAssetLocks {
-            out_points,
-            resumable,
-        } = error
-        else {
+        assert!(!error.is_retryable());
+        let PlatformWalletError::UnfinishedAssetLocks { out_points, .. } = error else {
             panic!("the rule answered with {error:?}");
         };
-        assert_eq!(
-            delivery,
-            resumable.map_or(PaymentDelivery::NotSent, PaymentDelivery::LockHeld)
-        );
         let listed: Vec<_> = self
             .listed()
             .await
@@ -71,7 +67,7 @@ impl Tracking {
         );
         Some(Refusal {
             out_points,
-            resumable,
+            delivery,
         })
     }
 
@@ -79,11 +75,29 @@ impl Tracking {
         self.refusal(payment, Some(&wallet_seed)).await
     }
 
+    /// Acknowledge the lock at [`out_point`], which a refusal of `payment` names.
+    async fn acknowledge_for(&self, payment: NewLockPayment) {
+        let refusal = self.refusal_of(payment).await.expect("a refusal");
+        assert_eq!(refusal.out_points, [out_point()]);
+        self.acknowledge(out_point()).await.unwrap();
+    }
+
     async fn acknowledge(&self, out_point: OutPoint) -> WalletResult<()> {
         self.wallet
             .identity()
             .acknowledge_unfinished_lock(&out_point)
             .await
+    }
+
+    /// Remove the lock at [`out_point`], as a rejected broadcast does, and build it again there as
+    /// a top-up of `identity`.
+    async fn build_again_for(&self, identity: &Identity) {
+        let mut rebuilt = self.row().await;
+        rebuilt.identity_recipient = Some(identity.id());
+        let asset_locks = self.wallet.asset_locks();
+        asset_locks.untrack_asset_lock(&out_point()).await;
+        assert_eq!(self.listed().await, []);
+        asset_locks.track_asset_lock(rebuilt).await;
     }
 
     /// Record `identity_id` as the one the lock at [`out_point`] pays.
@@ -107,7 +121,7 @@ async fn should_refuse_a_registration_while_a_registration_lock_of_any_slot_is_u
 
             assert_eq!(
                 tracking.refusal_of(Registration).await,
-                refused_for(out_point()),
+                not_sent_beside(out_point()),
                 "{status:?}"
             );
             assert_eq!(
@@ -154,7 +168,7 @@ async fn should_refuse_a_top_up_only_while_a_lock_pays_the_same_identity() {
     for tracking in [bound, unbound] {
         assert_eq!(
             tracking.refusal_of(top_up_of(&another_identity())).await,
-            refused_for(out_point())
+            held_on(out_point())
         );
         assert_eq!(
             tracking.refusal_of(top_up_of(&registered_identity())).await,
@@ -223,7 +237,7 @@ async fn should_refuse_a_registration_beside_a_used_lock_whose_identity_is_not_t
 
         assert_eq!(
             tracking.refusal(Registration, key_seed).await,
-            refused_for(out_point())
+            not_sent_beside(out_point())
         );
         assert_eq!(tracking.held_at_the_slot().await, None);
     }
@@ -237,7 +251,7 @@ async fn should_refuse_when_the_state_of_the_lock_cannot_be_read() {
 
         assert_eq!(
             tracking.refusal_of(Registration).await,
-            refused_for(out_point())
+            not_sent_beside(out_point())
         );
         assert_eq!(tracking.row().await.status, status);
     }
@@ -251,7 +265,7 @@ async fn should_refuse_when_the_state_of_the_lock_cannot_be_read() {
     .await;
     assert_eq!(
         recovered.refusal_of(Registration).await,
-        refused_without_a_resume(out_point())
+        not_sent_beside(out_point())
     );
 }
 
@@ -266,7 +280,7 @@ async fn should_refuse_beside_a_recovered_lock_proved_to_hold_value() {
 
     assert_eq!(
         tracking.refusal_of(Registration).await,
-        refused_for(out_point())
+        not_sent_beside(out_point())
     );
     assert_eq!(tracking.row().await.status, ChainLocked);
 }
@@ -300,7 +314,7 @@ async fn should_offer_the_resume_of_an_unused_lock_whose_slot_is_not_known() {
 
     assert_eq!(
         tracking.refusal_of(Registration).await,
-        refused_for(out_point())
+        not_sent_beside(out_point())
     );
     assert_eq!(
         tracking.row().await.identity_index,
@@ -346,7 +360,7 @@ async fn should_count_a_recovered_registration_or_unbound_top_up_on_a_network_wi
 
         assert_eq!(
             tracking.refusal_of(payment).await,
-            refused_without_a_resume(out_point()),
+            not_sent_beside(out_point()),
             "{funding_type:?}"
         );
     }
@@ -364,7 +378,7 @@ async fn should_count_a_lock_built_here_on_a_network_that_does_not_serve_the_rea
 
         assert_eq!(
             tracking.refusal_of(Registration).await,
-            refused_for(out_point()),
+            not_sent_beside(out_point()),
             "{status:?}"
         );
     }
@@ -384,26 +398,36 @@ async fn should_offer_no_resume_of_a_lock_whose_slot_is_taken() {
 
     assert_eq!(
         tracking.refusal_of(Registration).await,
-        refused_without_a_resume(out_point())
+        not_sent_beside(out_point())
     );
 }
 
 #[tokio::test]
-async fn should_name_every_lock_that_blocks_and_hold_the_payment_on_a_resumable_one() {
+async fn should_name_every_lock_that_blocks_and_hold_only_a_top_up_on_the_first_to_resume() {
     let recovered = other_out_point(0x01);
-    let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
-    let mut row = tracking.row().await;
-    row.out_point = recovered;
-    row.status = RecoveredFromChain;
-    tracking.put_row(row).await;
+    for (funding_type, payment, delivery) in [
+        (IdentityRegistration, Registration, PaymentDelivery::NotSent),
+        (
+            IdentityTopUpNotBound,
+            top_up_of(&another_identity()),
+            PaymentDelivery::LockHeld(out_point()),
+        ),
+    ] {
+        let tracking = Tracking::lock(Platform::default(), funding_type, ChainLocked).await;
+        tracking.record_recipient(another_identity().id()).await;
+        let mut row = tracking.row().await;
+        row.out_point = recovered;
+        row.status = RecoveredFromChain;
+        tracking.put_row(row).await;
 
-    assert_eq!(
-        tracking.refusal_of(Registration).await,
-        Some(Refusal {
-            out_points: vec![recovered, out_point()],
-            resumable: Some(out_point()),
-        })
-    );
+        assert_eq!(
+            tracking.refusal_of(payment).await,
+            Some(Refusal {
+                out_points: vec![recovered, out_point()],
+                delivery,
+            })
+        );
+    }
 }
 
 #[tokio::test]
@@ -411,7 +435,7 @@ async fn should_let_a_payment_pass_beside_an_acknowledged_lock_until_another_is_
     let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
     assert!(!tracking.listed().await[0].acknowledged);
 
-    tracking.acknowledge(out_point()).await.unwrap();
+    tracking.acknowledge_for(Registration).await;
 
     assert_eq!(tracking.refusal_of(Registration).await, None);
     // Still there to resume.
@@ -420,13 +444,16 @@ async fn should_let_a_payment_pass_beside_an_acknowledged_lock_until_another_is_
 
     let next = other_out_point(0x90);
     tracking.also_track(next, None).await;
-    assert_eq!(tracking.refusal_of(Registration).await, refused_for(next));
+    assert_eq!(
+        tracking.refusal_of(Registration).await,
+        not_sent_beside(next)
+    );
 }
 
 #[tokio::test]
 async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_again() {
     let mut tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
-    tracking.acknowledge(out_point()).await.unwrap();
+    tracking.acknowledge_for(Registration).await;
     let row = tracking.row().await;
 
     tracking
@@ -446,11 +473,40 @@ async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_a
         .unwrap();
     tracking.put_row(row).await;
 
+    assert_not_named(tracking.acknowledge(out_point()).await);
     assert!(!tracking.listed().await[0].acknowledged);
     assert_eq!(
         tracking.refusal_of(Registration).await,
-        refused_for(out_point())
+        not_sent_beside(out_point())
     );
+}
+
+fn assert_not_named(answer: WalletResult<()>) {
+    assert!(
+        matches!(answer, Err(PlatformWalletError::UnfinishedAssetLockNotNamed(lock)) if lock == out_point()),
+        "{answer:?}"
+    );
+}
+
+/// The lock is rejected and built again for another identity while the warning is open.
+#[tokio::test]
+async fn should_not_take_the_answer_to_an_old_warning_for_a_lock_built_again_at_its_outpoint() {
+    let tracking = Tracking::lock(Platform::default(), IdentityTopUpNotBound, Built).await;
+    tracking.record_recipient(another_identity().id()).await;
+    assert_eq!(
+        tracking.refusal_of(top_up_of(&another_identity())).await,
+        held_on(out_point())
+    );
+    tracking.build_again_for(&registered_identity()).await;
+
+    assert_not_named(tracking.acknowledge(out_point()).await);
+
+    assert!(!tracking.listed().await[0].acknowledged);
+    // A warning about the new lock is another matter.
+    tracking
+        .acknowledge_for(top_up_of(&registered_identity()))
+        .await;
+    assert!(tracking.listed().await[0].acknowledged);
 }
 
 /// Rejection cleanup removes a lock, and a build for another identity can recreate its outpoint.
@@ -458,29 +514,27 @@ async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_a
 async fn should_ask_about_a_lock_built_again_at_the_outpoint_of_an_acknowledged_one() {
     let tracking = Tracking::lock(Platform::default(), IdentityTopUpNotBound, Built).await;
     tracking.record_recipient(another_identity().id()).await;
-    tracking.acknowledge(out_point()).await.unwrap();
+    tracking
+        .acknowledge_for(top_up_of(&another_identity()))
+        .await;
     assert_eq!(
         tracking.refusal_of(top_up_of(&another_identity())).await,
         None
     );
 
-    let mut rebuilt = tracking.row().await;
-    rebuilt.identity_recipient = Some(registered_identity().id());
-    let asset_locks = tracking.wallet.asset_locks();
-    asset_locks.untrack_asset_lock(&out_point()).await;
-    assert_eq!(tracking.listed().await, []);
-    asset_locks.track_asset_lock(rebuilt).await;
+    tracking.build_again_for(&registered_identity()).await;
 
     assert!(!tracking.listed().await[0].acknowledged);
     assert_eq!(
         tracking.refusal_of(top_up_of(&registered_identity())).await,
-        refused_for(out_point())
+        held_on(out_point())
     );
 }
 
 #[tokio::test]
 async fn should_acknowledge_only_an_unfinished_lock_of_a_registration_or_top_up() {
     let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
+    assert_not_named(tracking.acknowledge(out_point()).await);
     let unknown = other_out_point(0x90);
     assert!(matches!(
         tracking.acknowledge(unknown).await,

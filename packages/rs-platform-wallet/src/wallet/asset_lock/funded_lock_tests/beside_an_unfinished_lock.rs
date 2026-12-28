@@ -1,0 +1,534 @@
+//! The rule about unfinished locks in the payments it guards: a registration, and a top-up of an
+//! identity the wallet holds or does not hold.
+
+use super::*;
+use crate::broadcast_outcome::test_sdks::sdk_pinned_at;
+use crate::test_support::RecordingPersister;
+use crate::wallet::asset_lock::unfinished::identity_id_of;
+use dashcore::Txid;
+use dpp::asset_lock::StoredAssetLockInfo;
+use futures::stream::{FuturesUnordered, StreamExt};
+use futures::Future;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+use AssetLockFundingType::{
+    IdentityInvitation, IdentityRegistration, IdentityTopUp, IdentityTopUpNotBound,
+};
+use AssetLockStatus::{ChainLocked, RecoveredFromChain};
+
+const AMOUNT_DUFFS: u64 = 5_000_000;
+/// The slot of the unfinished registrations, which no payment here asks for.
+const EARLIER_SLOT: u32 = 7;
+/// The slot of the identity the wallet holds.
+const HELD_SLOT: u32 = 3;
+
+fn held() -> Identity {
+    fixtures::identity(identifier(1), BTreeMap::new())
+}
+
+fn foreign() -> Identity {
+    fixtures::identity(identifier(2), BTreeMap::new())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Payment {
+    Registration { slot: u32 },
+    TopUpOfHeld,
+    TopUpOfForeign,
+}
+
+const PAYMENTS: [Payment; 3] = [
+    Payment::Registration { slot: 0 },
+    Payment::TopUpOfHeld,
+    Payment::TopUpOfForeign,
+];
+
+impl Payment {
+    /// The kind of lock it funds, and what the lock is bound to.
+    fn lock(self) -> (AssetLockFundingType, u32, Option<Identifier>) {
+        match self {
+            Self::Registration { .. } => (IdentityRegistration, EARLIER_SLOT, None),
+            Self::TopUpOfHeld => (IdentityTopUp, HELD_SLOT, None),
+            Self::TopUpOfForeign => (IdentityTopUpNotBound, 0, Some(foreign().id())),
+        }
+    }
+}
+
+fn exact_amount() -> AssetLockFunding {
+    AssetLockFunding::FromWalletBalance {
+        amount_duffs: AMOUNT_DUFFS,
+        account_index: 0,
+        max_fee_duffs: None,
+    }
+}
+
+fn whole_account() -> AssetLockFunding {
+    AssetLockFunding::DrainAccountBalance {
+        account: AssetLockFundingAccount::Bip44 {
+            account_index: ChildIndex::ZERO,
+        },
+        minimum_lock_duffs: None,
+    }
+}
+
+fn latest_sdk() -> dash_sdk::Sdk {
+    dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_initial_version(PlatformVersion::latest())
+        .build()
+        .unwrap()
+}
+
+/// `wait`, or a failure that says what did not happen instead of a test that never ends.
+async fn in_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .unwrap_or_else(|_| panic!("not in time: {what}"))
+}
+
+/// A wallet with one coin, whose sends go to `channel`.
+struct Payer {
+    _manager: Arc<PlatformWalletManager<RecordingPersister>>,
+    wallet: Arc<PlatformWallet>,
+    store: Arc<RecordingPersister>,
+    identity: IdentityWallet<SpvBroadcaster>,
+    signer: WalletSigner,
+    channel: Arc<CountingSpvChannel>,
+}
+
+impl Payer {
+    /// Every send is refused, and Platform gives no answer about any lock.
+    async fn new() -> Self {
+        Self::sending_to(CountingSpvChannel::default()).await
+    }
+
+    async fn sending_to(channel: CountingSpvChannel) -> Self {
+        let payer = Self::on(latest_sdk(), channel).await;
+        payer.answer_about_the_foreign_identity().await;
+        payer
+    }
+
+    async fn answer_about_the_foreign_identity(&self) {
+        network_at_the_latest_protocol_version(&self.wallet).await;
+        // Once the network's version is proven, which decides how an identity is asked for.
+        let mut sdk = self.wallet.sdk().clone();
+        sdk.mock()
+            .expect_fetch(foreign().id(), Some(foreign()))
+            .await
+            .unwrap();
+    }
+
+    async fn on(sdk: dash_sdk::Sdk, channel: CountingSpvChannel) -> Self {
+        let store =
+            RecordingPersister::new().attesting(PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP);
+        Self::storing_in(store, sdk, channel).await
+    }
+
+    async fn storing_in(
+        store: RecordingPersister,
+        sdk: dash_sdk::Sdk,
+        channel: CountingSpvChannel,
+    ) -> Self {
+        let store = Arc::new(store);
+        let (manager, wallet_id) = test_platform_wallet_manager_on(sdk, Arc::clone(&store)).await;
+        let wallet = manager.registered_wallet(&wallet_id).await;
+        let signer =
+            fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
+        wallet
+            .wallet_manager()
+            .write()
+            .await
+            .info_mut(&wallet_id)
+            .identity_manager
+            .add_identity_unstored(held(), HELD_SLOT, wallet_id)
+            .unwrap();
+        let channel = Arc::new(channel);
+        Self {
+            identity: identity_relaying_to(&wallet, &channel),
+            _manager: manager,
+            wallet,
+            store,
+            signer,
+            channel,
+        }
+    }
+
+    /// Track a lock an earlier payment like `payment` left unfinished.
+    async fn left_unfinished(
+        &self,
+        payment: Payment,
+        tag: u8,
+        status: AssetLockStatus,
+    ) -> OutPoint {
+        let (funding_type, identity_index, identity_recipient) = payment.lock();
+        let out_point = OutPoint::new(Txid::from([tag; 32]), 0);
+        self.wallet
+            .wallet_manager()
+            .write()
+            .await
+            .info_mut(&self.wallet.wallet_id())
+            .tracked_asset_locks
+            .insert(
+                out_point,
+                TrackedAssetLock {
+                    identity_recipient,
+                    platform_address_recipients: None,
+                    operation_id: None,
+                    shielded_recipient: None,
+                    minimum_recipient_credits: None,
+                    out_point,
+                    transaction: fixtures::transaction(3, vec![], vec![]),
+                    account_index: 0,
+                    funding_type,
+                    identity_index,
+                    amount: AMOUNT_DUFFS,
+                    status,
+                    proof: Some(AssetLockProof::Chain(ChainAssetLockProof {
+                        core_chain_locked_height: 42,
+                        out_point,
+                    })),
+                },
+            );
+        out_point
+    }
+
+    /// Send the lock of `payment` and stop there, as a process that dies does. The network
+    /// chain-locks it afterwards. Only on a channel that accepts it.
+    async fn interrupted(&self, payment: Payment) -> OutPoint {
+        {
+            let mut paying = std::pin::pin!(self.pay(payment, exact_amount()));
+            in_time("the send", async {
+                while self.sends() == 0 {
+                    tokio::select! {
+                        biased;
+                        ended = &mut paying => panic!("ended before the send: {ended}"),
+                        () = tokio::time::sleep(Duration::from_millis(1)) => {}
+                    }
+                }
+            })
+            .await;
+        }
+        let mut wallets = self.wallet.wallet_manager().write().await;
+        let locks = &mut wallets
+            .info_mut(&self.wallet.wallet_id())
+            .tracked_asset_locks;
+        assert_eq!(locks.len(), 1);
+        let (out_point, lock) = locks.iter_mut().next().unwrap();
+        lock.status = ChainLocked;
+        lock.proof = Some(AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 42,
+            out_point: *out_point,
+        }));
+        *out_point
+    }
+
+    async fn pay(&self, payment: Payment, funding: AssetLockFunding) -> PlatformWalletError {
+        match payment {
+            Payment::Registration { slot } => {
+                let seed = resolve_test_wallet_seed().unwrap();
+                let keys = new_identity_keys(&seed, self.wallet.network(), slot, LATEST_VERSION)
+                    .unwrap()
+                    .keys
+                    .into_iter()
+                    .map(|key| (key.key.id(), key.key))
+                    .collect();
+                self.identity
+                    .register_identity_with_funding(
+                        funding,
+                        slot,
+                        keys,
+                        &KeylessSigner,
+                        &self.signer,
+                        test_wallet_seed(),
+                        None,
+                    )
+                    .await
+                    .map(drop)
+            }
+            Payment::TopUpOfHeld => self
+                .identity
+                .top_up_identity_with_funding(&held().id(), funding, &self.signer, None)
+                .await
+                .map(drop),
+            Payment::TopUpOfForeign => self
+                .identity
+                .top_up_external_identity_with_funding(
+                    &foreign().id(),
+                    funding,
+                    &self.signer,
+                    None,
+                    None,
+                )
+                .await
+                .map(drop),
+        }
+        .expect_err("nothing here is answered by Platform")
+    }
+
+    async fn tracked(&self) -> Vec<TrackedAssetLock> {
+        let wallets = self.wallet.wallet_manager().read().await;
+        wallets
+            .info(&self.wallet.wallet_id())
+            .tracked_asset_locks
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn sends(&self) -> usize {
+        self.channel.sends.load(Ordering::SeqCst)
+    }
+
+    /// Assert that `payment` was refused beside `locks`, in the class its payer needs.
+    fn assert_refused(&self, error: &PlatformWalletError, payment: Payment, locks: &[OutPoint]) {
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::UnfinishedAssetLocks { out_points, .. } if out_points == locks,
+            "{payment:?}"
+        );
+        let delivery = match payment {
+            Payment::Registration { .. } => PaymentDelivery::NotSent,
+            Payment::TopUpOfHeld | Payment::TopUpOfForeign => PaymentDelivery::LockHeld(locks[0]),
+        };
+        assert_eq!(error.payment_delivery(), delivery, "{payment:?}");
+    }
+
+    /// Assert that a new lock was built and handed to the network, which refused it.
+    fn assert_sent(&self, error: &PlatformWalletError, sends: usize) {
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::TransactionBroadcast(_)
+        );
+        assert_eq!(self.sends(), sends);
+    }
+}
+
+#[tokio::test]
+async fn should_build_nothing_beside_an_unfinished_lock_until_the_user_acknowledged_it() {
+    for payment in PAYMENTS {
+        for funding in [exact_amount, whole_account] {
+            let payer = Payer::new().await;
+            let earlier = payer.left_unfinished(payment, 0x71, ChainLocked).await;
+            payer.store.clear_stored();
+
+            let refused = payer.pay(payment, funding()).await;
+
+            payer.assert_refused(&refused, payment, &[earlier]);
+            assert_eq!(payer.sends(), 0);
+            // Neither a row nor the pool of a used funding key.
+            assert!(payer.store.stored().is_empty(), "{payment:?}");
+            assert_eq!(payer.tracked().await.len(), 1);
+
+            payer
+                .identity
+                .acknowledge_unfinished_lock(&earlier)
+                .await
+                .unwrap();
+            // From the wallet's one coin, which the refusal left free.
+            let sent = payer.pay(payment, funding()).await;
+            payer.assert_sent(&sent, 1);
+
+            let later = payer.left_unfinished(payment, 0x72, ChainLocked).await;
+            let refused = payer.pay(payment, funding()).await;
+            payer.assert_refused(&refused, payment, &[later]);
+            assert_eq!(payer.sends(), 1);
+        }
+    }
+}
+
+/// Both are let through before either has built its lock, so only the check at the build can
+/// refuse the second.
+#[tokio::test]
+async fn should_refuse_one_of_two_payments_started_at_once() {
+    for payments in [
+        [
+            Payment::Registration { slot: 0 },
+            Payment::Registration { slot: 1 },
+        ],
+        [Payment::TopUpOfHeld; 2],
+        [Payment::TopUpOfForeign; 2],
+    ] {
+        for funding in [exact_amount, whole_account] {
+            let payer = Payer::sending_to(CountingSpvChannel {
+                accepts: true,
+                ..Default::default()
+            })
+            .await;
+            for slot in 0..2 {
+                let reserved = payer.identity.reserve_next_identity_slot().await.unwrap();
+                assert_eq!(reserved.keep(), slot);
+            }
+            let operations = &payer.identity.asset_locks.operations;
+            let building = Arc::clone(&operations.build_persist_serial)
+                .lock_owned()
+                .await;
+
+            let mut paying: FuturesUnordered<_> = payments
+                .into_iter()
+                .map(|payment| payer.pay(payment, funding()))
+                .collect();
+            in_time("both payments at the build", async {
+                while operations.build_serial_gate.load(Ordering::SeqCst) < 2 {
+                    tokio::select! {
+                        biased;
+                        ended = paying.next() => panic!("ended before the build: {ended:?}"),
+                        () = tokio::time::sleep(Duration::from_millis(1)) => {}
+                    }
+                }
+            })
+            .await;
+            drop(building);
+
+            // The other one waits for the proof of its lock.
+            let refused = in_time("the refusal", paying.next()).await.unwrap();
+            let tracked = payer.tracked().await;
+            assert_eq!(tracked.len(), 1);
+            payer.assert_refused(&refused, payments[0], &[tracked[0].out_point]);
+            assert!(payer.sends() <= 1);
+            if payments[0] != payments[1] {
+                assert_eq!(
+                    payer.identity.held_identity_slots(),
+                    [tracked[0].identity_index]
+                );
+            }
+        }
+    }
+}
+
+/// Whether the earlier lock can still be resumed or not: the slot is not its own.
+#[tokio::test]
+async fn should_give_back_the_slot_of_a_registration_refused_beside_an_unfinished_lock() {
+    for status in [ChainLocked, RecoveredFromChain] {
+        let payer = Payer::new().await;
+        let earlier = payer
+            .left_unfinished(Payment::Registration { slot: 0 }, 0x71, status)
+            .await;
+        let reserve = || async {
+            let reserved = payer.identity.reserve_next_identity_slot().await.unwrap();
+            reserved.keep()
+        };
+        let slot = reserve().await;
+        let payment = Payment::Registration { slot };
+
+        let refused = payer.pay(payment, exact_amount()).await;
+
+        payer.assert_refused(&refused, payment, &[earlier]);
+        assert_eq!(payer.identity.held_identity_slots(), Vec::<u32>::new());
+        assert_eq!(reserve().await, slot);
+    }
+}
+
+#[tokio::test]
+async fn should_resume_a_lock_beside_another_unfinished_one() {
+    for payment in PAYMENTS {
+        let payer = Payer::sending_to(CountingSpvChannel {
+            accepts: true,
+            ..Default::default()
+        })
+        .await;
+        let resumed = payer.interrupted(payment).await;
+        payer.left_unfinished(payment, 0x71, ChainLocked).await;
+
+        let error = payer.pay(payment, resume(resumed)).await;
+
+        // It got as far as Platform, which has no answer here.
+        assert!(
+            !matches!(
+                error.dispatched_source(),
+                PlatformWalletError::UnfinishedAssetLocks { .. }
+            ),
+            "{payment:?} {error}"
+        );
+        assert_ne!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+/// The user would agree to pay twice, and then learn that nothing can be paid here.
+#[tokio::test]
+async fn should_refuse_a_top_up_the_store_cannot_keep_before_it_asks_the_rule() {
+    let payer = Payer::storing_in(
+        RecordingPersister::new(),
+        latest_sdk(),
+        CountingSpvChannel::default(),
+    )
+    .await;
+    payer.answer_about_the_foreign_identity().await;
+    payer
+        .left_unfinished(Payment::TopUpOfForeign, 0x71, ChainLocked)
+        .await;
+
+    let error = payer.pay(Payment::TopUpOfForeign, exact_amount()).await;
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::Persistence(_)
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(payer.sends(), 0);
+}
+
+/// The caller of the low-level build decides itself, and an invitation is a new voucher each time.
+#[tokio::test]
+async fn should_not_apply_the_rule_to_a_low_level_build() {
+    for funding_type in [IdentityRegistration, IdentityTopUp, IdentityInvitation] {
+        let payer = Payer::new().await;
+        for (tag, payment) in (0x71..).zip(PAYMENTS) {
+            payer.left_unfinished(payment, tag, ChainLocked).await;
+        }
+
+        let error = payer
+            .identity
+            .asset_locks
+            .create_funded_asset_lock_proof(AMOUNT_DUFFS, 0, funding_type, HELD_SLOT, &payer.signer)
+            .await
+            .unwrap_err();
+
+        payer.assert_sent(&error, 1);
+    }
+}
+
+/// The build cannot ask the network again, so it goes by what the first look learned.
+#[tokio::test]
+async fn should_send_a_top_up_beside_a_recovered_one_the_network_cannot_settle() {
+    let payer = Payer::on(sdk_pinned_at(15), CountingSpvChannel::default()).await;
+    payer
+        .left_unfinished(Payment::TopUpOfHeld, 0x71, RecoveredFromChain)
+        .await;
+
+    let sent = payer.pay(Payment::TopUpOfHeld, exact_amount()).await;
+
+    payer.assert_sent(&sent, 1);
+}
+
+#[tokio::test]
+async fn should_take_in_the_identity_of_a_used_lock_before_registering_another() {
+    let payer = Payer::new().await;
+    let used = payer
+        .left_unfinished(Payment::Registration { slot: 0 }, 0x71, ChainLocked)
+        .await;
+    let earlier = fixtures::identity(
+        identity_id_of(&used),
+        classical_keys_at(&payer.wallet, EARLIER_SLOT),
+    );
+    let mut sdk = payer.wallet.sdk().clone();
+    sdk.mock()
+        .expect_fetch(used, Some(StoredAssetLockInfo::FullyConsumed))
+        .await
+        .unwrap()
+        .expect_fetch(earlier.id(), Some(earlier.clone()))
+        .await
+        .unwrap();
+
+    let sent = payer
+        .pay(Payment::Registration { slot: 0 }, exact_amount())
+        .await;
+
+    payer.assert_sent(&sent, 1);
+    let wallets = payer.wallet.wallet_manager().read().await;
+    assert_eq!(
+        wallets
+            .info(&payer.wallet.wallet_id())
+            .identity_manager
+            .identity_id_at_index(&payer.wallet.wallet_id(), EARLIER_SLOT),
+        Some(earlier.id())
+    );
+}

@@ -392,6 +392,7 @@ impl PlatformWallet {
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             /* destination_index */ 0,
             Some(AssetLockRecipient::Shielded(recipient.to_raw_bytes())),
+            None,
             asset_lock_signer,
             on_asset_lock_built,
             move |out_point| {

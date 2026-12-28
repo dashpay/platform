@@ -7253,6 +7253,16 @@ extension ManagedPlatformWallet {
     /// `newIdentityFundingMinimumCredits(includeDashPayKeys:)` gives the
     /// figure ahead of time.
     ///
+    /// Throws `PlatformWalletError.unfinishedAssetLocks`, with nothing built,
+    /// while any registration lock of the wallet is unfinished, whatever its
+    /// slot: that registration may still execute, and then both pay. The slot
+    /// at `identityIndex` is free again then. Resume the earlier lock
+    /// (`unfinishedAssetLocks()` says how), or, once the user agreed to a
+    /// warning that names the locks, acknowledge each
+    /// (`acknowledgeUnfinishedAssetLock`), provision a slot and its keys again
+    /// and call with those: a new payment. Of two registrations started at
+    /// once, one is refused this way.
+    ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
     public func registerIdentityWithFunding(
@@ -7275,12 +7285,14 @@ extension ManagedPlatformWallet {
         // The resolver's vtable callback fetches the mnemonic from
         // Keychain, derives the priv key at the credit-output path,
         // signs the digest, and zeroes — atomic per call. No priv
-        // key ever lives in Rust memory across operations. Once Platform
-        // accepted the identity, Rust reads the seed through the same
-        // resolver once more, to check the registered keys it does not
+        // key ever lives in Rust memory across operations. Rust reads the
+        // seed through the same resolver at two more points: before the
+        // lock is built, for each earlier registration lock Platform proves
+        // used, to take its identity into the wallet; and once Platform
+        // accepted the identity, to check the registered keys it does not
         // stamp with a derivation breadcrumb by type alone (ML_DSA_65)
-        // against the seed; that read is inside the synchronous call
-        // below, so `withExtendedLifetime` covers it.
+        // against the seed. Both reads are inside the synchronous call
+        // below, so `withExtendedLifetime` covers them.
         let coreSigner = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) {
             () -> (Identifier, ManagedIdentity) in
@@ -7515,6 +7527,14 @@ extension ManagedPlatformWallet {
     /// amount never reaches here). Returns the identity's post-transition
     /// credit balance; the local `ManagedIdentity` balance is updated inside
     /// the FFI call.
+    ///
+    /// Throws `PlatformWalletError.unfinishedAssetLocks`, with nothing built,
+    /// while an unfinished lock of the wallet pays this identity: that top-up
+    /// may still execute, and then both pay. Resume it with
+    /// `resumeTopUpToRecordedRecipient`, or, once the user agreed to a warning
+    /// that names the locks, acknowledge each
+    /// (`acknowledgeUnfinishedAssetLock`) and call again: a new payment. Of two
+    /// top-ups of one identity started at once, one is refused this way.
     public func topUpIdentityWithFunding(
         identityId: Data,
         amountDuffs: UInt64,
@@ -7688,8 +7708,9 @@ extension ManagedPlatformWallet {
     ///
     /// Refused before anything is built: an amount below Platform's top-up
     /// minimum (`invalidParameter`), an identity Platform does not know
-    /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`),
-    /// and a store that does not declare
+    /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`), an
+    /// unfinished lock of the wallet that pays the same identity
+    /// (`unfinishedAssetLocks`, see below), and a store that does not declare
     /// `PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients`
     /// with atomic changesets and asset-lock funding indices.
     ///
@@ -7715,10 +7736,15 @@ extension ManagedPlatformWallet {
     /// the record and never resume that outpoint; a new call cannot pay twice,
     /// and the error's `payment?.isRetryable` says whether the store's failure
     /// was transient or a permanent refusal.
-    /// A failure for which no outpoint was reported is safe to retry, except
-    /// `transactionBroadcastUnconfirmed`: check the tracked locks for one
-    /// before funding another. Once an outpoint was reported, do not retry
-    /// with a new lock, or the identity may be paid twice, except as listed:
+    /// A failure for which no outpoint was reported is safe to retry, with two
+    /// exceptions. `transactionBroadcastUnconfirmed`: check the tracked locks
+    /// for one before funding another. `unfinishedAssetLocks`: this call paid
+    /// nothing, but an earlier lock pays the identity and may still execute;
+    /// resume it, or, once the user agreed to a warning that names the locks,
+    /// acknowledge each (`acknowledgeUnfinishedAssetLock`), and a new call then
+    /// pays a second time when the earlier top-up executes too. Once an
+    /// outpoint was reported, do not retry with a new lock, or the identity
+    /// may be paid twice, except as listed:
     /// - `transactionBroadcastRejected`: Core rejected the lock and it was
     ///   removed with its inputs released; a new call is safe.
     /// - `assetLockAbandonedBeforeSend`: the lock was removed before anything
@@ -7947,7 +7973,7 @@ extension ManagedPlatformWallet {
     }
 
     /// The FFI outpoint for a 32-byte wire-order txid and an output index.
-    private static func outPointFFI(txid: Data, vout: UInt32) -> OutPointFFI {
+    static func outPointFFI(txid: Data, vout: UInt32) -> OutPointFFI {
         OutPointFFI(txid: byteTuple32(txid), vout: vout)
     }
 }
