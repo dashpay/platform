@@ -19,11 +19,19 @@ struct AssignTopUpRecipientView: View {
     /// again before another identity is offered.
     let onFailed: () -> Void
 
-    private struct Failure {
+    struct Failure {
         let message: String
         /// Refused before anything was assigned, so the sheet stays open for
         /// another choice.
         let isRefusal: Bool
+
+        /// Rust stores the assignment before it can still fail, so only a
+        /// refusal says that there is none.
+        var title: String { isRefusal ? "Not assigned" : "Assignment not confirmed" }
+    }
+
+    private struct Refusal: Error {
+        let message: String
     }
 
     @EnvironmentObject private var appState: AppState
@@ -92,7 +100,7 @@ struct AssignTopUpRecipientView: View {
             }
             .interactiveDismissDisabled(isAssigning)
             .alert(
-                "Not assigned",
+                failure?.title ?? "",
                 isPresented: Binding(
                     get: { failure != nil },
                     set: { if !$0 { failure = nil } }
@@ -112,16 +120,18 @@ struct AssignTopUpRecipientView: View {
 
     private func assign() {
         guard let recipient, acknowledged, !isAssigning else { return }
-        if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk)
-            ?? Self.refusal(of: recipient.identityId, on: network, in: modelContext) {
-            failure = Failure(message: refusal, isRefusal: true)
-            return
-        }
         isAssigning = true
         Task {
             defer { isAssigning = false }
             do {
                 try await topUps.run(.resume(row.id)) {
+                    // Checked once it is listed as running: a rebuild that
+                    // starts from here on is refused, and none can start
+                    // between the check and the listing.
+                    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk)
+                        ?? Self.refusal(of: recipient.identityId, on: network, in: modelContext) {
+                        throw Refusal(message: refusal)
+                    }
                     try await wallet.assignTopUpRecipient(
                         outPointTxid: lock.outPoint.txid,
                         outPointVout: lock.outPoint.vout,
@@ -131,6 +141,8 @@ struct AssignTopUpRecipientView: View {
                 }
                 onAssigned()
                 dismiss()
+            } catch let refusal as Refusal {
+                failure = Failure(message: refusal.message, isRefusal: true)
             } catch {
                 failure = Failure(message: PlatformRefusalText.detail(for: error), isRefusal: false)
             }

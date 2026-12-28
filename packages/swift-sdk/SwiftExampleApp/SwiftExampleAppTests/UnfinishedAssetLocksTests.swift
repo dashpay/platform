@@ -383,4 +383,11 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             "an identity the device does not know is not a voter's"
         )
     }
+
+    /// Rust stores the assignment before the call can still fail.
+    func testShouldNotSayThatNothingWasAssignedAfterAnError() {
+        typealias Failure = AssignTopUpRecipientView.Failure
+        XCTAssertEqual(Failure(message: "", isRefusal: true).title, "Not assigned")
+        XCTAssertEqual(Failure(message: "", isRefusal: false).title, "Assignment not confirmed")
+    }
 }
