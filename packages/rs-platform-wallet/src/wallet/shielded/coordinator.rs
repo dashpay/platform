@@ -791,12 +791,6 @@ impl NetworkShieldedCoordinator {
         self.begin_install(wallet_id).await.is_hydrated().await
     }
 
-    /// [`Self::is_hydrated`] without waiting for an install that is running: one that changes the
-    /// wallet's accounts clears the mark before their keys can be read, and sets it when it is done.
-    pub(crate) async fn is_hydrated_now(&self, wallet_id: WalletId) -> bool {
-        self.is_hydrated_locked(wallet_id).await
-    }
-
     async fn is_hydrated_locked(&self, wallet_id: WalletId) -> bool {
         self.hydrated.read().await.contains(&wallet_id)
     }

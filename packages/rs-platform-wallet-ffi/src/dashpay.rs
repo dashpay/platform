@@ -1276,15 +1276,11 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
     secret_store: *const KeyExchangeSecretStoreHandle,
 ) -> ResolverContactCryptoProvider {
     ResolverContactCryptoProvider {
-        signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
         key_exchange_secret_store: (!secret_store.is_null()).then_some(KeyExchangeSecretStoreRef {
             handle: secret_store,
             wallet_id,
         }),
-        #[cfg(feature = "shielded")]
-        resolver_addr: core_signer_handle as usize,
-        #[cfg(feature = "shielded")]
-        wallet_id,
+        ..resolver_contact_crypto_provider(core_signer_handle, wallet_id, network)
     }
 }
 

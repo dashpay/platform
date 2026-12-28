@@ -927,6 +927,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
         }
+        // A restore of the wallet's private payments that fails, as a bind makes one, holds every
+        // request back from then on. It can fail at any time while this one is prepared and signed:
+        // none is dispatched once the hold is raised, and it is not raised during a dispatch.
+        let dispatching = self.persister.held_request_dispatch().await;
+        if self.persister.private_payments_unrestored() {
+            return Err(PlatformWalletError::PrivateContactPaymentsNotRestored.before_dispatch());
+        }
         claim.dispatching(
             &state_transition,
             account_reference,
@@ -939,6 +946,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             None,
         ))
         .await;
+        drop(dispatching);
         let confirmed = match delivery {
             BroadcastDelivery::NeverDelivered(error) => {
                 claim.settled();

@@ -822,6 +822,40 @@ async fn should_finish_a_bind_whose_restore_failed_before_it_gives_the_address()
     assert_eq!(crypto.asked().len(), 1);
 }
 
+/// Nor do they once the coordinator is gone, with which nothing could be restored any more.
+#[tokio::test]
+async fn should_not_take_a_failed_bind_for_a_finished_one_without_its_coordinator() {
+    let bound = bound_fixture(15).await;
+    let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
+    bound.register(new, slot, slot).await;
+    let subwallet = SubwalletId::new(bound.wallet.wallet_id(), 0);
+    bound
+        .persistence
+        .serve_subwallets(BTreeMap::from([(subwallet, Default::default())]));
+    on_the_store(
+        &bound.dir,
+        "ALTER TABLE commitment_tree_shards RENAME TO unreadable",
+    );
+    let crypto = own_provider(&bound.seed);
+    assert_matches!(
+        bound.send_address(&new, &crypto).await,
+        Err(PlatformWalletError::ShieldedStoreError(_))
+    );
+
+    let BoundFixture {
+        wallet,
+        coordinator,
+        ..
+    } = bound;
+    drop(coordinator);
+    let refused = wallet
+        .identity()
+        .contact_shielded_address(&new, &Identifier::from(BOB), ACCOUNT_REFERENCE, &crypto)
+        .await
+        .map(|derived| derived.map(|derived| derived.address));
+    assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));
+}
+
 /// A bind restores the wallet's private payments as well, and holds every request back when that
 /// fails: a private request may be unresolved. The request that made the bind is held back too,
 /// although it looked for the hold before.
@@ -896,6 +930,32 @@ async fn should_wait_for_a_first_bind_that_waits_for_its_locks() {
     let (bind, address) = tokio::join!(bind, address);
     bind.unwrap();
     assert!(address.is_some());
+}
+
+/// And one sent between the two steps of that bind, as a host makes it: from the stored keys, which
+/// are not there, and then with the seed it had to ask for.
+#[tokio::test]
+async fn should_wait_for_a_first_bind_between_its_two_steps() {
+    let (wallet, seed, id, _persistence) = unbound_fixture(15).await;
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let running = wallet.shielded_bind_begun();
+    assert!(!wallet
+        .bind_shielded_from_persisted(&[0], &coordinator)
+        .await
+        .unwrap());
+
+    let crypto = own_provider(&seed);
+    let mut address = Box::pin(address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto));
+    assert!(futures::poll!(address.as_mut()).is_pending());
+
+    wallet
+        .bind_shielded(&seed, &[0], &coordinator)
+        .await
+        .unwrap();
+    drop(running);
+    assert!(!wallet.is_shielded_bind_running());
+    assert!(address.await.is_some());
 }
 
 /// An identity that replaced its MASTER key holds two of them, and either proves its slot. A

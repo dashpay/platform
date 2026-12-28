@@ -21,6 +21,12 @@ mod resync;
 #[cfg(feature = "shielded")]
 mod shield_from_p2pqkh;
 #[cfg(feature = "shielded")]
+mod shielded_binds;
+#[cfg(feature = "shielded")]
+pub use shielded_binds::RunningShieldedBind;
+#[cfg(feature = "shielded")]
+pub(crate) use shielded_binds::ShieldedBinds;
+#[cfg(feature = "shielded")]
 mod spending;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -608,9 +614,7 @@ pub(crate) struct ShieldedSession {
     pub(crate) keys: Arc<RwLock<Option<BTreeMap<u32, super::shielded::AccountViewingKeys>>>>,
     pub(crate) funding: tokio::sync::Mutex<()>,
     pub(crate) config: tokio::sync::Mutex<()>,
-    /// Shared by the binds that run, from before they wait for their first lock until they end, so
-    /// that a caller can wait for them (`ContactShieldedAddresses::is_bound`).
-    running_binds: Arc<RwLock<()>>,
+    binds: Arc<ShieldedBinds>,
     pub(crate) prepared_tips: std::sync::Mutex<BTreeMap<Identifier, PreparedTipAccount>>,
     pub(crate) tip_send: Arc<tokio::sync::Mutex<()>>,
     /// A handle outliving removal must never register the wallet again.
@@ -1536,7 +1540,7 @@ impl PlatformWallet {
                 durable_cursors,
                 super::shielded::ContactShieldedAddresses::new(
                     Arc::clone(&shielded.keys),
-                    Arc::clone(&shielded.running_binds),
+                    Arc::clone(&shielded.binds),
                     WeakPlatformWallet {
                         session: Weak::clone(session),
                     },

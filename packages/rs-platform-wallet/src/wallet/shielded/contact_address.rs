@@ -1,7 +1,7 @@
 //! The viewing keys a DashPay contact request's shielded address is derived from.
 
 use super::AccountViewingKeys;
-use crate::wallet::platform_wallet::{PlatformWallet, WeakPlatformWallet};
+use crate::wallet::platform_wallet::{PlatformWallet, ShieldedBinds, WeakPlatformWallet};
 use grovedb_commitment_tree::PaymentAddress;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,19 +12,19 @@ use tokio::sync::{RwLock, RwLockReadGuard};
 #[derive(Clone, Default)]
 pub(crate) struct ContactShieldedAddresses {
     viewing_keys: Arc<RwLock<Option<BTreeMap<u32, AccountViewingKeys>>>>,
-    running_binds: Arc<RwLock<()>>,
+    binds: Arc<ShieldedBinds>,
     wallet: WeakPlatformWallet,
 }
 
 impl ContactShieldedAddresses {
     pub(crate) fn new(
         viewing_keys: Arc<RwLock<Option<BTreeMap<u32, AccountViewingKeys>>>>,
-        running_binds: Arc<RwLock<()>>,
+        binds: Arc<ShieldedBinds>,
         wallet: WeakPlatformWallet,
     ) -> Self {
         Self {
             viewing_keys,
-            running_binds,
+            binds,
             wallet,
         }
     }
@@ -35,13 +35,12 @@ impl ContactShieldedAddresses {
     }
 
     /// Whether the wallet's shielded side is bound, with whichever accounts. A first bind that is
-    /// running is waited for, also one that still waits for its locks: its wallet has a shielded
-    /// side.
+    /// running is waited for, wherever it stands: its wallet has a shielded side.
     pub(crate) async fn is_bound(&self) -> bool {
         if self.viewing_keys.read().await.is_some() {
             return true;
         }
-        drop(self.running_binds.write().await);
+        self.binds.none_running().await;
         self.viewing_keys.read().await.is_some()
     }
 

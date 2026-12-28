@@ -488,6 +488,10 @@ pub unsafe extern "C" fn platform_wallet_manager_bind_shielded(
         }
     };
 
+    // The two binds below are one for the wallet, the wait for the host's
+    // seed between them included: a contact request sent meanwhile waits.
+    let _running = wallet_arc.shielded_bind_begun();
+
     // Seedless path first: rebind from viewing keys persisted by a
     // prior seed-backed bind. `Ok(false)` means at least one
     // requested account has no persisted row — only then is the
@@ -1867,6 +1871,66 @@ mod identity_account_tests {
         assert_eq!(r.code, PlatformWalletFFIResultCode::Success);
         unsafe { platform_wallet_ffi_result_free(&mut r) };
         (handle, wallet_id, path)
+    }
+
+    /// The bind asks the host for the seed when a viewing key is not stored, which can take as long
+    /// as the host's prompt. For the wallet it is one bind that runs all the while, so a contact
+    /// request sent meanwhile waits for it and does not go out without a shielded address.
+    #[test]
+    fn should_count_a_bind_as_running_while_it_waits_for_the_seed() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        struct Asked {
+            wallet: Arc<PlatformWallet>,
+            /// 0 while not asked, 1 when asked with no bind running, 2 during one.
+            seen: AtomicU8,
+        }
+        unsafe extern "C" fn resolve(
+            ctx: *const c_void,
+            wallet_id: *const u8,
+            out: *mut c_char,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let asked = &*ctx.cast::<Asked>();
+            let running = asked.wallet.is_shielded_bind_running();
+            asked.seen.store(1 + u8::from(running), Ordering::SeqCst);
+            resolve_test_mnemonic(ctx, wallet_id, out, cap, out_len)
+        }
+
+        let (handle, wallet_id, path) = configured_manager();
+        let wallet = PLATFORM_WALLET_MANAGER_STORAGE
+            .with_item(handle, |manager| manager.get_wallet_blocking(&wallet_id))
+            .flatten()
+            .expect("the wallet");
+        let asked = Asked {
+            wallet: Arc::clone(&wallet),
+            seen: AtomicU8::new(0),
+        };
+        let mut vtable = MnemonicResolverVTable {
+            resolve,
+            destroy: destroy_test_resolver,
+            resolve_passphrase: None,
+        };
+        let mut resolver = MnemonicResolverHandle {
+            ctx: std::ptr::from_ref(&asked).cast_mut().cast(),
+            vtable: &mut vtable,
+        };
+        let accounts = [0u32];
+        let mut r = unsafe {
+            platform_wallet_manager_bind_shielded(
+                handle,
+                wallet_id.as_ptr(),
+                &mut resolver,
+                accounts.as_ptr(),
+                accounts.len(),
+            )
+        };
+        assert_eq!(r.code, PlatformWalletFFIResultCode::Success);
+        unsafe { platform_wallet_ffi_result_free(&mut r) };
+        assert_eq!(asked.seen.load(Ordering::SeqCst), 2);
+        assert!(!wallet.is_shielded_bind_running());
+        drop((asked, wallet));
+        destroy_manager(handle, path);
     }
 
     fn destroy_manager(handle: Handle, path: std::path::PathBuf) {
