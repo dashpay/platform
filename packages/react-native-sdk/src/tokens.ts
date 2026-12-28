@@ -1846,9 +1846,9 @@ export function executeBatch(managerId: ManagerId, walletId: WalletId, args: Exe
  * once `configureShielded` has run on its manager, in every process, with
  * no `bindShielded` (see {@link executeBatch}).
  * Without it the call rejects with wallet code 110
- * (`PendingBatchStoreUnavailable`) on both platforms. While no protocol
- * version accepts a batch (see {@link executeBatch}), this wallet can have
- * signed none, so the list is empty.
+ * (`PendingBatchStoreUnavailable`) on both platforms. After a restart, a
+ * PV16 batch signed before shutdown can still appear here with the same
+ * intent until a proof resolves it.
  *
  * iOS: `ManagedPlatformWallet.listPendingBatches(identityId:)`. Android:
  * `PlatformWalletManager.listPendingBatches(walletId, identityId)`.
