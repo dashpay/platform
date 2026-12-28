@@ -453,6 +453,18 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("expire_documents");
 
+        // Remove the expired windows of `timeRange` indexes with a `ttl`: after the block's
+        // state transitions and the expired documents, whose deletions still find their
+        // entries in a window this then drops, and before fees are processed and the app
+        // hash is taken. Added in place in this shipped generation:
+        // `drain_expired_time_range_windows` is `None` in the method tables of every
+        // protocol version before 16, where the call returns without reading or writing
+        // anything.
+        self.drain_expired_time_range_windows(&block_info, transaction, platform_version)?;
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("drain_expired_time_range_windows");
+
         // Record shielded pool anchor if the commitment tree changed this block.
         // This stores block_height → anchor_bytes so shielded transactions can
         // reference a recent anchor for spend authorization.

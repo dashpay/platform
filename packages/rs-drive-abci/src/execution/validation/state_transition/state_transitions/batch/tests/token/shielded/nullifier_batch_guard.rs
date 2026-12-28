@@ -1817,8 +1817,10 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
         // With the hash of the signable bytes (+15_100, and +650_100 with the bundle)
-        3_885_540,
-        93_389_660,
+        // The queue of time range windows, which protocol version 16 genesis creates in
+        // `Misc` below the token supplies tree (+1_480)
+        3_887_020,
+        93_391_140,
     )
     .await;
 }
@@ -2362,6 +2364,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // The keyword search contract v2, the contract a chain born at protocol version 16
         // stores at genesis, moved every root again, and so every settled hash, and no
         // validation hash.
+        // The queue of time range windows, which protocol version 16 genesis creates in
+        // `Misc`, moved every root again, and so every settled hash, and no validation hash.
         // Protocol version 17 genesis creates the empty smart contracts tree at the root, and a
         // contract that is read costs what it takes to build. The first moved every root again, and
         // both of them every settled hash, and neither a validation hash.

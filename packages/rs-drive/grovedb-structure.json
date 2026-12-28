@@ -5000,7 +5000,7 @@
         "since": 1,
         "presence": "always",
         "source": "packages/rs-drive/src/drive/mod.rs",
-        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, and the documents waiting to expire.",
+        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, the documents waiting to expire, and the windows of time range indexes waiting to expire.",
         "children": [
           {
             "id": "misc.genesis_core_height",
@@ -5160,6 +5160,47 @@
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/balances/mod.rs",
                 "description": "The supply of one token. Must equal the sum of its balances.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "misc.time_range_ttl_windows",
+            "key": {
+              "type": "fixed",
+              "hex": "57",
+              "label": "TimeRangeTtlWindows",
+              "constant": "TIME_RANGE_TTL_WINDOWS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs",
+            "book": "drive/time-range-ttl.md",
+            "description": "Every window a write created under a `timeRange` index that declares a `ttl`, by the time it expires. After each block's state transitions the platform drops the expired windows, oldest first, a versioned number of trees per block.",
+            "children": [
+              {
+                "id": "misc.time_range_ttl_windows.window",
+                "key": {
+                  "type": "dynamic",
+                  "name": "expires_at_and_grid",
+                  "matcher": {
+                    "type": "any"
+                  },
+                  "encoding": "raw",
+                  "description": "When the window expires, in ms as a big endian u64, then the contract id (32 bytes), the document type name, a zero byte and the key of the index level the window is under"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs",
+                "description": "One window. Removed once no expired window is left under its index level. No flags: the write that created the window paid for the entry's removal.",
                 "children": []
               }
             ]
@@ -7335,7 +7376,10 @@
           "hex": "44"
         },
         "right": {
-          "hex": "54"
+          "hex": "54",
+          "right": {
+            "hex": "57"
+          }
         }
       }
     },

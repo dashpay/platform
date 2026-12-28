@@ -85,6 +85,10 @@ use crate::version::system_limits::SystemLimits;
 /// * Referenced contracts (`max_referenced_contracts_per_document`, `None` before): the
 ///   references of one document write read at most 16 different contracts, and a document
 ///   type names at most 16 other contracts in its references and roles.
+/// * Expired windows of a `timeRange` index with a `ttl` are removed after each block's
+///   state transitions, at most 1,024 trees and entries of the queue of windows per block
+///   (`max_time_range_ttl_drops_per_block`, `None` before), and no longer inside the writes
+///   that follow (`min_time_range_ttl_drop_operations_per_write` is `None`, 32 before).
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_transfer_keys_read_for_withdrawal: Some(256), // changed: bound the TRANSFER keys considered for a withdrawal without an output script
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
@@ -108,5 +112,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_paid_rewinds_per_block: Some(4),
     max_document_generated_bytes: Some(65_535), // changed: the platform writes at most 65,535 bytes of generated text into one document
     max_referenced_contracts_per_document: Some(16), // changed: the references of one document write read at most 16 different contracts
+    min_time_range_ttl_drop_operations_per_write: None, // changed: a write removes no expired window
+    max_time_range_ttl_drops_per_block: Some(1_024), // changed: the block end removes expired windows, this many trees and queue entries per block
     ..SYSTEM_LIMITS_V5
 };

@@ -2240,6 +2240,84 @@ mod fixtures {
         conformance_of(&drive, "expiring_documents", run);
     }
 
+    /// A document under a `timeRange` index that declares a `ttl`: each of the two windows
+    /// holding it has an entry in the queue of windows.
+    fn expiring_time_range_windows(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let contract = DataContractFactory::new(platform_version.protocol_version)
+            .expect("expected a contract factory")
+            .create_with_value_config(
+                Identifier::from([33; 32]),
+                0,
+                platform_value!({ "post": {
+                    "type": "object",
+                    "properties": {
+                        "tag": { "type": "string", "maxLength": 50, "position": 0 },
+                    },
+                    "indices": [{
+                        "name": "trending",
+                        "properties": [{ "$createdAt": "asc" }, { "tag": "asc" }],
+                        "timeRange": { "on": "$createdAt", "range": 7200, "step": 3600, "ttl": 86_400 },
+                    }],
+                    "required": ["$createdAt", "tag"],
+                    "additionalProperties": false,
+                }}),
+                None,
+                None,
+            )
+            .expect("expected the contract")
+            .data_contract_owned();
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the contract");
+        let created_at = 7_200_000_000u64;
+        let document = Document::V0(DocumentV0 {
+            id: Identifier::from([1; 32]),
+            owner_id: Identifier::from([34; 32]),
+            properties: BTreeMap::from([("tag".to_string(), Value::Text("dash".to_string()))]),
+            revision: Some(1),
+            created_at: Some(created_at),
+            ..Default::default()
+        });
+        drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentRefInfo((
+                            &document,
+                            Some(Cow::Owned(StorageFlags::new_single_epoch(
+                                0,
+                                Some([34; 32]),
+                            ))),
+                        )),
+                        owner_id: Some([34; 32]),
+                    },
+                    contract: &contract,
+                    document_type: contract
+                        .document_type_for_name("post")
+                        .expect("expected the post type"),
+                },
+                false,
+                BlockInfo {
+                    time_ms: created_at,
+                    ..Default::default()
+                },
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to add the document");
+        conformance_of(&drive, "expiring_time_range_windows", run);
+    }
+
     /// A private type of four buckets, whose store of bucket 3 is the first a bucket template
     /// describes: buckets 0 to 2 sit at the primary key, lifecycle and history keys.
     fn private_document_buckets(run: &mut FixtureRun) {
@@ -2257,6 +2335,7 @@ mod fixtures {
         legacy_document_histories(&mut run);
         deleted_and_erasing_histories(&mut run);
         expiring_documents(&mut run);
+        expiring_time_range_windows(&mut run);
         moderated_contract(&mut run);
         warned_contract(&mut run);
         elected_contract(&mut run);
