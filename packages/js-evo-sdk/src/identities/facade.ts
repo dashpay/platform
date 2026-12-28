@@ -206,7 +206,8 @@ export class IdentitiesFacade {
    * secp256k1 key of a wallet's BIP32 identity path (every identity a wallet registered before
    * protocol version 16 carries it), and by a MASTER key of each other type the seed derives
    * and Platform takes a new MASTER key of (`SLH_DSA_SHA2_128S`). Where none of these finds an
-   * identity, it is looked up by the hash of the secp256k1 key (`ECDSA_HASH160`), and one found
+   * identity, it is looked up by the hash of the secp256k1 key (`ECDSA_HASH160`) and by a
+   * hashed composite key (`ML_DSA_65_ECDSA_P384_HASH256`), and one found
    * that way is returned only when the seed gives every key that can sign for it. Resolves to the
    * identities found, each with its index. Identities registered at the same index with
    * MASTER keys of different types are all returned, under that index, except one found only by

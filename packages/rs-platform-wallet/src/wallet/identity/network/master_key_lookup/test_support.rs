@@ -3,7 +3,7 @@ use crate::events::{EventHandler, PlatformEventHandler};
 use crate::test_support::signing::CapturingStore;
 use crate::{PlatformWallet, PlatformWalletManager};
 use dash_sdk::platform::identity_keys::{
-    derive_new_identity_keys, hash_only_master_key_hashes, master_key_hashes,
+    derive_identity_key, derive_new_identity_keys, hash_only_master_key_hashes, master_key_hashes,
 };
 use dash_sdk::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
 use dash_sdk::Sdk;
@@ -66,12 +66,26 @@ pub(crate) async fn expect_hash160_holders_at_index(
     identity_index: u32,
     holders: &[Identity],
 ) {
+    let key_type = KeyType::ECDSA_HASH160;
+    expect_hash_only_holders_at_index(sdk, seed, network, identity_index, key_type, holders).await;
+}
+
+/// Answers the lookups of `identity_index` by no identity, except the one by its hash-only MASTER
+/// key of `key_type`: `holders` name that hash.
+pub(crate) async fn expect_hash_only_holders_at_index(
+    sdk: &mut Sdk,
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    key_type: KeyType,
+    holders: &[Identity],
+) {
     expect_index_lookups(sdk, seed, network, identity_index, &[]).await;
     let asked = hash_only_master_key_hashes(seed, network, identity_index)
         .expect("derives")
         .into_iter()
-        .find(|asked| asked.key_type == KeyType::ECDSA_HASH160)
-        .expect("a hash of the secp256k1 key");
+        .find(|asked| asked.key_type == key_type)
+        .expect("a hash-only key type the index is looked up by");
     sdk.mock()
         .remove_fetch_expectation::<Identity, _>(NonUniquePublicKeyHashQuery {
             key_hash: asked.hash,
@@ -116,6 +130,31 @@ pub(crate) fn hash160_identity(
         balance: 1_000_000,
         revision: 0,
     })
+}
+
+/// An identity whose MASTER key is the hashed composite key the seed gives, beside the other keys
+/// a new identity registers.
+pub(crate) fn hashed_composite_identity(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    id: u8,
+) -> Identity {
+    let mut identity = post_quantum_identity(seed, network, identity_index, id);
+    let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+    let derived = derive_identity_key(seed, network, key_type, identity_index, 0).expect("derives");
+    let master = IdentityPublicKeyV0 {
+        id: 0,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::MASTER,
+        contract_bounds: None,
+        key_type,
+        read_only: false,
+        data: BinaryData::new(derived.public_key_data),
+        disabled_at: None,
+    };
+    identity.public_keys_mut().insert(0, master.into());
+    identity
 }
 
 /// [`hash160_identity`] registered by someone else, who added a CRITICAL key of their own.

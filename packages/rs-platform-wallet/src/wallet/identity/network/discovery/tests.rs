@@ -2,10 +2,10 @@ use super::{
     super::{
         identity_handle::{derive_identity_key_from_seed, derive_identity_private_key_from_seed},
         master_key_lookup::test_support::{
-            bip32_identity, expect_hash160_holders_at_index, expect_index_lookups,
-            expect_one_index_lookup, forget_top_up_accounts, hash160_identity,
-            planted_hash160_identity, post_quantum_identity, restored_wallet,
-            too_many_hash160_holders,
+            bip32_identity, expect_hash160_holders_at_index, expect_hash_only_holders_at_index,
+            expect_index_lookups, expect_one_index_lookup, forget_top_up_accounts,
+            hash160_identity, hashed_composite_identity, planted_hash160_identity,
+            post_quantum_identity, restored_wallet, too_many_hash160_holders,
         },
     },
     breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally,
@@ -1027,6 +1027,42 @@ async fn should_sign_past_another_clients_nonce_after_a_rescan_of_a_held_identit
     assert!(scan().await.is_empty(), "the identity is held already");
 
     assert_eq!(next_transition_nonce(&sdk).await, 13);
+}
+
+/// An identity whose MASTER key is stored as the hash of a composite key is found by it, and that
+/// key is stored with the slot the wallet derives it at, so the wallet can sign with it.
+#[tokio::test]
+async fn should_find_an_identity_by_its_hashed_composite_master_key() {
+    const SEED: [u8; 64] = [7; 64];
+    let network = Network::Testnet;
+    let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+    let own = hashed_composite_identity(&SEED, network, 0, 0xA1);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    let holders = std::slice::from_ref(&own);
+    expect_hash_only_holders_at_index(&mut sdk, &SEED, network, 0, key_type, holders).await;
+    expect_index_lookups(&mut sdk, &SEED, network, 1, &[]).await;
+    let (wallet, store) = restored_wallet(sdk, &SEED, network).await;
+    let options = IdentityDiscoveryOptions {
+        start_index: Some(0),
+        gap_limit: 1,
+    };
+    let discovered = wallet.identity().discover_from_seed(options, &SEED).await;
+    let ids: Vec<_> = discovered.unwrap().iter().map(Identity::id).collect();
+    assert_eq!(ids, vec![own.id()]);
+    let master_slot = store
+        .take()
+        .iter()
+        .filter_map(|changeset| changeset.identity_keys.as_ref())
+        .flat_map(|keys| keys.upserts.values())
+        .find(|row| row.public_key.key_type() == key_type)
+        .map(|row| row.derivation_indices);
+    assert_eq!(
+        master_slot,
+        Some(Some(IdentityKeyDerivationIndices {
+            identity_index: 0,
+            key_index: 0,
+        }))
+    );
 }
 
 /// Anyone can register more identities with the hash of the wallet's key than a lookup reads. The

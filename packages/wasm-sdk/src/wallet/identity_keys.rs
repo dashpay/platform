@@ -357,7 +357,8 @@ impl WasmSdk {
     /// (every identity a wallet registered before protocol version 16 carries it), and by a
     /// MASTER key of each other type the seed derives and Platform takes a new MASTER key of
     /// (`SLH_DSA_SHA2_128S`). Where none of these finds an identity, it is looked up by the hash of
-    /// the secp256k1 key (`ECDSA_HASH160`), which older versions of Dash Evo Tool registered.
+    /// the secp256k1 key (`ECDSA_HASH160`), which older versions of Dash Evo Tool registered, and
+    /// by a hashed composite key (`ML_DSA_65_ECDSA_P384_HASH256`).
     /// Anyone can register an identity naming a hash, so one found by it is returned only when the
     /// seed gives every key that can sign for it; its index counts as used either way. Resolves to
     /// the identities found, in index order, each with its index. Identities registered at the
@@ -370,8 +371,8 @@ impl WasmSdk {
     ///
     /// Each index costs a key pair and a proved query for each of those key types, the
     /// queries sent together, for every index from `startIndex` to the end of the first run of
-    /// `gapLimit` empty indices, and an index where these find nothing one query more for the
-    /// hash, and one for each identity that holds it. The nodes answering learn the hash of each MASTER key asked
+    /// `gapLimit` empty indices, and an index where these find nothing one query more for each
+    /// of the two hashes, and one for each identity that holds one. The nodes answering learn the hash of each MASTER key asked
     /// for, the empty indices included, so they can link the identities found in one search.
     #[wasm_bindgen(
         js_name = "findIdentitiesFromSeed",
