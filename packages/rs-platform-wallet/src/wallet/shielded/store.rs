@@ -1044,26 +1044,29 @@ impl SubwalletState {
         self.notes.push(note.clone());
     }
 
-    fn unspent_notes_iter(&self) -> impl Iterator<Item = &ShieldedNote> {
-        self.notes
-            .iter()
-            .filter(|note| !note.is_spent && !self.pending_nullifiers.contains_key(&note.nullifier))
+    /// The unspent notes a pending spend reserves (`reserved`), or the ones free to select. The
+    /// one place that tells them apart: every unspent note is in exactly one of the two.
+    fn unspent_notes_where(&self, reserved: bool) -> impl Iterator<Item = &ShieldedNote> {
+        self.notes.iter().filter(move |note| {
+            !note.is_spent && self.pending_nullifiers.contains_key(&note.nullifier) == reserved
+        })
+    }
+
+    fn unspent_credits_where(&self, reserved: bool) -> Option<u64> {
+        self.unspent_notes_where(reserved)
+            .try_fold(0u64, |total, note| total.checked_add(note.value))
     }
 
     pub(super) fn unspent_notes(&self) -> Vec<ShieldedNote> {
-        self.unspent_notes_iter().cloned().collect()
+        self.unspent_notes_where(false).cloned().collect()
     }
 
     pub(super) fn spendable_balance(&self) -> Option<u64> {
-        self.unspent_notes_iter()
-            .try_fold(0u64, |total, note| total.checked_add(note.value))
+        self.unspent_credits_where(false)
     }
 
     pub(super) fn reserved_balance(&self) -> Option<u64> {
-        self.notes
-            .iter()
-            .filter(|note| !note.is_spent && self.pending_nullifiers.contains_key(&note.nullifier))
-            .try_fold(0u64, |total, note| total.checked_add(note.value))
+        self.unspent_credits_where(true)
     }
 
     pub(super) fn all_notes(&self) -> Vec<ShieldedNote> {
