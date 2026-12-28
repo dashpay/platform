@@ -12,6 +12,7 @@ mod export;
 mod import;
 mod keys;
 mod level;
+mod leveldb;
 mod place;
 mod resume;
 mod signed;

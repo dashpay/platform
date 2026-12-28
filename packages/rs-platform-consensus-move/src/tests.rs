@@ -42,7 +42,7 @@ struct Home {
     me: [u8; 32],
 }
 
-fn fixture(name: &str) -> Files {
+pub(crate) fn fixture(name: &str) -> Files {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(format!("{name}.json.gz"));
@@ -57,7 +57,7 @@ fn fixture(name: &str) -> Files {
         .collect()
 }
 
-fn put(data: &Path, files: &Files) {
+pub(crate) fn put(data: &Path, files: &Files) {
     for (name, content) in files {
         let path = data.join(name);
         fs::create_dir_all(path.parent().expect("a directory")).expect("it is made");
@@ -177,7 +177,8 @@ fn content(home: &Home, name: &str) -> BTreeMap<(i64, Vec<u8>), Vec<u8>> {
     let mut content = BTreeMap::new();
     for kind in 0..=20 {
         let entries = level.entries(kind, 0).expect("it reads");
-        for (key, value) in entries {
+        for entry in entries {
+            let (key, value) = entry.expect("it reads");
             content.insert((kind, key), value);
         }
     }
@@ -843,8 +844,8 @@ fn should_finish_an_export_before_it_takes_over_again() {
         change(&home, database, |level| {
             for kind in 0..=20 {
                 let entries = level.entries(kind, 0).expect("it reads");
-                for (key, _) in entries.collect::<Vec<_>>() {
-                    level.delete(&key);
+                for entry in entries {
+                    level.delete(&entry.expect("it reads").0);
                 }
             }
             level.delete(&key(&[keys::STATE]));

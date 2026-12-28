@@ -933,9 +933,9 @@ struct StoredState {
 /// Writes the evidence, in place of what Tenderdash had waiting.
 fn write_evidence(places: &Places, store: &Store) -> Result<Finished, MoveError> {
     let mut level = open(places, EVIDENCE)?;
-    let waiting: Vec<_> = level.entries(keys::PENDING_EVIDENCE, 0)?.collect();
-    for (key, _) in waiting {
-        level.delete(&key);
+    let waiting = level.entries(keys::PENDING_EVIDENCE, 0)?;
+    for entry in waiting {
+        level.delete(&entry?.0);
     }
     for piece in store.committed_evidence()? {
         // Tenderdash notes the height of the block, and never reads it.

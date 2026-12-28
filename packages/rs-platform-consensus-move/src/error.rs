@@ -19,7 +19,7 @@ pub enum MoveError {
     },
     /// A LevelDB database does not work.
     #[error("LevelDB: {0}")]
-    Level(#[from] rusty_leveldb::Status),
+    Level(String),
     /// A file cannot be read or written.
     #[error(transparent)]
     Io(#[from] io::Error),
