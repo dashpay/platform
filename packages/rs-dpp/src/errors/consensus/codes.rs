@@ -192,6 +192,7 @@ impl ErrorWithCode for BasicError {
             Self::InvalidPrivateDocumentTargetCountError(_) => 10433,
             Self::DuplicatePrivateDocumentTargetError(_) => 10434,
             Self::DocumentGeneratedPropertiesTooLargeError(_) => 10435,
+            Self::RandomDrawWorkExceededError(_) => 10436,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,

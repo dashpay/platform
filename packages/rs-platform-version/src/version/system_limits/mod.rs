@@ -327,9 +327,8 @@ pub struct SystemLimits {
     ///   their siblings — which is why the withdrawal paths batch many documents safely. It is
     ///   not a drop-in for batch transitions: it carries no delete variant.
     /// * A batch asks for the random draws of all its creates, each of up to
-    ///   `max_random_draw_work_per_document`. With a cap above one, a batch asking for more than
-    ///   `max_random_draw_work_per_block` would wait in the mempool without ever fitting a
-    ///   block, unless check tx and the basic structure validation refuse it.
+    ///   `max_random_draw_work_per_document`. Check tx and every block refuse a batch that asks
+    ///   for more than `max_random_draw_work_per_block`, which would never fit a block.
     pub max_transitions_in_documents_batch: u16,
     /// Maximum paid multi-item batch rewinds per block, read by
     /// `process_batch` when set to `Some(0)`.

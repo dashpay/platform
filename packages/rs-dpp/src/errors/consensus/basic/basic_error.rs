@@ -76,7 +76,7 @@ use crate::consensus::basic::document::{
     MissingDataContractIdBasicError, MissingDocumentTransitionActionError,
     MissingDocumentTransitionTypeError, MissingDocumentTypeError,
     MissingPositionsInDocumentTypePropertiesError, MultipleBatchShieldedBundlesError,
-    NonIncreasingBatchNonceError, NonceOutOfBoundsError,
+    NonIncreasingBatchNonceError, NonceOutOfBoundsError, RandomDrawWorkExceededError,
 };
 use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
@@ -979,6 +979,11 @@ pub enum BasicError {
     // (protocol version 16).
     #[error(transparent)]
     IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
+
+    // The documents of one state transition ask for more draw work than a block may (protocol
+    // version 17).
+    #[error(transparent)]
+    RandomDrawWorkExceededError(RandomDrawWorkExceededError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1369,6 +1374,13 @@ mod tests {
                 IdentityPublicKeyTypeNotAllowedForMasterError::new(1, KeyType::ML_DSA_65)
             )),
             228
+        );
+        // Documents that ask for more draw work than a block may (protocol version 17).
+        assert_eq!(
+            discriminant_of(BasicError::RandomDrawWorkExceededError(
+                RandomDrawWorkExceededError::new(2, 1)
+            )),
+            229
         );
     }
 
