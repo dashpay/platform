@@ -122,11 +122,11 @@ mod tests {
         contract_keywords_path, keyword_names, keywords_indexed_by_contract_id,
         sorted_document_keys, subtree_keys,
     };
+    use crate::drive::contract::update::search_entries::tests::search_entries_lookup_fee;
     use crate::drive::Drive;
     use crate::error::Error;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::fee::fee_result::FeeResult;
     use dpp::identifier::Identifier;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -339,32 +339,7 @@ mod tests {
         contract_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> u64 {
-        let keyword_search =
-            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
-                .expect("load keyword_search");
-        let mut operations = vec![];
-        drive
-            .fetch_contract_search_entries_operations(
-                &keyword_search,
-                keyword_search
-                    .document_type_for_name("contractKeywords")
-                    .expect("the keyword document type"),
-                contract_id,
-                &BlockInfo::default(),
-                None,
-                &mut operations,
-                platform_version,
-            )
-            .expect("the entries are looked up");
-        drive
-            .calculate_fee(
-                None,
-                Some(operations),
-                &BlockInfo::default().epoch,
-                platform_version,
-            )
-            .expect("the fee is calculated")
-            .processing_fee
+        search_entries_lookup_fee(drive, contract_id, &["contractKeywords"], platform_version)
     }
 
     /// Every update generation 0 can apply that leaves the contract a keyword leaves the same

@@ -135,11 +135,11 @@ impl Drive {
 
 #[cfg(test)]
 mod tests {
+    use crate::drive::contract::update::search_entries::tests::search_entries_lookup_fee;
     use crate::drive::Drive;
     use crate::fees::op::LowLevelDriveOperation;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::fee::fee_result::FeeResult;
     use dpp::identifier::Identifier;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -191,26 +191,7 @@ mod tests {
         document_types: &[&str],
         platform_version: &PlatformVersion,
     ) -> u64 {
-        let keyword_search =
-            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
-                .expect("load keyword_search");
-        let mut operations = vec![];
-        for document_type in document_types {
-            drive
-                .fetch_contract_search_entries_operations(
-                    &keyword_search,
-                    keyword_search
-                        .document_type_for_name(document_type)
-                        .expect("the document type"),
-                    CONTRACT,
-                    &BlockInfo::default(),
-                    None,
-                    &mut operations,
-                    platform_version,
-                )
-                .expect("the entries are looked up");
-        }
-        fee_of(drive, operations, platform_version).processing_fee
+        search_entries_lookup_fee(drive, CONTRACT, document_types, platform_version)
     }
 
     fn fee_of(
