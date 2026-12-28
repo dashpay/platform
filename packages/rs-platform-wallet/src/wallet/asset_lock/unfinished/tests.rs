@@ -40,6 +40,7 @@ use AssetLockStatus::{
 };
 
 mod list;
+mod rule;
 
 const SLOT: u32 = 3;
 
@@ -78,6 +79,15 @@ fn registered_identity() -> Identity {
     .map(|key| (key.key.id(), key.key))
     .collect();
     fixtures::identity(identity_id_of(&out_point()), keys)
+}
+
+/// An identity other than the one the lock at [`out_point`] registers.
+fn another_identity() -> Identity {
+    fixtures::identity(Identifier::from([0x55; 32]), Default::default())
+}
+
+fn other_out_point(tag: u8) -> OutPoint {
+    OutPoint::new(Txid::from([tag; 32]), 0)
 }
 
 fn mock_sdk() -> dash_sdk::Sdk {
@@ -202,6 +212,25 @@ impl Tracking {
         let mut row = self.row().await;
         row.identity_index = identity_index;
         self.put_row(row).await;
+    }
+
+    async fn listed(&self) -> Vec<UnfinishedLock> {
+        self.wallet.identity().unfinished_locks().await.unwrap()
+    }
+
+    /// Track a second lock like the one at [`out_point`], for which Platform answers `state`, or
+    /// gives no answer.
+    async fn also_track(&self, out_point: OutPoint, state: Option<StoredAssetLockInfo>) {
+        let mut row = self.row().await;
+        row.out_point = out_point;
+        self.put_row(row).await;
+        if let Some(state) = state {
+            let mut sdk = self.wallet.sdk().clone();
+            sdk.mock()
+                .expect_fetch(out_point, Some(state))
+                .await
+                .unwrap();
+        }
     }
 
     async fn row(&self) -> TrackedAssetLock {
