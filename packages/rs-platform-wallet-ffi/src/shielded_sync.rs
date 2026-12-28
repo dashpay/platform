@@ -77,6 +77,7 @@ impl From<ShieldedLocalBalanceState> for ShieldedLocalBalanceSnapshotFFI {
             .map(|(account_index, balance)| ShieldedLocalAccountBalanceFFI {
                 account_index,
                 spendable_credits: balance.spendable_credits,
+                reserved_credits: balance.reserved_credits,
                 last_scanned_index: balance.last_scanned_index.unwrap_or(0),
                 has_last_scanned_index: balance.last_scanned_index.is_some(),
                 source: match balance.source {
@@ -1370,6 +1371,7 @@ mod local_balance_tests {
                     0,
                     ShieldedLocalAccountBalance {
                         spendable_credits: 12,
+                        reserved_credits: 34,
                         last_scanned_index: None,
                         source: ShieldedBalanceSource::Restored,
                     },
@@ -1378,6 +1380,7 @@ mod local_balance_tests {
                     2,
                     ShieldedLocalAccountBalance {
                         spendable_credits: 0,
+                        reserved_credits: 0,
                         last_scanned_index: Some(0),
                         source: ShieldedBalanceSource::ScannedThisSession,
                     },
@@ -1392,6 +1395,7 @@ mod local_balance_tests {
         let accounts = unsafe { std::slice::from_raw_parts(ffi.accounts, ffi.accounts_count) };
         assert_eq!(accounts[0].account_index, 0);
         assert_eq!(accounts[0].spendable_credits, 12);
+        assert_eq!(accounts[0].reserved_credits, 34);
         assert!(!accounts[0].has_last_scanned_index);
         assert_eq!(accounts[0].source, ShieldedBalanceSourceFFI::Restored);
         assert_eq!(accounts[1].account_index, 2);

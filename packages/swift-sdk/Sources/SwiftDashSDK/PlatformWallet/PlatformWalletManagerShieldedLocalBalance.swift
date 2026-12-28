@@ -36,6 +36,9 @@ public struct ShieldedLocalAccountBalance: Sendable, Equatable {
     /// Locally selectable credits, excluding spent notes and pending spend
     /// reservations. A new network scan may change this amount.
     public let spendableCredits: UInt64
+    /// Credits of unspent notes held by payments that are not settled yet.
+    /// Not in `spendableCredits`, and not gone.
+    public let reservedCredits: UInt64
     /// The account's local scan coverage. A persisted index of zero is
     /// distinct from absent scan history (`nil`).
     public let lastScannedIndex: UInt64?
@@ -43,10 +46,12 @@ public struct ShieldedLocalAccountBalance: Sendable, Equatable {
 
     public init(
         spendableCredits: UInt64,
+        reservedCredits: UInt64 = 0,
         lastScannedIndex: UInt64?,
         source: ShieldedBalanceSource
     ) {
         self.spendableCredits = spendableCredits
+        self.reservedCredits = reservedCredits
         self.lastScannedIndex = lastScannedIndex
         self.source = source
     }
@@ -220,6 +225,7 @@ extension PlatformWalletManager {
             }
             accounts[entry.account_index] = ShieldedLocalAccountBalance(
                 spendableCredits: entry.spendable_credits,
+                reservedCredits: entry.reserved_credits,
                 lastScannedIndex: entry.has_last_scanned_index ? entry.last_scanned_index : nil,
                 source: source)
         }

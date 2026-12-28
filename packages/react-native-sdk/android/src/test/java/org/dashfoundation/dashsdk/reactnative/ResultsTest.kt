@@ -75,13 +75,13 @@ class ResultsTest {
     @Test
     fun shouldWriteABalanceUpdateWithItsAccountsInTheSdksOrder() {
         val accounts = linkedMapOf(
-            5 to ShieldedLocalAccountBalance(7, established = false, lastScannedIndex = null, ShieldedBalanceSource.NO_HISTORY),
+            5 to ShieldedLocalAccountBalance(7, established = false, lastScannedIndex = null, ShieldedBalanceSource.NO_HISTORY, reservedCredits = 3),
             0 to ShieldedLocalAccountBalance(-1, established = true, lastScannedIndex = 42, ShieldedBalanceSource.SCANNED_THIS_SESSION),
         )
         val update = ShieldedBalanceUpdate(
             walletId = ByteArray(32) { 0xaa.toByte() },
             revision = 3,
-            state = ShieldedLocalBalanceState.Ready(ShieldedLocalBalanceSnapshot(150_000_000_000, true, accounts)),
+            state = ShieldedLocalBalanceState.Ready(ShieldedLocalBalanceSnapshot(150_000_000_000, true, accounts, ordinaryReservedCredits = 9)),
         )
         assertEquals(
             mapOf(
@@ -90,11 +90,13 @@ class ResultsTest {
                 "state" to mapOf(
                     "kind" to "ready",
                     "ordinarySpendableCredits" to "150000000000",
+                    "ordinaryReservedCredits" to "9",
                     "ordinaryBalanceEstablished" to true,
                     "accounts" to listOf(
                         mapOf(
                             "account" to 5,
                             "spendableCredits" to "7",
+                            "reservedCredits" to "3",
                             "established" to false,
                             "lastScannedIndex" to null,
                             "source" to "noHistory",
@@ -102,6 +104,7 @@ class ResultsTest {
                         mapOf(
                             "account" to 0,
                             "spendableCredits" to "18446744073709551615",
+                            "reservedCredits" to "0",
                             "established" to true,
                             "lastScannedIndex" to "42",
                             "source" to "scannedThisSession",
