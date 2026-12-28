@@ -2,7 +2,7 @@
 //! owner takes a listed document off sale, and the document shows that owner before the
 //! transfer too, so the owner alone does not show the transfer: the proved document is at least
 //! at the revision the transfer gave it, and unlisted at that revision. Every generation of the
-//! verifier checks this, for a proof made at any protocol version.
+//! verifier checks this for a single transfer, for a proof made at any protocol version.
 
 use super::*;
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
@@ -27,11 +27,15 @@ use std::sync::Arc;
 
 const DOCUMENT: [u8; 32] = [0x71; 32];
 const LISTED_PRICE: Credits = 500;
-const STORED_REVISION: Revision = 2;
+/// Late enough for every case to be a card's real history: created at 1, listed at 2,
+/// transferred at 3 and listed again at 4, for one.
+const STORED_REVISION: Revision = 4;
 
-/// A protocol version of each generation of the verifier: 0 (protocol versions 1 to 13), 1 (14
-/// and 15, the last shipped one) and 2 (16).
-const PROTOCOL_VERSIONS: [u32; 4] = [1, 13, 15, 16];
+/// Protocol versions of each generation of the verifier: 0 (protocol versions 1 to 13), 1 (14
+/// and 15) and the latest version's.
+fn protocol_versions() -> [u32; 4] {
+    [1, 13, 15, PlatformVersion::latest().protocol_version]
+}
 
 struct Fixture {
     drive: Drive,
@@ -213,7 +217,7 @@ impl Fixture {
 /// before the transfer, and is refused.
 #[test]
 fn should_refuse_the_document_as_it_was_before_a_transfer_to_its_owner() {
-    for protocol_version in PROTOCOL_VERSIONS {
+    for protocol_version in protocol_versions() {
         let listed = fixture(protocol_version, true);
         listed.assert_refused(
             &listed.transfer_to(listed.owner.id(), STORED_REVISION + 1),
@@ -232,7 +236,7 @@ fn should_refuse_the_document_as_it_was_before_a_transfer_to_its_owner() {
 /// that revision was written by something else.
 #[test]
 fn should_refuse_a_document_still_listed_at_the_revision_of_the_transfer() {
-    for protocol_version in PROTOCOL_VERSIONS {
+    for protocol_version in protocol_versions() {
         let listed = fixture(protocol_version, true);
         listed.assert_refused(
             &listed.transfer_to(listed.owner.id(), STORED_REVISION),
@@ -245,7 +249,7 @@ fn should_refuse_a_document_still_listed_at_the_revision_of_the_transfer() {
 /// verifies: every protocol version's transfer leaves it so.
 #[test]
 fn should_verify_the_unlisted_document_at_the_revision_of_the_transfer() {
-    for protocol_version in PROTOCOL_VERSIONS {
+    for protocol_version in protocol_versions() {
         let unlisted = fixture(protocol_version, false);
         let card = unlisted.verified_card(
             &unlisted.transfer_to(unlisted.owner.id(), STORED_REVISION),
@@ -261,7 +265,7 @@ fn should_verify_the_unlisted_document_at_the_revision_of_the_transfer() {
 /// and the proof of that state verifies.
 #[test]
 fn should_verify_a_document_listed_again_after_the_transfer() {
-    for protocol_version in PROTOCOL_VERSIONS {
+    for protocol_version in protocol_versions() {
         let listed = fixture(protocol_version, true);
         let card = listed.verified_card(
             &listed.transfer_to(listed.owner.id(), STORED_REVISION - 1),
@@ -278,7 +282,7 @@ fn should_verify_a_document_listed_again_after_the_transfer() {
 /// transfer, at any revision.
 #[test]
 fn should_refuse_a_document_the_recipient_does_not_own() {
-    for protocol_version in PROTOCOL_VERSIONS {
+    for protocol_version in protocol_versions() {
         let unlisted = fixture(protocol_version, false);
         for revision in [STORED_REVISION - 1, STORED_REVISION, STORED_REVISION + 1] {
             unlisted.assert_refused(

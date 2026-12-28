@@ -136,10 +136,12 @@ impl Drive {
             // writes in the document owner's name (protocol version 16) is read by the rules
             // of generation 2 below, so a caller's older generation cannot claim more of its
             // proof than that producer's own generation does. Both compare a create's or a
-            // replace's document with the proved one by value, as they shipped. On every
-            // document type, in every generation, a document older than the revision a transfer
-            // gave it, or still listed at that revision, is refused: the recipient may be the
-            // owner, so the owner alone does not show the transfer.
+            // replace's document with the proved one by value, as they shipped. In
+            // this shared body, which generation 2 runs too, a document older than the revision a
+            // transfer gave it, or still listed at that revision, is refused on every document
+            // type: the recipient may be the owner, so the owner alone does not show the transfer.
+            // The merged proof of several items generation 2 reads is not checked so: it reports
+            // the state each item leaves, not that the item executed.
             0 | 1 => Drive::verify_state_transition_was_executed_with_proof_v0(
                 state_transition,
                 block_info,
