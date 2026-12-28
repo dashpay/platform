@@ -33,6 +33,9 @@ impl PlatformWallet {
     /// - [`PlatformWalletError::EarlierOperationExecuted`]: an earlier withdrawal of this
     ///   identity, whose outcome the caller had not heard, turns out to have executed. Nothing
     ///   was signed; asking again withdraws again.
+    /// - [`PlatformWalletError::EarlierOperationUnattributed`]: an earlier withdrawal of this
+    ///   identity was closed by this call with nothing to show whether it executed. Nothing
+    ///   was signed; the refusal is made once, and asking again withdraws.
     /// - [`PlatformWalletError::PendingOperationStore`]: the record could not be written, so
     ///   nothing was sent.
     /// - An unconfirmed result ([`dash_sdk::Error::StateTransitionResultUnconfirmed`]): the

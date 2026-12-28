@@ -949,8 +949,11 @@ impl PlatformWallet {
     ///   bytes never execute twice) and the second is refused with
     ///   [`PlatformWalletError::PendingOperationInProgress`]. So it is when the first one's
     ///   address nonces are used up and nothing shows yet whether by the top-up itself: the
-    ///   wallet keeps asking for up to a day before it gives the hold up. Nothing is signed for a
-    ///   refused request.
+    ///   wallet keeps asking for at least a day, and longer while its reads cannot give a final
+    ///   answer, before it gives the hold up. When it is the second top-up that ends that wait,
+    ///   it is refused once with
+    ///   [`PlatformWalletError::EarlierOperationUnattributed`], because the first may have
+    ///   executed; asked again, it goes ahead. Nothing is signed for a refused request.
     /// - Any other spend from one of the input addresses (a transfer, a withdrawal, an identity
     ///   registration, a shield) is refused with
     ///   [`PlatformWalletError::PendingOperationInProgress`] before it is signed: it would sign
