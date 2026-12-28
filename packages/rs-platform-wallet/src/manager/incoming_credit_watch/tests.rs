@@ -250,7 +250,6 @@ impl Io for FakeIo {
                 return StoreAnswer {
                     durable: false,
                     absent: Vec::new(),
-                    own: Vec::new(),
                 }
             }
         };
@@ -265,7 +264,6 @@ impl Io for FakeIo {
             return StoreAnswer {
                 durable: true,
                 absent,
-                own: Vec::new(),
             };
         }
         let attempt = {
@@ -278,14 +276,12 @@ impl Io for FakeIo {
             return StoreAnswer {
                 durable: false,
                 absent,
-                own: Vec::new(),
             };
         }
         self.stored.borrow_mut().push((*generation, changeset));
         StoreAnswer {
             durable: true,
             absent,
-            own: Vec::new(),
         }
     }
 }
@@ -460,7 +456,11 @@ async fn should_refuse_a_store_for_a_replaced_generation_and_start_the_new_one_f
         io.stored.borrow().is_empty(),
         "the old generation's raise is refused"
     );
-    assert_eq!(io.opened_from(), [Some(100), Some(120)]);
+    // The old generation streams again after its backoff until the next read of the wallets
+    // finds it replaced.
+    let opened = io.opened_from();
+    assert_eq!(opened.first(), Some(&Some(100)));
+    assert_eq!(opened.last(), Some(&Some(120)), "{opened:?}");
 }
 
 /// Turned off, the watch drops what it holds; turned on, it starts over from the durable
@@ -614,46 +614,33 @@ async fn should_take_an_identity_removed_and_added_again_during_a_wait_as_new() 
     assert_eq!(io.opened_from(), [Some(100), Some(window)]);
 }
 
-/// A store the machine asks for during a wait is done in it, not dropped with the wait: the
-/// identity removed while its row waits for a retry leaves a placement as the first write,
-/// whose store would otherwise land behind every wait after it and never run.
+/// A row whose store failed is dropped; once the generation's backoff ran out, during the
+/// wait that follows, the subscription opens again at the durable height and the row is
+/// written then, before any raise.
 #[tokio::test(start_paused = true)]
-async fn should_store_during_a_wait_the_placement_a_removal_left_first() {
-    let mut io = FakeIo::new(&[(1, &[7, 8])]);
+async fn should_write_a_failed_row_again_from_the_durable_height() {
+    let mut io = FakeIo::new(&[(1, &[7])]);
     io.open = Box::new(|from| {
         Ok(FakeSource {
             events: match from {
                 Some(100) => VecDeque::from([
                     Ok(SubscriptionEvent::StateTransition(Box::new(event(
-                        credit_transfer(id(1), id(8)),
+                        credit_transfer(id(1), id(7)),
                     )))),
-                    Err(Failure::BehindWindow),
+                    Ok(SubscriptionEvent::Checkpoint { block_height: 150 }),
                 ]),
                 _ => VecDeque::new(),
             },
         })
     });
-    // The row for 8 is not durable; everything after it is.
     io.durable = Box::new(|_, attempt| attempt > 1);
-    let cancel = CancellationToken::new();
-    let switch = switched_on();
-    let mut machine = Machine::new(host(&[(1, 7, 100), (1, 8, 100)]));
-    let churn = async {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        io.remove_identity(1, 8);
-        tokio::time::sleep(Duration::from_secs(120)).await;
-        cancel.cancel();
-    };
-    tokio::join!(drive(&io, &mut machine, &cancel, &switch), churn);
+    drive_for(&io, host(&[(1, 7, 100)]), Duration::from_secs(60)).await;
 
-    let window = 100_001 - REPLAY_BLOCKS;
-    assert_eq!(io.opened_from(), [Some(100), Some(window)]);
+    let opened = io.opened_from();
+    assert_eq!(opened[..2], [Some(100), Some(100)], "{opened:?}");
     let stored = io.stored.borrow();
-    assert_eq!(stored.len(), 1, "only the placement, for 7: {stored:?}");
-    assert_eq!(
-        stored[0].1.resume_heights,
-        BTreeMap::from([(id(7), window)])
-    );
+    assert_eq!(stored[0].1.entries.len(), 1, "the row first: {stored:?}");
+    assert_eq!(stored[1].1.resume_heights, BTreeMap::from([(id(7), 151)]));
 }
 
 fn identity(byte: u8) -> Identity {
@@ -742,7 +729,6 @@ async fn should_write_nothing_for_an_identity_removed_by_any_path_after_its_remo
         StoreAnswer {
             durable: true,
             absent: vec![id(8)],
-            own: Vec::new(),
         }
     );
     add_identity(&manager, wallet_id, 8).await;
@@ -923,7 +909,6 @@ async fn should_make_a_removal_wait_for_a_store_in_flight() {
         StoreAnswer {
             durable: true,
             absent: Vec::new(),
-            own: Vec::new(),
         }
     );
     assert!(removing.await.expect("removed").expect("removed"));
@@ -980,7 +965,6 @@ async fn should_take_a_refused_store_as_not_written_and_keep_nothing_of_it() {
             StoreAnswer {
                 durable: true,
                 absent: vec![id(8)],
-                own: Vec::new(),
             },
             "{kind:?}"
         );
@@ -1013,7 +997,6 @@ async fn should_refuse_a_store_for_a_removed_wallet() {
         StoreAnswer {
             durable: false,
             absent: Vec::new(),
-            own: Vec::new(),
         }
     );
     assert!(written(&persister, &wallet_id).is_empty());
@@ -1301,11 +1284,12 @@ async fn second_wallet<P: PlatformWalletPersistence + 'static>(
         .wallet_id()
 }
 
-/// A transfer from an identity any wallet of the manager owns has no row. One from anyone else
-/// has: an identity nobody holds, one only observed, one removed since.
+/// Every transfer has a row, whoever sent it: an identity of the same wallet or of another
+/// wallet of the manager, one nobody holds, one only observed, one removed since. The reader
+/// hides the user's own.
 #[tokio::test]
 #[allow(clippy::mutable_key_type)]
-async fn should_write_no_row_for_a_transfer_from_the_wallets_own_identities() {
+async fn should_write_a_row_for_a_transfer_from_any_sender() {
     let persister = Arc::new(RecordingPersister::new());
     let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
     let other = second_wallet(&manager).await;
@@ -1335,20 +1319,10 @@ async fn should_write_no_row_for_a_transfer_from_the_wallets_own_identities() {
         let answer = store_on(&watch, &key, &row_from(sender), &incarnations).await;
         assert!(answer.durable, "{sender}");
         assert!(answer.absent.is_empty(), "{sender}");
-        let left_out = row_from(sender).entries[0].key();
-        assert_eq!(
-            answer.own,
-            if [8, 9].contains(&sender) {
-                vec![left_out]
-            } else {
-                Vec::new()
-            },
-            "{sender}"
-        );
     }
     assert_eq!(
         senders_written(&persister, &wallet_id),
-        vec![id(1), id(10), id(11)]
+        vec![id(8), id(9), id(1), id(10), id(11)]
     );
 }
 

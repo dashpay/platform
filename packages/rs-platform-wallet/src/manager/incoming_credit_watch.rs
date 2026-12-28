@@ -19,7 +19,7 @@
 //!   figure cannot be established exactly (see
 //!   [`IncomingCreditEntry::amount`](crate::changeset::IncomingCreditEntry::amount));
 //! - delivery is at least once, so a row can come again: it has the same key. Within one run
-//!   of recording (until it is turned off or the process ends) a row already queued or stored
+//!   of recording (until it is turned off or the process ends) a row already pending or stored
 //!   makes no further write; a later run writes it again. Nothing else drops a row a node
 //!   sends, not even a height below the one its identity resumes from.
 //!
@@ -58,11 +58,10 @@
 //!
 //! # Own senders
 //!
-//! A sender is the wallets' own when any wallet of the manager owns it; an observed identity
-//! (looked up, not the wallet's) is someone else's, and so is an identity removed since. The
-//! store asks this under the same guard it writes under, so no transfer from an identity a
-//! wallet owns at that moment is written. An identity not discovered yet cannot be told apart:
-//! the reader of the rows hides those whose sender is owned by then (see
+//! Every transfer to a watched identity has a row, whoever sent it, a transfer between two of
+//! the user's own identities too: whether a sender is owned changes as identities are
+//! discovered and removed, and the row must be there when it does. The reader of the rows
+//! hides those whose sender is owned at the time of the read (see
 //! [`IncomingCreditChangeSet`](crate::changeset::IncomingCreditChangeSet)).
 //!
 //! # What is recorded into
@@ -78,7 +77,6 @@
 //! durable rows or by a durable gap ([`IncomingCreditGap`](crate::changeset::IncomingCreditGap)),
 //! as far as the stream's sources were honest: a node can leave a match out and no proof shows
 //! it, so completeness needs every height scanned by at least one honest node.
-//! A transfer whose sender the wallets owned when it was due to be written has no row.
 //!
 //! - **Per wallet generation.** All of the watch's state is kept per wallet generation, not
 //!   per wallet id: a wallet removed and registered again under its id is a new generation. It
@@ -93,7 +91,7 @@
 //!   ([`remove_identity_from_device`](crate::PlatformWalletManager::remove_identity_from_device),
 //!   `PlatformWallet::apply`) holds that lock for writing; nothing tells the watch of it. A
 //!   read that finds an identity gone, or held under another incarnation, drops its heights
-//!   and its part of the queued writes: held again, it is new. The host's heights belong to
+//!   and its part of the pending write: held again, it is new. The host's heights belong to
 //!   the first incarnation only, and each waits until the generation first holds its
 //!   identity: a wallet registered again finds its identities only later.
 //! - **One store.** The watch writes in one place, under the wallet manager's read lock:
@@ -107,18 +105,22 @@
 //!   the identity's tombstone after the rows; for a removal through `PlatformWallet::apply`
 //!   the host deletes the identity's records itself, with recording off
 //!   ([`IncomingCreditChangeSet`](crate::changeset::IncomingCreditChangeSet) states the
-//!   backend's and the host's part). A store writes the queued write as it is when the store
+//!   backend's and the host's part). A store writes the pending write as it is when the store
 //!   runs. Observed identities (looked up, not the wallet's) are not watched.
-//! - **One write queue per generation.** Placements, rows and raises are stored in the order
-//!   they were made; the first is retried with the generation's own backoff (5 s doubling to
-//!   10 min) until it is durable, while the stream goes on for the others. A raise is queued
-//!   only when nothing else waits, and only to the last checkpoint at which nothing did. A
-//!   generation is streamed only while no placement waits and fewer than 257 writes do. A
-//!   placement is retried as it was made, never computed again against a newer tip. Every
-//!   event leaves the first write of each queue with a store on its way or a retry time, so a
-//!   store the driver drops is armed again. Turning the watch off drops every queue and starts
-//!   the waits over: what was not durable comes again from the durable heights. So does a new
-//!   watch thread after one that died.
+//! - **One pending write per generation.** The driver stores each write before it reads the
+//!   next stream event, so a generation has at most one write not durable. A row or a raise
+//!   whose store fails is dropped: the generation leaves the open subscription, so nothing
+//!   raises its heights, and once its own backoff (5 s doubling to 10 min) ran out it is
+//!   streamed again from its durable heights, where the rows come again. The others stream on;
+//!   the subscription is opened again without it and again with it. A raise is made only to a
+//!   checkpoint at which nothing was pending. A placement whose store fails is kept and
+//!   retried as it was made, never computed again against a newer tip, and its generation is
+//!   not streamed until it is durable. A placement's store the driver drops is armed again; a
+//!   row or raise it drops is streamed again. Turning the watch off drops every pending write
+//!   and starts the waits over: what was not durable comes again from the durable heights. So
+//!   does a new watch thread after one that died. A row first served below its identity's
+//!   durable height (in a gap, or one a node left out) whose store fails, or that a restart
+//!   drops, comes again only if a lower start covers it again.
 //! - **Starts.** An identity without a durable height (the first time the watch is turned on,
 //!   an identity added later) starts at the beginning of the
 //!   replay window, 45,000 blocks below the proved tip, with a gap before it. A subscription
@@ -387,8 +389,8 @@ trait Io {
     ) -> Result<Self::Source, Failure>;
     /// Store `changeset` durably for `generation`, less the parts for identities it no
     /// longer holds, or holds under another incarnation than `incarnations` says, which the
-    /// answer names, and less the rows whose sender is the wallets' own; refused when it is
-    /// no longer the wallet's current generation, or recording changed since `epoch`.
+    /// answer names; refused when it is no longer the wallet's current generation, or
+    /// recording changed since `epoch`.
     async fn store(
         &self,
         generation: &Self::Generation,
@@ -404,8 +406,6 @@ struct StoreAnswer {
     durable: bool,
     /// The identities whose parts were left out: see [`Io::store`].
     absent: Vec<Identifier>,
-    /// The rows left out as the wallets' own.
-    own: Vec<(Identifier, [u8; 32])>,
 }
 
 /// Read the wallets, which waits on the wallet manager's lock; `None` when cancelled first.
@@ -427,8 +427,8 @@ async fn read_and_start<I: Io>(io: &I, cancel: &CancellationToken) -> Option<Eve
 }
 
 /// Store `generation`'s write `seq` as the machine holds it now, not as it was when the store
-/// was queued; `None` when the write went (a forget dropped it), when cancelled, or once
-/// recording changed since `epoch`, after which the driver drops every queue.
+/// was made; `None` when the write went (a forget dropped it), when cancelled, or once
+/// recording changed since `epoch`, after which the driver drops every pending write.
 async fn store_head<I: Io>(
     io: &I,
     machine: &Machine<I::Generation>,
@@ -453,7 +453,6 @@ async fn store_head<I: Io>(
         seq,
         durable: answer.durable,
         absent: answer.absent,
-        own: answer.own,
     })
 }
 
@@ -929,12 +928,11 @@ impl Io for IncomingCreditWatch {
     /// The one place the watch writes. Under the wallet manager's read lock, which every
     /// removal of an identity or a wallet takes for writing: the generation must still be the
     /// wallet's, and each identity owned by it under the incarnation the machine kept its
-    /// state for; the parts of the others are left out and named absent. A row whose sender
-    /// any wallet owns is left out. What is left is
+    /// state for; the parts of the others are left out and named absent. What is left is
     /// stored under the same guard, with no await between the check and the write (the
     /// persister's reentrancy contract allows a store under the lock). An `Ok` store is
-    /// durable; after any error nothing is taken as written, and the machine retries the same
-    /// write. A removal therefore comes wholly before the check, and the write is refused, or
+    /// durable; after any error nothing is taken as written, and the machine streams the rows
+    /// again or retries the placement. A removal therefore comes wholly before the check, and the write is refused, or
     /// wholly after the store, and its tombstone follows the rows.
     async fn store(
         &self,
@@ -946,7 +944,6 @@ impl Io for IncomingCreditWatch {
         let refused = StoreAnswer {
             durable: false,
             absent: Vec::new(),
-            own: Vec::new(),
         };
         let Some(wallet) = self
             .wallets
@@ -979,29 +976,12 @@ impl Io for IncomingCreditWatch {
                         != Some(&info.identity_manager.removals_of(identity))
             })
             .collect();
-        let mut written = held_only(changeset, |identity| !absent.contains(identity));
-        let mut left_out = Vec::new();
-        if !written.entries.is_empty() {
-            // Every wallet of the manager: a transfer between two of them is the user's own.
-            let own: BTreeSet<Identifier> = manager
-                .get_all_wallet_infos()
-                .iter()
-                .flat_map(|(id, info)| info.identity_manager.wallet_identity_ids(id))
-                .collect();
-            written.entries.retain(|entry| {
-                let is_own = own.contains(&entry.sender);
-                if is_own {
-                    left_out.push(entry.key());
-                }
-                !is_own
-            });
-        }
+        let written = held_only(changeset, |identity| !absent.contains(identity));
         let absent: Vec<Identifier> = absent.into_iter().collect();
         if written.is_empty() {
             return StoreAnswer {
                 durable: true,
                 absent,
-                own: left_out,
             };
         }
         // No change of the switch during the write: turning recording off returns only once
@@ -1019,7 +999,6 @@ impl Io for IncomingCreditWatch {
         StoreAnswer {
             durable: stored.is_ok(),
             absent,
-            own: left_out,
         }
     }
 }

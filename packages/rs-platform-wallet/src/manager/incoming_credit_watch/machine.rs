@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dash_sdk::dash_platform_queries::subscriptions::{
-    identity_credit, IdentityCreditKind, MAX_FILTERS, MAX_IDENTITIES_PER_FILTER,
+    identity_credit, IdentityCreditKind, DEFAULT_REPLAY_BLOCKS, MAX_FILTERS,
+    MAX_IDENTITIES_PER_FILTER,
 };
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::version::PlatformVersion;
@@ -31,12 +32,9 @@ pub(super) const MAX_BACKOFF: Duration = Duration::from_secs(600);
 /// Shortest time between two raises of one wallet's resume heights while no row came.
 pub(super) const RAISE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// How far below the proved tip the replay window starts: under the 50,000 blocks a node
-/// replays by default, leaving room for the tip to move and for a node that keeps fewer.
+/// How far below the proved tip the replay window starts: under the [`DEFAULT_REPLAY_BLOCKS`] a
+/// node replays by default, leaving room for the tip to move and for a node that keeps fewer.
 pub(super) const REPLAY_BLOCKS: u64 = 45_000;
-
-/// How many blocks behind its tip a node replays by default.
-pub(super) const NODE_REPLAY_BLOCKS: u64 = 50_000;
 
 /// Refusals for want of the heights (`FailedPrecondition`) at one start inside the replay
 /// window after which the nodes are taken not to serve it, when they span at least
@@ -45,13 +43,6 @@ pub(super) const MAX_STRIKES: u32 = 3;
 
 /// Shortest time the strikes at one start must span.
 pub(super) const MIN_STRIKE_SPAN: Duration = Duration::from_secs(900);
-
-/// Writes a wallet may have waiting before it is left out of the subscription.
-pub(super) const MAX_QUEUED_WRITES: usize = 256;
-
-/// Writes a wallet left out for a full queue may have waiting when it is streamed again.
-/// Below the cap, so a busy identity's replay is not reopened for every store that lands.
-pub(super) const RESUME_QUEUED_WRITES: usize = MAX_QUEUED_WRITES / 2;
 
 /// Most identities one subscription watches: the rest are left out.
 pub(super) const MAX_WATCHED_IDENTITIES: usize = MAX_FILTERS * MAX_IDENTITIES_PER_FILTER;
@@ -98,8 +89,7 @@ pub(super) enum Failure {
 
 /// The rows `event` adds: one per generation in `watched` that holds the identity it
 /// transfers to. Nothing for a top-up, or when the proved transition credits no watched
-/// identity, whatever the node said. Whether the sender is the wallets' own is the store's
-/// question.
+/// identity, whatever the node said. Whoever sent it: the reader hides the user's own.
 pub(super) fn on_match<G: Generation>(
     watched: &Watched<G>,
     event: &StateTransitionEvent,
@@ -135,7 +125,7 @@ pub(super) fn on_match<G: Generation>(
     rows
 }
 
-/// A write waiting in a generation's queue, stored in order.
+/// A generation's write waiting for its store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Write {
     /// Resume heights moved to a start, with the gaps they skip.
@@ -171,7 +161,7 @@ impl Write {
     }
 }
 
-/// A queued write and its number, which a store's answer names.
+/// A pending write and its number, which a store's answer names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Queued {
     seq: u64,
@@ -189,15 +179,18 @@ struct GenerationState {
     /// The last checkpoint at which the generation had no write waiting: every credit through
     /// it has a durable row. Where a raise or a gap starts from, never a subscription's start.
     scanned: BTreeMap<Identifier, u64>,
-    /// The rows queued or stored since recording was turned on, by key: one sent again makes
+    /// The rows pending or stored since recording was turned on, by key: one sent again makes
     /// no write. Nothing else drops a row, its height included: below a resume height a row
     /// can still be new (in a gap, or left out by the node that scanned its block). It holds
     /// one key per distinct proved transfer the generation was sent, however often: a node
     /// cannot make one up, so its size is bounded by what the chain holds.
     recorded: BTreeSet<(Identifier, [u8; 32])>,
-    /// Writes not durable yet, in order; the first is the one being stored.
-    queue: VecDeque<Queued>,
-    /// A store of the first write is on its way to the driver.
+    /// The write not durable yet. The driver stores each write before it reads the next
+    /// stream event, so there is at most one: a row or a raise whose store failed is dropped
+    /// and the generation streamed again from its durable heights after its backoff, and a
+    /// placement whose store failed is kept and retried as it was made.
+    pending: Option<Queued>,
+    /// A store of the pending write is on its way to the driver.
     store_pending: bool,
     backoff: Duration,
     retry_at: Option<Instant>,
@@ -205,9 +198,6 @@ struct GenerationState {
     rows_since_raise: bool,
     /// When the next raise may be tried, stamped at each attempt.
     next_raise_at: Option<Instant>,
-    /// Left out for a queue over [`MAX_QUEUED_WRITES`], until it is down to
-    /// [`RESUME_QUEUED_WRITES`].
-    over_cap: bool,
 }
 
 impl GenerationState {
@@ -217,33 +207,44 @@ impl GenerationState {
             heights: BTreeMap::new(),
             scanned: BTreeMap::new(),
             recorded: BTreeSet::new(),
-            queue: VecDeque::new(),
+            pending: None,
             store_pending: false,
             backoff: FIRST_BACKOFF,
             retry_at: None,
             rows_since_raise: false,
             next_raise_at: None,
-            over_cap: false,
         }
     }
 
-    /// Streamed: no placement waiting, and the queue not left out for its size.
+    /// Streamed: no placement waiting, and no store failed whose backoff is still running.
     fn streamable(&self) -> bool {
-        !self.over_cap && !self.queue.iter().any(|queued| queued.write.is_placement())
+        self.retry_at.is_none()
+            && !self
+                .pending
+                .as_ref()
+                .is_some_and(|queued| queued.write.is_placement())
     }
 
-    /// Follow the queue's size after it changed.
-    fn update_cap(&mut self) {
-        if self.queue.len() > MAX_QUEUED_WRITES {
-            self.over_cap = true;
-        } else if self.queue.len() <= RESUME_QUEUED_WRITES {
-            self.over_cap = false;
+    /// Drop a pending row or raise: the stream sends its rows again. A pending placement
+    /// stays. Whether one was dropped.
+    fn drop_pending_rows(&mut self) -> bool {
+        let Some(queued) = self.pending.take_if(|queued| !queued.write.is_placement()) else {
+            return false;
+        };
+        for entry in &queued.write.changeset().entries {
+            self.recorded.remove(&entry.key());
         }
+        // A raise that did not land is tried at the next checkpoint, not an interval later.
+        if matches!(queued.write, Write::Raise(_)) {
+            self.next_raise_at = None;
+        }
+        self.store_pending = false;
+        true
     }
 
     /// Forget every identity the generation no longer holds: its heights, its scanned
-    /// checkpoint and its part of the queued writes. One added again is new. Whether the first
-    /// write went.
+    /// checkpoint and its part of the pending write. One added again is new. Whether the
+    /// pending write went.
     fn keep_only(&mut self, identities: &BTreeSet<Identifier>) -> bool {
         self.heights
             .retain(|identity, _| identities.contains(identity));
@@ -251,7 +252,7 @@ impl GenerationState {
             .retain(|identity, _| identities.contains(identity));
         self.recorded
             .retain(|(identity, _)| identities.contains(identity));
-        for queued in &mut self.queue {
+        if let Some(queued) = &mut self.pending {
             let changeset = queued.write.changeset_mut();
             changeset
                 .entries
@@ -263,17 +264,16 @@ impl GenerationState {
                 .gaps
                 .retain(|gap| identities.contains(&gap.identity_id));
         }
-        // A write left with nothing goes, the first too: an answer to its store names it and
-        // is then ignored, and its store and retry go with it.
-        let head = self.queue.front().map(|queued| queued.seq);
-        self.queue
-            .retain(|queued| !queued.write.changeset().is_empty());
-        let head_went = self.queue.front().map(|queued| queued.seq) != head;
+        // A write left with nothing goes: an answer to its store names it and is then
+        // ignored, and its store and retry go with it.
+        let head_went = self
+            .pending
+            .take_if(|queued| queued.write.changeset().is_empty())
+            .is_some();
         if head_went {
             self.store_pending = false;
             self.retry_at = None;
         }
-        self.update_cap();
         head_went
     }
 
@@ -319,8 +319,6 @@ pub(super) enum Event<G> {
         seq: u64,
         durable: bool,
         absent: Vec<Identifier>,
-        /// The rows left out as the wallets' own.
-        own: Vec<(Identifier, [u8; 32])>,
     },
     /// A generation's retry time came.
     Due,
@@ -455,7 +453,7 @@ impl<G: Generation> Machine<G> {
     pub(super) fn head_write(&self, generation: &G, seq: u64) -> Option<IncomingCreditChangeSet> {
         self.generations
             .get(generation)
-            .and_then(|state| state.queue.front())
+            .and_then(|state| state.pending.as_ref())
             .filter(|head| head.seq == seq)
             .map(|head| head.write.changeset().clone())
     }
@@ -465,23 +463,17 @@ impl<G: Generation> Machine<G> {
     pub(super) fn head_seq(&self, generation: &G) -> Option<u64> {
         self.generations
             .get(generation)
-            .and_then(|state| state.queue.front())
+            .and_then(|state| state.pending.as_ref())
             .map(|queued| queued.seq)
     }
 
-    /// The writes `generation` has waiting.
+    /// The write `generation` has waiting.
     #[cfg(test)]
-    pub(super) fn queued(&self, generation: &G) -> Vec<Write> {
+    pub(super) fn pending(&self, generation: &G) -> Option<Write> {
         self.generations
             .get(generation)
-            .map(|state| {
-                state
-                    .queue
-                    .iter()
-                    .map(|queued| queued.write.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+            .and_then(|state| state.pending.as_ref())
+            .map(|queued| queued.write.clone())
     }
 
     /// The actions `event` gives at `now`.
@@ -528,7 +520,9 @@ impl<G: Generation> Machine<G> {
                             }
                         }
                     }
-                    // The driver dropped what it had not done; the queues are re-armed below.
+                    // The driver dropped what it had not done. A row or raise goes, as the
+                    // restart streams it again; a placement is re-armed below.
+                    state.drop_pending_rows();
                     state.store_pending = false;
                 }
                 drop(host);
@@ -540,8 +534,7 @@ impl<G: Generation> Machine<G> {
             }
             Event::Disabled => {
                 for state in self.generations.values_mut() {
-                    state.queue.clear();
-                    state.update_cap();
+                    state.pending = None;
                     state.recorded.clear();
                     state.store_pending = false;
                     state.retry_at = None;
@@ -582,27 +575,26 @@ impl<G: Generation> Machine<G> {
                 seq,
                 durable,
                 absent,
-                own,
             } => {
                 for identity in &absent {
                     self.on_forget(&generation, identity, &mut actions);
                 }
-                self.on_stored(&generation, seq, durable, &own, now, &mut actions)
+                self.on_stored(&generation, seq, durable, now, &mut actions)
             }
-            Event::Due => self.on_due(now),
+            Event::Due => self.on_due(now, &mut actions),
         }
         self.rearm(&mut actions);
         actions.into()
     }
 
-    /// The invariant every event restores: the first write of a non-empty queue has a store
-    /// on its way or a retry time.
+    /// The invariant every event restores: a pending write has a store on its way or a retry
+    /// time.
     fn rearm(&mut self, actions: &mut VecDeque<Action<G>>) {
         for (generation, state) in &mut self.generations {
             if state.store_pending || state.retry_at.is_some() {
                 continue;
             }
-            if let Some(head) = state.queue.front() {
+            if let Some(head) = &state.pending {
                 state.store_pending = true;
                 actions.push_back(Action::Store {
                     generation: generation.clone(),
@@ -729,22 +721,35 @@ impl<G: Generation> Machine<G> {
         changes
     }
 
-    /// Queue `write` for `generation`; [`Self::rearm`] stores it when it is the first.
-    /// Whether it is the first.
+    /// Make `write` `generation`'s pending write; [`Self::rearm`] stores it. Whether it was
+    /// taken: never over a write still pending.
     fn enqueue(&mut self, generation: &G, write: Write, actions: &mut VecDeque<Action<G>>) -> bool {
-        let seq = self.next_seq;
-        self.next_seq += 1;
         let Some(state) = self.generations.get_mut(generation) else {
             return false;
         };
+        if state.pending.is_some() {
+            return false;
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
         let was_streamable = state.streamable();
-        state.queue.push_back(Queued { seq, write });
-        state.update_cap();
-        let first = state.queue.len() == 1;
+        state.pending = Some(Queued { seq, write });
         if was_streamable && !state.streamable() {
             self.request_restart(actions);
         }
-        first
+        true
+    }
+
+    /// Take `generation` out of the open subscription: no checkpoint raises its heights and
+    /// no transition writes its rows until a restart opens one with it again.
+    fn leave_stream(&mut self, generation: &G) {
+        if let Phase::Opening { streamed, .. } | Phase::Streaming { streamed, .. } = &mut self.phase
+        {
+            streamed.retain(|_, generations| {
+                generations.remove(generation);
+                !generations.is_empty()
+            });
+        }
     }
 
     fn on_tip(&mut self, tip_next: Option<u64>, now: Instant, actions: &mut VecDeque<Action<G>>) {
@@ -808,7 +813,7 @@ impl<G: Generation> Machine<G> {
         };
         // Further behind the proved tip than any node replays by default.
         let behind =
-            |height: u64| height.saturating_add(NODE_REPLAY_BLOCKS) < tip_next.saturating_sub(1);
+            |height: u64| height.saturating_add(DEFAULT_REPLAY_BLOCKS) < tip_next.saturating_sub(1);
         // Above the newest tip the proved read shows: the read may be old, a node may refuse
         // what it should serve, or the chain was reset. Nothing durable changes, and the
         // start is tried again.
@@ -923,7 +928,7 @@ impl<G: Generation> Machine<G> {
             let Some(state) = self.generations.get_mut(&generation) else {
                 continue;
             };
-            if !state.queue.is_empty() {
+            if state.pending.is_some() {
                 continue;
             }
             let mut raise = IncomingCreditChangeSet::default();
@@ -965,9 +970,18 @@ impl<G: Generation> Machine<G> {
             let Some(state) = self.generations.get_mut(&generation) else {
                 continue;
             };
-            if !state.recorded.insert(row.key()) {
+            if state.recorded.contains(&row.key()) {
                 continue;
             }
+            // The driver stores each write before the next event, so this does not happen;
+            // if it did, the row is not dropped silently: the stream starts over from the
+            // durable heights.
+            if state.pending.is_some() {
+                self.leave_stream(&generation);
+                self.request_restart(actions);
+                continue;
+            }
+            state.recorded.insert(row.key());
             let mut changeset = IncomingCreditChangeSet::default();
             changeset.record(row);
             self.enqueue(&generation, Write::Rows(changeset), actions);
@@ -979,7 +993,6 @@ impl<G: Generation> Machine<G> {
         generation: &G,
         seq: u64,
         durable: bool,
-        own: &[(Identifier, [u8; 32])],
         now: Instant,
         actions: &mut VecDeque<Action<G>>,
     ) {
@@ -987,14 +1000,14 @@ impl<G: Generation> Machine<G> {
         let Some(state) = self.generations.get_mut(generation) else {
             return;
         };
-        // An answer for a write that is no longer the first, as one stored twice.
-        if state.queue.front().is_none_or(|head| head.seq != seq) {
+        // An answer for a write that is no longer pending, as one stored twice.
+        if state.pending.as_ref().is_none_or(|head| head.seq != seq) {
             return;
         }
         state.store_pending = false;
         let was_streamable = state.streamable();
         if durable {
-            if let Some(head) = state.queue.pop_front() {
+            if let Some(head) = state.pending.take() {
                 match &head.write {
                     Write::Placement(changeset) | Write::Raise(changeset) => {
                         // Only for identities still held: one forgotten meanwhile stays new.
@@ -1006,17 +1019,7 @@ impl<G: Generation> Machine<G> {
                             *resume = (*resume).max(*height);
                         }
                     }
-                    // A row left out as the wallets' own was not stored: sent again, it is
-                    // asked about again.
-                    Write::Rows(changeset) => {
-                        for entry in &changeset.entries {
-                            if own.contains(&entry.key()) {
-                                state.recorded.remove(&entry.key());
-                            } else {
-                                state.rows_since_raise = true;
-                            }
-                        }
-                    }
+                    Write::Rows(_) => state.rows_since_raise = true,
                 }
             }
             state.backoff = FIRST_BACKOFF;
@@ -1024,8 +1027,15 @@ impl<G: Generation> Machine<G> {
         } else {
             state.retry_at = Some(now + state.backoff);
             state.backoff = state.backoff.saturating_mul(2).min(MAX_BACKOFF);
+            // A row or raise goes; the generation is streamed again from its durable heights
+            // once its backoff ran out, and the rows come again. A placement is retried as it
+            // was made.
+            if state.drop_pending_rows() {
+                self.leave_stream(generation);
+                self.request_restart(actions);
+                return;
+            }
         }
-        state.update_cap();
         let streamable_again = !was_streamable && state.streamable();
         if self.placed(generation, actions) {
             return;
@@ -1100,12 +1110,18 @@ impl<G: Generation> Machine<G> {
         }
     }
 
-    /// Clear the retries that are due; [`Self::rearm`] stores them.
-    fn on_due(&mut self, now: Instant) {
+    /// Clear the retries that are due: [`Self::rearm`] stores a pending placement, and a
+    /// generation with nothing pending is streamed again.
+    fn on_due(&mut self, now: Instant, actions: &mut VecDeque<Action<G>>) {
+        let mut streamable_again = false;
         for state in self.generations.values_mut() {
             if state.retry_at.is_some_and(|at| at <= now) {
                 state.retry_at = None;
+                streamable_again |= state.streamable();
             }
+        }
+        if streamable_again {
+            self.request_restart(actions);
         }
     }
 }
