@@ -394,6 +394,20 @@ Until then dashmate refuses to start Platform on the node. To run Core alone in 
 
 Before applying an upgrade to a local network, stop it with `dashmate group stop --group local` and reset it with `dashmate group reset --group local --hard`, which removes the local configurations. Name the group: without `--group`, both commands act on the current default group, which may not be `local`. Then set it up again with `dashmate setup local`.
 
+### Local networks and devnets upgraded from 5.1
+
+A node builds the genesis of its Platform chain from `platform.drive.tenderdash.initialProtocolVersion`, so a node that joins a running network, or replays it after `dashmate reset --platform`, needs the version the chain started with. A network started by dashmate 5.1 started at `15`, and the upgrade pins that value.
+
+dashmate 5.2.0-dev.1 and 5.2.0-dev.2 pinned `16` instead. A node of such a network stops at height `0` with `wrong Block.Header.ConsensusHash` after a reset, and so does a new node joining it. A later upgrade does not change the stored value: a network that was started at `16` has the same configuration. If the chain started at `15`, set the version on every node of the network, including `local_seed`, then reset the Platform data of the node that stopped:
+
+```bash
+$ dashmate config set platform.drive.tenderdash.initialProtocolVersion 15 --config local_1
+$ dashmate reset --platform --force --config local_1
+$ dashmate start --config local_1
+```
+
+On a devnet, use the version its operators started it with. Where `genesis.app_state` is set, it decides instead of `initialProtocolVersion`. If the whole network has been started again from genesis since it was upgraded, keep `16`.
+
 ## Notes on Compatibility
 
 When upgrading between major versions, always check the release notes for any breaking changes or special upgrade instructions.
