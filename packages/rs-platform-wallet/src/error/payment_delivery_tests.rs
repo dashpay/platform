@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 195;
+const VARIANT_COUNT: usize = 196;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -220,7 +220,8 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::ShieldedDispatchRefused { .. } => 191,
         E::ShieldedKeysetMismatch { .. } => 192,
         E::PublicContactRequestAlreadyDelivered(_) => 193,
-        E::EarlierOperationUnattributed { .. } => 194,
+        E::UnfinishedAssetLocks { .. } => 194,
+        E::EarlierOperationUnattributed { .. } => 195,
     }
 }
 
@@ -560,6 +561,20 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 ),
             },
             LockHeld(out_point()),
+        ),
+        (
+            E::UnfinishedAssetLocks {
+                out_points: vec![out_point()],
+                resumable: Some(out_point()),
+            },
+            LockHeld(out_point()),
+        ),
+        (
+            E::UnfinishedAssetLocks {
+                out_points: vec![out_point()],
+                resumable: None,
+            },
+            NotSent,
         ),
         (E::AssetLockRecipientUnknown(out_point()), NotSent),
         (E::AssetLockConsumptionUnknown(out_point()), NotSent),
@@ -1192,7 +1207,7 @@ fn should_not_allow_a_retry_for_a_held_asset_lock() {
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 7);
+    assert_eq!(held.len(), 8);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));

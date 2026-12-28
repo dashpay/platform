@@ -67,12 +67,12 @@ use crate::{
         now,
         policy::{ResumePolicy, ResumeSchedule},
         record::{
-            Attempt, CannotLandReason, DispatchState, Gate, LandedBy, NewOperation, OperationId,
-            OperationState, PendingOperation,
+            Attempt, CannotLandReason, DispatchState, Gate, LandedBy, OperationId, OperationState,
+            PendingOperation,
         },
         resolve::{ResolveError, ATTRIBUTION_WINDOW},
         row::{HostOutboxStore, MemoryRows, OperationRowStore},
-        store::{InMemoryOutboxStore, InsertOutcome, OutboxStore},
+        store::{InMemoryOutboxStore, OutboxStore},
     },
     wallet::{
         identity::network::{top_up_intent_key, ConfirmedTopUp, TopUpScope},
@@ -1144,35 +1144,9 @@ async fn should_refuse_an_oversized_legacy_top_up_as_not_sent_on_every_route() {
 
 impl Fixture {
     /// The dispatched operation `sent` recorded again as if `age` seconds ago, in place of the
-    /// original: the same kind, intent key, gates and bytes under a new id.
+    /// original ([`PlatformWallet::recorded_ago`]).
     fn recorded_ago(&self, sent: PendingOperation, age: u64) -> OperationId {
-        let store = self.wallet.outbox().store();
-        store.purge_wallet(sent.wallet_id).expect("purged");
-        let inserted = store
-            .insert(NewOperation {
-                wallet_id: sent.wallet_id,
-                kind: sent.kind,
-                intent_key: sent.intent_key,
-                gates: sent.gates,
-                created_at: now() - age,
-            })
-            .expect("inserted");
-        let InsertOutcome::Inserted(id) = inserted else {
-            panic!("the aged operation was not recorded: {inserted:?}");
-        };
-        for attempt in sent.attempts {
-            store
-                .record_attempt(
-                    id,
-                    Attempt {
-                        dispatch: DispatchState::NotYet,
-                        ..attempt
-                    },
-                )
-                .expect("attempt recorded");
-        }
-        store.claim_dispatch(id, now()).expect("claimed");
-        id
+        self.wallet.recorded_ago(sent, age)
     }
 
     /// A top-up that was sent and whose result the mock cannot prove: its
@@ -2135,6 +2109,66 @@ async fn should_not_decide_from_a_balance_older_than_the_block_that_used_the_non
         OperationState::Dispatched
     );
     assert!(fixture.address_is_held());
+}
+
+/// The same a day after the top-up was recorded, as when the app was closed after sending and
+/// opened the next day: the wait for an attribution is over at the first look. A balance read
+/// from a node one block behind the block that used the nonces still decides nothing, so that
+/// look does not end the wait. The record keeps its hold, and the next look, answered by a
+/// node at the block, shows that the top-up executed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_an_old_top_up_open_when_its_balance_is_read_one_block_behind() {
+    let mut fixture = Fixture::new(true).await;
+    let sent = fixture.unconfirmed_top_up().await;
+    let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    // The mock proves at height 0.
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::answering(
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 1,
+            },
+        ))
+        .await
+        .expect_err("undecided");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fixture.wallet.stored_operation(record).state,
+        OperationState::Dispatched
+    );
+    assert!(fixture.address_is_held());
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::answering(
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 0,
+            },
+        ))
+        .await
+        .expect_err("executed");
+
+    assert!(
+        matches!(
+            refused,
+            PlatformWalletError::EarlierOperationExecuted { .. }
+        ),
+        "{refused:?}"
+    );
+    let after = fixture.wallet.stored_operation(record);
+    assert_eq!(
+        after.state,
+        OperationState::Landed {
+            height: 0,
+            by: LandedBy::Handler
+        }
+    );
+    assert!(after.applied);
 }
 
 /// A confirmed top-up closes its record once its result is in the wallet's
