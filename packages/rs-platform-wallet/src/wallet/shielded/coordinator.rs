@@ -791,6 +791,21 @@ impl NetworkShieldedCoordinator {
         self.begin_install(wallet_id).await.is_hydrated().await
     }
 
+    /// Whether a payment to the account `id` is found: the account is registered, and what its wallet
+    /// stored was restored since. An install that is running is waited for, since its end decides
+    /// that.
+    pub(crate) async fn watches(&self, id: SubwalletId) -> bool {
+        if self.watches_now(id).await {
+            return true;
+        }
+        let _install = self.begin_install(id.wallet_id).await;
+        self.watches_now(id).await
+    }
+
+    async fn watches_now(&self, id: SubwalletId) -> bool {
+        self.accounts.read().await.contains_key(&id) && self.is_hydrated_locked(id.wallet_id).await
+    }
+
     async fn is_hydrated_locked(&self, wallet_id: WalletId) -> bool {
         self.hydrated.read().await.contains(&wallet_id)
     }

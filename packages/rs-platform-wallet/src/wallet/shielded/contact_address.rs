@@ -34,14 +34,9 @@ impl ContactShieldedAddresses {
         self.wallet.upgrade()
     }
 
-    /// Whether the wallet's shielded side is bound, with whichever accounts. A first bind that is
-    /// running is waited for, wherever it stands: its wallet has a shielded side.
-    pub(crate) async fn is_bound(&self) -> bool {
-        if self.viewing_keys.read().await.is_some() {
-            return true;
-        }
-        self.binds.none_running().await;
-        self.viewing_keys.read().await.is_some()
+    /// Whether the wallet has a shielded side ([`ShieldedBinds`]), bound or not.
+    pub(crate) fn has_shielded_side(&self) -> bool {
+        self.binds.has_begun()
     }
 
     pub(crate) async fn account_keys(

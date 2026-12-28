@@ -3,9 +3,10 @@ use crate::WalletResult;
 use tokio::sync::MutexGuard;
 
 impl PlatformWallet {
-    /// Tells the wallet that a bind of its shielded side has begun, until the returned value is
-    /// dropped. A contact request that finds the wallet not bound waits meanwhile, and does not go
-    /// out without a shielded address.
+    /// Tells the wallet that a bind of its shielded side has begun, and that it runs until the
+    /// returned value is dropped. The wallet has a shielded side from then on: a contact request
+    /// waits for the bind, and one that finds no bound account after it is refused
+    /// ([`PlatformWalletError::ShieldedNotBound`]) and does not go out without a shielded address.
     ///
     /// Each bind does this itself. A host that binds in steps, first from the stored keys and then
     /// with a seed it asks for, holds one over all of them. It blocks no bind.
@@ -13,14 +14,21 @@ impl PlatformWallet {
         self.shielded().binds.begin()
     }
 
-    /// Whether a bind of the wallet's shielded side runs ([`Self::shielded_bind_begun`]).
+    /// Whether a bind of the wallet's shielded side runs ([`Self::shielded_bind_begun`]), or
+    /// anything else that installs accounts, as a contact request or
+    /// [`Self::prepare_shielded_identity_address`] does for a new identity.
     pub fn is_shielded_bind_running(&self) -> bool {
         self.shielded().binds.is_running()
     }
 
     pub(in crate::wallet) async fn begin_shielded_bind(
         &self,
-    ) -> WalletResult<(MutexGuard<'_, ()>, RwLockReadGuard<'_, ()>)> {
+    ) -> WalletResult<(
+        RunningShieldedBind,
+        MutexGuard<'_, ()>,
+        RwLockReadGuard<'_, ()>,
+    )> {
+        let running = self.shielded().binds.run();
         let funding = self.shielded().funding.lock().await;
         let lifecycle = self.core().generation_payment_guard().await;
         self.ensure_shielded_attached()?;
@@ -29,7 +37,7 @@ impl PlatformWallet {
                 self.wallet_id(),
             )));
         }
-        Ok((funding, lifecycle))
+        Ok((running, funding, lifecycle))
     }
 
     /// Bind Orchard accounts and queue their 96-byte full viewing keys for
@@ -92,11 +100,12 @@ impl PlatformWallet {
     /// those bound: before that, such an identity has no address to give a contact. As for every
     /// bind, [`Self::accounts_to_bind`] names the accounts. Their viewing keys come from `crypto`,
     /// so a caller without the seed can bind them too, and stay with the wallet for its next start.
-    /// Where no account is new, it finishes the last bind ([`Self::is_shielded_bind_complete`]).
+    /// Where no account is new, it finishes a bind whose restore failed.
     ///
     /// `crypto` is refused ([`PlatformWalletError::SeedMismatch`]) when it derives another key for
-    /// an account that is bound: the keys of another seed are never stored. A wallet with no
-    /// shielded side is [`PlatformWalletError::ShieldedNotBound`].
+    /// an account that is bound: the keys of another seed are never stored. The first bind is the
+    /// host's to make: one that runs is waited for, and a wallet that is not bound after it is
+    /// [`PlatformWalletError::ShieldedNotBound`].
     ///
     /// `crypto` can wait on the host's key store, so it is asked with nothing held. An identity
     /// found after that is left for the next bind. A caller must hold neither the funding lock, nor
@@ -105,6 +114,9 @@ impl PlatformWallet {
     where
         C: ContactCryptoProvider + Sync,
     {
+        if !self.is_shielded_bound().await {
+            self.shielded().binds.none_running().await;
+        }
         let coordinator = self
             .settled_coordinator()
             .await
@@ -117,7 +129,7 @@ impl PlatformWallet {
         let mut account_views = self.bound_views().await?;
         // Another bind can have bound them since they were derived
         derived.retain(|account, _| !account_views.contains_key(account));
-        if derived.is_empty() && self.shielded().binds.is_finished() {
+        if derived.is_empty() && coordinator.is_hydrated(self.wallet_id()).await {
             return Ok(());
         }
         let bound: Vec<u32> = account_views.keys().copied().collect();
@@ -130,15 +142,19 @@ impl PlatformWallet {
             .await
     }
 
-    /// Whether `account` is bound by a bind that finished. One whose restore of the wallet's stored
-    /// notes and positions failed leaves the keys installed, so a bound key alone does not tell. The
-    /// answer waits for no bind that is running.
-    pub(crate) async fn is_shielded_bind_complete(&self, account: u32) -> bool {
-        let keys = self.shielded().keys.read().await;
-        self.shielded().binds.is_finished()
-            && keys
-                .as_ref()
-                .is_some_and(|keys| keys.contains_key(&account))
+    /// Whether the wallet finds a payment to `account`, so that an address of it may be given: its key
+    /// is bound, and the coordinator watches the account
+    /// ([`NetworkShieldedCoordinator::watches`]). A bound key alone does not tell: it stays when the
+    /// restore after it failed, when the wallet was unregistered, and when the coordinator is gone.
+    pub(crate) async fn is_shielded_account_watched(&self, account: u32) -> bool {
+        if !self.shielded_account_indices().await.contains(&account) {
+            return false;
+        }
+        let id = super::super::shielded::SubwalletId::new(self.wallet_id(), account);
+        match self.bound_coordinator() {
+            Some(coordinator) => coordinator.watches(id).await,
+            None => false,
+        }
     }
 
     /// The viewing keys `crypto` derives for the identity accounts that are not bound.
@@ -432,24 +448,16 @@ impl PlatformWallet {
             .binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(coordinator);
-        let restored = identical && install.is_hydrated().await;
-        {
-            let mut keys = self.shielded().keys.write().await;
-            self.shielded().binds.set_finished(restored);
-            *keys = Some(account_views);
-        }
+        *self.shielded().keys.write().await = Some(account_views);
 
-        if restored {
+        if identical && install.is_hydrated().await {
             return Ok(());
         }
 
         // Restore notes and watermarks additively: a rebind must not overwrite a live subwallet
         // with an older persisted snapshot.
         match install.restore(&start.shielded).await {
-            Ok(()) => {
-                install.mark_hydrated(true).await;
-                self.shielded().binds.set_finished(true);
-            }
+            Ok(()) => install.mark_hydrated(true).await,
             Err(e) => {
                 install.mark_hydrated(false).await;
                 tracing::warn!(

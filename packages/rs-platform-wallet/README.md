@@ -31,6 +31,11 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletManager::configure_shielded` succeeds, a wallet that may have
   an unresolved private payment refuses every contact request
   (`PrivateContactPaymentsNotRestored`).
+- **A wallet has a shielded side once a bind of it has begun.** From then on a
+  public or first-version private contact request of an identity whose slot the
+  seed proves carries a shielded address, or is refused before it is sent. It
+  waits for a first bind that runs. A host that binds in steps, or asks for the
+  seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
 - **A wallet keeps its signed batches in its manager's shielded store.**
   `PlatformWalletManager::configure_shielded` gives the store to every wallet
   of the manager, the ones it holds and the ones created or loaded later, with

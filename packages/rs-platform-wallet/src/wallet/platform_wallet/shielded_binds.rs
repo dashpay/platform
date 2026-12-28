@@ -1,25 +1,35 @@
-//! Where the binds of a wallet's shielded side stand.
+//! Whether a wallet has a shielded side, and whether a bind of it runs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-/// What a contact request must know of the wallet's binds before it goes out with or without a
-/// shielded address. Kept here in so many words, not read from which locks a bind holds or which
-/// keys it has installed so far: a bind also runs while it waits for its first lock or for the
-/// host's seed, and one that failed after it installed the keys has not finished.
+/// A wallet has a shielded side from the moment its host begins to bind one. That is recorded here
+/// and never read from what a bind has installed so far: one that waits for a lock or for the host's
+/// seed, or that failed, has installed nothing, and the wallet has a shielded side all the same.
 #[derive(Default)]
 pub(crate) struct ShieldedBinds {
+    has_begun: AtomicBool,
     running: watch::Sender<usize>,
-    finished: AtomicBool,
 }
 
 impl ShieldedBinds {
+    /// A bind the host makes.
     pub(super) fn begin(self: &Arc<Self>) -> RunningShieldedBind {
+        self.has_begun.store(true, Ordering::Release);
+        self.run()
+    }
+
+    /// Anything that installs accounts, which alone gives a wallet no shielded side.
+    pub(super) fn run(self: &Arc<Self>) -> RunningShieldedBind {
         self.running.send_modify(|running| *running += 1);
         RunningShieldedBind {
             binds: Arc::clone(self),
         }
+    }
+
+    pub(crate) fn has_begun(&self) -> bool {
+        self.has_begun.load(Ordering::Acquire)
     }
 
     pub(super) fn is_running(&self) -> bool {
@@ -27,20 +37,10 @@ impl ShieldedBinds {
     }
 
     /// Waits until no bind runs.
-    pub(crate) async fn none_running(&self) {
+    pub(super) async fn none_running(&self) {
         let mut running = self.running.subscribe();
         // An error means that the sender is gone, and `self` holds it
         drop(running.wait_for(|running| *running == 0).await);
-    }
-
-    /// Whether the last bind that changed the bound accounts finished: it installed their keys and
-    /// restored what the wallet stored for them.
-    pub(super) fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Acquire)
-    }
-
-    pub(super) fn set_finished(&self, finished: bool) {
-        self.finished.store(finished, Ordering::Release);
     }
 }
 

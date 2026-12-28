@@ -121,7 +121,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 }
             };
             let bound = &self.operations.contact_shielded_addresses;
-            if !bound.is_bound().await {
+            if !bound.has_shielded_side() {
                 without_address(owner_id, "the wallet has no shielded side");
                 return Ok(None);
             }
@@ -149,11 +149,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let wallet = bound.wallet().ok_or_else(|| {
                 PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
             })?;
-            if !wallet.is_shielded_bind_complete(held.account).await {
+            if !wallet.is_shielded_account_watched(held.account).await {
                 let bind = Box::pin(wallet.bind_new_identity_accounts(crypto)).await;
                 // Another bind can have done it while this one failed
                 if let Err(error) = bind {
-                    if !wallet.is_shielded_bind_complete(held.account).await {
+                    if !wallet.is_shielded_account_watched(held.account).await {
                         return Err(removed_before_send(error));
                     }
                 }
@@ -239,6 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }))
     }
 
+    /// Refuses a request about to leave whose address the wallet would not find a payment to any more:
+    /// the account is bound to another key, or it is not watched
+    /// (`PlatformWallet::is_shielded_account_watched`), as after a bind that failed meanwhile.
     pub(crate) async fn check_contact_shielded_address(
         &self,
         address: &ContactShieldedAddress,
@@ -253,19 +256,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let Some(derived_from) = &address.derived_from else {
                 return Ok(());
             };
-            let still_bound = self
-                .operations
-                .contact_shielded_addresses
+            let bound = &self.operations.contact_shielded_addresses;
+            let same_key = bound
                 .account_keys(derived_from.account)
                 .await
                 .is_some_and(|keys| keys.to_fvk_bytes() == derived_from.full_viewing_key);
-            if still_bound {
+            let watched = match bound.wallet() {
+                Some(wallet) => {
+                    wallet
+                        .is_shielded_account_watched(derived_from.account)
+                        .await
+                }
+                None => false,
+            };
+            if same_key && watched {
                 Ok(())
             } else {
                 Err(PlatformWalletError::InvalidIdentityData(
                     "The shielded account the contact request's address was derived from is \
-                     no longer bound to that key; nothing was sent, send the contact request \
-                     again"
+                     no longer bound to that key, or the wallet no longer watches it; nothing \
+                     was sent, send the contact request again"
                         .to_string(),
                 ))
             }
