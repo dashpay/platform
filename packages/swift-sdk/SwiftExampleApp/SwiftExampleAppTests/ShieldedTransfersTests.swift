@@ -76,6 +76,9 @@ final class ShieldedTransfersTests: XCTestCase {
         XCTAssertTrue(form.isShieldedTransferHeld, "the form says why")
         form.selectSource(.platform)
         XCTAssertFalse(form.isShieldedTransferHeld)
+        form.applyPlatformShieldQuote(PlatformShieldQuote(
+            paymentAccount: SendViewModel.platformShieldPaymentAccount, canShield: true,
+            feeReserveCredits: 3_000_000, maxShieldableCredits: 1_000_000_000, reason: nil))
         XCTAssertTrue(form.canSend)
         form.recipientAddress = ""
         XCTAssertFalse(form.isShieldedTransferHeld)
