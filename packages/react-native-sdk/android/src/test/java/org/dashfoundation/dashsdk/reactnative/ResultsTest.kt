@@ -187,6 +187,7 @@ class ResultsTest {
             ReceivedShieldedPayments(
                 isEstablished = true,
                 isAccountProved = false,
+                isEveryContactKnown = true,
                 loneTransferFee = 5,
                 movableCredits = 6,
                 unspentFromContacts = 7,
@@ -210,6 +211,7 @@ class ResultsTest {
             mapOf(
                 "isEstablished" to true,
                 "isAccountProved" to false,
+                "isEveryContactKnown" to true,
                 "loneTransferFee" to "5",
                 "movableCredits" to "6",
                 "unspentFromContacts" to "7",

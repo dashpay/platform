@@ -402,6 +402,15 @@ export interface ReceivedShieldedPayments {
    */
   isAccountProved: boolean;
   /**
+   * Whether the wallet can name the contact of every payment it found to an
+   * address given to one. While it cannot, a contact may have paid more than the
+   * payments listed as theirs: the others are listed as `unknownContact`, and
+   * left out while the account is not proved. So do not say then that a contact
+   * paid nothing. `syncKeyExchangeContactRequests` reads the requests that can
+   * tell.
+   */
+  isEveryContactKnown: boolean;
+  /**
    * The fee of a shielded transfer that spends one payment: what
    * `needsOthersToSpend` compares with.
    */

@@ -53,6 +53,7 @@ function payment(note: string, paidTo: PaidShieldedAddress, credits = '7') {
 const received: ReceivedShieldedPayments = {
   isEstablished: true,
   isAccountProved: true,
+  isEveryContactKnown: false,
   loneTransferFee: '150000000',
   movableCredits: '850000000',
   unspentFromContacts: '123000000',
@@ -152,6 +153,95 @@ test("should list the private payments of the contact alone on the contact's pag
   expect(list).toContain('Received privately (1)');
   expect(list).toContain('Date not known');
   expect(list).toContain('cannot be spent on its own');
+});
+
+/** After a restart the wallet does not know the addresses of earlier requests until they are read. */
+test('should not say that a contact paid nothing while the contact of a payment is not known', async () => {
+  const unnamed = {
+    ...received,
+    payments: [payment('03', { kind: 'unknownContact' }, '7')],
+  };
+  nativeModule.receivedShieldedPayments.mockResolvedValue(unnamed);
+  await open('dashpay-contact', { contactId: BOB });
+  await press('dashpay.detail.privatePayments.read-button');
+  expect(text('dashpay.detail.privatePayments-rows')).not.toContain(
+    'No private payments',
+  );
+  expect(text('dashpay.detail.privatePayments.note')).toBe(
+    'Private payments may be missing here: at least one arrived at an address this identity gave a contact, and the contact requests read so far do not say which.',
+  );
+
+  // The same without the proof, when the wallet leaves such a payment out
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...unnamed,
+    isAccountProved: false,
+    payments: [],
+  });
+  await press('dashpay.detail.privatePayments.read-button');
+  expect(isShown('dashpay.detail.privatePayments.note')).toBe(true);
+
+  // The read that the lists of requests offer too
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...unnamed,
+    isEveryContactKnown: true,
+    payments: [payment('03', { kind: 'contact', contactId: BOB }, '7')],
+  });
+  await press('dashpay.detail.privatePayments.readRequests-button');
+  expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+  expect(text('dashpay.detail.privatePayments-rows')).toContain(
+    'Received privately (1)',
+  );
+  expect(isShown('dashpay.detail.privatePayments.note')).toBe(false);
+});
+
+test('should say that a contact paid nothing once every contact is known', async () => {
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...received,
+    isEveryContactKnown: true,
+    payments: [],
+  });
+  await open('dashpay-contact', { contactId: BOB });
+  await press('dashpay.detail.privatePayments.read-button');
+  expect(text('dashpay.detail.privatePayments-rows')).toContain(
+    'No private payments to the address of this contact, as far as the shielded sync has read.',
+  );
+  expect(isShown('dashpay.detail.privatePayments.note')).toBe(false);
+});
+
+test('should not give a sum from contacts as all of it while a payment is left out', async () => {
+  nativeModule.accountBalances.mockResolvedValue([]);
+  const unproved = { ...received, isAccountProved: false };
+  nativeModule.receivedShieldedPayments.mockResolvedValue(unproved);
+  await press('tab-dashpay');
+  await press('dashpayStatus-read-button');
+  expect(text('dashpay.receivedPrivately')).toBe('At least 0.00123 DASH');
+
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...unproved,
+    unspentFromContacts: '0',
+  });
+  await press('dashpayStatus-read-button');
+  expect(text('dashpay.receivedPrivately')).toBe('Not known yet');
+  expect(text('dashpay.receivedPrivately.note')).toContain(
+    'the contact requests read so far do not say which',
+  );
+
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...unproved,
+    isEveryContactKnown: true,
+  });
+  await press('dashpay.receivedPrivately.readRequests-button');
+  expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+  expect(text('dashpay.receivedPrivately')).toBe('0.00123 DASH');
+  expect(isShown('dashpay.receivedPrivately.note')).toBe(false);
+});
+
+test('should count a payment whose contact is not known once the account is proved', async () => {
+  nativeModule.accountBalances.mockResolvedValue([]);
+  await press('tab-dashpay');
+  await press('dashpayStatus-read-button');
+  expect(text('dashpay.receivedPrivately')).toBe('0.00123 DASH');
+  expect(isShown('dashpay.receivedPrivately.note')).toBe(false);
 });
 
 test('should show what contacts paid privately on a line of its own', async () => {

@@ -129,6 +129,7 @@ export type NativeReceivedShieldedPayment = {
 export type NativeReceivedShieldedPayments = {
   isEstablished: boolean;
   isAccountProved: boolean;
+  isEveryContactKnown: boolean;
   loneTransferFee: string;
   movableCredits: string;
   unspentFromContacts: string;

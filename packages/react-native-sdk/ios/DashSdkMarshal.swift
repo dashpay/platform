@@ -278,6 +278,7 @@ enum DashSdkMarshal {
         [
             "isEstablished": received.isEstablished,
             "isAccountProved": received.isAccountProved,
+            "isEveryContactKnown": received.isEveryContactKnown,
             "loneTransferFee": decimal(received.loneTransferFee),
             "movableCredits": decimal(received.movableCredits),
             "unspentFromContacts": decimal(received.unspentFromContacts),

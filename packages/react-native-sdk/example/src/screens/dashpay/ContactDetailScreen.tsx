@@ -46,6 +46,7 @@ import { Flow } from '../wallet/parts';
 import { RotationSection, useContactCheck } from './RotationSection';
 import { Buttons } from './ContactRequestParts';
 import { Rows } from './Rows';
+import { UnnamedPayments } from './UnnamedPayments';
 
 const DIRECTIONS = ['sent', 'received'];
 const STATUSES = ['pending', 'confirmed', 'failed'];
@@ -72,6 +73,11 @@ export function ContactDetailScreen({ params }: ScreenProps) {
   const [received, setReceived] = useScoped<ReceivedShieldedPayments>(
     `${managerId}\n${walletId}\n${identityId}`,
   );
+  const readReceived = async () => {
+    setReceived(
+      await receivedShieldedPayments(managerId, walletId, identityId),
+    );
+  };
   const receivedPrivately = useMemo(
     () => paymentsOfContact(received, contactId),
     [received, contactId],
@@ -184,11 +190,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         <Flow
           name="dashpay.detail.privatePayments.read"
           title="Read"
-          run={async () => {
-            setReceived(
-              await receivedShieldedPayments(managerId, walletId, identityId),
-            );
-          }}
+          run={readReceived}
         />
         <Rows
           testID="dashpay.detail.privatePayments"
@@ -210,11 +212,17 @@ export function ContactDetailScreen({ params }: ScreenProps) {
               .join('\n'),
           }))}
           empty={
-            received === null || !received.isEstablished
-              ? null
-              : 'No private payments to the address of this contact, as far as the shielded sync has read.'
+            received?.isEstablished && received.isEveryContactKnown
+              ? 'No private payments to the address of this contact, as far as the shielded sync has read.'
+              : null
           }
         />
+        {received?.isEstablished && !received.isEveryContactKnown ? (
+          <UnnamedPayments
+            name="dashpay.detail.privatePayments"
+            onRead={readReceived}
+          />
+        ) : null}
       </Section>
 
       <Action

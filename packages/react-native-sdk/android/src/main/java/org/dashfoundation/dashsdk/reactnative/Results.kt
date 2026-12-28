@@ -140,6 +140,7 @@ internal object Results {
     fun receivedPayments(received: ReceivedShieldedPayments): Map<String, Any?> = mapOf(
         "isEstablished" to received.isEstablished,
         "isAccountProved" to received.isAccountProved,
+        "isEveryContactKnown" to received.isEveryContactKnown,
         "loneTransferFee" to Marshal.decimal(received.loneTransferFee),
         "movableCredits" to Marshal.decimal(received.movableCredits),
         "unspentFromContacts" to Marshal.decimal(received.unspentFromContacts),

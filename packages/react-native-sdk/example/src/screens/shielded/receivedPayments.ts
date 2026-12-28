@@ -53,6 +53,36 @@ export function originText(paidTo: PaidShieldedAddress): string {
 export const NEEDS_OTHERS_NOTE =
   'This is not more than the fee of a private payment, so it cannot be spent on its own.';
 
+/**
+ * Shown on a contact's page while the wallet cannot name the contact of every
+ * payment: one of them can be to an earlier address of this contact.
+ */
+export const UNKNOWN_CONTACT_NOTE =
+  'Private payments may be missing here: at least one arrived at an address this identity gave a contact, and the contact requests read so far do not say which.';
+
+/**
+ * Whether the wallet left a payment out, of the list and of the sum of what
+ * contacts paid: it cannot name its contact, and without the proof of the account
+ * nothing else says that it is the identity's.
+ */
+export function leavesPaymentsOut(received: ReceivedShieldedPayments): boolean {
+  return (
+    received.isEstablished &&
+    !received.isAccountProved &&
+    !received.isEveryContactKnown
+  );
+}
+
+/** What contacts paid privately and is not spent. Never less than it is without saying so. */
+export function fromContactsText(received: ReceivedShieldedPayments): string {
+  const credits = received.unspentFromContacts;
+  const isPart = leavesPaymentsOut(received);
+  if (!received.isEstablished || (isPart && credits === '0')) {
+    return 'Not known yet';
+  }
+  return isPart ? `At least ${creditsToDash(credits)}` : creditsToDash(credits);
+}
+
 /** The payments to the address `contactId` was given. */
 export function paymentsOfContact(
   received: ReceivedShieldedPayments | null,

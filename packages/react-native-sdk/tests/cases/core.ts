@@ -154,6 +154,7 @@ export const cases: ForwardCase[] = [
   forward('receivedShieldedPayments', [M, W, I], 'receivedShieldedPayments', [M, W, I], {
     isEstablished: true,
     isAccountProved: true,
+    isEveryContactKnown: false,
     loneTransferFee: '150000000',
     movableCredits: '0',
     unspentFromContacts: '123000000',
