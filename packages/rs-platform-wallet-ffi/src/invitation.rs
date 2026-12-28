@@ -217,10 +217,11 @@ unsafe fn invitation_amount_check_inner(
 /// [`crate::platform_wallet_string_free`]) and the funding outpoint to
 /// `*out_outpoint`. **The URI embeds the bearer voucher key — never log it.**
 ///
-/// The invitation is stored with its voucher lock before the funding transaction is sent, so a
-/// failure that may have sent it (any class but `NotSent`) leaves both: do not create another
-/// invitation, and make this one's link with [`platform_wallet_invitation_link`]. A `LockHeld`
-/// failure names the voucher lock.
+/// The invitation is stored with its voucher lock before the funding transaction is sent, so an
+/// invitation that was paid for is among the stored ones. A `LockHeld` failure names the voucher
+/// lock: make its link with [`platform_wallet_invitation_link`]. After a `MaybeSent` one, look for
+/// the invitation among the stored ones before creating another: it may be there. `NotSent`, and
+/// an argument or a handle refused here (`Unknown`), left nothing stored and sent nothing.
 ///
 /// # Safety
 /// - `inviter_identity_id` is either null or points to 32 readable bytes (the
@@ -431,16 +432,20 @@ unsafe fn hand_back_link(
 ///
 /// On success writes the link to `*out_uri` (heap C string; release with
 /// [`crate::platform_wallet_string_free`]) and to `*out_state_checked` whether Platform proved
-/// that the voucher is unused. `false` means that it did not say (it was not reached, or does not
-/// serve the question yet): the voucher may already be used, so tell the user.
+/// that the voucher is not used up, so that it can still be claimed. A claim Platform refused may
+/// have taken part of it: it then holds less than the invitation's amount. `false` means that
+/// Platform did not say (it was not reached, or does not serve the question yet): the voucher may
+/// already be used, so tell the user.
 /// **The URI embeds the bearer voucher key — never log it.**
 ///
 /// Errors, none of which makes a link: `ErrorNullPointer`, `NotFound` for an unknown wallet
 /// handle, `ErrorWalletOperation` inside a Tokio runtime, `ErrorAssetLockAlreadyConsumed` for a
 /// voucher that was claimed or reclaimed, `ErrorAssetLockNotTracked` for a lock the wallet does
 /// not track (a used one may no longer be), `ErrorAssetLockFundingMismatch` for a lock that is no
-/// voucher, and `ErrorAssetLockNotChainLocked` for a voucher rebuilt from the chain whose funding
-/// transaction is not ChainLocked yet: ask again later.
+/// voucher, `ErrorAssetLockNotChainLocked` for a voucher rebuilt from the chain whose funding
+/// transaction is not ChainLocked yet (ask again later), and `ErrorUnknown`, naming the missing
+/// capabilities, on a host whose persistence lacks what [`platform_wallet_create_invitation`]
+/// requires: it could hand out the same voucher key twice.
 ///
 /// # Safety
 /// - `out_point` must point to a readable `OutPointFFI`; the caller retains ownership.
@@ -1101,7 +1106,10 @@ mod tests {
     use dpp::prelude::AssetLockProof;
     use dpp::version::PlatformVersion;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-    use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+    use platform_wallet::changeset::PersistenceCapabilities;
+    use platform_wallet::test_support::{
+        test_platform_wallet_manager_on, NoopTestPersister, RecordingPersister,
+    };
     use platform_wallet::{
         AssetLockFundingType, AssetLockStatus, PlatformWallet, TrackedAssetLock,
     };
@@ -1254,6 +1262,8 @@ mod tests {
     /// unused; for a lock that is no voucher, or not tracked, it hands back nothing.
     #[test]
     fn should_hand_back_the_link_of_a_tracked_voucher_only() {
+        let store =
+            RecordingPersister::new().attesting(PersistenceCapabilities::INVITATION_CREATION);
         let (sdk, _manager, wallet) = runtime().block_on(async {
             let sdk = dash_sdk::SdkBuilder::new_mock()
                 .with_network(Network::Testnet)
@@ -1261,7 +1271,7 @@ mod tests {
                 .build()
                 .expect("a mock SDK");
             let (manager, wallet_id) =
-                test_platform_wallet_manager_on(sdk.clone(), Arc::new(NoopTestPersister)).await;
+                test_platform_wallet_manager_on(sdk.clone(), Arc::new(store)).await;
             let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
             (sdk, manager, wallet)
         });

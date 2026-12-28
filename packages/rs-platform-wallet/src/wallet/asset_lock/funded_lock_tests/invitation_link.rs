@@ -1,6 +1,7 @@
 //! The link of an invitation, made at its creation and again from the row of its voucher lock.
 
 use super::*;
+use crate::changeset::PersistenceCapabilities;
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::crypto::{
     parse_invitation_uri, voucher_credit_output, InviterInfo, ParsedInvitation,
@@ -8,6 +9,7 @@ use crate::wallet::identity::crypto::{
 use crate::wallet::identity::network::{InvitationLink, SeedCryptoProvider};
 use dash_sdk::dpp::dashcore::transaction::special_transaction::TransactionPayload;
 use dashcore::{InstantLock, Transaction};
+use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use key_wallet::account::StandardAccountType;
@@ -42,7 +44,15 @@ impl Voucher {
     }
 
     async fn on(sdk: dash_sdk::Sdk, status: AssetLockStatus) -> Self {
-        let store = Arc::new(RecordingPersister::new());
+        Self::kept_by(sdk, PersistenceCapabilities::INVITATION_CREATION, status).await
+    }
+
+    async fn kept_by(
+        sdk: dash_sdk::Sdk,
+        capabilities: PersistenceCapabilities,
+        status: AssetLockStatus,
+    ) -> Self {
+        let store = Arc::new(RecordingPersister::new().attesting(capabilities));
         let (manager, wallet_id) =
             test_platform_wallet_manager_on(sdk.clone(), Arc::clone(&store)).await;
         let wallet = manager.registered_wallet(&wallet_id).await;
@@ -275,6 +285,61 @@ async fn should_name_the_voucher_when_its_creation_ends_without_a_link() {
             if message.contains("make its link from there")
     );
     assert_holds(&error, voucher.out_point);
+}
+
+/// A claim Platform refused may have charged the voucher. What is left can still be claimed, and
+/// is the invitee's to have.
+#[tokio::test]
+async fn should_make_the_link_of_a_voucher_a_refused_claim_took_part_of() {
+    let mut voucher = Voucher::new(AssetLockStatus::ChainLocked).await;
+    voucher
+        .platform_proves(StoredAssetLockInfo::PartiallyConsumed(
+            AssetLockValue::new(100, Vec::new(), 40, Vec::new(), PlatformVersion::latest())
+                .unwrap(),
+        ))
+        .await;
+
+    let link = voucher.link().await.unwrap();
+
+    assert!(link.state_checked);
+    voucher
+        .assert_hands_over(&parse_invitation_uri(&link.uri).unwrap())
+        .await;
+    assert_eq!(voucher.row().await.status, AssetLockStatus::ChainLocked);
+}
+
+/// A lower-level call builds a voucher lock on any store. One that forgets it hands out the same
+/// key index again after a restart, so the key must not leave the wallet there.
+#[tokio::test]
+async fn should_make_no_link_on_a_store_that_cannot_keep_the_voucher() {
+    let needed = PersistenceCapabilities::INVITATION_CREATION;
+    for missing in [
+        PersistenceCapabilities::ATOMIC_CHANGESETS,
+        PersistenceCapabilities::INVITATIONS,
+        PersistenceCapabilities::TRACKED_ASSET_LOCKS,
+        PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES,
+        PersistenceCapabilities::WALLET_RESTORE,
+    ] {
+        let voucher = Voucher::kept_by(
+            sdk_at(PlatformVersion::latest()),
+            missing.missing(needed),
+            AssetLockStatus::Built,
+        )
+        .await;
+
+        let error = voucher.link().await.unwrap_err();
+
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::Persistence(message) if message.contains(missing.names()[0])
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(
+            voucher.row().await.status,
+            AssetLockStatus::Built,
+            "the voucher is not sent either"
+        );
+    }
 }
 
 #[tokio::test]

@@ -75,8 +75,10 @@ pub struct InvitationLink {
     /// The `dashpay://invite?…` link. **Contains the voucher key**: a secret, as
     /// [`Invitation::uri`] is.
     pub uri: String,
-    /// Whether Platform proved, for this call, that the voucher is unused. `false` when the read
-    /// failed or the network does not serve it: the voucher may already have been claimed.
+    /// Whether Platform proved, for this call, that the voucher is not used up, so that it can
+    /// still be claimed. A claim Platform refused may have taken part of it: it then holds less
+    /// than the invitation's amount. `false` when the read failed or the network does not serve
+    /// it: the voucher may already have been claimed.
     pub state_checked: bool,
 }
 
@@ -230,19 +232,7 @@ impl IdentityWallet {
             .before_dispatch());
         }
 
-        let capabilities = self.persister.persistence_capabilities();
-        let required = PersistenceCapabilities::INVITATION_CREATION;
-        if !capabilities.contains(required) {
-            let missing = capabilities.missing(required);
-            return Err(PlatformWalletError::Persistence(format!(
-                "invitation creation requires persistence capabilities {:?} \
-                     (missing mask 0x{:x}): an incomplete backend could re-export \
-                     the same bearer voucher key after a restart, or lose the voucher",
-                missing.names(),
-                missing.bits(),
-            ))
-            .before_dispatch());
-        }
+        self.refuse_unless_vouchers_are_kept()?;
 
         let minimum_duffs = self.invitation_minimum_duffs_now().await?;
         if amount_duffs < minimum_duffs {
@@ -296,6 +286,26 @@ impl IdentityWallet {
             amount_duffs,
             expiry_unix,
         })
+    }
+
+    /// Refuses, before anything is sent, to hand out a voucher key on a store that would not keep
+    /// the voucher: after a restart its key index would be free again, and the next voucher would
+    /// go to a key someone else already holds.
+    fn refuse_unless_vouchers_are_kept(&self) -> WalletResult<()> {
+        let capabilities = self.persister.persistence_capabilities();
+        let required = PersistenceCapabilities::INVITATION_CREATION;
+        if capabilities.contains(required) {
+            return Ok(());
+        }
+        let missing = capabilities.missing(required);
+        Err(PlatformWalletError::Persistence(format!(
+            "an invitation requires persistence capabilities {:?} (missing mask 0x{:x}): an \
+             incomplete backend could re-export the same bearer voucher key after a restart, or \
+             lose the voucher",
+            missing.names(),
+            missing.bits(),
+        ))
+        .before_dispatch())
     }
 
     /// The link of the voucher lock [`Self::create_invitation`] has just broadcast, whose entry
@@ -369,6 +379,9 @@ impl IdentityWallet {
     /// does not say, the link is made and [`InvitationLink::state_checked`] is `false`.
     ///
     /// Refused before the voucher key is read:
+    /// - [`PlatformWalletError::Persistence`]: the store could not keep an invitation, so
+    ///   [`Self::create_invitation`] makes none on it either; the lock was built by a lower-level
+    ///   call;
     /// - [`PlatformWalletError::AssetLockNotTracked`]: the wallet never had the lock, or it was
     ///   used and the store no longer keeps it;
     /// - [`PlatformWalletError::AssetLockFundingMismatch`]: the lock funds something else;
@@ -385,6 +398,7 @@ impl IdentityWallet {
     where
         CP: ContactCryptoProvider + Send + Sync,
     {
+        self.refuse_unless_vouchers_are_kept()?;
         let (proof, path) = self.voucher_proof(out_point).await?;
         let state_checked = match self.reconcile_voucher(out_point).await? {
             LockReconciliation::Unconsumed => true,
