@@ -30,7 +30,8 @@ final class ShieldedSpendPlanTests: XCTestCase {
         ShieldedSpendPlan(
             kind: kind, coreFeePerByte: kind == .withdrawal ? 5 : 0, amount: 1, recipientAmount: 1,
             fee: 2, totalInput: 3, totalDebited: 3, noteCount: 1,
-            digest: Data(repeating: 9, count: digestCount))
+            digest: Data(repeating: 9, count: digestCount),
+            nullifiers: [Data(repeating: 1, count: 32)])
     }
 
     private func assertThrows(
@@ -78,7 +79,10 @@ final class ShieldedSpendPlanTests: XCTestCase {
         ffi.fee = .max
         ffi.total_input = 300
         ffi.total_debited = 200
-        ffi.note_count = .max
+        ffi.note_count = 2
+        withUnsafeMutableBytes(of: &ffi.nullifiers) { raw in
+            for index in raw.indices { raw[index] = index < 64 ? UInt8(index / 32 + 1) : 0 }
+        }
         withUnsafeMutableBytes(of: &ffi.digest) { raw in
             for index in raw.indices { raw[index] = UInt8(index) }
         }
@@ -86,8 +90,9 @@ final class ShieldedSpendPlanTests: XCTestCase {
             try ShieldedSpendPlan(ffi: ffi),
             ShieldedSpendPlan(
                 kind: .withdrawal, coreFeePerByte: .max, amount: 100, recipientAmount: 60, fee: .max,
-                totalInput: 300, totalDebited: 200, noteCount: .max,
-                digest: Data((0..<32).map(UInt8.init))))
+                totalInput: 300, totalDebited: 200, noteCount: 2,
+                digest: Data((0..<32).map(UInt8.init)),
+                nullifiers: [Data(repeating: 1, count: 32), Data(repeating: 2, count: 32)]))
     }
 
     /// A withdrawal plan without its Core fee rate is refused before the FFI.
@@ -103,6 +108,13 @@ final class ShieldedSpendPlanTests: XCTestCase {
                 coreFeePerByte: 1)
         }
         await manager.shutdown()
+    }
+
+    /// A count above what the layout holds is refused: the list is never shortened.
+    func testShouldRejectAPlanWithMoreNotesThanItCarries() {
+        var ffi = ShieldedSpendPlanFFI()
+        ffi.note_count = 17
+        XCTAssertThrowsError(try ShieldedSpendPlan(ffi: ffi))
     }
 
     func testShouldRejectAPlanKindTheFFINeverWrites() {
@@ -359,7 +371,8 @@ final class ShieldedSpendPlanTests: XCTestCase {
         let digest = Data((0..<32).map { UInt8($0 * 5 + 3) })
         let plan = ShieldedSpendPlan(
             kind: .transfer, coreFeePerByte: 0, amount: 1, recipientAmount: 1, fee: 2,
-            totalInput: 3, totalDebited: 3, noteCount: 1, digest: digest)
+            totalInput: 3, totalDebited: 3, noteCount: 1, digest: digest,
+            nullifiers: [Data(repeating: 1, count: 32)])
         let resolver = MnemonicResolver()
         let cases: [(String, (PlatformWalletManager) async throws -> Void)] = [
             ("sendTipWithPlan", { manager in
@@ -491,7 +504,7 @@ final class ShieldedSpendPlanTests: XCTestCase {
             ShieldedSpendPlan(
                 kind: kind, coreFeePerByte: kind == .withdrawal ? 5 : 0, amount: 1,
                 recipientAmount: 1, fee: 2, totalInput: 3, totalDebited: 3, noteCount: 1,
-                digest: digest)
+                digest: digest, nullifiers: [Data(repeating: 1, count: 32)])
         }
         let cases: [(String, (PlatformWalletManager) async throws -> Void)] = [
             ("transferWithPlan", { try await $0.shieldedTransfer(

@@ -47,6 +47,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedPlanTestHook_
             total_debited: 50_000_000_005,
             note_count: 6,
             digest,
+            nullifiers: [[0; 32]; 16],
         };
         shielded_spend_plan_to_java(env, &plan)
     })

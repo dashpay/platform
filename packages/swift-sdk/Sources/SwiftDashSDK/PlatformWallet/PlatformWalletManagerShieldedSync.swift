@@ -146,6 +146,9 @@ public struct ShieldedSpendPlan: Sendable, Equatable {
     public let noteCount: UInt32
     /// 32 bytes naming the selection; opaque to the host.
     public let digest: Data
+    /// The nullifiers of the selected notes, 32 bytes each, sorted: what the
+    /// spend's History row lists as spent (compare as sets).
+    public let nullifiers: [Data]
 }
 
 extension ShieldedSpendPlan {
@@ -154,6 +157,15 @@ extension ShieldedSpendPlan {
             throw PlatformWalletError.deserialization(
                 "unknown shielded spend plan kind \(ffi.kind)"
             )
+        }
+        let noteCount = Int(ffi.note_count)
+        let nullifiers: [Data] = try withUnsafeBytes(of: ffi.nullifiers) { raw in
+            guard noteCount <= raw.count / 32 else {
+                throw PlatformWalletError.deserialization(
+                    "shielded spend plan names \(noteCount) notes, more than it carries"
+                )
+            }
+            return (0..<noteCount).map { Data(raw[($0 * 32)..<(($0 + 1) * 32)]) }
         }
         self.init(
             kind: kind,
@@ -164,7 +176,8 @@ extension ShieldedSpendPlan {
             totalInput: ffi.total_input,
             totalDebited: ffi.total_debited,
             noteCount: ffi.note_count,
-            digest: withUnsafeBytes(of: ffi.digest) { Data($0) }
+            digest: withUnsafeBytes(of: ffi.digest) { Data($0) },
+            nullifiers: nullifiers
         )
     }
 }
