@@ -2072,6 +2072,17 @@ mod index_only_executed_proof_tests {
         let result =
             process_and_commit_at(&platform, &platform_state, &trigger, &now, platform_version);
         assert_eq!(result.valid_count(), 1, "{:?}", result.execution_results());
+        // The end of that block drops the bucket that expired by then.
+        let transaction = platform.drive.grove.start_transaction();
+        platform
+            .drain_expired_time_range_windows(&now, &transaction, platform_version)
+            .expect("expected the block end to remove expired windows");
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the block end");
 
         let dt = contract.document_type_for_name("beat").unwrap();
         let (paths, _) = Drive::index_only_entry_paths_and_key(

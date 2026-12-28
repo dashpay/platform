@@ -617,6 +617,7 @@ pub(crate) struct ShieldedSession {
     binds: Arc<ShieldedBinds>,
     pub(crate) prepared_tips: std::sync::Mutex<BTreeMap<Identifier, PreparedTipAccount>>,
     pub(crate) tip_send: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) proposals: super::shielded::proposals::ShieldedProposals,
     /// A handle outliving removal must never register the wallet again.
     detached: std::sync::atomic::AtomicBool,
     binding: std::sync::Mutex<std::sync::Weak<NetworkShieldedCoordinator>>,

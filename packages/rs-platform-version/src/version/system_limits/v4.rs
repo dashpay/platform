@@ -256,7 +256,8 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_time_range_overlap_factor: Some(24),
     max_time_range_ttl_seconds: Some(604_800), // one week
     min_time_range_ttl_drop_operations_per_write: Some(32),
-    min_document_ttl_seconds: Some(3_600), // document ttl (new in v14): one hour
+    max_time_range_ttl_drops_per_block: None, // protocol versions 14 and 15 remove expired windows inside writes
+    min_document_ttl_seconds: Some(3_600),    // document ttl (new in v14): one hour
     max_document_ttl_seconds: Some(31_536_000), // document ttl (new in v14): one year of 365 days
     max_document_expirations_per_block: 128, // document ttl (new in v14): expired documents deleted per block
     max_document_expiration_weight_per_block: 1_024, // document ttl (new in v14): deleted documents plus their index levels per block

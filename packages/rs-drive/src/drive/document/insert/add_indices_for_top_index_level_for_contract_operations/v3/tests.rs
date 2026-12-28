@@ -118,6 +118,12 @@ fn insert_in_a_block(
         Some(&transaction),
         platform_version,
     )?;
+    // From protocol version 16 the block end, not the insert, drops what has expired.
+    drive.end_block_for_expired_time_range_windows(
+        block_time_ms,
+        Some(&transaction),
+        platform_version,
+    );
     drive
         .grove
         .commit_transaction(transaction)
@@ -216,8 +222,9 @@ fn exists(drive: &Drive, path: &[Vec<u8>], platform_version: &PlatformVersion) -
 }
 
 /// An ordinary document, then one six hours later that was created a minute
-/// after the first. Nothing was written in between, so the second insert is
-/// the write that drops the first document's expired bucket.
+/// after the first. Nothing was written in between, so the second insert's
+/// block is the one that drops the first document's expired bucket: the insert
+/// itself through protocol version 15, the block end from protocol version 16.
 fn insert_into_a_bucket_the_same_insert_drops(
     platform_version: &PlatformVersion,
 ) -> (
@@ -329,9 +336,12 @@ fn should_keep_the_entries_of_the_buckets_still_live() {
 /// with many groups stands for a few writes more. A document inserted late
 /// has no entry in it, and its delete finds the bucket standing, with the
 /// entry of another document in the group the document's would be in.
+///
+/// At protocol version 15, whose writes drop 32 trees each: from protocol
+/// version 16 a block end drops this bucket whole.
 #[test]
 fn should_delete_a_document_with_no_entry_in_a_standing_expired_bucket() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = PlatformVersion::get(15).expect("protocol version 15 exists");
     let (drive, contract) = setup(2, platform_version);
     let created_at = BUCKET_START_MS + 10 * MINUTE_MS;
 
@@ -441,10 +451,10 @@ fn should_estimate_an_update_with_every_bucket_while_an_expired_one_stands() {
         &writes_every_bucket,
     );
     assert_eq!(estimated.storage_fee, estimated_by_generation_2.storage_fee);
-    assert_eq!(
-        estimated.processing_fee,
-        estimated_by_generation_2.processing_fee
-    );
+    // Generation 3 also queues the bucket and prepays the removal of the trees the
+    // estimate creates, from protocol version 16; generation 2 is selected by no version
+    // that does.
+    assert!(estimated.processing_fee >= estimated_by_generation_2.processing_fee);
 
     let actual = update_at(
         &drive,

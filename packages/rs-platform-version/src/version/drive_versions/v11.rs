@@ -6,7 +6,7 @@ use crate::version::drive_versions::drive_contract_method_versions::{
 use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
 use crate::version::drive_versions::drive_document_method_versions::{
     DriveDocumentIndexUniquenessMethodVersions, DriveDocumentMethodVersions,
-    DriveDocumentQueryMethodVersions,
+    DriveDocumentQueryMethodVersions, DriveDocumentTimeRangeTtlMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
@@ -65,6 +65,14 @@ use crate::version::drive_versions::{
 ///   describes the balances layer with a 33 byte key and the layer above it with the tree of
 ///   the stored public keys.
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_address_public_keys` `Some(0)`.
+/// * **Expired time range windows** (protocol v16 note 58): `create_initial_state_structure`
+///   5 also creates `[Misc, TIME_RANGE_TTL_WINDOWS]`, the queue of the windows of `timeRange`
+///   indexes that declare a `ttl`, and the upgrade to protocol v16 inserts it through the
+///   same helper (`Drive::insert_time_range_ttl_windows_tree`). The `time_range_ttl` document
+///   methods, `None` in every earlier table, are active:
+///   `add_time_range_ttl_write_operations` adds a queue entry for every window a document
+///   write creates and the prepaid removal of every tree it creates under such an index,
+///   and `drain_due_time_range_windows` drops the expired windows the queue names.
 /// * **A key that is not unique pays for the hash it is found by** (protocol v16 note 5):
 ///   `insert_reference_to_non_unique_key` 1 returns the operation that pays for hashing the
 ///   key, for a key whose hash is computed from its data: an ML_KEM_768, ML_KEM_1024,
@@ -163,6 +171,11 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             index_uniqueness: DriveDocumentIndexUniquenessMethodVersions {
                 validate_uniqueness_of_data: 3, // check every position of a stored unique index (note 50)
                 ..DRIVE_VERSION_V10.methods.document.index_uniqueness
+            },
+            time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
+                insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 58)
+                add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 58)
+                drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 58)
             },
             ..DRIVE_VERSION_V10.methods.document
         },
