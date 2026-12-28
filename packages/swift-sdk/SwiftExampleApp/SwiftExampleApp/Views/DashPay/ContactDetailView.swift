@@ -432,7 +432,9 @@ struct ContactDetailView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                } else {
+                } else if receivedPrivately.received?.isEstablished != false {
+                    // Not said while the private ones are not known, which the
+                    // note below says
                     Text("No payments yet")
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -452,7 +454,9 @@ struct ContactDetailView: View {
                     .foregroundColor(receivedPrivately.failure == nil ? .secondary : .red)
                     .accessibilityIdentifier("dashpay.detail.privatePayments.note")
             }
-            if privatePayment == .pay {
+            // Also while the address was not read since the start: an earlier run
+            // can have paid it
+            if contactShieldedAddress != nil {
                 Text(PrivatePaymentTexts.sentPrivately)
                     .font(.caption)
                     .foregroundColor(.secondary)

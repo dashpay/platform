@@ -92,7 +92,8 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         XCTAssertEqual(text(2, 11), "At the private address alice gave Bob")
         XCTAssertEqual(text(2, 99, 11), "At the private address alice gave Bob", "a row of several receipts")
         XCTAssertEqual(
-            text(2, 13), "At a private address alice gave a contact. Read the contact requests to see which.")
+            text(2, 13),
+            "At a private address alice gave a contact. The contact requests read so far do not say which.")
         XCTAssertEqual(text(2, 14), "At the private address of alice")
         XCTAssertNil(text(2, 99))
         XCTAssertNil(text(2))

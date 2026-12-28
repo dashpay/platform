@@ -148,7 +148,8 @@ struct PrivatePaymentOrigin: Equatable {
         case .ofContact(let contact):
             return "At the private address \(identityName) gave \(contactName(contact))"
         case .ofUnknownContact:
-            return "At a private address \(identityName) gave a contact. Read the contact requests to see which."
+            return "At a private address \(identityName) gave a contact. The contact requests read so far do "
+                + "not say which."
         case .other:
             return "At the private address of \(identityName)"
         }
