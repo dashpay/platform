@@ -693,6 +693,9 @@ struct TransitionDetailView: View {
   /// `executeIdentityCreditTransfer`'s local balance update.
   @MainActor
   private func executeIdentityTopUp(sdk: SDK) async throws -> Any {
+    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
+      throw SDKError.invalidState(refusal)
+    }
     guard !selectedIdentityId.isEmpty,
           let ownerIdentity = identities.first(where: { $0.identityIdBase58 == selectedIdentityId }) else {
       throw SDKError.invalidParameter("No identity selected")
@@ -716,11 +719,17 @@ struct TransitionDetailView: View {
       formInputs["accountIndex"]?.trimmingCharacters(in: .whitespaces) ?? "0"
     ) ?? 0
 
-    let newBalance = try await wallet.topUpIdentityWithFunding(
-      identityId: ownerIdentity.identityId,
-      amountDuffs: amountDuffs,
-      accountIndex: accountIndex
-    )
+    // Listed as running, so the Identities tab does not offer to resume the
+    // lock this builds meanwhile.
+    let newBalance = try await walletManager.identityTopUpCoordinator.run(
+      .newLock(walletId: walletId, identityId: ownerIdentity.identityId)
+    ) {
+      try await wallet.topUpIdentityWithFunding(
+        identityId: ownerIdentity.identityId,
+        amountDuffs: amountDuffs,
+        accountIndex: accountIndex
+      )
+    }
 
     PersistentIdentity.updateBalance(
       in: modelContext, identityId: ownerIdentity.identityId, balance: newBalance
@@ -737,12 +746,15 @@ struct TransitionDetailView: View {
   }
 
   /// Recover a stuck top-up by consuming an already-tracked Core asset lock
-  /// by outpoint (crash-recovery path). Same managed signing as
+  /// by outpoint (crash-recovery path), typed in by hand; the Identities
+  /// tab lists the unfinished ones. Same managed signing as
   /// `executeIdentityTopUp`. The txid is entered in display order and
-  /// reversed to raw wire order here, matching `OutPointFFI.txid` (same
-  /// convention as `CreateIdentityView.parseOutPointHex`).
+  /// reversed to raw wire order here, matching `OutPointFFI.txid`.
   @MainActor
   private func executeIdentityTopUpResume(sdk: SDK) async throws -> Any {
+    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
+      throw SDKError.invalidState(refusal)
+    }
     guard !selectedIdentityId.isEmpty,
           let ownerIdentity = identities.first(where: { $0.identityIdBase58 == selectedIdentityId }) else {
       throw SDKError.invalidParameter("No identity selected")
@@ -761,13 +773,20 @@ struct TransitionDetailView: View {
     let vout = UInt32(
       formInputs["outPointVout"]?.trimmingCharacters(in: .whitespaces) ?? "0"
     ) ?? 0
+    guard let outPoint = AssetLockBuiltOutPoint.resuming(txid: txidRaw, vout: vout) else {
+      throw SDKError.invalidParameter("Asset lock txid must be 64 hex characters (32 bytes)")
+    }
 
     do {
-      let newBalance = try await wallet.resumeTopUpWithAssetLock(
-        identityId: ownerIdentity.identityId,
-        outPointTxid: txidRaw,
-        outPointVout: vout
-      )
+      let newBalance = try await walletManager.identityTopUpCoordinator.run(
+        .resume(.init(walletId: walletId, outPoint: outPoint))
+      ) {
+        try await wallet.resumeTopUpWithAssetLock(
+          identityId: ownerIdentity.identityId,
+          outPointTxid: outPoint.txid,
+          outPointVout: outPoint.vout
+        )
+      }
       PersistentIdentity.updateBalance(
         in: modelContext, identityId: ownerIdentity.identityId, balance: newBalance
       )

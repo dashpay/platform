@@ -486,6 +486,31 @@ pub enum PlatformWalletError {
     )]
     AssetLockConsumptionUnknown(dashcore::OutPoint),
 
+    /// A new identity registration or top-up was refused because earlier asset locks of this
+    /// wallet for the same purpose are unfinished: any registration lock for a registration, the
+    /// locks that pay the same identity for a top-up. Funding a new lock beside one that may still
+    /// execute can pay twice. Nothing was built, signed or sent.
+    ///
+    /// Each lock is one [`IdentityWallet::unfinished_locks`] lists, with what takes it further. A
+    /// caller that wants to pay with a new lock anyway acknowledges every one of them first
+    /// ([`IdentityWallet::acknowledge_unfinished_lock`]).
+    ///
+    /// [`IdentityWallet::unfinished_locks`]: crate::IdentityWallet::unfinished_locks
+    /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+    #[error(
+        "this wallet has not finished an earlier payment of the same kind, paid with asset locks \
+         {}; resume one of them, or acknowledge them to pay with a new one. Nothing was sent",
+        joined(.out_points)
+    )]
+    UnfinishedAssetLocks {
+        /// Every lock that blocks the payment, in the order of the list.
+        out_points: Vec<dashcore::OutPoint>,
+        /// The first of them a resume pays with, reported as the held lock. `None` when no resume
+        /// is known to take any of them on: another identity is in the slot a registration lock
+        /// registers, or Platform may already have used the lock.
+        resumable: Option<dashcore::OutPoint>,
+    },
+
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
     #[error(
@@ -758,6 +783,18 @@ pub enum PlatformWalletError {
          proved yet; sync contact requests to settle it"
     )]
     PublicContactRequestUnconfirmed(Identifier),
+
+    /// A private contact request to this identity was asked for while a public one to it had no
+    /// proved outcome, and the read the send starts with proved that public request on Platform.
+    /// The wallet recorded it as sent, and signed and paid for nothing: a `contactRequest`
+    /// document already names both identities on chain, which a private request sent after it
+    /// cannot undo, so the user is told before they pay for one. The pair is free again: a
+    /// private request asked for after this is sent, beside the public one.
+    #[error(
+        "a public contact request to {0} was delivered, so the two identities are already \
+         linked on chain; no private request was signed or paid for"
+    )]
+    PublicContactRequestAlreadyDelivered(Identifier),
 
     /// A store of DashPay's private contact requests was not read to its end for this identity
     /// before a contact request from it, public or private, or an acceptance, was decided: a
@@ -2094,6 +2131,11 @@ pub enum PlatformWalletError {
     },
 }
 
+fn joined(out_points: &[dashcore::OutPoint]) -> String {
+    let out_points: Vec<String> = out_points.iter().map(ToString::to_string).collect();
+    out_points.join(", ")
+}
+
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
 /// `proved_at_height`, or the page of its entry.
 fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
@@ -2391,7 +2433,8 @@ pub enum PaymentDelivery {
     /// The payment holds the tracked asset lock at this outpoint: the lock may be on the network
     /// and its funds have left the spendable balance. The payment goes on by resuming this lock,
     /// never by funding a new one, so the failed operation is not retryable: the resume is the way
-    /// on.
+    /// on. For a new payment refused beside unfinished locks
+    /// ([`PlatformWalletError::UnfinishedAssetLocks`]) it is the earlier payment's lock.
     LockHeld(dashcore::OutPoint),
 }
 

@@ -303,6 +303,12 @@ pub enum Attribution {
         /// The height by which the input was consumed.
         by_height: u64,
     },
+    /// The proved state the kind read is older than the block that consumed
+    /// the operation's inputs ([`Evidence::GatesConsumed`]), from a node
+    /// behind it: it shows nothing of the operation either way, and the same
+    /// read at or past that block may. The record stays open and the engine
+    /// asks again, however old the record is.
+    ReadBehind,
 }
 
 /// The proof that an outcome is durably in the wallet's state, without which
@@ -388,6 +394,7 @@ impl OperationKind {
                     Attribution::NotLanded => (1, 0),
                     Attribution::Unknown => (2, 0),
                     Attribution::InputConsumed { by_height } => (3, by_height),
+                    Attribution::ReadBehind => (4, 0),
                 };
                 let flags = if probe.stores { PROBE_STORES } else { 0 }
                     | if probe.further_attempts {
@@ -429,6 +436,7 @@ impl OperationKind {
                         1 => Attribution::NotLanded,
                         2 => Attribution::Unknown,
                         3 => Attribution::InputConsumed { by_height: height },
+                        4 => Attribution::ReadBehind,
                         _ => return None,
                     },
                     stores: flags & PROBE_STORES != 0,

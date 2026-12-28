@@ -736,7 +736,11 @@ those calls:
     replying publicly) has no shielded entry. The wallet holds it until a public contact
     request sync (`syncContactRequests` or the DashPay sync) settles it with a proved read,
     and until then refuses any other request to the same recipient, public or private, with
-    wallet code 76 (`PublicContactRequestUnconfirmed`).
+    wallet code 76 (`PublicContactRequestUnconfirmed`). A `sendPrivateContactRequest` makes
+    that read itself: when it finds the public request on Platform it records it, signs and
+    pays for nothing, and rejects with wallet code 131
+    (`PublicContactRequestAlreadyDelivered`, `notSent`), because the two identities are
+    linked on chain already. Tell the user; calling again sends a private request as well.
   - A request through a key exchange is settled by `syncKeyExchangeContactRequests`, which
     reads it back. One whose payment never lands is given up only by a shielded sync
     (`syncShieldedNow`): run it before that read, then ask `latestContactRequests`. A first

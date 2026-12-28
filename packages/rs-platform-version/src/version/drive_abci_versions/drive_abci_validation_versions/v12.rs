@@ -79,8 +79,10 @@ use super::{
 ///   bar contract moderation let it through under; a transfer and a price update are not held
 ///   to the stored owner, a price update carries who holds the document's storage,
 ///   and a transfer, a price update and a purchase no rule could permit are refused before
-///   any read and carry the stored document. Every replace names its stored owner. Every
-///   other type is transformed as before.
+///   any read and carry the stored document. On an `indexOnly` type a replace, a transfer, a
+///   price update and a purchase are refused without reading a document, since the type stores
+///   none (note 59). Every replace names its stored owner. Everything else is transformed as
+///   before.
 ///   For a key bound to a contract group it also reads the group memberships of the contract
 ///   issuing a token of another contract that a document action's cost is paid in.
 /// - the batch `advanced_structure`, 3 rather than 2: a batch paying a document action's token
@@ -268,7 +270,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 token_config_update_transition_structure_validation: 1, // a change follows the rule of a new token it touches
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
                 advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it
-                transform_into_action: 3, // the per-document generation 1 on types with permissions
+                transform_into_action: 3, // the per-document generation 1 on types with permissions and indexOnly types
                 contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
                 document_create_transition_structure_validation: 3, // the read-free create refusal
                 document_replace_transition_structure_validation: 1, // the stored owner as `$ownerId`

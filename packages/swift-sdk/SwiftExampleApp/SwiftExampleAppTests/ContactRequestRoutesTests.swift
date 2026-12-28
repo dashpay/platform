@@ -218,6 +218,15 @@ final class ContactRequestRoutesTests: XCTestCase {
             .failed("Nothing was sent. " + ContactRequestSubmissionOutcome.needsPrivateReplyMessage))
     }
 
+    /// A private send that found the earlier public request delivered sent and
+    /// paid nothing: the app says the connection is public already.
+    func testShouldSayThatTheEarlierPublicRequestArrivedWhenAPrivateSendIsRefusedForIt() {
+        let refused = PlatformWalletError.publicContactRequestAlreadyDelivered("raw", payment: notSent)
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(refused, sentOn: .classical),
+            .failed("Nothing was sent. " + ContactRequestSubmissionOutcome.publicRequestDeliveredMessage))
+    }
+
     func testShouldSendNoReplyThatTheUserDidNotAgreeTo() {
         let changed = AcceptStep.stop(ContactRequestRoute.changedMessage)
         XCTAssertEqual(AcceptStep.next(on: .classical, agreedTo: .throughKeyExchange) { true }, changed)
