@@ -69,10 +69,10 @@ pub struct IncomingCreditGap {
 /// # Durability order (backend contract)
 ///
 /// A resume height says that every transfer to its identity below it has a durable row, or
-/// that a durable gap covers the range. This holds as far as the stream's sources were honest: a node can leave a match
-/// out and no proof shows it, so a transfer is certain to have been seen only when every
-/// height below was scanned by at least one honest node (see the SDK's
-/// `platform::subscriptions`). So a persisted resume height never becomes durable
+/// that a durable gap covers the range. This holds as far as the stream's sources were
+/// honest: a node can leave a match out and no proof shows it, so a transfer is certain to
+/// have been seen only when every height below was scanned by at least one honest node (see
+/// the SDK's `platform::subscriptions`). So a persisted resume height never becomes durable
 /// ahead of the rows and gaps below it: a backend makes the changesets of one wallet durable
 /// in the order they are stored
 /// ([`PlatformWalletPersistence::store`](crate::changeset::PlatformWalletPersistence::store)),
