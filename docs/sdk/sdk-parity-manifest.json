@@ -145,6 +145,7 @@
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_invitation_amount_check": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_claim_status_for_identity": "packages/rs-platform-wallet-ffi/src/invitation.rs",
+    "platform_wallet_invitation_link": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_minimum_duffs": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_manager_accept_contact_request_replying_in_kind": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_accept_private_contact_request": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
@@ -846,6 +847,7 @@
       "area": "persistence",
       "shared_apis": [
         "platform_wallet_create_invitation",
+        "platform_wallet_invitation_link",
         "platform_wallet_invitation_minimum_duffs",
         "platform_wallet_claim_invitation",
         "platform_wallet_manager_create_with_persistence_capabilities",
@@ -856,6 +858,7 @@
         "asset_lock_funding_indices",
         "atomic_changesets",
         "invitations",
+        "tracked_asset_locks",
         "wallet_restore"
       ],
       "hosts": {

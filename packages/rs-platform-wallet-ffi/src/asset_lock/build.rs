@@ -126,6 +126,10 @@ pub unsafe extern "C" fn asset_lock_manager_build_transaction(
 /// records. Build it with
 /// `platform_wallet_top_up_external_identity_with_funding_signer`.
 ///
+/// `funding_type` 3 (`IdentityInvitation`) locks a voucher without an
+/// invitation: no invitation record is stored, so it is not among the host's
+/// sent invitations. `platform_wallet_create_invitation` creates both.
+///
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed
 ///   `*mut MnemonicResolverHandle`. Ownership is retained by the
