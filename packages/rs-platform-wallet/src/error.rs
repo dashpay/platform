@@ -2205,6 +2205,8 @@ impl PlatformWalletError {
 
     /// The SDK error a [`ContextProvider::get_quorum_public_key`] backed by
     /// [`SpvRuntime::get_quorum_public_key`] reports for this lookup failure.
+    /// An unavailable list or an unverified key says nothing about the node
+    /// that named the quorum.
     ///
     /// [`ContextProvider::get_quorum_public_key`]: dash_sdk::platform::ContextProvider::get_quorum_public_key
     ///
@@ -2214,7 +2216,7 @@ impl PlatformWalletError {
             Self::QuorumHistoryNotCovered(height) => {
                 ContextProviderError::QuorumHistoryNotCovered(*height)
             }
-            Self::QuorumNotVerified { .. } => {
+            Self::QuorumNotVerified { .. } | Self::MasternodeListUnavailable(_) => {
                 ContextProviderError::QuorumSourceUnavailable(self.to_string())
             }
             _ => ContextProviderError::Generic(self.to_string()),
@@ -3239,6 +3241,16 @@ mod invitation_error_mapping_tests {
 mod quorum_lookup_context_error_tests {
     use super::*;
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
+
+    #[test]
+    fn should_map_an_unavailable_list_to_quorum_source_unavailable() {
+        let error = PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::NotRunning,
+        );
+        assert!(matches!(error.quorum_lookup_context_error(),
+            ContextProviderError::QuorumSourceUnavailable(reason) if reason == error.to_string()
+        ));
+    }
 
     #[test]
     fn should_map_an_unverified_quorum_to_quorum_source_unavailable() {

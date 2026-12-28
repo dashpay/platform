@@ -60,6 +60,69 @@ pub struct SpvQuorumPublicKey {
     pub status: LLMQEntryVerificationStatus,
 }
 
+/// A quorum lookup, and the list check it was made under, on one client.
+#[cfg(feature = "spv-context")]
+#[derive(Debug)]
+pub(crate) struct CheckedQuorumKey {
+    pub(crate) tip_is_stale: bool,
+    pub(crate) key: WalletResult<[u8; 48]>,
+}
+
+fn parse_llmq_type(quorum_type: u32) -> WalletResult<LLMQType> {
+    match u8::try_from(quorum_type).map(LLMQType::from) {
+        Ok(LLMQType::LlmqtypeUnknown(_)) | Err(_) => Err(PlatformWalletError::InvalidParameter(
+            format!("quorum type {quorum_type} is not an LLMQ type"),
+        )),
+        Ok(llmq_type) => Ok(llmq_type),
+    }
+}
+
+async fn held_quorum(
+    client: &SpvClient,
+    llmq_type: LLMQType,
+    quorum_hash: [u8; 32],
+    height: u32,
+) -> WalletResult<SpvQuorumPublicKey> {
+    let qh = quorum_lookup_key(quorum_hash);
+
+    let quorum = client
+        .get_quorum_at_height(height, llmq_type, qh)
+        .await
+        .map_err(|error| match error {
+            SpvError::QuorumHistoryNotCovered(height) => {
+                PlatformWalletError::QuorumHistoryNotCovered(height)
+            }
+            other => PlatformWalletError::SpvError(other.to_string()),
+        })?;
+
+    Ok(SpvQuorumPublicKey {
+        public_key: *quorum.quorum_entry.quorum_public_key.as_ref(),
+        status: quorum.verified,
+    })
+}
+
+async fn verified_quorum_key(
+    client: &SpvClient,
+    llmq_type: LLMQType,
+    quorum_hash: [u8; 32],
+    height: u32,
+) -> WalletResult<[u8; 48]> {
+    let quorum = held_quorum(client, llmq_type, quorum_hash, height).await?;
+    let quorum_type = u32::from(u8::from(llmq_type));
+    match quorum.status {
+        LLMQEntryVerificationStatus::Verified => Ok(quorum.public_key),
+        LLMQEntryVerificationStatus::Invalid(error) => Err(PlatformWalletError::SpvError(format!(
+            "quorum {quorum_type}:{} is invalid: {error}",
+            hex::encode(quorum_hash)
+        ))),
+        status => Err(PlatformWalletError::QuorumNotVerified {
+            quorum_type,
+            quorum_hash,
+            status,
+        }),
+    }
+}
+
 const SPV_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
@@ -603,6 +666,59 @@ impl SpvRuntime {
             .map_err(classify_spv_send_error)
     }
 
+    /// Check the list and read the key from one client while a stop waits.
+    /// Only a stale tip permits a lookup after the check refuses, so the
+    /// provider can decide whether to use keys already held.
+    #[cfg(feature = "spv-context")]
+    pub(crate) async fn checked_quorum_public_key(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        height: u32,
+    ) -> Result<CheckedQuorumKey, MasternodeListNotCurrentError> {
+        self.checked_quorum_public_key_with(
+            quorum_type,
+            quorum_hash,
+            height,
+            async |client: &SpvClient| client.check_masternode_list().await,
+        )
+        .await
+    }
+
+    #[cfg(feature = "spv-context")]
+    async fn checked_quorum_public_key_with<F>(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        height: u32,
+        check: F,
+    ) -> Result<CheckedQuorumKey, MasternodeListNotCurrentError>
+    where
+        F: AsyncFnOnce(&SpvClient) -> MasternodeListResult<()>,
+    {
+        let client_guard = self.client.read().await;
+        let client = client_guard
+            .as_ref()
+            .ok_or(MasternodeListNotCurrentError::NotRunning)?;
+        let tip_is_stale = match check(client).await {
+            Ok(()) => false,
+            Err(MasternodeListNotCurrentError::TipStale { .. }) => true,
+            Err(reason) => return Err(reason),
+        };
+        // A queued stop blocks new readers, so re-entering the runtime's
+        // client lock while holding this guard would deadlock.
+        let mut key = match parse_llmq_type(quorum_type) {
+            Ok(kind) => verified_quorum_key(client, kind, quorum_hash, height).await,
+            Err(error) => Err(error),
+        };
+        // Sync can fail after the check. Only the client that answered can
+        // tell us whether its miss still counts.
+        if key.is_err() && !client.is_running() {
+            key = Err(MasternodeListNotCurrentError::NotRunning.into());
+        }
+        Ok(CheckedQuorumKey { tip_is_stale, key })
+    }
+
     /// Look up the public key of a quorum dash-spv verified, for Platform
     /// proof verification.
     pub async fn get_quorum_public_key(
@@ -611,23 +727,13 @@ impl SpvRuntime {
         quorum_hash: [u8; 32],
         height: u32,
     ) -> WalletResult<[u8; 48]> {
-        let quorum = self
-            .get_quorum_public_key_with_status(quorum_type, quorum_hash, height)
-            .await?;
-        match quorum.status {
-            LLMQEntryVerificationStatus::Verified => Ok(quorum.public_key),
-            LLMQEntryVerificationStatus::Invalid(error) => {
-                Err(PlatformWalletError::SpvError(format!(
-                    "quorum {quorum_type}:{} is invalid: {error}",
-                    hex::encode(quorum_hash)
-                )))
-            }
-            status => Err(PlatformWalletError::QuorumNotVerified {
-                quorum_type,
-                quorum_hash,
-                status,
-            }),
-        }
+        let llmq_type = parse_llmq_type(quorum_type)?;
+        let client_guard = self.client.read().await;
+        let client = client_guard.as_ref().ok_or(PlatformWalletError::SpvError(
+            "SPV Client not started".to_string(),
+        ))?;
+
+        verified_quorum_key(client, llmq_type, quorum_hash, height).await
     }
 
     /// Look up a quorum public key via the SPV masternode state, with
@@ -643,36 +749,13 @@ impl SpvRuntime {
         quorum_hash: [u8; 32],
         height: u32,
     ) -> WalletResult<SpvQuorumPublicKey> {
-        let llmq_type = match u8::try_from(quorum_type).map(LLMQType::from) {
-            Ok(LLMQType::LlmqtypeUnknown(_)) | Err(_) => {
-                return Err(PlatformWalletError::InvalidParameter(format!(
-                    "quorum type {quorum_type} is not an LLMQ type"
-                )));
-            }
-            Ok(llmq_type) => llmq_type,
-        };
-
+        let llmq_type = parse_llmq_type(quorum_type)?;
         let client_guard = self.client.read().await;
         let client = client_guard.as_ref().ok_or(PlatformWalletError::SpvError(
             "SPV Client not started".to_string(),
         ))?;
 
-        let qh = quorum_lookup_key(quorum_hash);
-
-        let quorum = client
-            .get_quorum_at_height(height, llmq_type, qh)
-            .await
-            .map_err(|error| match error {
-                SpvError::QuorumHistoryNotCovered(height) => {
-                    PlatformWalletError::QuorumHistoryNotCovered(height)
-                }
-                other => PlatformWalletError::SpvError(other.to_string()),
-            })?;
-
-        Ok(SpvQuorumPublicKey {
-            public_key: *quorum.quorum_entry.quorum_public_key.as_ref(),
-            status: quorum.verified,
-        })
+        held_quorum(client, llmq_type, quorum_hash, height).await
     }
 
     async fn run(&self) -> WalletResult<()> {
