@@ -153,6 +153,9 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_time_range_ttl_seconds: None,
     min_time_range_ttl_drop_operations_per_write: None,
     max_time_range_ttl_drops_per_block: None,
+    max_time_range_ttl_drops_per_late_block: None, // read only from protocol version 18
+    late_time_range_ttl_window_ms: None,           // read only from protocol version 18
+    max_expiring_trees_per_transition: None,       // read only from protocol version 18
     min_document_ttl_seconds: None,
     max_document_ttl_seconds: None,
     max_document_expirations_per_block: 0,

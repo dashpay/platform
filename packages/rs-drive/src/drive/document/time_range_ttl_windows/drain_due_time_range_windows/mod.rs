@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -6,6 +7,7 @@ use crate::error::Error;
 use dpp::block::block_info::BlockInfo;
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
+use std::sync::atomic::Ordering;
 
 /// What one run of [`Drive::drain_due_time_range_windows`] removed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -22,8 +24,7 @@ pub struct DrainedTimeRangeWindows {
 impl Drive {
     /// Removes expired windows of `timeRange` indexes that declare a `ttl`: takes the entries
     /// of the queue of windows whose time has passed at `block_info`'s time, oldest first,
-    /// and for each drops the expired windows of its grid, one tree at a time, deepest
-    /// first. An entry is removed once nothing expired is left under its grid. Each tree
+    /// and for each drops the expired windows of its grid, deepest trees first. An entry is removed once nothing expired is left under its grid. Each tree
     /// dropped and each entry removed counts 1 against `max_operations`; when it is spent
     /// the run stops, and the entry it stopped in stays for the next run.
     ///
@@ -31,7 +32,8 @@ impl Drive {
     ///
     /// # Parameters
     /// - `block_info`: the block being processed; its time decides what has expired.
-    /// - `max_operations`: the most trees dropped and entries taken up.
+    /// - `max_operations`: the most trees dropped and entries taken up. Generation 1 takes
+    ///   more when the oldest window is late.
     /// - `transaction`: the block's transaction.
     /// - `platform_version`: selects the method version; `None` before protocol version 16.
     ///
@@ -44,7 +46,7 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<DrainedTimeRangeWindows, Error> {
-        match platform_version
+        let drained = match platform_version
             .drive
             .methods
             .document
@@ -57,15 +59,24 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            Some(1) => self.drain_due_time_range_windows_v1(
+                block_info,
+                max_operations,
+                transaction,
+                platform_version,
+            ),
             Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "drain_due_time_range_windows".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
             None => Err(Error::Drive(DriveError::VersionNotActive {
                 method: "drain_due_time_range_windows".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
             })),
-        }
+        }?;
+        let in_last_run = &self.dropped_trees.in_last_run;
+        in_last_run.store(drained.dropped_trees.into(), Ordering::Relaxed);
+        Ok(drained)
     }
 }

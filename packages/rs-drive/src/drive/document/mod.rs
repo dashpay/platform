@@ -164,7 +164,7 @@ pub(crate) mod fixture_contracts;
 /// Shared TTL semantics for time-range indexes — see
 /// `book/src/drive/time-range-ttl.md`.
 #[cfg(feature = "server")]
-pub mod time_range_ttl;
+pub(crate) mod time_range_ttl;
 /// Removal of the expired windows of `timeRange` indexes with a `ttl` after a block's state
 /// transitions (protocol version 16)
 pub mod time_range_ttl_windows;

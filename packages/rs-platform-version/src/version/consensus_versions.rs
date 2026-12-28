@@ -80,12 +80,15 @@ pub struct OrderCosts {
     pub identity_key: u32,
     /// Each document or token transition of a batch.
     pub batch_member: u32,
-    /// Each level of each index entry that a document may have to write. This and the next five only
+    /// Each level of each index entry that a document may have to write. This and the next six only
     /// count as far as they are more than the above, and only a block that knows the contract can
     /// tell.
     pub index_level_written: u32,
     /// Each level of each index entry that may have to go.
     pub index_level_removed: u32,
+    /// Each level that a document writes before one that ranks what is below it, for each of those. In
+    /// nanoseconds.
+    pub write_before_ranking_nanos: u32,
     /// Each reference or role that a document may have to look up.
     pub reference: u32,
     /// Each other contract that a transition may have to load.
@@ -119,11 +122,9 @@ pub struct OrderCosts {
     pub group_member: u32,
     /// Each epoch that a claim of an evonode may have to read, with all who proposed in it.
     pub claimed_epoch: u32,
-    /// Each tree of an expired time range that the change of a document drops, with the cleanup of its
-    /// storage. How many there are only the state tells, so this makes no transition long.
-    pub expired_tree: u32,
-    /// Finding one of these, if the document has no room after all.
-    pub expired_tree_found: u32,
+    /// Each tree that a document may create in a window that expires, and each entry of such a window
+    /// in the queue: what it takes a later block to remove it, with the cleanup of its storage.
+    pub expiring_tree: u32,
     /// A transition that registers or changes a contract.
     pub contract: u32,
     /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile, and what

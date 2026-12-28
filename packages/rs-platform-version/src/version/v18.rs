@@ -7,6 +7,7 @@ use crate::version::drive_abci_versions::drive_abci_withdrawal_constants::v4::DR
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v13::DRIVE_VERSION_V13;
 use crate::version::protocol_version::PlatformVersion;
+use crate::version::system_limits::v8::SYSTEM_LIMITS_V8;
 use crate::version::v17::PLATFORM_V17;
 use crate::version::ProtocolVersion;
 
@@ -41,8 +42,10 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 ///    of a term, whose quorum does not sign the block after it (`decide_validator_set_rotation` 1).
 ///    The values are drawn as before (`PLATFORM_V17`, note 1), at the start of the next block that
 ///    is completed.
-/// 6. **What goes of expired time windows follows the state transition**: about as many trees as it
-///    can create itself, all in one batch (`DRIVE_VERSION_V13`). A block counts them (`OrderCosts`).
+/// 6. **Expired time windows go in smaller parts**: at the end of each block as since protocol
+///    version 16, but fewer in one block, more when they are late, and all in one batch
+///    (`DRIVE_VERSION_V13`, `SYSTEM_LIMITS_V8`). Whoever creates what will expire counts the time of
+///    its removal, and one state transition creates no more than one document can (`OrderCosts`).
 pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_18,
     drive: DRIVE_VERSION_V13, // changed: the block schedule (note 1), marks of blocks and anchors by time (note 4), expired time windows (note 6)
@@ -52,6 +55,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
         withdrawal_constants: DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V4, // changed: withdrawals are pooled by time (note 4)
         ..PLATFORM_V17.drive_abci
     },
+    system_limits: SYSTEM_LIMITS_V8, // changed: what goes of expired time windows, and what may come (note 6)
     // changed: blocks ordered ahead (note 3)
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 5,
@@ -88,6 +92,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 batch_member: 3_050,
                 index_level_written: 750,
                 index_level_removed: 1_200,
+                write_before_ranking_nanos: 750,
                 reference: 600,
                 contract_loaded: 900,
                 contract_loaded_kilobyte: 30,
@@ -103,8 +108,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 passes_of_a_deletion: 3,
                 group_member: 60,
                 claimed_epoch: 110,
-                expired_tree: 400,
-                expired_tree_found: 50,
+                expiring_tree: 400,
                 contract: 20_000,
                 contract_kilobyte: 2_000,
                 contract_unpacked_kilobyte: 600,

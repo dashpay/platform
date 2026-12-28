@@ -22,6 +22,7 @@ use crate::execution::validation::state_transition::state_transitions::tests::se
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionTakesTooLongError;
 use dpp::consensus::codes::ErrorWithCode;
@@ -1144,7 +1145,7 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     };
     let too_long = replace(11, named.len()).await;
     let own = run_cost(&p, &too_long);
-    let most = own.most();
+    let most = own.total();
     assert!(most > costs.longest.into(), "{own:?}");
     // What it counts and what it may, in the error.
     let said = StateTransitionTakesTooLongError::new(most, costs.longest.into());
@@ -1222,7 +1223,7 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     ];
     for (what, transaction) in ways_out {
         let own = run_cost(&p, &transaction);
-        assert!(own.most() <= costs.longest.into(), "{what}: {own:?}");
+        assert!(own.total() <= costs.longest.into(), "{what}: {own:?}");
     }
 }
 
@@ -2171,15 +2172,27 @@ async fn should_run_no_more_documents_of_an_order_than_there_is_time_for() {
     assert_eq!(crowded_out(&p, &all, &places), crowded);
 }
 
-/// Which of these the block had no room for that has those at the places `kept`. It dropped nothing of
-/// expired time ranges.
+/// The same order at the next height whose block may run a long transition.
+fn in_turn(p: &Platform, order: RequestProcessProposal) -> RequestProcessProposal {
+    let height = next_long_turn(p);
+    fast_forward_to_block(p, 1_003_000, height - 1, 1, 0, false);
+    RequestProcessProposal {
+        height: height as i64,
+        ..order
+    }
+}
+
+/// Which of these the block had no room for that has those at the places `kept`. It may have run a long
+/// one.
 fn crowded_out(p: &Platform, all: &[Vec<u8>], kept: &[usize]) -> Vec<usize> {
+    crowded_out_at(p, next_long_turn(p), all, kept)
+}
+
+fn crowded_out_at(p: &Platform, height: u64, all: &[Vec<u8>], kept: &[usize]) -> Vec<usize> {
     let kept: Vec<_> = (0..all.len()).map(|place| kept.contains(&place)).collect();
-    p.dropped_trees.note(3, 0);
     let ran = RanOrder {
         order: order(all),
-        height: 3,
-        time_ms: 1_006_000,
+        height,
         kept: &kept,
     };
     p.crowded_out(ran).unwrap()
@@ -2206,8 +2219,14 @@ async fn should_run_one_document_of_an_order_that_takes_longer_than_an_order_may
             .transaction,
     );
     assert!(run_cost(&p, &all[0]).total() > cost_limit());
+    // In a block whose turn it is not, none runs, whoever ordered it, and nobody is to blame.
     let order = order_of(&mut p, &all);
     let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert_eq!(kept(&built), [3]);
+    assert_eq!(crowded_out_at(&p, 3, &all, &[3]), [0, 1, 2]);
+
+    let order = in_turn(&p, order);
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
     assert_eq!(kept(&built), [0, 3]);
     let block = only(&order, &[0, 3]);
@@ -3036,7 +3055,6 @@ async fn should_count_the_large_documents_that_a_block_goes_through() {
     // Beside what is stated for a document. The first 3,050 microseconds are covered by that.
     let read = |one: StateTransition| {
         let one = run_cost(&p, &one.serialize_to_bytes().unwrap());
-        assert_eq!(one.drops, 0);
         one.read
     };
     let value = Value::Identifier([3; 32]);
@@ -3373,14 +3391,12 @@ fn should_count_signatures_beside_the_transactions_to_find_who_had_no_room() {
     let fit = (cost_limit() / each) as usize;
     assert!(fit < 50);
     let kept: Vec<_> = (0..60).map(|place| place < fit).collect();
-    p.dropped_trees.note(3, 0);
     let ran = RanOrder {
         order: BlockOrder {
             witnesses: &witnesses,
             ..order(&transactions)
         },
         height: 3,
-        time_ms: 1_006_000,
         kept: &kept,
     };
     let crowded: Vec<_> = (fit..60).collect();

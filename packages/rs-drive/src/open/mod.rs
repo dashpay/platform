@@ -3,6 +3,7 @@ mod load_current_checkpoints;
 use crate::cache::SystemDataContracts;
 use crate::cache::{DataContractCache, DriveCache, ProtocolVersionsCache};
 use crate::config::DriveConfig;
+use crate::drive::document::time_range_ttl_windows::DroppedTrees;
 use crate::drive::Drive;
 use crate::error::Error;
 use dpp::errors::ProtocolError;
@@ -70,6 +71,7 @@ impl Drive {
                 system_data_contracts: SystemDataContracts::new(),
             },
             checkpoints,
+            dropped_trees: DroppedTrees::default(),
             #[cfg(feature = "full")]
             temp_dir: None,
         };

@@ -29,6 +29,11 @@
 #[cfg(feature = "server")]
 mod add_time_range_ttl_write_operations;
 #[cfg(feature = "server")]
+mod clean_up_dropped_trees;
+/// How much a document can leave behind that expires
+#[cfg(feature = "server")]
+pub mod created_trees;
+#[cfg(feature = "server")]
 mod drain_due_time_range_windows;
 #[cfg(all(test, feature = "server"))]
 mod fixtures;
@@ -39,6 +44,10 @@ pub mod paths;
 #[cfg(all(test, feature = "server"))]
 mod tests;
 
+#[cfg(feature = "server")]
+pub use clean_up_dropped_trees::CleanedUpTrees;
+#[cfg(feature = "server")]
+pub(crate) use clean_up_dropped_trees::DroppedTrees;
 #[cfg(feature = "server")]
 pub use drain_due_time_range_windows::DrainedTimeRangeWindows;
 

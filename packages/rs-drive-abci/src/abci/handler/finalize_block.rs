@@ -13,6 +13,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::Network;
 use dpp::util::hash::hash_single;
+use drive::drive::document::time_range_ttl_windows::CleanedUpTrees;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tenderdash_abci::proto::abci as proto;
@@ -322,13 +323,15 @@ where
     match app
         .platform()
         .drive
-        .grove
-        .flush_pending_prefix_drops(&platform_version.drive.grove_version)
+        .clean_up_dropped_trees(platform_version)
     {
-        Ok(report) => {
-            app.platform()
-                .dropped_trees
-                .note(block_height, report.reclaimed_records);
+        Ok(CleanedUpTrees { report, flush }) => {
+            if let Some(Err(error)) = flush {
+                tracing::warn!(
+                    ?error,
+                    "failed to flush GroveDB before freeing the storage of dropped trees"
+                );
+            }
             if report.reclaimed_records > 0 || report.skipped_live > 0 {
                 tracing::debug!(
                     reclaimed_records = report.reclaimed_records,

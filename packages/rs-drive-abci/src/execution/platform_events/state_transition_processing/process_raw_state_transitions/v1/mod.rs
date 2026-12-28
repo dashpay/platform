@@ -7,7 +7,7 @@ use super::test_fault_injection;
 use super::v0::token_shielded_pools_touched;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::engine::order_rules::{static_cost, Entry, Expiry, RunRoom};
+use crate::execution::engine::order_rules::{static_cost, Entry, RunRoom};
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, SplitStateTransitionAuthorization, StateTransitionAuthorization, WitnessOmitted,
@@ -77,7 +77,8 @@ impl<C: CoreRPCLike> Platform<C> {
             .ordering
             .map(|orders| orders.costs);
         let costs = costs.filter(|_| block.ordered.is_some());
-        let mut room = costs.map(|costs| (RunRoom::new(costs), costs));
+        let height = block_info.height;
+        let mut room = costs.map(|costs| (RunRoom::new(costs, height, platform_version), costs));
         for (index, tx) in block.txs.iter().enumerate() {
             if let Some(run) = block.ordered {
                 let is_left_out = run.without.contains(&index);
@@ -143,19 +144,8 @@ impl<C: CoreRPCLike> Platform<C> {
             if let Some((room, costs)) = &mut room {
                 let size = tx.len() + entry.len();
                 let stated = static_cost(transition, size, costs);
-                let expiry = Expiry::At {
-                    time_ms: block_info.time_ms,
-                    room: u64::MAX,
-                };
                 let entry = room.enter(stated, |most| {
-                    self.read_cost(
-                        transition,
-                        most,
-                        Some(transaction),
-                        expiry,
-                        costs,
-                        platform_version,
-                    )
+                    self.read_cost(transition, most, Some(transaction), costs, platform_version)
                 });
                 let entry = entry.map_err(|error| match error.is_local_failure() {
                     true => run_ended(OrderedRunEnd::Failed(index)),

@@ -53,11 +53,6 @@ pub struct DriveDocumentMethodVersions {
     /// pays. `None` in every document method table; `DRIVE_VERSION_V12` (protocol version 17)
     /// sets `Some(0)`.
     pub draw_random_document_properties: OptionalFeatureVersion,
-    /// `drain_expired_time_range_levels`: what a write to a type whose time range indexes have a
-    /// `ttl` drops of their expired windows. 0 drops tree by tree, up to twice as many as the write
-    /// can create. 1 (`DRIVE_VERSION_V13`, protocol version 18) drops what goes with a whole state
-    /// transition in one batch: up to as many trees as it can create, and a few more.
-    pub drain_expired_time_range_levels: FeatureVersion,
 }
 
 /// Drive methods of the removal of expired windows of `timeRange` indexes with a `ttl` after
@@ -72,8 +67,14 @@ pub struct DriveDocumentTimeRangeTtlMethodVersions {
     /// trees it creates under such an index, their prepaid removal and the queue entry of
     /// each window it creates.
     pub add_time_range_ttl_write_operations: OptionalFeatureVersion,
-    /// `Drive::drain_due_time_range_windows`: removes expired windows, oldest first.
+    /// `Drive::drain_due_time_range_windows`: removes expired windows, oldest first. 0 drops one
+    /// tree at a time. 1 (`DRIVE_VERSION_V13`, protocol version 18) drops all of them in one batch,
+    /// and more of them when the oldest window is late.
     pub drain_due_time_range_windows: OptionalFeatureVersion,
+    /// `Drive::clean_up_dropped_trees`: frees the storage of dropped trees after the commit. 1
+    /// (`DRIVE_VERSION_V13`, protocol version 18) flushes GroveDB before that where it saves time. No
+    /// state depends on it.
+    pub clean_up_dropped_trees: FeatureVersion,
 }
 
 /// Drive methods of document expiry: the expirations tree under `Misc` that indexes every

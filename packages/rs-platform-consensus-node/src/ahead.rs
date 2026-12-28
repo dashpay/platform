@@ -266,8 +266,6 @@ pub struct RanOrder<'a> {
     pub app_version: u64,
     /// The height of both.
     pub height: i64,
-    /// The time of both.
-    pub time: Time,
     /// The transactions.
     pub transactions: &'a [Vec<u8>],
     /// Their witnesses, or nothing when they are gone.
@@ -438,7 +436,6 @@ impl Orderer {
                 let ran = RanOrder {
                     app_version: order.header.version.as_ref().map_or(0, |own| own.app),
                     height,
-                    time: order.header.time.map(Time::from).unwrap_or_default(),
                     transactions: &order.transactions,
                     witnesses: &witnesses,
                     kept: &kept.collect::<Vec<_>>(),
@@ -886,7 +883,6 @@ mod tests {
             let ran = RanOrder {
                 app_version: 18,
                 height: 3,
-                time: Time::default(),
                 transactions: &ordered,
                 witnesses: &[],
                 kept: &kept,

@@ -91,6 +91,8 @@ pub mod tokens;
 
 #[cfg(feature = "server")]
 use crate::cache::DriveCache;
+#[cfg(feature = "server")]
+use crate::drive::document::time_range_ttl_windows::DroppedTrees;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 
@@ -190,6 +192,10 @@ pub struct Drive {
     /// Drive Checkpoints
     #[cfg(feature = "server")]
     pub checkpoints: CheckpointsMap,
+
+    /// How many trees were dropped lately whose storage has to be cleaned up
+    #[cfg(feature = "server")]
+    pub(crate) dropped_trees: DroppedTrees,
 
     /// The temporary directory holding the database, when a test helper such as
     /// [`setup_drive`](crate::util::test_helpers::setup::setup_drive) created one; `None` for a

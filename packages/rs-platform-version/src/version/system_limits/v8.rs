@@ -1,0 +1,21 @@
+use crate::version::system_limits::v7::SYSTEM_LIMITS_V7;
+use crate::version::system_limits::SystemLimits;
+
+/// System limits for protocol version 18, whose blocks come about every 0.3 seconds. Relative to
+/// `SYSTEM_LIMITS_V7`:
+///
+/// * The end of a block drops at most 256 trees and entries of expired time range windows instead of
+///   1,024, which takes some 50 ms with what follows the commit. Once the oldest window is more than
+///   ten minutes late a block drops up to 1,024 (`max_time_range_ttl_drops_per_late_block`,
+///   `late_time_range_ttl_window_ms`, both `None` before).
+/// * A state transition creates at most 5,316 trees and entries that expire
+///   (`max_expiring_trees_per_transition`, `None` before). That is as many as one document can: nine
+///   indexes over 24 windows with nine properties below, and a tenth over 20 windows whose first
+///   property is a list of two.
+pub const SYSTEM_LIMITS_V8: SystemLimits = SystemLimits {
+    max_time_range_ttl_drops_per_block: Some(256), // changed: fewer in each of more blocks
+    max_time_range_ttl_drops_per_late_block: Some(1_024), // changed: more when the oldest window is late
+    late_time_range_ttl_window_ms: Some(10 * 60 * 1_000), // changed: a window is late after ten minutes
+    max_expiring_trees_per_transition: Some(5_316), // changed: no batch creates more of these than one document can
+    ..SYSTEM_LIMITS_V7
+};

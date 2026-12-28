@@ -108,7 +108,6 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V1: DriveDocumentMethodVersions =
         prove_private_document_entries: None,
         append_private_document_entries_operations: None, // no private document type before protocol version 15
         draw_random_document_properties: None,
-        drain_expired_time_range_levels: 0,
         expiration: DriveDocumentExpirationMethodVersions {
             insert_document_ttl_trees: 0,
             add_document_expiration_operations: 0,
@@ -122,5 +121,6 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V1: DriveDocumentMethodVersions =
             insert_time_range_ttl_windows_tree: None,
             add_time_range_ttl_write_operations: None,
             drain_due_time_range_windows: None,
+            clean_up_dropped_trees: 0,
         },
     };

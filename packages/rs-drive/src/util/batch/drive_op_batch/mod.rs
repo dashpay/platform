@@ -21,7 +21,6 @@ use crate::util::estimated_layers::EstimatedLayers;
 
 use crate::drive::contract::moderation::types::ContractTeamActionWrite;
 use crate::drive::document::preallocation_bindings_targeting;
-use crate::drive::document::time_range_ttl::WindowWrites;
 use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
@@ -376,8 +375,6 @@ impl DriveOperation<'_> {
 impl Drive {
     /// Prepare every document before conversion starts. Repeated grids may
     /// spend several per-write budgets, all against the same pre-batch state.
-    /// From `drain_expired_time_range_levels` 1 on the whole batch, which is
-    /// what one state transition writes, has one budget.
     pub(crate) fn prepare_drive_operations_time_range_ttl(
         &self,
         operations: &[DriveOperation],
@@ -385,31 +382,12 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        let documents = operations.iter().filter_map(|operation| match operation {
-            DriveOperation::DocumentOperation(document) => Some(document),
-            _ => None,
-        });
-        let methods = &platform_version.drive.methods.document;
-        if methods.drain_expired_time_range_levels == 0 {
-            for document in documents {
+        for operation in operations {
+            if let DriveOperation::DocumentOperation(document) = operation {
                 document.prepare_time_range_ttl(self, block_info, transaction, platform_version)?;
             }
-            return Ok(());
         }
-        let mut writes = WindowWrites::default();
-        for document in documents {
-            document.for_each_written_document(
-                self,
-                block_info,
-                transaction,
-                |contract, document_type, _, written| {
-                    writes.add_document(contract, document_type, written);
-                    Ok(())
-                },
-                platform_version,
-            )?;
-        }
-        self.drop_expired_windows(&writes, block_info.time_ms, transaction, platform_version)
+        Ok(())
     }
 
     /// Refuses a batch that moves one document type's `summableOffCountIndex`

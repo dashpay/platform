@@ -7,7 +7,7 @@
 
 use super::content::Content;
 use super::v0::ledger::new_keys;
-use super::v0::{costs, decode, static_cost, MOST_MODERATORS};
+use super::v0::{costs, decode, static_cost, LONG_TURNS, MOST_MODERATORS};
 use super::RanOrder;
 use crate::error::Error;
 use crate::execution::validation::state_transition::check_tx_verification::{
@@ -50,7 +50,6 @@ use dpp::moderation_charter::{
 };
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use dpp::platform_value::{Identifier, Value};
-use dpp::prelude::TimestampMillis;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
@@ -86,12 +85,12 @@ use dpp::voting::vote_polls::VotePoll;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use drive::drive::contract::DataContractFetchInfo;
-use drive::drive::document::index_levels::{consumed_by, values_of, IndexLevels};
-use drive::drive::document::time_range_ttl::WindowWrites;
+use drive::drive::document::index_levels::{values_of, IndexLevels};
+use drive::drive::document::time_range_ttl_windows::created_trees::expiring_trees_of_document;
 use drive::drive::identity::key::fetch::{IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap};
 use drive::grovedb::TransactionArg;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 /// What a transition may cost, in microseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,35 +99,23 @@ pub(crate) struct RunCost {
     pub(crate) stated: u64,
     /// What the contracts add that it has to do with.
     pub(crate) read: u64,
-    /// What it drops beside its own work: trees of time ranges that have expired.
-    pub(crate) drops: u64,
-    /// The most that it could drop, whatever has expired.
-    pub(crate) most_drops: u64,
+    /// How many trees it may create that a later block has to remove as they expire.
+    pub(crate) trees: u64,
 }
 
 impl RunCost {
-    /// What its own work may cost.
+    /// All of it.
     pub(crate) fn total(&self) -> u64 {
         self.stated.saturating_add(self.read)
     }
 
     /// How much of the time of an order it needs. A long one runs beside the others as if it cost no
-    /// more than it seems to. The drops make none long, or it would wait for ever where much has
-    /// expired: with them it needs no more than one of the usual kind may.
+    /// more than it seems to.
     pub(crate) fn room(&self, costs: &OrderCosts) -> u64 {
         match self.is_long(costs) {
             true => self.stated,
-            false => self
-                .total()
-                .saturating_add(self.drops)
-                .min(usual_limit(costs)),
+            false => self.total(),
         }
-    }
-
-    /// The most that `room` counts for its drops.
-    fn most_counted_drops(&self, costs: &OrderCosts) -> u64 {
-        self.most_drops
-            .min(usual_limit(costs).saturating_sub(self.total()))
     }
 
     /// Whether it takes nearly all the time that an order may, or more. Few orders have room for one.
@@ -136,15 +123,22 @@ impl RunCost {
         self.total() > usual_limit(costs)
     }
 
-    /// The most that it may cost, whatever has expired.
-    pub(crate) fn most(&self) -> u64 {
-        self.total().saturating_add(self.most_drops)
-    }
-
     /// Whether no block runs it, as all others would wait for it.
     pub(crate) fn is_too_long(&self, costs: &OrderCosts) -> bool {
-        self.most() > costs.longest.into()
+        self.total() > costs.longest.into()
     }
+
+    /// Whether no block runs it, as what it creates would expire faster than blocks can remove it.
+    pub(crate) fn has_too_many_trees(&self, platform_version: &PlatformVersion) -> bool {
+        self.trees > most_trees(platform_version)
+    }
+}
+
+/// How many trees one transition may create that expire.
+pub(super) fn most_trees(platform_version: &PlatformVersion) -> u64 {
+    let limits = &platform_version.system_limits;
+    let most = limits.max_expiring_trees_per_transition;
+    most.map_or(u64::MAX, u64::from)
 }
 
 /// The most that a transition of the usual kind may cost.
@@ -160,10 +154,8 @@ pub(crate) struct ReadCost {
     pub(crate) total: u64,
     /// What it took to load them, which has happened once this is known.
     pub(crate) loaded: u64,
-    /// The trees of expired time ranges that it drops, if it is not long anyway.
-    pub(crate) drops: u64,
-    /// The most that it could drop.
-    pub(crate) most_drops: u64,
+    /// How many trees it may create that expire.
+    pub(crate) trees: u64,
 }
 
 /// A type takes as long to build as so many properties.
@@ -172,18 +164,6 @@ const PROPERTIES_OF_A_TYPE: usize = 3;
 /// The index levels of the document that records a transfer, a purchase or a price, where the type asks
 /// for that. A purchase has the most.
 const LEVELS_OF_A_RECORD: u64 = 11;
-
-/// Which of the time ranges count as expired whose trees a transition drops.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Expiry {
-    /// Those that are at the time of its block. When dropping them takes longer than there is `room`,
-    /// the answer may be too small.
-    At { time_ms: TimestampMillis, room: u64 },
-    /// As many as there can be. The state does not tell any more when they are gone.
-    Any,
-    /// None, as it does not matter.
-    Ignored,
-}
 
 /// What becomes of a transition in the run of an order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,18 +177,22 @@ pub(crate) enum Entry {
 #[derive(Debug)]
 pub(crate) struct RunRoom {
     costs: OrderCosts,
+    most_trees: u64,
     cost: u64,
-    has_long: bool,
+    /// Whether there is room for a long one. Only few blocks have any, and then for one.
+    takes_long: bool,
     /// All that the last one counts which runs.
     last: u64,
 }
 
 impl RunRoom {
-    pub(crate) fn new(costs: OrderCosts) -> Self {
+    /// The time of the order whose block has this height.
+    pub(crate) fn new(costs: OrderCosts, height: u64, platform_version: &PlatformVersion) -> Self {
         Self {
             costs,
+            most_trees: most_trees(platform_version),
             cost: 0,
-            has_long: false,
+            takes_long: height.is_multiple_of(LONG_TURNS),
             last: 0,
         }
     }
@@ -216,7 +200,7 @@ impl RunRoom {
     /// Takes room for a transition that is known to have run.
     fn add_ran(&mut self, one: &RunCost) {
         self.cost = self.cost.saturating_add(one.room(&self.costs));
-        self.has_long |= one.is_long(&self.costs);
+        self.takes_long &= !one.is_long(&self.costs);
     }
 
     /// All that the last transition counts which runs.
@@ -230,7 +214,8 @@ impl RunRoom {
     /// contracts than it has time for.
     ///
     /// A long one runs beside all others, or its document could never be written, but only one of
-    /// these does.
+    /// these does, and only in the blocks whose turn it is. All nodes see to that and not only whoever
+    /// makes the order, as what these create that expires must not come faster than it can go.
     pub(crate) fn enter<E>(
         &mut self,
         stated: u64,
@@ -242,28 +227,25 @@ impl RunRoom {
             self.cost = self.cost.saturating_add(stated);
             return Ok(Entry::LeftOut);
         }
-        let most = match self.has_long {
-            true => left,
-            false => self.costs.longest.into(),
+        let most = match self.takes_long {
+            true => self.costs.longest.into(),
+            false => left,
         };
         let read = read(most.saturating_sub(stated))?;
         let one = RunCost {
             stated,
             read: read.total,
-            drops: read.drops,
-            most_drops: read.most_drops,
+            trees: read.trees,
         };
         let needs = one.room(&self.costs);
-        self.last = match one.is_long(&self.costs) {
-            true => one.most(),
-            false => one.total().saturating_add(one.drops),
-        };
+        self.last = one.total();
+        let has_too_many_trees = one.trees > self.most_trees;
         let (entry, counted) = match one.is_long(&self.costs) {
-            true if !self.has_long && !one.is_too_long(&self.costs) => {
-                self.has_long = true;
+            true if self.takes_long && !one.is_too_long(&self.costs) && !has_too_many_trees => {
+                self.takes_long = false;
                 (Entry::Runs, needs)
             }
-            false if needs <= left => (Entry::Runs, needs),
+            false if needs <= left && !has_too_many_trees => (Entry::Runs, needs),
             _ => (Entry::LeftOut, stated.saturating_add(read.loaded)),
         };
         self.cost = self.cost.saturating_add(counted);
@@ -276,7 +258,6 @@ impl RunRoom {
 struct Reads<'a, C> {
     platform: &'a Platform<C>,
     transaction: TransactionArg<'a, 'a>,
-    expiry: Expiry,
     costs: &'a OrderCosts,
     platform_version: &'a PlatformVersion,
     cost: u64,
@@ -285,8 +266,8 @@ struct Reads<'a, C> {
     /// keep what the block generates, and to read and write large ones.
     contents: u64,
     most: u64,
-    /// What it writes to time ranges that expire.
-    writes: WindowWrites,
+    /// How many trees it may create that expire.
+    trees: u64,
     /// What it takes to load the contracts once that it has looked at.
     contract_loads: u64,
     /// The contracts that it has looked at. Whether they are in the cache depends on the node.
@@ -305,6 +286,13 @@ impl<C> Reads<'_, C> {
 
     fn add_levels(&mut self, levels: IndexLevels) {
         self.add(levels.written, self.costs.index_level_written);
+        // GroveDB goes through all writes before each new tree that ranks. Those come last at worst.
+        let twice = levels.written.saturating_mul(2);
+        let passed = levels
+            .ranked
+            .saturating_mul(twice.saturating_sub(levels.ranked));
+        let nanos = part(passed, self.costs.write_before_ranking_nanos) / 2;
+        self.add(nanos.div_ceil(1_000), 1);
         self.add(levels.removed, self.costs.index_level_removed);
     }
 
@@ -398,65 +386,16 @@ impl<C> Reads<'_, C> {
         Ok(())
     }
 
-    /// What it took to find trees that go.
-    fn add_found(&mut self, trees: u64) {
-        let found = part(trees, self.costs.expired_tree_found);
-        self.loaded = self.loaded.saturating_add(found);
-    }
-
-    /// What goes with these writes of what has expired, or `most` if that is less.
-    fn drops(&mut self, most: u64) -> Result<u64, Error> {
-        let cost = u64::from(self.costs.expired_tree).max(1);
-        let most = match self.expiry {
-            Expiry::At { room, .. } => most.min(room),
-            Expiry::Any | Expiry::Ignored => most,
-        };
-        let most = most.div_ceil(cost);
-        let trees = match self.expiry {
-            Expiry::At { time_ms, .. } => self.platform.drive.count_expired_windows(
-                &self.writes,
-                most,
-                time_ms,
-                self.transaction,
-                self.platform_version,
-            )?,
-            Expiry::Any => self.writes.most(self.platform_version).min(most),
-            Expiry::Ignored => 0,
-        };
-        self.add_found(trees);
-        Ok(trees.saturating_mul(cost))
-    }
-
-    fn add_writes(
+    /// The trees that a new or changed document of this type may create in windows that expire. The
+    /// time that a later block takes to remove them counts here, so no more come than can go.
+    fn add_expiring_trees(
         &mut self,
-        transition: &DocumentTransition,
-        contract: &DataContract,
-        document_type: DocumentTypeRef,
+        document_type: DocumentTypeRef<'_>,
+        counts: impl Fn(&str) -> Option<u64>,
     ) {
-        let writes = &mut self.writes;
-        match transition {
-            DocumentTransition::Create(create) => {
-                let counts = |path: &str| count_at(create.data(), path);
-                writes.add_written(contract, document_type, counts);
-                for (consumed, _) in consumed_by(contract, document_type, counts) {
-                    writes.add_removed(contract, consumed);
-                }
-            }
-            DocumentTransition::Replace(replace) => {
-                let counts = |path: &str| count_at(replace.data(), path);
-                writes.add_written(contract, document_type, counts)
-            }
-            DocumentTransition::Transfer(_)
-            | DocumentTransition::UpdatePrice(_)
-            | DocumentTransition::Purchase(_) => {
-                writes.add_written(contract, document_type, |_| None)
-            }
-            DocumentTransition::Delete(_) | DocumentTransition::IndexOnlyDelete(_) => {
-                writes.add_removed(contract, document_type)
-            }
-            // It has left all indexes before.
-            DocumentTransition::Erase(_) => {}
-        }
+        let trees = expiring_trees_of_document(document_type, counts);
+        self.trees = self.trees.saturating_add(trees);
+        self.add(trees, self.costs.expiring_tree);
     }
 
     fn document(&mut self, transition: &DocumentTransition) -> Result<(), Error> {
@@ -471,7 +410,20 @@ impl<C> Reads<'_, C> {
             return Ok(());
         };
         self.add_levels(levels_of(transition, contract, document_type));
-        self.add_writes(transition, contract, document_type);
+        match transition {
+            DocumentTransition::Create(create) => {
+                self.add_expiring_trees(document_type, |path| count_at(create.data(), path))
+            }
+            DocumentTransition::Replace(replace) => {
+                self.add_expiring_trees(document_type, |path| count_at(replace.data(), path))
+            }
+            DocumentTransition::Transfer(_)
+            | DocumentTransition::UpdatePrice(_)
+            | DocumentTransition::Purchase(_) => self.add_expiring_trees(document_type, |_| None),
+            DocumentTransition::Delete(_)
+            | DocumentTransition::IndexOnlyDelete(_)
+            | DocumentTransition::Erase(_) => {}
+        }
         let stored = Content::most_of(contract, document_type, self.platform_version);
         let data = match transition {
             DocumentTransition::Create(create) => Some((create.data(), true)),
@@ -829,10 +781,6 @@ impl<C> Reads<'_, C> {
 impl<C> Platform<C> {
     /// Which transactions of an order, by their places, its block had no room for. That is no fault
     /// of whoever sent them.
-    ///
-    /// What the block dropped of expired time ranges is gone from the state, but this node knows how
-    /// much it was, unless it has started since. It counts for all places. What one would have
-    /// dropped that the block lacks is there still, or a later block has dropped it.
     pub(super) fn crowded_out_v0(
         &self,
         ran: &RanOrder<'_>,
@@ -840,54 +788,23 @@ impl<C> Platform<C> {
     ) -> Result<Vec<usize>, Error> {
         let costs = costs(platform_version)?;
         let order = &ran.order;
-        let dropped = self.dropped_trees.of_block(ran.height);
-        let later = part(self.dropped_trees.after(ran.height), costs.expired_tree);
-        let transitions = order.transactions.iter().enumerate();
-        let transitions = transitions.filter_map(|(place, transaction)| {
-            let witness = order.witnesses.get(place).map(Vec::as_slice);
-            let transition = decode(transaction, witness, platform_version)?;
-            let witness = witness.map_or(0, <[u8]>::len);
-            Some((place, transition, transaction.len() + witness))
-        });
-        let transitions: Vec<_> = transitions.collect();
-        let is_kept = |place: usize| ran.kept.get(place) == Some(&true);
-        let mut kept = BTreeMap::new();
-        for (place, transition, size) in transitions.iter().filter(|(place, ..)| is_kept(*place)) {
-            let expiry = Expiry::Ignored;
-            let own = self.run_cost_v0(transition, *size, expiry, platform_version)?;
-            kept.insert(*place, own);
-        }
-
-        let mut room = RunRoom::new(costs);
-        if let Some(dropped) = dropped {
-            // The run counted no more than that for the drops of each.
-            let counted = kept.values().map(|own| own.most_counted_drops(&costs));
-            let counted = counted.fold(0, u64::saturating_add);
-            room.cost = part(dropped, costs.expired_tree).min(counted);
-        }
+        let mut room = RunRoom::new(costs, ran.height, platform_version);
         let mut crowded_out = Vec::new();
-        for (place, transition, size) in &transitions {
-            if let (Some(_), Some(own)) = (dropped, kept.get(place)) {
-                room.add_ran(own);
+        for (place, transaction) in order.transactions.iter().enumerate() {
+            let witness = order.witnesses.get(place).map(Vec::as_slice);
+            let Some(transition) = decode(transaction, witness, platform_version) else {
+                continue;
+            };
+            let size = transaction.len() + witness.map_or(0, <[u8]>::len);
+            if ran.kept.get(place) == Some(&true) {
+                room.add_ran(&self.run_cost_v0(&transition, size, platform_version)?);
                 continue;
             }
-            let expiry = match dropped {
-                None => Expiry::Any,
-                Some(_) => Expiry::At {
-                    time_ms: ran.time_ms,
-                    room: u64::MAX,
-                },
-            };
-            let entry = room.enter(static_cost(transition, *size, &costs), |most| {
-                let costs = &costs;
-                self.read_cost_v0(transition, most, None, expiry, costs, platform_version)
-                    .map(|read| ReadCost {
-                        drops: read.drops.saturating_add(later).min(read.most_drops),
-                        ..read
-                    })
+            let entry = room.enter(static_cost(&transition, size, &costs), |most| {
+                self.read_cost_v0(&transition, most, None, &costs, platform_version)
             })?;
             if entry == Entry::LeftOut {
-                crowded_out.push(*place);
+                crowded_out.push(place);
             }
         }
         Ok(crowded_out)
@@ -900,25 +817,16 @@ impl<C> Platform<C> {
         &self,
         state_transition: &StateTransition,
         size: usize,
-        expiry: Expiry,
         platform_version: &PlatformVersion,
     ) -> Result<RunCost, Error> {
         let costs = &costs(platform_version)?;
         let stated = static_cost(state_transition, size, costs);
         let most = u64::from(costs.longest).saturating_sub(stated);
-        let read = self.read_cost_v0(
-            state_transition,
-            most,
-            None,
-            expiry,
-            costs,
-            platform_version,
-        )?;
+        let read = self.read_cost_v0(state_transition, most, None, costs, platform_version)?;
         Ok(RunCost {
             stated,
             read: read.total,
-            drops: read.drops,
-            most_drops: read.most_drops,
+            trees: read.trees,
         })
     }
 
@@ -928,14 +836,12 @@ impl<C> Platform<C> {
         state_transition: &StateTransition,
         most: u64,
         transaction: TransactionArg,
-        expiry: Expiry,
         costs: &OrderCosts,
         platform_version: &PlatformVersion,
     ) -> Result<ReadCost, Error> {
         let mut reads = Reads {
             platform: self,
             transaction,
-            expiry,
             costs,
             platform_version,
             cost: 0,
@@ -943,7 +849,7 @@ impl<C> Platform<C> {
             contents: 0,
             contract_loads: 0,
             most,
-            writes: WindowWrites::default(),
+            trees: 0,
             contracts: BTreeMap::new(),
         };
         match state_transition {
@@ -969,7 +875,9 @@ impl<C> Platform<C> {
                 if let Some(contract) = reads.own(moderation.data_contract_id())? {
                     let contract = &contract.contract;
                     reads.add_levels(levels_of_moderation(contract, moderation.action()));
-                    add_writes_of_moderation(&mut reads.writes, contract, moderation.action());
+                    if let Some(written) = written_by_moderation(contract, moderation.action()) {
+                        reads.add_expiring_trees(written, |_| None);
+                    }
                     let (content, passes) = content_of_moderation(
                         contract,
                         moderation.action(),
@@ -1074,44 +982,11 @@ impl<C> Platform<C> {
             | StateTransition::IdentityTopUpFromShieldedPool(_) => {}
         }
         reads.cost = reads.cost.saturating_add(reads.contents);
-        let left = usual_limit(costs).saturating_sub(reads.cost);
-        let drops = reads.drops(left)?;
-        let most_drops = part(reads.writes.most(platform_version), costs.expired_tree);
         Ok(ReadCost {
             total: reads.cost,
             loaded: reads.loaded,
-            drops,
-            most_drops,
+            trees: reads.trees,
         })
-    }
-}
-
-/// How many trees of expired time ranges the last blocks dropped, by height.
-#[derive(Debug, Default)]
-pub(crate) struct DroppedTrees(Mutex<BTreeMap<u64, u64>>);
-
-impl DroppedTrees {
-    /// Of how many blocks this is known.
-    const BLOCKS: usize = 64;
-
-    pub(crate) fn note(&self, height: u64, trees: u64) {
-        let mut blocks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        blocks.insert(height, trees);
-        while blocks.len() > Self::BLOCKS {
-            blocks.pop_first();
-        }
-    }
-
-    pub(crate) fn of_block(&self, height: u64) -> Option<u64> {
-        let blocks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        blocks.get(&height).copied()
-    }
-
-    /// How many the blocks after this one dropped in all.
-    fn after(&self, height: u64) -> u64 {
-        let blocks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let later = blocks.range(height.saturating_add(1)..);
-        later.map(|(_, trees)| *trees).sum()
     }
 }
 
@@ -1288,46 +1163,27 @@ fn content_of_moderation(
     }
 }
 
-/// What moderators do to documents writes to time ranges as well.
-fn add_writes_of_moderation(
-    writes: &mut WindowWrites,
-    contract: &DataContract,
+/// The type of the document that a moderator writes back, changed or restored.
+fn written_by_moderation<'a>(
+    contract: &'a DataContract,
     action: &ContractUserModerationAction,
-) {
-    let of_type = |name: &str| contract.document_type_optional_for_name(name);
+) -> Option<DocumentTypeRef<'a>> {
     match action {
-        ContractUserModerationAction::DeleteDocument {
-            document_type_name, ..
-        }
-        | ContractUserModerationAction::DeleteSettledDocument {
-            document_type_name, ..
-        } => {
-            if let Some(document_type) = of_type(document_type_name) {
-                writes.add_removed(contract, document_type);
-            }
-        }
         ContractUserModerationAction::ChangeDocumentFields {
             document_type_name, ..
         }
         | ContractUserModerationAction::RestoreDocument {
             document_type_name, ..
-        } => {
-            if let Some(document_type) = of_type(document_type_name) {
-                writes.add_written(contract, document_type, |_| None);
-            }
-        }
-        // It may delete one, and does not tell of which type.
-        ContractUserModerationAction::ApproveTeamAction { .. } => {
-            for document_type in contract.document_types().values() {
-                writes.add_removed(contract, document_type.as_ref());
-            }
-        }
-        ContractUserModerationAction::Ban { .. }
+        } => contract.document_type_optional_for_name(document_type_name),
+        ContractUserModerationAction::DeleteDocument { .. }
+        | ContractUserModerationAction::DeleteSettledDocument { .. }
+        | ContractUserModerationAction::ApproveTeamAction { .. }
+        | ContractUserModerationAction::Ban { .. }
         | ContractUserModerationAction::Unban { .. }
         | ContractUserModerationAction::Suspend { .. }
         | ContractUserModerationAction::Unsuspend { .. }
         | ContractUserModerationAction::Warn { .. }
-        | ContractUserModerationAction::ClearWarnings { .. } => {}
+        | ContractUserModerationAction::ClearWarnings { .. } => None,
     }
 }
 
@@ -1554,8 +1410,17 @@ mod tests {
         PlatformVersion::latest().consensus.ordering.unwrap().costs
     }
 
+    /// That of a block which may run a long transition.
+    fn empty_room() -> RunRoom {
+        RunRoom::new(costs(), LONG_TURNS, PlatformVersion::latest())
+    }
+
     fn levels(written: u64, removed: u64) -> IndexLevels {
-        IndexLevels { written, removed }
+        IndexLevels {
+            written,
+            removed,
+            ranked: 0,
+        }
     }
 
     /// Whoever wrote such a document before must be able to go on, by itself. This goes with the
@@ -1569,24 +1434,31 @@ mod tests {
         let references = u64::from(limits.max_references_per_document);
         // Those of its references and those of its roles.
         let lookups = 2 * references * u64::from(costs.reference);
-        let contracts = 2 * references * u64::from(costs.contract_loaded);
+        let named = limits.max_referenced_contracts_per_document.unwrap();
+        let contracts = u64::from(named) * u64::from(costs.contract_loaded);
         let around = usual_limit(&costs) + lookups + contracts;
         let written = levels * u64::from(costs.index_level_written);
         let removed = levels * u64::from(costs.index_level_removed);
-        // Each level of a new entry can be two trees, and in windows that expire as many go with it.
-        let floor = limits.min_time_range_ttl_drop_operations_per_write;
-        let floor = u64::from(floor.unwrap()) * u64::from(costs.expired_tree);
-        let drops = floor + 2 * levels * u64::from(costs.expired_tree);
+        let trees = most_trees(PlatformVersion::latest()) * u64::from(costs.expiring_tree);
+        // Each of its properties can rank, but not the time that its windows are of.
+        let ranked = levels * 9 / 10;
+        let passed = ranked * (2 * levels - ranked) / 2;
+        let ranking = passed * u64::from(costs.write_before_ranking_nanos) / 1_000;
         for (action, own) in [
-            ("create", written + drops),
-            ("replace", written + removed + drops),
-            ("delete", removed + floor),
+            ("create", written + trees + ranking),
+            ("replace", written + removed + trees),
+            ("replace what never expires", written + removed + ranking),
+            ("delete", removed),
         ] {
             let most = around + own;
             assert!(most <= costs.longest.into(), "{action}: {most}");
         }
 
-        // One exception: the strings of such a document may also be held to as many patterns as a
+        // One exception: where all of its indexes rank and expire, such a document can be created and
+        // deleted, but not replaced.
+        assert!(around + written + removed + trees + ranking > costs.longest.into());
+
+        // Another one: the strings of such a document may also be held to as many patterns as a
         // contract may have, each as long as it may be. With all of that nobody can create or replace
         // it with long strings, only delete it or shorten them. A delete checks none.
         let patterns = u64::from(limits.max_contract_schema_patterns);
@@ -1596,13 +1468,13 @@ mod tests {
             let steps = patterns * (60_000 + bytes * (states + 130));
             steps.div_ceil(1_000) * u64::from(costs.pattern_steps)
         };
-        let replace = around + written + removed + drops;
+        let replace = around + written + removed + trees;
         assert!(replace + of_strings(STRINGS_THAT_FIT + 10) > costs.longest.into());
         assert!(replace + of_strings(STRINGS_THAT_FIT) <= costs.longest.into());
     }
 
     /// So many bytes of strings fit into the dearest document under all patterns there can be.
-    const STRINGS_THAT_FIT: u64 = 20;
+    const STRINGS_THAT_FIT: u64 = 250;
 
     /// Posts with one index, likes with two preallocated ones of two levels and of one, and orders
     /// that consume a voucher with two indexes of three levels in all.
@@ -1931,7 +1803,7 @@ mod tests {
         let (limit, longest) = (u64::from(costs.limit), u64::from(costs.longest));
         let mut random = StdRng::seed_from_u64(1);
         for _ in 0..10_000 {
-            let mut room = RunRoom::new(costs);
+            let mut room = empty_room();
             // What contracts add is known piece by piece, the largest of which takes so long.
             let piece = 30_000;
             let (mut left, mut ran, mut long, mut looked_at) = (limit, 0, 0, 0);
@@ -1979,9 +1851,63 @@ mod tests {
 
             // Whichever of these a block has, it runs all of them again.
             all.retain(|_| random.gen_bool(0.7));
-            let mut room = RunRoom::new(costs);
+            let mut room = empty_room();
             for (stated, read) in all {
                 assert_eq!(room.enter(stated, |_| adds(read)), Ok(Entry::Runs));
+            }
+        }
+    }
+
+    /// Outside of its turn no long transition runs, whoever made the order, and the others do.
+    #[test]
+    fn should_run_a_long_transition_only_in_the_blocks_whose_turn_it_is() {
+        let limit = u64::from(costs().limit);
+        for height in 1..=2 * LONG_TURNS {
+            let mut room = RunRoom::new(costs(), height, PlatformVersion::latest());
+            let entry = match height == LONG_TURNS || height == 2 * LONG_TURNS {
+                true => Entry::Runs,
+                false => Entry::LeftOut,
+            };
+            assert_eq!(room.enter(1, |_| adds(limit)), Ok(entry), "{height}");
+            assert_eq!(room.enter(1, |_| adds(1_000)), Ok(Entry::Runs));
+        }
+    }
+
+    /// Blocks remove what expires at least as fast as anybody can create it. Whoever changes one of these
+    /// limits or costs has to see to that.
+    #[test]
+    fn should_remove_what_expires_as_fast_as_it_can_come() {
+        let version = PlatformVersion::latest();
+        let costs = costs();
+        let (level, tree) = (costs.index_level_written, costs.expiring_tree);
+        let in_an_order = |levels: u32, trees: u32| costs.limit / (levels * level / trees + tree);
+        // The first level of an index in a window has the most trees for its time: the window, that of
+        // its entries, and the entry of the queue. Each further level has two.
+        let usual = in_an_order(1, 3);
+        let go = version.system_limits.max_time_range_ttl_drops_per_block;
+        assert!(usual <= go.unwrap().into(), "{usual}");
+        // The next block files a document anew under a value that it draws. The least such index has
+        // two levels, whose five trees may all be new again, and one more counts.
+        let come = u64::from(in_an_order(2, 11)) + most_trees(version).div_ceil(LONG_TURNS);
+        let go = version
+            .system_limits
+            .max_time_range_ttl_drops_per_late_block;
+        assert!(come <= go.unwrap().into(), "{come}");
+    }
+
+    #[test]
+    fn should_leave_out_what_creates_too_many_trees() {
+        let most = most_trees(PlatformVersion::latest());
+        for (trees, entry) in [(most, Entry::Runs), (most + 1, Entry::LeftOut)] {
+            for total in [0, u64::from(costs().limit)] {
+                let found = empty_room().enter(1, |_| {
+                    Ok::<_, ()>(ReadCost {
+                        total,
+                        loaded: 0,
+                        trees,
+                    })
+                });
+                assert_eq!(found, Ok(entry), "{trees} in {total}");
             }
         }
     }
@@ -1991,7 +1917,7 @@ mod tests {
     fn should_not_ask_what_a_contract_adds_when_that_does_not_matter() {
         let costs = costs();
         let limit = u64::from(costs.limit);
-        let mut room = RunRoom::new(costs);
+        let mut room = empty_room();
         for _ in 0..2 {
             let entry = room.enter(1, |_| adds(limit / 2 - 1));
             assert_eq!(entry, Ok(Entry::Runs));
@@ -2005,7 +1931,7 @@ mod tests {
     fn should_count_no_more_of_what_stays_out_than_it_took_to_look() {
         let costs = costs();
         let limit = u64::from(costs.limit);
-        let mut room = RunRoom::new(costs);
+        let mut room = empty_room();
         for (read, loaded, entry) in [
             (limit, 0, Entry::Runs),
             (limit, 5_000, Entry::LeftOut),
@@ -2031,10 +1957,7 @@ mod tests {
     fn should_run_what_comes_alone_unless_all_would_wait_for_it() {
         let costs = costs();
         let (limit, longest) = (u64::from(costs.limit), u64::from(costs.longest));
-        let runs = |stated, read| {
-            let mut room = RunRoom::new(costs);
-            room.enter(stated, |_| adds(read)) == Ok(Entry::Runs)
-        };
+        let runs = |stated, read| empty_room().enter(stated, |_| adds(read)) == Ok(Entry::Runs);
         assert!(runs(limit, 0) && runs(limit + 1, 0) && runs(1, limit) && runs(1, longest - 1));
         assert!(!runs(1, longest));
     }

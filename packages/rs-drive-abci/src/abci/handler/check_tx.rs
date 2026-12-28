@@ -11,7 +11,9 @@ use crate::metrics::{
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
-use dpp::consensus::basic::state_transition::StateTransitionTakesTooLongError;
+use dpp::consensus::basic::state_transition::{
+    StateTransitionMaxExpiringTreesExceededError, StateTransitionTakesTooLongError,
+};
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::fee::SignedCredits;
@@ -94,6 +96,9 @@ where
                         _,
                     ) => errors
                         .push(StateTransitionTakesTooLongError::new(cost_us, longest_us).into()),
+                    (Length::TooManyTrees { trees, most }, _) => errors.push(
+                        StateTransitionMaxExpiringTreesExceededError::new(trees, most).into(),
+                    ),
                     (_, Standing::Refused(Some(missing))) => errors.push(
                         IdentityInsufficientBalanceError::new(
                             missing.payer.into(),

@@ -1,12 +1,15 @@
 use super::*;
 use crate::config::DriveConfig;
+use crate::drive::document::draw_random_document_properties::RandomDocumentRequest;
+use crate::drive::document::time_range_ttl_windows::created_trees::expiring_trees_of_document;
 use crate::query::{DriveDocumentQuery, ResolvedTimeRange};
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use crate::util::storage_flags::StorageFlags;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::block_info::BlockInfo;
-use dpp::data_contract::DataContractFactory;
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use dpp::data_contract::{DataContract, DataContractFactory};
 use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
 use dpp::platform_value::{platform_value, Identifier, Value};
 use grovedb::Transaction;
@@ -14,6 +17,8 @@ use grovedb_storage::rocksdb_storage::RocksDbStorage;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod clean_up;
 
 const SECOND: u64 = 1_000;
 const START: u64 = 1_000_000 * SECOND;
@@ -219,14 +224,6 @@ fn drive_with(contract: &DataContract) -> Drive {
         .apply_contract(contract, block, true, flags, None, version)
         .unwrap();
     drive
-}
-
-/// The latest version, but writes drop nothing by themselves.
-fn without_drains() -> PlatformVersion {
-    let mut version = PlatformVersion::latest().clone();
-    let limits = &mut version.system_limits;
-    limits.min_time_range_ttl_drop_operations_per_write = None;
-    version
 }
 
 fn random_note(random: &mut StdRng, number: u64, time_ms: u64) -> Document {
@@ -514,16 +511,15 @@ impl Notes<'_> {
 /// deleted.
 #[test]
 fn should_leave_the_same_as_one_drop_after_the_other() {
-    let version = without_drains();
+    let version = PlatformVersion::latest();
     let cases = kinds().into_iter().enumerate();
     let all = cases.map(|(seed, (kind, indices))| {
-        let version = version.clone();
         std::thread::spawn(move || {
             let contract = contract_of(indices);
             let new = || Notes {
                 drive: drive_with(&contract),
                 contract: &contract,
-                version: &version,
+                version,
             };
             let (one, both) = (new(), new());
             let mut random = StdRng::seed_from_u64(seed as u64);
@@ -620,23 +616,21 @@ fn should_leave_the_same_as_one_drop_after_the_other() {
     }
 }
 
-/// A write drops as many trees as it creates when enough have expired, so what has expired never
-/// grows, however large all documents are. With shorter lists it creates fewer, and drops fewer.
+/// Nobody can create more than is counted, and with full lists of which nothing exists yet it is just as
+/// much.
 #[test]
-fn should_drop_as_many_trees_as_it_can_create() {
-    let version = without_drains();
-    let latest = PlatformVersion::latest();
-    let limits = &latest.system_limits;
-    let floor = limits.min_time_range_ttl_drop_operations_per_write.unwrap();
+fn should_count_the_trees_and_entries_that_a_document_creates() {
+    let version = PlatformVersion::latest();
     for (kind, indices) in kinds() {
         let contract = contract_of(indices);
         let document_type = contract.document_type_for_name("note").unwrap();
         let notes = Notes {
             drive: drive_with(&contract),
             contract: &contract,
-            version: &version,
+            version,
         };
         let block = notes.drive.grove.start_transaction();
+        let count_all = || notes.count_trees(&block) + notes.queue(&block).len();
         let mut random = StdRng::seed_from_u64(1);
         for number in 0..12 {
             let time_ms = START + number * 60 * SECOND;
@@ -646,69 +640,315 @@ fn should_drop_as_many_trees_as_it_can_create() {
             let properties = note.properties_mut();
             properties.insert("tags".to_string(), Value::Array(tags[..count].to_vec()));
             properties.insert("group".to_string(), Value::Text("g".to_string()));
-            let mut writes = WindowWrites::default();
-            writes.add_document(&contract, document_type, WrittenDocument::Known(&note));
-            let budget = writes.most(latest) - u64::from(floor);
-            let before = notes.count_trees(&block);
+            let most = expiring_trees_of_document(document_type, |path| {
+                (path == "tags").then_some(count as u64)
+            });
+            let of_the_type = expiring_trees_of_document(document_type, |_| None);
+            assert!(most <= of_the_type, "{kind}");
+            let before = count_all();
             notes.insert(&note, time_ms, &block);
-            let created = (notes.count_trees(&block) - before) as u64;
+            let created = (count_all() - before) as u64;
             match (kind, count) {
                 // An index over a list has at most an entry for none.
-                ("a list", 0) => assert!(created <= budget, "{kind}"),
+                ("a list", 0) => assert!(created <= most, "{kind}"),
                 // The entry of a unique index is no tree when all its values are there.
                 ("unique values" | "unique values with more below", _) => {
-                    assert_eq!(created + 1, budget, "{kind}")
+                    assert_eq!(created + 1, most, "{kind}")
                 }
-                _ => assert_eq!(created, budget, "{kind} with {count}"),
+                _ => assert_eq!(created, most, "{kind} with {count}"),
             }
         }
     }
 }
 
-/// However many documents a transition writes, and however many time ranges they have, it drops only a
-/// few trees more than it creates.
+/// The next block files a document anew under a value that it draws, and nobody has counted that but
+/// the creation.
 #[test]
-fn should_give_a_whole_transition_one_floor() {
-    let version = without_drains();
-    let latest = PlatformVersion::latest();
-    let all = kinds();
-    for (kind, ranges) in [(0, 1), (1, 2)] {
-        let contract = contract_of(all[kind].1.clone());
-        let document_type = contract.document_type_for_name("note").unwrap();
-        let notes = Notes {
+fn should_count_the_trees_that_the_draw_of_a_value_creates() {
+    let version = PlatformVersion::latest();
+    let drawn = platform_value!({
+        "type": "integer", "minimum": 1, "maximum": 1_000_000, "position": 0,
+        "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+    });
+    let schemas = platform_value!({ "note": {
+        "type": "object",
+        "properties": {
+            "drawn": drawn, "tag": { "type": "string", "maxLength": 40, "position": 1 },
+        },
+        "required": ["$createdAt", "tag"],
+        "indices": [
+            {
+                "name": "first", "timeRange": window(),
+                "properties": [{ "$createdAt": "asc" }, { "drawn": "asc" }, { "tag": "asc" }],
+            },
+            {
+                "name": "last", "timeRange": window(),
+                "properties": [{ "$createdAt": "asc" }, { "tag": "asc" }, { "drawn": "asc" }],
+            },
+        ],
+        "additionalProperties": false,
+    } });
+    let factory = DataContractFactory::new(version.protocol_version).unwrap();
+    let id = Identifier::from([9; 32]);
+    let contract = factory.create_with_value_config(id, 0, schemas, None, None);
+    let contract = contract.unwrap().data_contract_owned();
+    let document_type = contract.document_type_for_name("note").unwrap();
+    let notes = Notes {
+        drive: drive_with(&contract),
+        contract: &contract,
+        version,
+    };
+    let block = notes.drive.grove.start_transaction();
+    let count_all = || (notes.count_trees(&block) + notes.queue(&block).len()) as u64;
+    let note = Document::V0(DocumentV0 {
+        id: Identifier::from([1; 32]),
+        owner_id: Identifier::from(OWNER),
+        properties: BTreeMap::from([("tag".to_string(), Value::Text("a".to_string()))]),
+        created_at: Some(START),
+        ..Default::default()
+    });
+    notes.insert(&note, START, &block);
+    let created = count_all();
+    let request = RandomDocumentRequest {
+        contract_id: contract.id(),
+        document_type_name: "note".to_string(),
+        document_id: note.id(),
+    };
+    let info = BlockInfo::default_with_time(START);
+    let drawn = notes.drive.draw_random_document_properties(
+        &[7; 32],
+        &[request],
+        &info,
+        Some(&block),
+        version,
+    );
+    assert_eq!(drawn.unwrap(), 1);
+    // At worst none of the first ones is of use any more.
+    let most = expiring_trees_of_document(document_type, |_| None);
+    let work = u64::from(document_type.random_draw_work());
+    assert!(
+        work > 0 && created + count_all() <= most,
+        "{created} of {most}"
+    );
+    assert!(created <= most - 2 * work);
+}
+
+/// The version with other limits for what a block drops.
+fn dropping(per_block: u16, per_late_block: u16, late_ms: u64) -> PlatformVersion {
+    let mut version = PlatformVersion::latest().clone();
+    let limits = &mut version.system_limits;
+    limits.max_time_range_ttl_drops_per_block = Some(per_block);
+    limits.max_time_range_ttl_drops_per_late_block = Some(per_late_block);
+    limits.late_time_range_ttl_window_ms = Some(late_ms);
+    version
+}
+
+impl Notes<'_> {
+    fn queue(&self, transaction: &Transaction) -> BTreeMap<String, String> {
+        self.contents(time_range_ttl_windows_path_vec(), transaction)
+    }
+
+    /// What the end of a block does.
+    fn end_block(&self, time_ms: u64, transaction: &Transaction) -> DrainedTimeRangeWindows {
+        let most = self
+            .version
+            .system_limits
+            .max_time_range_ttl_drops_per_block;
+        self.drive
+            .drain_due_time_range_windows(
+                &BlockInfo::default_with_time(time_ms),
+                most.unwrap(),
+                Some(transaction),
+                self.version,
+            )
+            .unwrap()
+    }
+}
+
+/// However few go in each block, in the end nothing is left of what has expired, neither in the
+/// indexes nor in the queue, and the same is there as after single drops.
+#[test]
+fn should_clear_the_queue_as_single_drops_do() {
+    for (seed, (kind, indices)) in kinds().into_iter().enumerate() {
+        let contract = contract_of(indices);
+        let few = dropping([1, 3, 7, 50][seed % 4], 50, u64::MAX);
+        let mut single = few.clone();
+        let methods = &mut single.drive.methods.document.time_range_ttl;
+        methods.drain_due_time_range_windows = Some(0);
+        let [one, both] = [&single, &few].map(|version| Notes {
             drive: drive_with(&contract),
             contract: &contract,
-            version: &version,
-        };
-        let block = notes.drive.grove.start_transaction();
-        let mut random = StdRng::seed_from_u64(1);
-        for number in 0..60 {
-            let time_ms = START + number * SECOND;
-            let note = random_note(&mut random, number, time_ms);
-            notes.insert(&note, time_ms, &block);
-        }
-        assert_eq!(notes.levels().len(), ranges);
-        let later = START + 1_000 * SECOND;
-        let count = |writes: &WindowWrites| {
-            let drive = &notes.drive;
-            let count = drive.count_expired_windows(writes, u64::MAX, later, Some(&block), latest);
-            count.unwrap()
-        };
-        let mut writes = WindowWrites::default();
-        for _ in 0..100 {
-            writes.add_removed(&contract, document_type);
-        }
-        assert_eq!((count(&writes), writes.most(latest)), (32, 32));
-        let note = random_note(&mut random, 60, later);
-        writes.add_document(&contract, document_type, WrittenDocument::Known(&note));
-        let most = writes.most(latest);
-        assert_eq!(count(&writes), most);
+            version,
+        });
+        let mut random = StdRng::seed_from_u64(seed as u64);
+        let notes: Vec<_> = (0..12)
+            .map(|number| random_note(&mut random, number, START + number * SECOND / 2))
+            .collect();
+        let of_type = [&one, &both].map(|to| {
+            let block = to.drive.grove.start_transaction();
+            for note in &notes {
+                to.insert(note, note.created_at().unwrap(), &block);
+            }
+            // One second more than all but the last windows live.
+            let time_ms = START + 9 * SECOND;
+            let mut rounds = 0;
+            loop {
+                let drained = to.end_block(time_ms, &block);
+                let limits = &to.version.system_limits;
+                let most = limits.max_time_range_ttl_drops_per_block.unwrap();
+                assert!(drained.dropped_trees + drained.removed_entries <= most.into());
+                assert_eq!(drained.orphaned_entries, 0);
+                if drained == DrainedTimeRangeWindows::default() {
+                    break;
+                }
+                rounds += 1;
+                assert!(rounds < 2_000, "{kind}");
+            }
+            to.check(Some(&block));
+            (to.contents(to.type_path(), &block), to.queue(&block))
+        });
+        let [first, second] = of_type;
+        assert_eq!(first, second, "{kind}");
+    }
+}
 
-        let before = notes.count_trees(&block);
-        let drive = &notes.drive;
-        drive
-            .drop_expired_windows(&writes, later, Some(&block), latest)
+/// A block drops more once the oldest window has waited for too long, and again as few as before when
+/// it has caught up.
+#[test]
+fn should_drop_more_when_the_oldest_window_is_late() {
+    let (_, indices) = kinds().swap_remove(0);
+    let contract = contract_of(indices);
+    let version = dropping(5, 20, 10 * SECOND);
+    let notes = Notes {
+        drive: drive_with(&contract),
+        contract: &contract,
+        version: &version,
+    };
+    let block = notes.drive.grove.start_transaction();
+    let mut random = StdRng::seed_from_u64(1);
+    for number in 0..40 {
+        let time_ms = START + number * SECOND;
+        notes.insert(&random_note(&mut random, number, time_ms), time_ms, &block);
+    }
+    let all = |drained: DrainedTimeRangeWindows| drained.dropped_trees + drained.removed_entries;
+    let oldest = START - 2 * SECOND + 3 * SECOND;
+    assert_eq!(all(notes.end_block(oldest, &block)), 0, "it still lives");
+    assert_eq!(all(notes.end_block(oldest + 10 * SECOND, &block)), 5);
+    let later = START + 1_000 * SECOND;
+    let mut each = Vec::new();
+    loop {
+        match all(notes.end_block(later, &block)) {
+            0 => break,
+            dropped => each.push(dropped),
+        }
+    }
+    let (last, full) = each.split_last().unwrap();
+    assert!(full.iter().all(|dropped| *dropped == 20), "{each:?}");
+    assert!(*last <= 20);
+    assert!(notes.queue(&block).is_empty());
+}
+
+/// Nobody can clear a grid that is gone, so its entries only leave the queue.
+#[test]
+fn should_remove_entries_without_a_grid() {
+    let (_, indices) = kinds().swap_remove(0);
+    let contract = contract_of(indices);
+    let notes = Notes {
+        drive: drive_with(&contract),
+        contract: &contract,
+        version: PlatformVersion::latest(),
+    };
+    let block = notes.drive.grove.start_transaction();
+    let entry = |contract_id: [u8; 32], name: &str| TimeRangeTtlWindowEntry {
+        expires_at_ms: START,
+        contract_id,
+        document_type_name: name.to_string(),
+        grid_level_key: b"$createdAt#3#1".to_vec(),
+    };
+    let entries = [
+        entry([1; 32], "note"),
+        entry(contract.id().to_buffer(), "other"),
+    ];
+    let keys = entries.map(|entry| entry.to_key()).into_iter();
+    for key in keys.chain([START.to_be_bytes().to_vec()]) {
+        let grove_version = &notes.version.drive.grove_version;
+        let path = time_range_ttl_windows_path_vec();
+        let item = Element::new_item(vec![]);
+        let insert = QualifiedGroveDbOp::insert_or_replace_op(path, key, item);
+        notes
+            .drive
+            .grove
+            .apply_batch(vec![insert], None, Some(&block), grove_version)
+            .unwrap()
             .unwrap();
-        assert_eq!(notes.count_trees(&block) as u64, before as u64 - most);
+    }
+    let drained = notes.end_block(START + SECOND, &block);
+    let expected = DrainedTimeRangeWindows {
+        orphaned_entries: 3,
+        ..Default::default()
+    };
+    assert_eq!(drained, expected);
+    assert!(notes.queue(&block).is_empty());
+}
+
+/// One transition may create as much as the largest document can, see `SYSTEM_LIMITS_V8`. With another
+/// window, or one more value in the list, the type cannot be registered.
+#[test]
+fn should_let_the_largest_document_create_all_its_trees() {
+    let largest = |windows_of_the_list: u64, most_items: u64| {
+        let index = |place: u64, windows: u64, first: &[&str]| {
+            let names = (0..9).map(|number| format!("p{number}"));
+            let below = first
+                .iter()
+                .map(|name| name.to_string())
+                .chain(names)
+                .take(9);
+            let below = std::iter::once("$createdAt".to_string()).chain(below);
+            let ascending = |name| Value::Map(vec![(Value::Text(name), Value::Text("asc".into()))]);
+            let range = 100 * windows;
+            platform_value!({
+                "name": format!("i{place}"),
+                "properties": Value::Array(below.map(ascending).collect()),
+                "timeRange": {
+                    "on": "$createdAt", "range": range, "step": 100, "phase": place, "ttl": range,
+                },
+            })
+        };
+        let mut indices: Vec<_> = (0..9).map(|place| index(place, 24, &[])).collect();
+        indices.push(index(9, windows_of_the_list, &["tags"]));
+        let mut properties = vec![(
+            Value::Text("tags".to_string()),
+            platform_value!({
+                "type": "array", "maxItems": most_items, "position": 9,
+                "items": { "type": "string", "minLength": 1, "maxLength": 9 },
+            }),
+        )];
+        let mut required = vec![Value::Text("$createdAt".to_string())];
+        for number in 0..9 {
+            let name = Value::Text(format!("p{number}"));
+            required.push(name.clone());
+            let kind = platform_value!({ "type": "string", "maxLength": 9, "position": number });
+            properties.push((name, kind));
+        }
+        let schemas = platform_value!({ "note": {
+            "type": "object",
+            "properties": Value::Map(properties),
+            "required": Value::Array(required),
+            "indices": Value::Array(indices),
+            "additionalProperties": false,
+        } });
+        let version = PlatformVersion::latest().protocol_version;
+        let factory = DataContractFactory::new(version).unwrap();
+        let id = Identifier::from([9; 32]);
+        factory.create_with_value_config(id, 0, schemas, None, None)
+    };
+    let contract = largest(20, 2).unwrap().data_contract_owned();
+    let document_type = contract.document_type_for_name("note").unwrap();
+    let most = expiring_trees_of_document(document_type, |_| None);
+    let limits = &PlatformVersion::latest().system_limits;
+    let allowed = limits.max_expiring_trees_per_transition.unwrap();
+    assert_eq!(most, u64::from(allowed));
+    for (windows, items) in [(21, 2), (20, 3)] {
+        assert!(largest(windows, items).is_err(), "{windows} and {items}");
     }
 }

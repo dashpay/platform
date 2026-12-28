@@ -122,7 +122,8 @@ use crate::consensus::basic::state_transition::{
     OutputBelowMinimumError, OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
-    ShieldedTooManyActionsError, ShieldedZeroAnchorError, StateTransitionMaxSizeExceededError,
+    ShieldedTooManyActionsError, ShieldedZeroAnchorError,
+    StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxSizeExceededError,
     StateTransitionNotActiveError, StateTransitionTakesTooLongError, TransitionNoInputsError,
     TransitionNoOutputsError, TransitionOverMaxInputsError, TransitionOverMaxOutputsError,
     WithdrawalBalanceMismatchError, WithdrawalBelowMinAmountError,
@@ -982,6 +983,9 @@ pub enum BasicError {
 
     #[error(transparent)]
     StateTransitionTakesTooLongError(StateTransitionTakesTooLongError),
+
+    #[error(transparent)]
+    StateTransitionMaxExpiringTreesExceededError(StateTransitionMaxExpiringTreesExceededError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1379,6 +1383,13 @@ mod tests {
                 StateTransitionTakesTooLongError::new(2, 1)
             )),
             229
+        );
+        // One that creates more trees than blocks can remove (protocol version 18).
+        assert_eq!(
+            discriminant_of(BasicError::StateTransitionMaxExpiringTreesExceededError(
+                StateTransitionMaxExpiringTreesExceededError::new(2, 1)
+            )),
+            230
         );
     }
 

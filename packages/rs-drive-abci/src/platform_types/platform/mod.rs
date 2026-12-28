@@ -14,7 +14,7 @@ use crate::rpc::core::{CoreRPCLike, DefaultCoreRPC};
 use drive::drive::{CheckpointInfo, Drive};
 use std::fmt::{Debug, Formatter};
 
-use crate::execution::engine::order_rules::{Bills, DroppedTrees, SlowRuns};
+use crate::execution::engine::order_rules::{Bills, SlowRuns};
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::quorum_key_share_cache::QuorumKeyShareCache;
@@ -70,8 +70,6 @@ pub struct Platform<C> {
     pub(crate) quorum_key_shares: QuorumKeyShareCache,
     /// What the transactions that wait or are ordered can cost
     pub(crate) bills: Bills,
-    /// How much the last blocks dropped of what had expired
-    pub(crate) dropped_trees: DroppedTrees,
     /// Tells in the log what runs much longer than it counts
     pub(crate) slow_runs: SlowRuns,
 }
@@ -339,7 +337,6 @@ impl<C> Platform<C> {
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
             bills: Bills::default(),
-            dropped_trees: DroppedTrees::default(),
             slow_runs: SlowRuns::default(),
             state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
             quorum_key_shares: QuorumKeyShareCache::default(),
@@ -382,7 +379,6 @@ impl<C> Platform<C> {
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
             bills: Bills::default(),
-            dropped_trees: DroppedTrees::default(),
             slow_runs: SlowRuns::default(),
             state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
             quorum_key_shares: QuorumKeyShareCache::default(),

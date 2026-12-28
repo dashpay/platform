@@ -178,6 +178,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 58)
                 add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 58)
                 drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 58)
+                clean_up_dropped_trees: 0,
             },
             ..DRIVE_VERSION_V10.methods.document
         },

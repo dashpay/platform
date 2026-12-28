@@ -5,6 +5,7 @@ pub mod v4;
 pub mod v5;
 pub mod v6;
 pub mod v7;
+pub mod v8;
 
 /// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
 /// fraction, and how long the gated feature is paused when it fires.
@@ -667,6 +668,19 @@ pub struct SystemLimits {
     /// `None` on protocol versions where the event does not run: those predating the `ttl`
     /// key, and 14 and 15, which remove expired windows inside writes.
     pub max_time_range_ttl_drops_per_block: Option<u16>,
+    /// What takes the place of `max_time_range_ttl_drops_per_block` in a block whose oldest expired
+    /// window is late by more than `late_time_range_ttl_window_ms`. It is more than all that blocks
+    /// can create on the average, so what is late is caught up with. `None` before protocol
+    /// version 18, whose blocks all drop equally many.
+    pub max_time_range_ttl_drops_per_late_block: Option<u16>,
+    /// How long after its time an expired window is late, see
+    /// `max_time_range_ttl_drops_per_late_block`.
+    pub late_time_range_ttl_window_ms: Option<u64>,
+    /// The most trees and entries of the queue of windows that one state transition may create under
+    /// `timeRange` indexes with a `ttl`, by what its document types allow. No single document can
+    /// create more, so this only keeps a batch from creating many times as much. `None` before
+    /// protocol version 18.
+    pub max_expiring_trees_per_transition: Option<u32>,
     /// Minimum time to live, in seconds, a document type may declare with its `ttl`
     /// keyword, enforced when a contract is registered or updated (full validation only,
     /// like `max_document_ttl_seconds`). A document the cleanup deletes before its writer
@@ -986,7 +1000,10 @@ mod tests {
             let limit = platform_version
                 .system_limits
                 .max_transitions_in_documents_batch;
-            let processing = &platform_version.drive_abci.methods.state_transition_processing;
+            let processing = &platform_version
+                .drive_abci
+                .methods
+                .state_transition_processing;
             assert_eq!(
                 limit > 1,
                 processing.process_batch.is_some(),

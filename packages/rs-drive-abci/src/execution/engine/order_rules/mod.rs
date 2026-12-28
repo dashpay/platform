@@ -20,7 +20,7 @@ use drive::grovedb::TransactionArg;
 
 pub use bill::Bill;
 pub(crate) use bill::Bills;
-pub(crate) use run_cost::{DroppedTrees, Entry, Expiry, ReadCost, RunRoom};
+pub(crate) use run_cost::{Entry, ReadCost, RunRoom};
 pub(crate) use slow_runs::SlowRuns;
 pub(crate) use v0::static_cost;
 
@@ -44,8 +44,6 @@ pub struct RanOrder<'a> {
     pub order: BlockOrder<'a>,
     /// The height of the block.
     pub height: u64,
-    /// Its time.
-    pub time_ms: TimestampMillis,
     /// Which of the transactions the block has, by their places.
     pub kept: &'a [bool],
 }
@@ -187,6 +185,13 @@ pub(crate) enum Length {
         /// The most that one may cost.
         longest_us: u64,
     },
+    /// None has, as it creates more that expires than blocks can remove.
+    TooManyTrees {
+        /// How many trees it may create that expire.
+        trees: u64,
+        /// The most that one may create.
+        most: u64,
+    },
 }
 
 impl<C> Platform<C> {
@@ -197,26 +202,19 @@ impl<C> Platform<C> {
     ///
     /// * `state_transition`: The transition.
     /// * `most`: How much of it matters. When there is more, the answer may be too small.
-    /// * `expiry`: Which time ranges have expired.
     /// * `costs`: What the parts cost.
     pub(crate) fn read_cost(
         &self,
         state_transition: &StateTransition,
         most: u64,
         transaction: TransactionArg,
-        expiry: Expiry,
         costs: &OrderCosts,
         platform_version: &PlatformVersion,
     ) -> Result<ReadCost, Error> {
         match platform_version.drive_abci.methods.engine.order_rules {
-            Some(0) => self.read_cost_v0(
-                state_transition,
-                most,
-                transaction,
-                expiry,
-                costs,
-                platform_version,
-            ),
+            Some(0) => {
+                self.read_cost_v0(state_transition, most, transaction, costs, platform_version)
+            }
             version => Err(unknown_version("read_cost", version)),
         }
     }
@@ -362,7 +360,6 @@ fn unknown_version(method: &str, version: Option<u16>) -> Error {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::run_cost::Expiry;
     pub(crate) use super::run_cost::{load_of, RunCost};
     use super::*;
     use crate::abci::check_tx;
@@ -570,24 +567,8 @@ pub(crate) mod tests {
     /// What a transaction costs the run of an order.
     pub(crate) fn run_cost<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> RunCost {
         let (transition, size) = (decoded(transaction), transaction.len());
-        let expiry = Expiry::Ignored;
-        let cost = platform.run_cost_v0(&transition, size, expiry, PlatformVersion::latest());
+        let cost = platform.run_cost_v0(&transition, size, PlatformVersion::latest());
         cost.unwrap()
-    }
-
-    /// What a transaction drops of expired time ranges in a block of this time.
-    pub(crate) fn drops<C: CoreRPCLike>(
-        platform: &Platform<C>,
-        transaction: &[u8],
-        time_ms: TimestampMillis,
-    ) -> u64 {
-        let (transition, size) = (decoded(transaction), transaction.len());
-        let expiry = Expiry::At {
-            time_ms,
-            room: u64::MAX,
-        };
-        let cost = platform.run_cost_v0(&transition, size, expiry, PlatformVersion::latest());
-        cost.unwrap().drops
     }
 
     /// The most that an order may cost.

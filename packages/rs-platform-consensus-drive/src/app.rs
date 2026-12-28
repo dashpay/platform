@@ -266,7 +266,6 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
         let crowded_out = self.platform.crowded_out(RanOrder {
             order,
             height: u64::try_from(ran.height).map_err(text)?,
-            time_ms: u64::try_from(ran.time.millis()).map_err(text)?,
             kept: ran.kept,
         });
         crowded_out.map_err(|error| error.to_string())

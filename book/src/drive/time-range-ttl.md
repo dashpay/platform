@@ -170,6 +170,39 @@ such entry to come due takes the old windows with it.
 backlog in one grid delays the physical removal of other grids' windows,
 never what a query can read: an expired window is not queryable either way.
 
+### From protocol version 18: smaller parts of more blocks
+
+Blocks come several times a second and are ordered before they run, so the
+end of each has to take a short and known time. The queue, the prepaid
+removal and the order of the drain stay as above. What differs:
+
+- **One batch**: a block collects all trees and entries that go and hands
+  them to GroveDB in one batch, so each tree above them is written once
+  (`drain_due_time_range_windows` 1).
+- **256 in a block** (`max_time_range_ttl_drops_per_block`), and up to 1,024
+  (`max_time_range_ttl_drops_per_late_block`) while the oldest window has
+  been expired for more than ten minutes (`late_time_range_ttl_window_ms`).
+- **Whoever creates counts the removal**: each tree under a TTL'd grid that a
+  document can create, and each queue entry, counts 400 microseconds towards
+  the time of its block (`OrderCosts::expiring_tree`). A `sys.random` value
+  that such an index holds counts too, as the next block files the document
+  anew under it.
+- **A limit for one state transition**: all its items together may create
+  5,316 trees and entries (`max_expiring_trees_per_transition`), as many as
+  the largest document can. One that could create more is refused by the
+  mempool (`StateTransitionMaxExpiringTreesExceededError`, 10605), and a
+  block leaves it out.
+- **Turns**: a transition that takes nearly all the time of an order or more
+  runs only in blocks whose height is divisible by 8.
+
+So blocks remove at least as much as anybody can create: an order that is
+full of documents creates at most about 280, and with a largest one in each
+eighth block fewer than 1,024.
+
+After the commit Drive flushes GroveDB before the storage of dropped trees is
+freed, when that would take longer than the flush (`clean_up_dropped_trees`
+1). Each node does so on its own, and no state root depends on it.
+
 ### Protocol versions 14 and 15: on write
 
 **Trigger** — deterministic and write-amortized: **every write** into a
@@ -190,16 +223,6 @@ uses the prepared state without further direct drops. Estimation performs
 neither cleanup nor its bookkeeping reads. Drops share the caller's
 transaction, so rollback restores both the removed paths and their redo
 records.
-
-**From protocol version 18** cleanup follows the state transition and not
-each document (`drain_expired_time_range_levels` 1, `WindowWrites`): in each
-grid the budget is the number of trees that the transition can create there
-itself, plus the floor of 32 once for all grids together. A document counts
-with the values that its lists really have; one that is deleted or consumed
-creates nothing. All drops of a transition go to GroveDB in one batch. A
-block that is ordered ahead counts them towards the time it has
-(`OrderCosts::expired_tree`), and the most that a transition could drop
-towards what it may cost at all.
 
 **Residue** — an index that stops receiving writes retains its remaining
 buckets, including any expired backlog, indefinitely.
@@ -273,8 +296,8 @@ still has to prove the row's membership after all its TTL entries drain.
 The flat-drop path-reuse contract (never re-create a dropped path before
 its record drains) holds because bucket paths embed their window start,
 and writes never target expired windows. The host side:
-drive-abci calls `flush_pending_prefix_drops` after committing each
-block's transaction and once at startup, completing reclamation a crash
+Drive calls `flush_pending_prefix_drops` after each block's transaction is
+committed (`Drive::clean_up_dropped_trees`) and once at startup, completing reclamation a crash
 may have interrupted.
 
 ## Fee mechanics

@@ -57,10 +57,6 @@
 //! prepaid, tree by tree, by the writes that create the trees, and only the walkers'
 //! bookkeeping reads stay unbilled.
 
-mod batch;
-
-pub use batch::{WindowWrites, WrittenDocument};
-
 use crate::drive::document::index_level_tree_types::index_level_tree_types_with_continuation_demotion;
 use crate::drive::document::paths::contract_document_type_path_vec;
 use crate::drive::document::time_range_ttl_windows::paths::window_start_of_key;
@@ -169,17 +165,6 @@ pub(crate) fn time_range_ttl_drop_budget(
         )))
 }
 
-fn require_transaction(transaction: TransactionArg) -> Result<(), Error> {
-    match transaction {
-        Some(_) => Ok(()),
-        None => Err(Error::Drive(DriveError::CorruptedCodeExecution(
-            "TTL drainage must run inside the caller's transaction so it rolls back with the \
-             batch it prepares; open one before preparing operations on a document type with a \
-             TTL'd index",
-        ))),
-    }
-}
-
 impl Drive {
     /// Prepare a document write before generating any mutations. Batch
     /// callers must prepare ALL documents first, then use the operation
@@ -189,38 +174,17 @@ impl Drive {
         &self,
         contract: &DataContract,
         document_type: DocumentTypeRef,
-        written: WrittenDocument,
         block_time_ms: u64,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        match platform_version
-            .drive
-            .methods
-            .document
-            .drain_expired_time_range_levels
-        {
-            0 => self.drain_expired_time_range_levels(
-                document_type.index_structure(),
-                &contract_document_type_path_vec(
-                    contract.id_ref().as_bytes(),
-                    document_type.name(),
-                ),
-                block_time_ms,
-                transaction,
-                platform_version,
-            ),
-            1 => {
-                let mut writes = WindowWrites::default();
-                writes.add_document(contract, document_type, written);
-                self.drop_expired_windows(&writes, block_time_ms, transaction, platform_version)
-            }
-            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "prepare_document_time_range_ttl".to_string(),
-                known_versions: vec![0, 1],
-                received: version,
-            })),
-        }
+        self.drain_expired_time_range_levels(
+            document_type.index_structure(),
+            &contract_document_type_path_vec(contract.id_ref().as_bytes(), document_type.name()),
+            block_time_ms,
+            transaction,
+            platform_version,
+        )
     }
 
     /// Whether a removal walker should process the time-range entry at
@@ -379,7 +343,13 @@ impl Drive {
                     // document mutations never landed. Refuse instead:
                     // every applying entry point opens a transaction
                     // before it prepares.
-                    require_transaction(transaction)?;
+                    if transaction.is_none() {
+                        return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                            "TTL drainage must run inside the caller's transaction so it \
+                             rolls back with the batch it prepares; open one before \
+                             preparing operations on a document type with a TTL'd index",
+                        )));
+                    }
                     let mut level_path = contract_document_type_path.to_vec();
                     level_path.push(name.as_bytes().to_vec());
                     self.drain_expired_time_range_buckets(
