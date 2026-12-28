@@ -599,7 +599,16 @@ pub(crate) fn document_carries(
     document_type: DocumentTypeRef,
     property: &str,
 ) -> bool {
-    match document.properties().get(property) {
+    is_carried(document.properties().get(property), document_type, property)
+}
+
+/// Whether a document with this value for `property` carries it ([`document_carries`]).
+pub(crate) fn is_carried(
+    value: Option<&Value>,
+    document_type: DocumentTypeRef,
+    property: &str,
+) -> bool {
+    match value {
         None | Some(Value::Null) => false,
         Some(Value::Array(elements)) if elements.is_empty() => {
             typed_array_property(document_type.flattened_properties(), property).is_none()

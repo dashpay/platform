@@ -86,7 +86,7 @@ use dpp::voting::vote_polls::VotePoll;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use drive::drive::contract::DataContractFetchInfo;
-use drive::drive::document::index_levels::{values_of, IndexLevels};
+use drive::drive::document::index_levels::{values_of, IndexLevels, SentValues};
 use drive::drive::document::time_range_ttl_windows::created_trees::expiring_trees_of_document;
 use drive::drive::identity::key::fetch::{IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap};
 use drive::grovedb::TransactionArg;
@@ -389,12 +389,8 @@ impl<C> Reads<'_, C> {
 
     /// The trees that a new or changed document of this type may create in windows that expire. The
     /// time that a later block takes to remove them counts here, so no more come than can go.
-    fn add_expiring_trees(
-        &mut self,
-        document_type: DocumentTypeRef<'_>,
-        counts: impl Fn(&str) -> Option<u64>,
-    ) {
-        let trees = expiring_trees_of_document(document_type, counts);
+    fn add_expiring_trees(&mut self, document_type: DocumentTypeRef<'_>, data: SentValues<'_>) {
+        let trees = expiring_trees_of_document(document_type, data);
         self.trees = self.trees.saturating_add(trees);
         self.add(trees, self.costs.expiring_tree);
     }
@@ -413,14 +409,14 @@ impl<C> Reads<'_, C> {
         self.add_levels(levels_of(transition, contract, document_type));
         match transition {
             DocumentTransition::Create(create) => {
-                self.add_expiring_trees(document_type, |path| count_at(create.data(), path))
+                self.add_expiring_trees(document_type, Some(create.data()))
             }
             DocumentTransition::Replace(replace) => {
-                self.add_expiring_trees(document_type, |path| count_at(replace.data(), path))
+                self.add_expiring_trees(document_type, Some(replace.data()))
             }
             DocumentTransition::Transfer(_)
             | DocumentTransition::UpdatePrice(_)
-            | DocumentTransition::Purchase(_) => self.add_expiring_trees(document_type, |_| None),
+            | DocumentTransition::Purchase(_) => self.add_expiring_trees(document_type, None),
             DocumentTransition::Delete(_)
             | DocumentTransition::IndexOnlyDelete(_)
             | DocumentTransition::Erase(_) => {}
@@ -512,7 +508,7 @@ impl<C> Reads<'_, C> {
                 true => u64::from(limits.max_choose_first_candidates),
                 false => 0,
             };
-            let lookups = lookups_of(document_type, candidates, |path| count_at(data, path));
+            let lookups = lookups_of(document_type, candidates, Some(data));
             self.add(lookups.references, self.costs.reference);
             self.add(lookups.candidates, self.costs.candidate_compared);
             others.extend(named_by_values(document_type, data));
@@ -607,7 +603,7 @@ impl<C> Reads<'_, C> {
             .system_limits
             .max_choose_first_candidates;
         for (holder, reference) in document_type.reference_declarations() {
-            let values = values_of(holder, &reference, |path| count_at(data, path));
+            let values = values_of(holder, &reference, Some(data));
             let leaves = reference.target().map(|target| target.leaves());
             for leaf in leaves.into_iter().flatten() {
                 if let Some(one) = leaf.as_any_document_reference() {
@@ -886,7 +882,7 @@ impl<C> Platform<C> {
                     let contract = &contract.contract;
                     reads.add_levels(levels_of_moderation(contract, moderation.action()));
                     if let Some(written) = written_by_moderation(contract, moderation.action()) {
-                        reads.add_expiring_trees(written, |_| None);
+                        reads.add_expiring_trees(written, None);
                     }
                     let (content, passes) = content_of_moderation(
                         contract,
@@ -1037,21 +1033,17 @@ fn levels_of(
 ) -> IndexLevels {
     match transition {
         DocumentTransition::Create(create) => {
-            IndexLevels::of_new_document(contract, document_type, |path| {
-                count_at(create.data(), path)
-            })
+            IndexLevels::of_new_document(contract, document_type, Some(create.data()))
         }
         DocumentTransition::Delete(_)
         | DocumentTransition::IndexOnlyDelete(_)
         | DocumentTransition::Erase(_) => IndexLevels::of_removed_document(document_type),
         DocumentTransition::Replace(replace) => {
-            IndexLevels::of_changed_document(document_type, |path| count_at(replace.data(), path))
+            IndexLevels::of_changed_document(document_type, Some(replace.data()))
         }
         DocumentTransition::Transfer(_)
         | DocumentTransition::UpdatePrice(_)
-        | DocumentTransition::Purchase(_) => {
-            IndexLevels::of_changed_document(document_type, |_| None)
-        }
+        | DocumentTransition::Purchase(_) => IndexLevels::of_changed_document(document_type, None),
     }
 }
 
@@ -1074,14 +1066,14 @@ fn levels_of_moderation(
         ContractUserModerationAction::ChangeDocumentFields {
             document_type_name, ..
         } => of_type(document_type_name, |document_type| {
-            IndexLevels::of_changed_document(document_type, |_| None)
+            IndexLevels::of_changed_document(document_type, None)
         }),
         ContractUserModerationAction::RestoreDocument {
             document_type_name, ..
         } => contract
             .document_type_optional_for_name(document_type_name)
             .map_or(IndexLevels::default(), |document_type| {
-                IndexLevels::of_new_document(contract, document_type, |_| None)
+                IndexLevels::of_new_document(contract, document_type, None)
             }),
         // The last approval deletes a document, and the approval does not tell of which type.
         ContractUserModerationAction::ApproveTeamAction { .. } => contract
@@ -1206,15 +1198,14 @@ struct Lookups {
 }
 
 /// Those of the references of a type, each of which may have to be compared with so many documents.
-/// `counts` tells how many values a list has.
 fn lookups_of(
     document_type: DocumentTypeRef<'_>,
     most_candidates: u64,
-    counts: impl Fn(&str) -> Option<u64>,
+    data: SentValues<'_>,
 ) -> Lookups {
     let mut lookups = Lookups::default();
     for (holder, reference) in document_type.reference_declarations() {
-        let values = values_of(holder, &reference, &counts);
+        let values = values_of(holder, &reference, data);
         let leaves = reference.target().map(|target| target.leaves());
         let leaves = leaves.unwrap_or_default();
         let each = values.saturating_mul(leaves.len().max(1) as u64);
@@ -1352,14 +1343,6 @@ fn named_by_contract(
     named
 }
 
-/// How many values a document has in a list. Nothing if there is no such list, or none that is known.
-fn count_at(data: &BTreeMap<String, Value>, path: &str) -> Option<u64> {
-    match data.get_optional_at_path(path) {
-        Ok(Some(Value::Array(values))) => Some(values.len() as u64),
-        _ => None,
-    }
-}
-
 /// The contracts that the values of a document name.
 fn named_by_values(
     document_type: DocumentTypeRef<'_>,
@@ -1401,8 +1384,11 @@ mod tests {
     use dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
     use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+    use dpp::state_transition::batch_transition::batched_transition::document_create_transition::DocumentCreateTransitionV0;
+    use dpp::state_transition::batch_transition::batched_transition::document_replace_transition::DocumentReplaceTransitionV0;
     use dpp::state_transition::batch_transition::batched_transition::{
-        DocumentPurchaseTransition, DocumentTransferTransition, DocumentUpdatePriceTransition,
+        DocumentCreateTransition, DocumentPurchaseTransition, DocumentReplaceTransition,
+        DocumentTransferTransition, DocumentUpdatePriceTransition,
     };
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
@@ -1578,7 +1564,7 @@ mod tests {
         let shop = shop();
         let of = |name: &str| {
             let document_type = shop.document_type_for_name(name).unwrap();
-            IndexLevels::of_new_document(&shop, document_type, |_| None)
+            IndexLevels::of_new_document(&shop, document_type, None)
         };
         assert_eq!(of("post"), levels(1 + 2 + 1, 0), "those of its likes too");
         assert_eq!(of("like"), levels(3, 0));
@@ -1586,8 +1572,9 @@ mod tests {
         assert_eq!(of("order"), levels(0, 3), "the voucher goes");
         assert_eq!(of("orders"), levels(0, 5 * 3 + 3), "each voucher goes");
         let orders = shop.document_type_for_name("orders").unwrap();
-        let of_two = |path: &str| (path == "codes").then_some(2);
-        let of_two = IndexLevels::of_new_document(&shop, orders, of_two);
+        let two = Value::Array(vec![Value::Identifier([1; 32]), Value::Identifier([2; 32])]);
+        let two = BTreeMap::from([("codes".to_string(), two)]);
+        let of_two = IndexLevels::of_new_document(&shop, orders, Some(&two));
         assert_eq!(of_two, levels(0, 2 * 3 + 3), "it names no more");
     }
 
@@ -1603,6 +1590,54 @@ mod tests {
         for change in changes {
             assert_eq!(levels_of(&change, &shop, voucher), levels(3, 3));
         }
+    }
+
+    /// Nothing is written there, as far as the transition tells which values the document has.
+    #[test]
+    fn should_not_count_an_index_that_leaves_the_document_out() {
+        let text = |position: u8| json!({ "type": "string", "maxLength": 9, "position": position });
+        let content = json!({
+            "$formatVersion": "1", "id": Identifier::from([9; 32]),
+            "ownerId": Identifier::from([9; 32]), "version": 1,
+            "documentSchemas": { "note": {
+                "type": "object", "properties": { "tag": text(0), "group": text(1) },
+                "indices": [
+                    { "name": "byTag", "properties": [{ "tag": "asc" }] },
+                    {
+                        "name": "byGroup", "skipIfAbsent": true,
+                        "properties": [{ "group": "asc" }, { "tag": "asc" }],
+                    },
+                ],
+                "required": ["tag"], "additionalProperties": false,
+            } },
+        });
+        let contract = DataContract::from_json(content, true, PlatformVersion::latest()).unwrap();
+        let note = contract.document_type_for_name("note").unwrap();
+        for (names, written) in [(vec!["tag"], 1), (vec!["tag", "group"], 3)] {
+            let text = |name: &&str| (name.to_string(), Value::Text("a".to_string()));
+            let data: BTreeMap<_, _> = names.iter().map(text).collect();
+            let create = DocumentTransition::Create(DocumentCreateTransition::V0(
+                DocumentCreateTransitionV0 {
+                    data: data.clone(),
+                    ..Default::default()
+                },
+            ));
+            assert_eq!(levels_of(&create, &contract, note), levels(written, 0));
+            let replace = DocumentTransition::Replace(DocumentReplaceTransition::V0(
+                DocumentReplaceTransitionV0 {
+                    data,
+                    ..Default::default()
+                },
+            ));
+            assert_eq!(levels_of(&replace, &contract, note), levels(written, 3));
+        }
+        let change = ContractUserModerationAction::ChangeDocumentFields {
+            document_type_name: "note".to_string(),
+            document_id: Default::default(),
+            fields: Default::default(),
+            reason: Default::default(),
+        };
+        assert_eq!(levels_of_moderation(&contract, &change), levels(3, 3));
     }
 
     #[test]
@@ -1651,7 +1686,7 @@ mod tests {
         let shop = shop();
         let of = |name: &str| {
             let document_type = shop.document_type_for_name(name).unwrap();
-            lookups_of(document_type, 1_000, |_| None).references
+            lookups_of(document_type, 1_000, None).references
         };
         assert_eq!((of("post"), of("like"), of("order")), (0, 1, 1));
 
@@ -1684,7 +1719,7 @@ mod tests {
         let version = PlatformVersion::latest();
         let contract = DataContract::from_json(content, false, version).unwrap();
         let note = contract.document_type_for_name("note").unwrap();
-        assert_eq!(lookups_of(note, 1_000, |_| None).references, 3);
+        assert_eq!(lookups_of(note, 1_000, None).references, 3);
         let named = Identifier::from([9; 32]);
         assert_eq!(named_by_document_type(note), BTreeSet::from([named]));
         let who = Identifier::from([7; 32]);

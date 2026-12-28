@@ -20,6 +20,7 @@ use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod clean_up;
+mod left_out_values;
 
 const SECOND: u64 = 1_000;
 const START: u64 = 1_000_000 * SECOND;
@@ -277,7 +278,11 @@ struct Notes<'a> {
 
 impl Notes<'_> {
     fn insert(&self, note: &Document, time_ms: u64, transaction: &Transaction) {
-        let document_type = self.contract.document_type_for_name("note").unwrap();
+        self.insert_of("note", note, time_ms, transaction)
+    }
+
+    fn insert_of(&self, name: &str, note: &Document, time_ms: u64, transaction: &Transaction) {
+        let document_type = self.contract.document_type_for_name(name).unwrap();
         let flags = StorageFlags::optional_default_as_cow();
         let owned_document_info = OwnedDocumentInfo {
             document_info: DocumentRefInfo((note, flags)),
@@ -724,10 +729,8 @@ fn should_count_the_trees_and_entries_that_a_document_creates() {
             let properties = note.properties_mut();
             properties.insert("tags".to_string(), Value::Array(tags[..count].to_vec()));
             properties.insert("group".to_string(), Value::Text("g".to_string()));
-            let most = expiring_trees_of_document(document_type, |path| {
-                (path == "tags").then_some(count as u64)
-            });
-            let of_the_type = expiring_trees_of_document(document_type, |_| None);
+            let most = expiring_trees_of_document(document_type, Some(note.properties()));
+            let of_the_type = expiring_trees_of_document(document_type, None);
             assert!(most <= of_the_type, "{kind}");
             let before = count_all();
             notes.insert(&note, time_ms, &block);
@@ -850,8 +853,8 @@ fn should_count_the_trees_that_the_draw_of_a_value_creates() {
             version,
         );
         assert_eq!(drawn.unwrap(), 1);
-        // At worst none of the first ones is of use any more.
-        let most = expiring_trees_of_document(document_type, |_| None);
+        // At worst none of the first ones is of use any more. The creation has no value for the draw.
+        let most = expiring_trees_of_document(document_type, Some(note.properties()));
         let work = u64::from(document_type.random_draw_work());
         assert!(created + count_all() <= most, "{kind}: {created} of {most}");
         assert!(created <= most - 2 * work, "{kind}");
@@ -1187,7 +1190,7 @@ fn should_let_the_largest_document_create_all_its_trees() {
     };
     let contract = largest(20, 2).unwrap().data_contract_owned();
     let document_type = contract.document_type_for_name("note").unwrap();
-    let most = expiring_trees_of_document(document_type, |_| None);
+    let most = expiring_trees_of_document(document_type, None);
     let limits = &PlatformVersion::latest().system_limits;
     let allowed = limits.max_expiring_trees_per_transition.unwrap();
     assert_eq!(most, u64::from(allowed));
