@@ -361,7 +361,21 @@ async fn should_process_every_form_of_address_witness_alike_under_both_generatio
     assert_refused_witness(&results[1]);
 }
 
-/// An identity with ML-DSA-65 keys, 0 its master key, and the signer of their proofs
+/// The key type of the master key of a test identity whose other keys are of `key_type`: the
+/// same for a classical type, and ML_DSA_65_ECDSA_P384 for a post-quantum one, as protocol
+/// version 16 takes no master key of the types the tests use for the other keys.
+pub(in crate::execution::validation::state_transition) fn master_key_type(
+    key_type: KeyType,
+) -> KeyType {
+    if key_type.initial_protocol_version() < 16 {
+        key_type
+    } else {
+        KeyType::ML_DSA_65_ECDSA_P384
+    }
+}
+
+/// An identity whose keys are of `key_type`, but for its master key, key 0, which is of
+/// [`master_key_type`], and the signer of their proofs
 pub(in crate::execution::validation::state_transition) fn identity_with_keys(
     seed: u64,
     key_type: KeyType,
@@ -375,12 +389,16 @@ pub(in crate::execution::validation::state_transition) fn identity_with_keys(
         (1, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
         (2, Purpose::TRANSFER, SecurityLevel::CRITICAL),
     ] {
-        let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+        let (key, private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
             id,
             &mut rng,
             purpose,
             security_level,
-            key_type,
+            if security_level == SecurityLevel::MASTER {
+                master_key_type(key_type)
+            } else {
+                key_type
+            },
             None,
             platform_version,
         )
@@ -530,11 +548,15 @@ async fn should_process_proofs_of_possession_alike_under_both_generations() {
     for valid in [0, 2, 3, 5, 7, 9] {
         assert_successful(&results[valid]);
     }
-    for refused in [1, 4, 8] {
+    // The tampered proof is that of the new identity's master key, or of the key an update adds
+    for refused in [1, 4] {
         assert_unpaid_signature_error(&results[refused], |error| {
-            matches!(error, SignatureError::BasicMLDSAError(_))
+            matches!(error, SignatureError::BasicMLDSAECDSAP384Error(_))
         });
     }
+    assert_unpaid_signature_error(&results[8], |error| {
+        matches!(error, SignatureError::BasicMLDSAError(_))
+    });
     assert_matches!(
         results[6],
         StateTransitionExecutionResult::PaidConsensusError {

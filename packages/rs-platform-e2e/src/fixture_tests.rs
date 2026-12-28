@@ -52,9 +52,17 @@ fn should_validate_the_erasable_notes_contract() {
 
 #[tokio::test]
 async fn should_create_valid_signing_keys_for_both_protocols() {
-    for (pv, ty) in [
-        (PlatformVersion::latest(), KeyType::ML_DSA_65),
-        (PlatformVersion::get(15).unwrap(), KeyType::ECDSA_SECP256K1),
+    for (pv, master_ty, ty) in [
+        (
+            PlatformVersion::latest(),
+            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_DSA_65,
+        ),
+        (
+            PlatformVersion::get(15).unwrap(),
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_SECP256K1,
+        ),
     ] {
         let keys = key_set(&mut StdRng::seed_from_u64(123), pv).unwrap();
         let signer = signer(&keys);
@@ -70,7 +78,7 @@ async fn should_create_valid_signing_keys_for_both_protocols() {
                 ),
                 (
                     i as u32,
-                    ty,
+                    if i == 0 { master_ty } else { ty },
                     [MASTER, CRITICAL, HIGH, CRITICAL][i],
                     if i == 3 { TRANSFER } else { AUTHENTICATION }
                 )

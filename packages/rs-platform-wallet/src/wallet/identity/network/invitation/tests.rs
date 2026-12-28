@@ -900,11 +900,11 @@ mod classical_dashpay_pair {
                 0,
                 key(
                     0,
-                    KeyType::ML_DSA_65,
+                    KeyType::SLH_DSA_SHA2_128S,
                     Purpose::AUTHENTICATION,
                     SecurityLevel::MASTER,
                     None,
-                    dpp::util::ml_dsa_65::public_key_from_seed(&[3; 32]),
+                    dpp::util::slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
                 ),
             ),
             (

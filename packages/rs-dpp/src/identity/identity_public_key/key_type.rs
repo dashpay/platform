@@ -103,7 +103,8 @@ pub enum KeyType {
     /// `id-MLDSA65-ECDSA-P384-SHA512` of RFC 10073: a signature verifies only if both halves
     /// do, so the key holds while either scheme holds. The public key is 2,001 bytes (the
     /// ML-DSA-65 key, then the compressed point) and the signature 3,405. It is a post-quantum
-    /// key and is registered wherever an ML_DSA_65 key is. Exists from protocol version 16
+    /// key and is registered wherever an ML_DSA_65 key is, and at MASTER. Exists from protocol
+    /// version 16
     /// (`ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`).
     ML_DSA_65_ECDSA_P384 = 11,
     /// An ML-DSA-44 public key (FIPS 204), the smaller parameter set beside ML_DSA_65: security
