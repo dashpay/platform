@@ -40,6 +40,7 @@ use key_wallet::transaction_checking::transaction_context::TransactionContext;
 use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet_manager::WalletInterface;
 
 use super::accessors::is_watch_only_contact;
 use super::{run_blocking_load, PlatformWalletManager};
@@ -185,6 +186,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
             // After the sends, so a payment that took a lock's input first keeps it. The locks are
             // not added to `pending_resends`: the host's catch-up sends them.
+            let mut instant_locks = Vec::new();
             if !tracked_asset_locks.is_empty() {
                 let replay = replay_unsettled_lock_spends(
                     &mut wallet,
@@ -200,6 +202,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     contested = replay.contested,
                     "load: replayed unsettled asset lock spends"
                 );
+                instant_locks = replay.instant_locks;
             }
 
             let wallet_id = wallet.compute_wallet_id();
@@ -404,6 +407,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     break 'load;
                 }
                 commits = self.commits.register(wallet_id);
+                // Before anything can spend the change, so the event of the lock, which stores the
+                // coins of its transaction, is ahead of the event of that payment.
+                for instant_lock in instant_locks {
+                    wm.process_instant_send_lock(instant_lock);
+                }
                 if !load_locks.is_empty() {
                     load_locks_by_wallet.insert(wallet_id, load_locks);
                 }

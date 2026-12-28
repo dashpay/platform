@@ -25,7 +25,6 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 
 use super::manager::AssetLockManager;
 use super::registration_slot::registration_slot;
-use super::sync::tracking::with_coins_of_ended_locks;
 use super::tracked::AssetLockStatus;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -193,7 +192,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await;
         match advanced {
             Ok(Some(changes)) => {
-                let changes = with_coins_of_ended_locks(&*self.core.read_info().await?, changes);
                 if let Err(error) = self.persister.store_or_owe(changes) {
                     tracing::warn!(
                         outpoint = %out_point,

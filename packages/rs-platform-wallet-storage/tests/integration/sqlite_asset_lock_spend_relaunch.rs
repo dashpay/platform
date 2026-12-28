@@ -150,6 +150,8 @@ struct Heard {
     proof: bool,
     /// The Core event of the InstantSend lock is stored.
     instant_lock: bool,
+    /// A payment spent the change of the lock.
+    change_spent: bool,
     /// Platform used the lock.
     consumed: bool,
 }
@@ -178,8 +180,21 @@ async fn should_keep_the_coins_of_a_replayed_lock_consumed_before_any_core_event
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_the_coins_of_a_replayed_lock_its_instant_lock_settled() {
+    for proof in [false, true] {
+        check_the_launch_after_a_replayed_lock(Heard {
+            proof,
+            instant_lock: !proof,
+            ..Heard::default()
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_bring_back_the_spent_change_of_a_replayed_lock() {
     check_the_launch_after_a_replayed_lock(Heard {
-        instant_lock: true,
+        proof: true,
+        change_spent: true,
         ..Heard::default()
     })
     .await;
@@ -240,7 +255,28 @@ async fn check_the_launch_after_a_replayed_lock(heard: Heard) {
             .await
             .process_mempool_transaction(&lock, Some(instant_lock))
             .await;
+    }
+    if heard.instant_lock || heard.proof {
         wait_for_row(&persister, "core_instant_locks", lock.txid()).await;
+    }
+    if heard.change_spent {
+        let payment = transaction(
+            change,
+            vec![TxOut {
+                value: COIN - CREDIT - 2 * FEE,
+                script_pubkey: ScriptBuf::new_p2pkh(&dashcore::PubkeyHash::from_byte_array(
+                    [8; 20],
+                )),
+            }],
+        );
+        wallet
+            .wallet_manager()
+            .write()
+            .await
+            .process_mempool_transaction(&payment, None)
+            .await;
+        assert_eq!(outpoints(&wallet).await, [], "the payment took the change");
+        wait_for_row(&persister, "core_transactions", payment.txid()).await;
     }
     if heard.consumed {
         consume_asset_lock_for_test(&wallet, &OutPoint::new(lock.txid(), 0)).await;
@@ -252,11 +288,15 @@ async fn check_the_launch_after_a_replayed_lock(heard: Heard) {
     let manager = relaunch(&persister).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
     let coins = coins(&wallet).await;
-    assert_eq!(coins.keys().collect::<Vec<_>>(), [&change]);
-    assert_eq!(
-        coins[&change].is_instantlocked,
-        heard.proof || heard.instant_lock,
-        "the change stays final"
-    );
+    if heard.change_spent {
+        assert!(coins.is_empty(), "a spent coin is back: {coins:?}");
+    } else {
+        assert_eq!(coins.keys().collect::<Vec<_>>(), [&change]);
+        assert_eq!(
+            coins[&change].is_instantlocked,
+            heard.proof || heard.instant_lock,
+            "the change stays final"
+        );
+    }
     close(manager, wallet, persister).await;
 }

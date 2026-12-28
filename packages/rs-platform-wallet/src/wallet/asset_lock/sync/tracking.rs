@@ -536,6 +536,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.advance_asset_lock_status_with(out_point, |_| Some(new_status), proof)
             .await
             .map(|advanced| advanced.expect("an unconditional advance always applies"))
+            .map(|changes| changes.asset_locks.unwrap_or_default())
     }
 
     pub(crate) async fn advance_asset_lock_status_if(
@@ -544,7 +545,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
         proof: Option<AssetLockProof>,
-    ) -> WalletResult<Option<AssetLockChangeSet>> {
+    ) -> WalletResult<Option<PlatformWalletChangeSet>> {
         self.advance_asset_lock_status_with(
             out_point,
             |row| expected(&row.status).then_some(new_status),
@@ -571,7 +572,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             )
             .await?;
         if let Some(changes) = advanced {
-            self.queue_asset_lock_changeset(changes);
+            self.queue_changeset(changes);
         }
         Ok(())
     }
@@ -579,13 +580,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Move the row to the status `decide` derives from the current row, attaching `proof` when
     /// there is one; a row that becomes consumed holds no proof any longer. `decide` runs under
     /// the write that applies its answer, so the row it reads cannot change before the write.
-    /// `None` leaves the row as it is and returns `Ok(None)`.
+    /// `None` leaves the row as it is and returns `Ok(None)`. What it returns is all there is to
+    /// store: a row that ends comes with its coins, read under the same write
+    /// ([`with_coins_of_ended_locks`]).
     pub(crate) async fn advance_asset_lock_status_with(
         &self,
         out_point: &OutPoint,
         decide: impl FnOnce(&TrackedAssetLock) -> Option<AssetLockStatus>,
         proof: Option<AssetLockProof>,
-    ) -> WalletResult<Option<AssetLockChangeSet>> {
+    ) -> WalletResult<Option<PlatformWalletChangeSet>> {
         let mut info = self.core.write_info().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
@@ -634,7 +637,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status != AssetLockStatus::Built {
             self.release_resume_dispatch_claims(out_point);
         }
-        Ok(Some(cs))
+        Ok(Some(with_coins_of_ended_locks(&info, cs)))
     }
 
     fn release_resume_dispatch_claims(&self, out_point: &OutPoint) {
@@ -650,7 +653,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
-    ) -> WalletResult<Option<AssetLockChangeSet>> {
+    ) -> WalletResult<Option<PlatformWalletChangeSet>> {
         let mut info = self.core.write_info().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
@@ -676,7 +679,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         let mut cs = AssetLockChangeSet::default();
         cs.asset_locks.insert(*out_point, (&*entry).into());
-        Ok(Some(cs))
+        Ok(Some(with_coins_of_ended_locks(&info, cs)))
     }
 
     pub(crate) fn rejected_chain_proof_needs_invalidation(
@@ -763,8 +766,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         };
         match advanced {
-            Ok(Some(cs)) => {
-                self.queue_asset_lock_changeset(cs);
+            Ok(Some(changes)) => {
+                self.queue_changeset(changes);
                 tracing::warn!(
                     outpoint = %out_point,
                     new_status = ?status,

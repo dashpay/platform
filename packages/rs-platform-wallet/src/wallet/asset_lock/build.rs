@@ -2189,8 +2189,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             })
             .await?;
-        if let Some(cs_broadcast) = advanced {
-            self.queue_asset_lock_changeset(cs_broadcast);
+        if let Some(broadcast) = advanced {
+            self.queue_changeset(broadcast);
         }
 
         Ok((path, out_point))

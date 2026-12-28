@@ -750,7 +750,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 )
                 .await?
             {
-                self.queue_asset_lock_changeset(changes);
+                self.queue_changeset(changes);
             }
         }
 

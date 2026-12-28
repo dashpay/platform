@@ -3,6 +3,8 @@
 
 use crate::test_support::prelude::*;
 
+use std::time::Instant;
+
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -16,7 +18,7 @@ use key_wallet::transaction_checking::TransactionType;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::Utxo;
 
-use crate::changeset::{ClientWalletStartState, IdentityManagerStartState};
+use crate::changeset::{ClientWalletStartState, CoreChangeSet, IdentityManagerStartState};
 use crate::test_support::block_rescan::{process_block_once, see_in_mempool, transaction_spending};
 use crate::test_support::{NoopTestEventHandler, RecordingPersister};
 use crate::wallet::asset_lock::restored_record::held_output_details;
@@ -228,6 +230,20 @@ impl Loaded {
         wallet.balance().total()
     }
 
+    /// The first changeset the event adapter stores with a transaction in it.
+    async fn first_stored_transaction(&self) -> CoreChangeSet {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let stored = self.manager.persister.stored_changesets();
+            let mut core = stored.into_iter().filter_map(|changes| changes.core);
+            if let Some(core) = core.find(|core| !core.account_records.is_empty()) {
+                return core;
+            }
+            assert!(Instant::now() < deadline, "no transaction is stored");
+            tokio::task::yield_now().await;
+        }
+    }
+
     async fn mine(&self, transaction: &Transaction, height: u32) {
         let block = Block::dummy(height, vec![transaction.clone()]);
         process_block_once(&self.manager.wallet_manager, self.wallet_id, &block, height).await;
@@ -237,6 +253,10 @@ impl Loaded {
 fn credit_pool_top(accounts: &key_wallet::account::ManagedAccountCollection) -> Option<u32> {
     let account = accounts.identity_registration.as_ref().unwrap();
     account.managed_account_type().address_pools()[0].highest_generated()
+}
+
+fn outpoints_of(coins: &[Utxo]) -> Vec<OutPoint> {
+    coins.iter().map(|coin| coin.outpoint).collect()
 }
 
 fn change_of(lock: &Transaction) -> OutPoint {
@@ -264,7 +284,10 @@ fn row(transaction: &Transaction, status: AssetLockStatus) -> TrackedAssetLock {
 fn proven_row(transaction: &Transaction, status: AssetLockStatus) -> TrackedAssetLock {
     TrackedAssetLock {
         proof: Some(AssetLockProof::Instant(InstantAssetLockProof::new(
-            InstantLock::default(),
+            InstantLock {
+                txid: transaction.txid(),
+                ..InstantLock::default()
+            },
             transaction.clone(),
             0,
         ))),
@@ -476,6 +499,66 @@ async fn should_restore_the_finality_of_the_change_from_the_proof() {
     }
 }
 
+/// A payment can spend the change from here on, so the store must not still have the inputs. A host
+/// that keeps them until the block has the lock replayed, and stored, at each launch.
+#[tokio::test]
+async fn should_store_a_replayed_lock_once_its_proof_shows_the_network_took_it() {
+    let (mut host, coins) = Host::holding(1).await;
+    let lock = host.lock_spending(&coins, COIN, 0);
+    let change = change_of(&lock);
+    host.locks = vec![proven_row(&lock, AssetLockStatus::InstantSendLocked)];
+
+    for _launch in 0..2 {
+        let core = host.load().await.first_stored_transaction().await;
+
+        assert_eq!(outpoints_of(&core.spent_utxos), coins);
+        assert_eq!(outpoints_of(&core.new_utxos), [change]);
+        let locked: Vec<_> = core.instant_locks_for_non_final_records.keys().collect();
+        assert_eq!(locked, [&lock.txid()]);
+        // What a host behind the FFI reads the coins from.
+        let funding = core
+            .account_records
+            .iter()
+            .find(|record| !record.input_details.is_empty())
+            .unwrap();
+        assert_eq!(funding.txid, lock.txid());
+        assert!(matches!(
+            funding.context,
+            TransactionContext::InstantSend(_)
+        ));
+        assert!(core.utxo_credit_verdicts.is_empty(), "the change is held");
+    }
+}
+
+/// It may never have been sent, and a stored spend would outlive its row.
+#[tokio::test]
+async fn should_not_store_a_replayed_lock_without_a_proof_before_its_block() {
+    let (mut host, coins) = Host::holding(1).await;
+    let lock = host.lock_spending(&coins, COIN, 0);
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        host.locks = vec![row(&lock, status)];
+        let loaded = host.load().await;
+
+        loaded.mine(&lock, 101).await;
+
+        let first = loaded.first_stored_transaction().await;
+        assert!(first.account_records[0].is_confirmed());
+    }
+}
+
+/// iOS lists a lock past `Broadcast` with its other unconfirmed sends, so it is replayed there.
+#[tokio::test]
+async fn should_restore_the_finality_of_a_lock_the_host_lists_as_an_unconfirmed_send() {
+    let (mut host, coins) = Host::holding(1).await;
+    let lock = host.lock_spending(&coins, COIN, 0);
+    host.sends = vec![lock.clone()];
+    host.locks = vec![proven_row(&lock, AssetLockStatus::InstantSendLocked)];
+
+    let loaded = host.load().await;
+
+    assert!(loaded.coins().await[&change_of(&lock)].is_instantlocked);
+}
+
 #[tokio::test]
 async fn should_use_the_proof_of_any_row_that_shares_the_transaction() {
     for proven_vout in [0, 1] {
@@ -533,6 +616,7 @@ async fn should_store_the_coins_of_a_replayed_lock_with_its_end() {
         let loaded = host.load_on(Arc::new(sdk)).await;
         let wallet = loaded.manager.registered_wallet(&loaded.wallet_id).await;
         let locks = wallet.asset_locks();
+        loaded.first_stored_transaction().await;
         loaded.manager.persister.clear_stored();
 
         let ended = match end {
@@ -561,9 +645,8 @@ async fn should_store_the_coins_of_a_replayed_lock_with_its_end() {
         let row = &changes.asset_locks.unwrap().asset_locks[&out_point];
         assert!(row.status.is_consumed(), "{end:?}");
         let core = changes.core.unwrap();
-        let outpoints = |coins: &[Utxo]| coins.iter().map(|coin| coin.outpoint).collect::<Vec<_>>();
-        assert_eq!(outpoints(&core.spent_utxos), coins, "{end:?}");
-        assert_eq!(outpoints(&core.new_utxos), [change_of(&lock)], "{end:?}");
+        assert_eq!(outpoints_of(&core.spent_utxos), coins, "{end:?}");
+        assert_eq!(outpoints_of(&core.new_utxos), [change_of(&lock)], "{end:?}");
         let locked: Vec<_> = core.instant_locks_for_non_final_records.keys().collect();
         assert_eq!(locked, [&lock.txid()], "{end:?}: the change stays final");
     }

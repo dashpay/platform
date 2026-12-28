@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use dashcore::{OutPoint, Transaction, Txid};
+use dashcore::{InstantLock, OutPoint, Transaction, Txid};
 use dpp::prelude::AssetLockProof;
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
@@ -32,6 +32,11 @@ pub(crate) struct LockSpendReplay {
     /// Another transaction has some of the inputs. The lock is not applied, so the others stay
     /// spendable.
     pub(crate) contested: usize,
+    /// The InstantSend locks in the proofs of the unsettled ones. Every transaction is applied as
+    /// unconfirmed, so the caller hands these to the wallet manager once it has the wallet: that
+    /// makes the change spendable and tells the store of the coins, as when the network sends them.
+    /// A transaction without one stays out of the store, because it may never have been sent.
+    pub(crate) instant_locks: Vec<InstantLock>,
 }
 
 /// Applies the spend of every lock transaction in `locks` that Core has not settled and whose
@@ -64,6 +69,13 @@ pub(crate) async fn replay_unsettled_lock_spends(
         .into_iter()
         .partition(|(txid, _)| wallet_info.transaction_is_settled(txid));
     outcome.settled = settled.len();
+    outcome.instant_locks = waiting
+        .iter()
+        .filter_map(|(_, lock)| match &lock.proof {
+            Some(AssetLockProof::Instant(proof)) => Some(proof.instant_lock().clone()),
+            _ => None,
+        })
+        .collect();
     // Of two locks built on one coin, the one with a proof is the one the network took.
     waiting.sort_by_key(|(_, lock)| lock.proof.is_none());
 
@@ -81,15 +93,14 @@ pub(crate) async fn replay_unsettled_lock_spends(
                 continue;
             }
             forget_restored_record(wallet_info, &txid);
-            // The change of a transaction with an InstantSend lock can be spent before the block.
-            let context = match &lock.proof {
-                Some(AssetLockProof::Instant(proof)) => {
-                    TransactionContext::InstantSend(proof.instant_lock().clone())
-                }
-                _ => TransactionContext::Mempool,
-            };
             let result = wallet_info
-                .check_core_transaction(transaction, context, wallet, true, true)
+                .check_core_transaction(
+                    transaction,
+                    TransactionContext::Mempool,
+                    wallet,
+                    true,
+                    true,
+                )
                 .await;
             if result.is_relevant {
                 outcome.replayed += 1;
