@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use crate::changeset::{
     funding_txids, history_accounting, AccountAddressPoolEntry, ClientStartState,
-    ClientWalletStartState, PersistenceCapabilities, PlatformWalletPersistence, UnaccountedHistory,
+    ClientWalletStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
+    PlatformWalletPersistence, UnaccountedHistory,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{
@@ -62,7 +63,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// # Errors
     ///
     /// Returns [`PersisterLoad`](PlatformWalletError::PersisterLoad) when the persister cannot
-    /// produce the snapshot, and [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
+    /// produce the snapshot, or, as a transient failure, when it has yet to follow a chain fork of a
+    /// wallet removed since: the snapshot would hold the replaced blocks. Returns
+    /// [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
     /// wallet in the snapshot cannot have its platform-address state rebuilt. A persisted wallet
     /// whose id disagrees with its own key material, or one the inner [`WalletManager`] refuses, is
     /// neither a read nor a restore failure and stays
@@ -307,6 +310,24 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 {
                     already_registered.push(wallet_id);
                     continue 'load;
+                }
+                let behind_a_fork = self
+                    .durable_cursors
+                    .retired()
+                    .get(&wallet_id)
+                    .is_some_and(|retired| retired.forks_in_flight > 0);
+                if behind_a_fork {
+                    load_error = Some(PlatformWalletError::from_load_failure(
+                        PersistenceError::backend_with_kind(
+                            PersistenceErrorKind::Transient,
+                            format!(
+                                "the store has yet to follow a chain fork of wallet {}, which was \
+                                 removed meanwhile",
+                                hex::encode(wallet_id)
+                            ),
+                        ),
+                    ));
+                    break 'load;
                 }
                 if !reread && durable_cursors.contains_key(&wallet_id) {
                     let persister = Arc::clone(&self.persister);

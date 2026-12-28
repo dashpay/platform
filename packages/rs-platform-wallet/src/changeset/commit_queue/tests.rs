@@ -332,6 +332,40 @@ fn should_store_nothing_of_a_removed_wallet() {
     );
 }
 
+/// The replaced blocks are on disk, not in the removed wallet: the next one to load that disk needs
+/// the fork as much. The other writes the wallet owes go with it.
+#[test]
+fn should_still_store_the_fork_of_a_removed_wallet() {
+    let backend = Arc::new(RecordingPersister::new().following_forks(Vec::new()));
+    let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+    let removed = on(&queue, WALLET);
+    backend.refuse_stores(Some(PersistenceErrorKind::Transient));
+    removed.commit_or_owe(at(12)).unwrap_err();
+    let fork = |height| ChainTruncation {
+        height,
+        ..Default::default()
+    };
+    removed.commit_or_owe_truncation(fork(10)).unwrap_err();
+    removed.commit_or_owe(at(11)).unwrap_err();
+    queue.retire(&WALLET);
+    assert!(removed.still_owes_a_fork());
+
+    backend.refuse_stores(None);
+    assert!(!removed.still_owes_a_fork());
+    removed.commit_or_owe_truncation(fork(9)).unwrap();
+    removed.commit(at(13)).unwrap_err();
+
+    let forks: Vec<_> = backend
+        .writes()
+        .into_iter()
+        .map(|write| match write {
+            RecordedWrite::Truncation(truncation) => Some(truncation.height),
+            RecordedWrite::Changes(_) => None,
+        })
+        .collect();
+    assert_eq!(forks, [Some(10), Some(9)]);
+}
+
 /// The removal runs under the wallet manager's lock, so a store that does not return must not hold
 /// it up, and a write that was waiting behind that store must not land on the next registration.
 #[test]
@@ -486,4 +520,35 @@ fn should_call_the_store_behind_once_it_refused_a_fork_for_good() {
 
     commits.settle().unwrap_err();
     assert_eq!(queue.settle_all(), Settlement::Lost);
+}
+
+/// A panic says no more about the fork than a refusal for good, whether the store was offered it for
+/// the first time or again.
+#[test]
+fn should_call_the_store_behind_once_it_panicked_on_a_fork() {
+    for refused_before in [false, true] {
+        let backend = Arc::new(RecordingPersister::new().following_forks(Vec::new()));
+        let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+        let commits = on(&queue, WALLET);
+        if refused_before {
+            backend.fail_next_store(PersistenceErrorKind::Transient);
+            commits
+                .commit_or_owe_truncation(ChainTruncation::default())
+                .unwrap_err();
+        }
+        backend.panic_in_next_write();
+        let writing = Arc::clone(&commits);
+        let write = std::thread::spawn(move || {
+            if refused_before {
+                writing.still_owes_a_fork();
+            } else {
+                let _ = writing.commit_or_owe_truncation(ChainTruncation::default());
+            }
+        });
+        write.join().unwrap_err();
+
+        commits.settle().unwrap_err();
+        assert_eq!(queue.settle_all(), Settlement::Lost, "{refused_before}");
+        commits.commit(at(1)).unwrap();
+    }
 }

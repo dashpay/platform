@@ -390,6 +390,9 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// belongs to the replaced blocks and what is stored after it to the new ones. Applying the
     /// same truncation twice in a row changes nothing more.
     ///
+    /// The wallet may have been removed from the manager since. The fork comes all the same, for
+    /// whoever loads its rows next.
+    ///
     /// `Ok(Some(removed))` means the store follows the fork, and names every transaction it
     /// removed, the wallet's own list included: after a restart the wallet cannot name them.
     /// `Ok(None)` means this backend cannot follow forks and keeps the replaced blocks until a

@@ -5000,6 +5000,62 @@ async fn should_read_no_payment_evidence_from_a_store_that_is_behind_the_wallet(
     assert_eq!(*persister.get_core_tx_record_calls.lock().unwrap(), 0);
 }
 
+/// The wallet has left a branch, and the fork has not reached the store yet, or has only just: the
+/// payments still wait for the answer.
+#[tokio::test]
+async fn should_read_no_payment_evidence_before_the_store_has_answered_a_fork() {
+    use crate::changeset::core_bridge::RewindBarrier;
+    use crate::wallet::identity::types::dashpay::payment::PaymentEntry;
+    use key_wallet::managed_account::transaction_record::{
+        TransactionDirection, TransactionRecord,
+    };
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+
+    let persister = Arc::new(RecordStorePersister::default());
+    let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let iw = wallet.identity();
+    let p = fixtures::writer(wallet_id, &persister);
+    let record = TransactionRecord::new(
+        fixtures::transaction(2, Vec::new(), Vec::new()),
+        fixtures::BIP44,
+        TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    let barrier = |answer: fn(&mut RewindBarrier)| {
+        let manager = Arc::clone(&iw.core.wallet_manager);
+        async move { answer(&mut manager.write().await.info_mut(&wallet_id).rewind_barrier) }
+    };
+    {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(identifier(0xAA), wallet_id, &p);
+        info.managed_mut(&identifier(0xAA))
+            .record_dashpay_payment(
+                record.txid.to_string(),
+                PaymentEntry::new_sent(identifier(0xBB), 1, None),
+                &p,
+            )
+            .unwrap();
+    }
+    persister
+        .records
+        .lock()
+        .unwrap()
+        .insert(record.txid, record);
+
+    barrier(|barrier| barrier.note_truncated()).await;
+    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 0);
+    assert_eq!(*persister.get_core_tx_record_calls.lock().unwrap(), 0);
+
+    barrier(|barrier| barrier.note_fork_answered()).await;
+    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 1);
+}
+
 /// The evidence for a confirmation is read before the wallet is locked. A fork in between may have
 /// dropped the block it stands on.
 #[tokio::test]
@@ -5751,7 +5807,8 @@ async fn reconcile_sent_payments_from_tx_history_keeps_mempool_entries_pending()
 }
 
 /// The records are read before the wallet is locked. A fork in between may have dropped the block one
-/// stands on, so nothing is rebuilt from them, and the next sweep reads them again.
+/// stands on, so nothing is rebuilt from them. Once the store has answered the fork, the next sweep
+/// reads them again.
 #[tokio::test]
 async fn reconcile_sent_payments_from_tx_history_rebuilds_nothing_from_before_a_fork() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
@@ -5773,6 +5830,17 @@ async fn reconcile_sent_payments_from_tx_history_rebuilds_nothing_from_before_a_
     *history.persister.during_next_record_read.lock().unwrap() = Some(Box::new(fork));
 
     assert_eq!(reconcile_history(iw).await, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let behind = async || {
+            let wm = iw.core.wallet_manager.read().await;
+            wm.info(&wallet_id).rewind_barrier.store_is_behind_a_fork()
+        };
+        while behind().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the adapter offers the store the fork");
     assert_eq!(reconcile_history(iw).await, 1);
 }
 

@@ -69,6 +69,7 @@ pub struct RecordingPersister {
     writes: Mutex<Vec<RecordedWrite>>,
     next_answers: Mutex<VecDeque<Option<PersistenceErrorKind>>>,
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
+    panics_next: Mutex<bool>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
 }
 
@@ -97,6 +98,7 @@ impl RecordingPersister {
             writes: Mutex::default(),
             next_answers: Mutex::default(),
             store_refusal: Mutex::default(),
+            panics_next: Mutex::default(),
             next_load_failure: Mutex::default(),
         }
     }
@@ -126,6 +128,9 @@ impl RecordingPersister {
     }
 
     fn refusal(&self) -> Option<PersistenceErrorKind> {
+        if std::mem::take(&mut *locked(&self.panics_next)) {
+            panic!("the store panicked");
+        }
         match locked(&self.next_answers).pop_front() {
             Some(answer) => answer,
             None => *locked(&self.store_refusal),
@@ -188,6 +193,11 @@ impl RecordingPersister {
         answers: impl IntoIterator<Item = Option<PersistenceErrorKind>>,
     ) {
         *locked(&self.next_answers) = answers.into_iter().collect();
+    }
+
+    /// Panic in the next write, truncations included.
+    pub fn panic_in_next_write(&self) {
+        *locked(&self.panics_next) = true;
     }
 
     /// Refuse every `store` from now on with the kind given, or take them

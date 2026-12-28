@@ -409,6 +409,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 Ok(info) => info,
                 Err(_) => return Ok(0),
             };
+            // The stored records may be of the branch the wallet has left.
+            if info.rewind_barrier.store_is_behind_a_fork() {
+                return Ok(0);
+            }
             let mut out = Vec::new();
             for key in info.core_wallet.accounts.dashpay_external_accounts.keys() {
                 let owner = Identifier::from(key.user_identity_id);
@@ -747,6 +751,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
+            // The stored records may be of the branch the wallet has left.
+            if info.rewind_barrier.store_is_behind_a_fork() {
+                return Ok(0);
+            }
             let mut out = Vec::new();
             for owner in info.identity_manager.identity_ids() {
                 let Some(managed) = info.identity_manager.managed_identity(&owner) else {

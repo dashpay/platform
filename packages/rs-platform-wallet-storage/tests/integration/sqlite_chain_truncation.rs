@@ -749,11 +749,8 @@ async fn until(what: &str, holds: impl AsyncFn() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
 }
 
-/// Another connection writes to the database when the fork comes, and SQLite refuses the fork until
-/// the new branch has mined one of the two dropped payments again. That one ends up confirmed and
-/// the other one pending, in the running wallet and in the reopened one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_new_block() {
+/// A funded wallet of a real manager, over a database that gives up on a lock at once.
+async fn managed_wallet() -> (Store, PlatformWalletManager<SqlitePersister>, Chain) {
     let dir = common::secure_tempdir().unwrap();
     let path = dir.path().join("wallet.db");
     let persister = SqlitePersister::open(SqlitePersisterConfig {
@@ -761,9 +758,9 @@ async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_ne
         ..SqlitePersisterConfig::new(&path)
     })
     .unwrap();
-    let mut store = Store {
+    let store = Store {
         persister: Some(Arc::new(persister)),
-        path: path.clone(),
+        path,
         _dir: dir,
     };
     let sdk = dash_sdk::SdkBuilder::new_mock()
@@ -784,7 +781,17 @@ async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_ne
         .unwrap()
         .wallet_id();
     let (_, no_events) = mpsc::unbounded_channel();
-    let mut chain = Chain::funding(wallets.wallet_manager_arc(), wallet_id, no_events).await;
+    let chain = Chain::funding(wallets.wallet_manager_arc(), wallet_id, no_events).await;
+    (store, wallets, chain)
+}
+
+/// Another connection writes to the database when the fork comes, and SQLite refuses the fork until
+/// the new branch has mined one of the two dropped payments again. That one ends up confirmed and
+/// the other one pending, in the running wallet and in the reopened one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_new_block() {
+    let (mut store, wallets, mut chain) = managed_wallet().await;
+    let wallet_id = chain.wallet_id;
 
     let mined_again = chain.spend(chain.funding, FUNDING);
     let left_out = chain.spend(OutPoint::new(mined_again.txid(), 0), FUNDING / 2);
@@ -839,7 +846,7 @@ async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_ne
     })
     .await;
 
-    let other = rusqlite::Connection::open(&path).unwrap();
+    let other = rusqlite::Connection::open(&store.path).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     chain.fork_at(BASE).await;
     chain.mine(vec![mined_again.clone()]).await;
@@ -868,6 +875,51 @@ async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_ne
     );
     restored.follows(&chain.memory().await).unwrap();
     assert_eq!(stored(&store), settled);
+}
+
+/// The wallet is removed while SQLite still refuses the fork. The fork is not forgotten with it, and
+/// until the database has followed it, the wallet cannot be loaded with the replaced block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_load_a_removed_wallet_only_once_the_database_followed_its_fork() {
+    let (store, wallets, mut chain) = managed_wallet().await;
+    let wallet_id = chain.wallet_id;
+    let payment = chain.spend(chain.funding, FUNDING);
+    chain.mine(vec![payment.clone()]).await;
+    chain.sync().await;
+    until("the payment's block is stored", async || {
+        store.transaction_rows(&payment.txid()) == [Some(BASE + 1)]
+            && store.heights(wallet_id).0 == Some(BASE + 1)
+    })
+    .await;
+
+    let other = rusqlite::Connection::open(&store.path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    chain.fork_at(BASE).await;
+    until("the store has refused the fork", async || {
+        wallets.sync_fault_detected()
+    })
+    .await;
+    wallets.remove_wallet(&wallet_id).await.unwrap();
+
+    let refused = wallets.load_from_persistor().await.unwrap_err();
+    assert!(refused.to_string().contains("chain fork"), "{refused}");
+    assert_eq!(
+        store.transaction_rows(&payment.txid()),
+        vec![Some(BASE + 1)]
+    );
+    other.execute_batch("ROLLBACK").unwrap();
+    until("the wallet loads again", async || {
+        wallets.load_from_persistor().await.is_ok()
+    })
+    .await;
+
+    assert!(store.transaction_rows(&payment.txid()).is_empty());
+    let loaded = chain.memory().await;
+    assert_eq!(loaded.synced_height, BASE, "the new branch is scanned");
+    assert!(
+        loaded.coins.contains_key(&chain.funding),
+        "the coin the payment had spent is back"
+    );
 }
 
 /// A restart hands the wallet its coins without the transactions behind them, so a fork that
