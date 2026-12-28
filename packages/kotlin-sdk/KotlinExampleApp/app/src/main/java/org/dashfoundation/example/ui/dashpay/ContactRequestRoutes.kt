@@ -251,6 +251,18 @@ internal suspend fun requestToAccept(
     isContact = { wallet.dashpay.contacts(identityId).established.any { it.contentEquals(senderId) } },
 )
 
+/**
+ * Whether the wallet answers the request from [senderId] privately, and so from the
+ * shielded balance, where the older requests go out: it says so of a request that came
+ * privately ([Dashpay.PrivateContactInfo.receivedPrivately]). Ask for the route first,
+ * as above. ← Swift `walletRepliesPrivately`.
+ */
+internal suspend fun walletRepliesPrivately(
+    wallet: ManagedPlatformWallet,
+    identityId: ByteArray,
+    senderId: ByteArray,
+): Boolean = wallet.dashpay.privateContact(identityId, senderId)?.receivedPrivately == true
+
 /** What became of an accept ([acceptOnRoute]). */
 internal sealed interface AcceptResult {
     /** The wallet replied, or took a reply it had sent before. It does not say which. */
@@ -264,8 +276,8 @@ internal sealed interface AcceptResult {
         val message: String get() = ContactRequestSubmissionOutcome.nothingSent(REQUEST_MISSING_MESSAGE)
     }
 
-    /** The reply is paid for, and the user was not told yet: ask first. */
-    data object AskFirst : AcceptResult
+    /** The reply [accept] is paid from the shielded balance, and the user was not told yet: ask first. */
+    data class AskFirst(val accept: CollisionAccept) : AcceptResult
 
     /** Nothing was sent; the message says why. */
     data class Stopped(val message: String) : AcceptResult
@@ -274,28 +286,37 @@ internal sealed interface AcceptResult {
 /**
  * Accepts the request [find] gives on the route Rust gave. It looks at the
  * request before it asks the user anything: one that is answered already is not
- * paid for. [agreedTo] as in [nextStep]. [accept] sends the reply, and is the
+ * paid for. [agreedTo] is the accept the user was asked about, which goes out as
+ * it is or not at all, null when they were asked nothing: then only a public reply
+ * goes out. [repliesPrivately] ([walletRepliesPrivately]) is asked only where it
+ * decides that. [accept] sends the reply, and is the
  * only step that can. The contact it returns, null where it sent nothing, and
  * the request are closed here, which changes nothing about how it ended
  * ([closeAfterCall]).
  */
 internal suspend fun <R : AutoCloseable> acceptOnRoute(
     route: ContactRequestRouteState.Read,
-    agreedTo: Dashpay.ContactRequestRoute?,
+    agreedTo: CollisionAccept?,
     find: suspend () -> RequestToAccept<R>,
-    accept: suspend (R, Dashpay.ContactRequestRoute) -> AutoCloseable?,
+    repliesPrivately: suspend () -> Boolean,
+    accept: suspend (R, CollisionAccept) -> AutoCloseable?,
 ): AcceptResult {
     if (route is ContactRequestRouteState.Failed) return AcceptResult.Stopped(route.afterTap)
     return when (val found = find()) {
         RequestToAccept.Answered -> AcceptResult.AlreadyAnswered
         RequestToAccept.Missing -> AcceptResult.Missing
         is RequestToAccept.Waiting -> found.request.readThenClose { request ->
-            when (val step = route.nextStep(agreedTo)) {
-                ContactRequestStep.AskFirst -> AcceptResult.AskFirst
+            when (val step = route.nextStep(agreedTo?.route)) {
+                ContactRequestStep.AskFirst -> AcceptResult.AskFirst(CollisionAccept.ThroughKeyExchange)
                 is ContactRequestStep.Stop -> AcceptResult.Stopped(step.message)
                 is ContactRequestStep.Go -> {
-                    accept(request, step.route)?.closeAfterCall()
-                    AcceptResult.Accepted
+                    val reply = agreedTo ?: CollisionAccept.of(step.route, repliesPrivately())
+                    if (agreedTo == null && reply.isPaidFromShieldedBalance) {
+                        AcceptResult.AskFirst(reply)
+                    } else {
+                        accept(request, reply)?.closeAfterCall()
+                        AcceptResult.Accepted
+                    }
                 }
             }
         }

@@ -474,10 +474,11 @@ impl PlatformWallet {
     ///
     /// A balance that is not known is never taken for zero. An account with
     /// spendable notes goes ahead, whatever its ledger rests on. One that
-    /// shows none is told it has no currently spendable notes, and to wait
-    /// for pending spends to settle or to shield funds
-    /// ([`PlatformWalletError::KeyExchangeNoShieldedFunds`]), only when a note
-    /// scan completed in this process and found none. Until then the send is
+    /// shows none is told so only when a note scan completed in this process
+    /// and found none: that its notes are held by a payment that is not
+    /// settled yet ([`PlatformWalletError::ShieldedBalanceHeld`]), or that it
+    /// has none and to shield funds
+    /// ([`PlatformWalletError::KeyExchangeNoShieldedFunds`]). Until then the send is
     /// refused with the retryable
     /// [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`]: a wallet
     /// restored from its seed has not read its notes yet, and a wallet opened
@@ -490,8 +491,7 @@ impl PlatformWallet {
     /// pays for its own unconfirmed exchange with the recipient is told the
     /// exchange is pending, not to fund the account. Notes another pending
     /// payment reserved (a transfer, or an exchange with someone else) are
-    /// left out too, which is why the error says to wait for pending spends
-    /// as well.
+    /// left out too, and the refusal names them as held.
     ///
     /// # A second exchange, and when the outcome is unknown
     ///
@@ -769,10 +769,12 @@ impl PlatformWallet {
     /// (`NetworkShieldedCoordinator::local_balance_snapshot`, the amount
     /// with the evidence behind it):
     ///
-    /// - [`PlatformWalletError::KeyExchangeNoShieldedFunds`], "no currently
-    ///   spendable notes: wait for pending spends to settle or shield
-    ///   funds", only when a note scan completed in this process
+    /// - [`PlatformWalletError::KeyExchangeNoShieldedFunds`], "no notes:
+    ///   shield funds", only when a note scan completed in this process
     ///   (`ShieldedBalanceSource::ScannedThisSession`) and still shows none.
+    /// - [`PlatformWalletError::ShieldedBalanceHeld`], in the same case, when
+    ///   pending spends hold unspent notes of the account: wait for a
+    ///   shielded sync to settle them.
     /// - [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`],
     ///   retryable, otherwise: a ledger with no history (a wallet restored
     ///   from its seed whose notes are not read yet), one restored from an
@@ -808,7 +810,14 @@ impl PlatformWallet {
         match snapshot.accounts.get(&account) {
             Some(balance) if balance.spendable_credits > 0 => Ok(()),
             Some(balance) if balance.source == ShieldedBalanceSource::ScannedThisSession => {
-                Err(PlatformWalletError::KeyExchangeNoShieldedFunds { account })
+                Err(match balance.reserved_credits {
+                    0 => PlatformWalletError::KeyExchangeNoShieldedFunds { account },
+                    held => PlatformWalletError::ShieldedBalanceHeld {
+                        available: 0,
+                        held,
+                        required: None,
+                    },
+                })
             }
             _ => Err(PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account }),
         }

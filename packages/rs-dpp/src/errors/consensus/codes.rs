@@ -251,6 +251,7 @@ impl ErrorWithCode for BasicError {
             Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
             Self::ClassicalIdentityPublicKeyNotAllowedError(_) => 10541,
             Self::TemporaryIdentityPublicKeyBudgetError(_) => 10542,
+            Self::IdentityPublicKeyTypeNotAllowedForMasterError(_) => 10543,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,

@@ -39,9 +39,6 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
         /** A `contactRequest` document. */
         PUBLIC,
-
-        /** A reply the way the request came, private or public: the wallet decides. */
-        IN_KIND,
         ;
 
         /** For one that may have gone through: which read shows it. */
@@ -49,7 +46,6 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             get() = when (this) {
                 KEY_EXCHANGE, PRIVATE -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
                 PUBLIC -> ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE
-                IN_KIND -> ContactRequestSubmissionOutcome.IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE
             }
     }
 

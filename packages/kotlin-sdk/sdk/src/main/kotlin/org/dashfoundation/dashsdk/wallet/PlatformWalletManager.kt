@@ -567,6 +567,7 @@ class PlatformWalletManager(
             revision: Long,
             status: Int,
             ordinarySpendableCredits: Long,
+            ordinaryReservedCredits: Long,
             ordinaryBalanceEstablished: Boolean,
             accounts: LongArray,
         ) {
@@ -579,6 +580,7 @@ class PlatformWalletManager(
                     revision,
                     status,
                     ordinarySpendableCredits,
+                    ordinaryReservedCredits,
                     ordinaryBalanceEstablished,
                     accounts,
                 )

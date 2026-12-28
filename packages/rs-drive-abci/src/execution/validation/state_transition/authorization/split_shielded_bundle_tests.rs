@@ -60,7 +60,7 @@ use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPu
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::{StateTransition, StateTransitionStructureValidation};
-use dpp::util::{hash::hash_single, ml_dsa_65};
+use dpp::util::{hash::hash_single, ml_dsa_65_ecdsa_p384};
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
@@ -446,12 +446,12 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
         )
     };
     let fields = sign([0; 32]);
-    let (master, seed) = IdentityPublicKey::random_key_with_known_attributes(
+    let (master, master_private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
         0,
         &mut StdRng::seed_from_u64(KEY_SEED),
         Purpose::AUTHENTICATION,
         SecurityLevel::MASTER,
-        KeyType::ML_DSA_65,
+        KeyType::ML_DSA_65_ECDSA_P384,
         None,
         VERSION,
     )
@@ -504,7 +504,13 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
     let legacy: StateTransition =
         IdentityCreateFromShieldedPoolTransition::V0(create.clone()).into();
     let message = legacy.signable_bytes().unwrap();
-    create.public_keys[0].set_signature(ml_dsa_65::sign(&message, &seed).unwrap().into());
+    let master_private_key =
+        ml_dsa_65_ecdsa_p384::private_key_from_slice(&master_private_key).unwrap();
+    create.public_keys[0].set_signature(
+        ml_dsa_65_ecdsa_p384::sign(&message, master_private_key)
+            .unwrap()
+            .into(),
+    );
     create.public_keys[1].set_signature(signer::sign(&message, &secret).unwrap().to_vec().into());
     let legacy = IdentityCreateFromShieldedPoolTransition::V0(create.clone()).into();
     let split = [false, true].map(|bad_proof| {
@@ -517,7 +523,7 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
         create.actions = signed.actions;
         create.binding_signature = signed.binding_signature;
         create.public_keys[0].set_signature(
-            ml_dsa_65::sign(&slot_message(&message, 0).unwrap(), &seed)
+            ml_dsa_65_ecdsa_p384::sign(&slot_message(&message, 0).unwrap(), master_private_key)
                 .unwrap()
                 .into(),
         );
@@ -567,7 +573,8 @@ fn should_verify_every_possession_before_bundle_signatures_and_signed_proofs() {
             SplitAuthorizationOutcome::InvalidProofOfPossession(1)
         );
         let both = corrupt_creation(raw, |create| {
-            create.public_keys[0].set_signature(vec![0; ml_dsa_65::SIGNATURE_SIZE].into());
+            create.public_keys[0]
+                .set_signature(vec![0; ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE].into());
             create.binding_signature = [0; 64];
         });
         assert_matches!(
@@ -602,11 +609,12 @@ fn funded_platform(duplicate: bool) -> TempPlatform<MockCoreRPCLike> {
             &mut platform,
             &mut other,
             &mut signer,
-            KEY_SEED,
+            // The data of the creation's key 1, held already by another identity.
+            KEY_SEED + 1,
             2,
             Purpose::AUTHENTICATION,
             SecurityLevel::CRITICAL,
-            KeyType::ML_DSA_65,
+            KeyType::ECDSA_SECP256K1,
             None,
         );
     }

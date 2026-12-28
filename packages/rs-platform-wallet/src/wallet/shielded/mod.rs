@@ -31,6 +31,7 @@ pub mod note_selection;
 pub mod operations;
 mod pending_batches;
 pub mod prover;
+mod rebroadcast_pace;
 #[cfg(test)]
 mod refused_pass_tests;
 #[cfg(test)]
