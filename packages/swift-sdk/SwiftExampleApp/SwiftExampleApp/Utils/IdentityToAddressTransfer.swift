@@ -92,15 +92,22 @@ struct IdentityToAddressTransferInput: Equatable {
     }
 }
 
-/// The running or failed transfer of each identity to a Platform address.
+/// The running or failed payment of each identity, for one kind of payment
+/// an identity's form sends.
 ///
-/// It outlives the sheet that started it: after a transfer that may have gone
+/// It outlives the sheet that started it: after a payment that may have gone
 /// through, the user closes the sheet to check the balance, and a sheet opened
-/// again must not offer a second transfer. Such a failure stays until the user
+/// again must not offer a second payment. Such a failure stays until the user
 /// releases it (`ReleasePaymentHoldButton`) or the app restarts.
+///
+/// Each kind has its own slots, so a held transfer does not stop a withdrawal,
+/// nor a held withdrawal a transfer.
 @MainActor
-final class IdentityToAddressTransfers: ObservableObject {
-    static let shared = IdentityToAddressTransfers()
+final class IdentityPaymentSlots: ObservableObject {
+    /// Transfers to a Platform address (`TransferCreditsToAddressView`).
+    static let transfersToAddress = IdentityPaymentSlots()
+    /// Withdrawals to a Core address (`WithdrawCreditsView`).
+    static let withdrawals = IdentityPaymentSlots()
 
     @Published private var running: Set<Data> = []
     @Published private var failures: [Data: PaymentFailure] = [:]
@@ -109,16 +116,16 @@ final class IdentityToAddressTransfers: ObservableObject {
 
     func failure(of identityId: Data) -> PaymentFailure? { failures[identityId] }
 
-    /// Whether a new transfer may start: none runs, and none that may have
+    /// Whether a new payment may start: none runs, and none that may have
     /// gone through waits to be checked.
-    func permitsTransfer(from identityId: Data) -> Bool {
+    func permitsPayment(from identityId: Data) -> Bool {
         !isRunning(identityId) && PaymentFailure.permitsFreshPayment(after: failures[identityId])
     }
 
-    /// Reserve the identity for a transfer; `false` when it may not start.
+    /// Reserve the identity for a payment; `false` when it may not start.
     /// Follow with `succeed` or `fail`.
     func begin(_ identityId: Data) -> Bool {
-        guard permitsTransfer(from: identityId) else { return false }
+        guard permitsPayment(from: identityId) else { return false }
         failures[identityId] = nil
         running.insert(identityId)
         return true
@@ -128,7 +135,7 @@ final class IdentityToAddressTransfers: ObservableObject {
         running.remove(identityId)
     }
 
-    /// End the transfer with `error`, and keep it when it is an SDK error.
+    /// End the payment with `error`, and keep it when it is an SDK error.
     func fail(_ identityId: Data, error: Error) {
         running.remove(identityId)
         failures[identityId] = PaymentFailure.ofPayment(error)
@@ -140,7 +147,7 @@ final class IdentityToAddressTransfers: ObservableObject {
         failures[identityId] = nil
     }
 
-    /// The user checked the transfer that may have gone through.
+    /// The user checked the payment that may have gone through.
     func release(_ identityId: Data) {
         failures[identityId] = nil
     }

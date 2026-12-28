@@ -92,6 +92,65 @@ final class PaymentHoldSitesTests: XCTestCase {
         XCTAssertTrue(vm.permitsTopUp)
     }
 
+    /// The withdrawal form sends a second withdrawal only after a failure
+    /// that released its slot. After one that keeps it the wallet is not
+    /// asked again, so nothing is signed: the wallet itself refuses a second
+    /// withdrawal only while the first one's pending operation is open.
+    @MainActor
+    func testWithdrawalHoldsAfterAFailureThatKeepsItsSlot() async {
+        var failures: [(Error, Bool)] = Self.table.map { (Self.error($0.0), $0.1) }
+        // An SDK error carries no class; an error that is not an SDK error
+        // is no failed payment.
+        failures.append((SDKError.networkError("x"), false))
+        failures.append((CocoaError(.fileNoSuchFile), true))
+
+        for (offset, (failing, permits)) in failures.enumerated() {
+            let identityId = Data(repeating: 0xA0 + UInt8(offset), count: 32)
+            defer { IdentityPaymentSlots.withdrawals.release(identityId) }
+
+            let first = await WithdrawCreditsView.withdrawOnce(from: identityId) { throw failing }
+            XCTAssertNotNil(first, "the first withdrawal is sent")
+            XCTAssertFalse(IdentityPaymentSlots.withdrawals.isRunning(identityId))
+
+            var sentAgain = false
+            let second = await WithdrawCreditsView.withdrawOnce(from: identityId) { sentAgain = true }
+            XCTAssertEqual(sentAgain, permits, "\(failing)")
+            XCTAssertEqual(second != nil, permits, "\(failing)")
+        }
+    }
+
+    /// The hold is the identity's and not a form's, so a form opened again
+    /// refuses too. It ends only with the user's confirmed release, and it
+    /// holds neither another identity nor a transfer of this one.
+    @MainActor
+    func testWithdrawalHoldOutlivesTheFormUntilTheUserReleasesIt() async {
+        let withdrawals = IdentityPaymentSlots.withdrawals
+        let identityId = Data(repeating: 0xB1, count: 32)
+        let otherId = Data(repeating: 0xB2, count: 32)
+        defer { withdrawals.release(identityId) }
+        for payment in [PlatformPaymentClass.maybeSent, nil] {
+            let failing = Self.error(payment)
+            _ = await WithdrawCreditsView.withdrawOnce(from: identityId) { throw failing }
+
+            // A form opened again knows only the identity. It shows the
+            // failure with the release control and sends nothing.
+            XCTAssertFalse(withdrawals.permitsPayment(from: identityId))
+            XCTAssertEqual(withdrawals.failure(of: identityId)?.releasableAfterReconciliation, true)
+            var sent = false
+            let reopened = await WithdrawCreditsView.withdrawOnce(from: identityId) { sent = true }
+            XCTAssertNil(reopened)
+            XCTAssertFalse(sent)
+            XCTAssertTrue(withdrawals.permitsPayment(from: otherId))
+            XCTAssertTrue(IdentityPaymentSlots.transfersToAddress.permitsPayment(from: identityId))
+
+            withdrawals.release(identityId)
+            let released = await WithdrawCreditsView.withdrawOnce(from: identityId) { sent = true }
+            XCTAssertNotNil(released)
+            XCTAssertTrue(sent)
+            XCTAssertTrue(withdrawals.permitsPayment(from: identityId))
+        }
+    }
+
     /// A registration paid from Platform addresses is hosted like the
     /// others: it holds the network picker while it runs, and its failure
     /// stays listed. One that may have been sent goes only by the confirmed
