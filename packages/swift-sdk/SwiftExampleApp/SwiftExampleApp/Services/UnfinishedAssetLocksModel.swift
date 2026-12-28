@@ -7,6 +7,7 @@ protocol UnfinishedAssetLocksSource: Sendable {
     var walletId: Data { get }
     func unfinishedAssetLocks() async throws -> [UnfinishedAssetLock]
     func refreshUnfinishedAssetLocks() async throws -> UnfinishedAssetLocksRefresh
+    func assetLockStuckReason(of outPoint: AssetLockBuiltOutPoint) async throws -> AssetLockStuckReason?
 }
 
 extension ManagedPlatformWallet: UnfinishedAssetLocksSource {}
@@ -27,6 +28,8 @@ final class UnfinishedAssetLocksModel: ObservableObject {
 
         let walletId: Data
         let lock: UnfinishedAssetLock
+        /// Why Rust could not finish the lock's Core part by itself so far.
+        var stuckReason: AssetLockStuckReason?
 
         var id: ID { ID(walletId: walletId, outPoint: lock.outPoint) }
     }
@@ -46,6 +49,12 @@ final class UnfinishedAssetLocksModel: ObservableObject {
     private var requestedCheck: [any UnfinishedAssetLocksSource]?
     private var runningCheck: Task<Void, Never>?
 
+    /// Whether Rust still works on the Core part of a listed lock, so what a
+    /// row says can change with nothing stored.
+    var isWaitingForProofs: Bool {
+        rows.contains { $0.lock.status == .built || $0.lock.status == .broadcast }
+    }
+
     /// Reads the lists again from what the wallets hold, without the network.
     func reload(from sources: [any UnfinishedAssetLocksSource]) async {
         latestRead += 1
@@ -55,7 +64,12 @@ final class UnfinishedAssetLocksModel: ObservableObject {
         for source in sources {
             let walletId = source.walletId
             do {
-                fresh += try await source.unfinishedAssetLocks().map { Row(walletId: walletId, lock: $0) }
+                var read: [Row] = []
+                for lock in try await source.unfinishedAssetLocks() {
+                    let reason = try await source.assetLockStuckReason(of: lock.outPoint)
+                    read.append(Row(walletId: walletId, lock: lock, stuckReason: reason))
+                }
+                fresh += read
             } catch {
                 failure = error.localizedDescription
                 fresh += rows.filter { $0.walletId == walletId }
@@ -63,8 +77,9 @@ final class UnfinishedAssetLocksModel: ObservableObject {
         }
         // A read started later has the newer answer.
         guard read == latestRead else { return }
-        rows = fresh
-        readError = failure
+        // Read every few seconds while a lock waits, so publish changes only.
+        if rows != fresh { rows = fresh }
+        if readError != failure { readError = failure }
     }
 
     /// Shows what the wallets hold, asks Platform which of the locks are used,

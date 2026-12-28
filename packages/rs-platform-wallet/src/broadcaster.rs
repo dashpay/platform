@@ -70,6 +70,13 @@ pub trait TransactionBroadcaster: Send + Sync + 'static {
     async fn wait_until_ready(&self, _timeout: Duration) -> bool {
         true
     }
+
+    /// The run of a transport that keeps announcing a transaction once it was given one. A second
+    /// [`broadcast`](Self::broadcast) in the same run sends nothing new, and waits for a verdict
+    /// that does not come. `None` for a transport that forgets what it sent.
+    fn sending_run(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Broadcasts transactions via Platform's DAPI gRPC endpoint.
@@ -133,6 +140,11 @@ pub(crate) trait SpvChannel: Send + Sync {
     /// conditions whose absence makes `broadcast_and_wait` fail before any send.
     async fn wait_until_ready(&self, timeout: Duration) -> bool;
 
+    /// See [`TransactionBroadcaster::sending_run`].
+    fn sending_run(&self) -> Option<u64> {
+        None
+    }
+
     /// What the SPV header store holds at `height`. A channel with no header
     /// store answers `NoSource`.
     async fn header_hash_at(
@@ -156,6 +168,12 @@ impl SpvChannel for SpvRuntime {
 
     async fn wait_until_ready(&self, timeout: Duration) -> bool {
         SpvRuntime::wait_until_ready(self, timeout).await
+    }
+
+    /// dash-spv announces a transaction again every ten minutes, for a day or until the client
+    /// stops.
+    fn sending_run(&self) -> Option<u64> {
+        Some(self.run_session())
     }
 
     async fn header_hash_at(
@@ -207,6 +225,10 @@ impl TransactionBroadcaster for SpvBroadcaster {
 
     async fn wait_until_ready(&self, timeout: Duration) -> bool {
         self.spv.wait_until_ready(timeout).await
+    }
+
+    fn sending_run(&self) -> Option<u64> {
+        self.spv.sending_run()
     }
 }
 

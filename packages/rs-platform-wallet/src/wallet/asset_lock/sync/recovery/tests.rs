@@ -37,6 +37,7 @@ use crate::{
         RecordingPersister, WalletSigner,
     },
     wallet::asset_lock::{
+        catch_up::{AssetLockStuckReason, CatchUpAttempt},
         manager::AssetLockManager,
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
@@ -265,76 +266,54 @@ async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
     );
 }
 
-/// One pass, one error slot: a verdict is shown on arrival, the input-cap refusal is held back
-/// behind it, a lock that could not be sent again behind both, and the ordinary proof wait is not
-/// shown at all. The class is read through the payment-class wrapper a resume adds.
+/// Pins why each failure leaves a lock stuck: the listed ones have a reason of their own, every
+/// other is `Other`. The reason is that of the error a payment-class wrapper carries.
 #[test]
-fn should_rank_catch_up_failures_for_a_host_with_one_error_slot() {
-    use super::AssetLockCatchUpReport as Report;
-    let out_point = OutPoint::new(Txid::from_byte_array([1u8; 32]), 0);
-    let contested = || PlatformWalletError::AssetLockInputContested {
-        out_point,
-        input: OutPoint::new(Txid::from_byte_array([2u8; 32]), 1),
-        spent_by: Txid::from_byte_array([3u8; 32]),
-        height: None,
-    };
-    assert_eq!(Report::of_failure(&contested()), Report::AtOnce);
-    assert_eq!(
-        Report::of_failure(&PlatformWalletError::PaymentAlreadyDispatched {
-            held_lock: None,
-            source: Box::new(contested()),
-        }),
-        Report::AtOnce
-    );
-    assert_eq!(
-        Report::of_failure(&PlatformWalletError::AssetLockTooManyInputs {
-            count: 101,
-            max: 100,
-            resumed: true,
-        }),
-        Report::AfterPass
-    );
-    assert_eq!(
-        Report::of_failure(&PlatformWalletError::TransactionBroadcastUnconfirmed(
-            "no peers".to_string()
-        )),
-        Report::AfterPassLast
-    );
-    assert_eq!(
-        Report::of_failure(&PlatformWalletError::FinalityTimeout(out_point)),
-        Report::NotReported
-    );
-    assert!(Report::AtOnce < Report::AfterPass && Report::AfterPass < Report::AfterPassLast);
-}
-
-/// Pins the report class of every variant: the four listed are shown, every other one is not.
-/// The class is that of the error a payment-class wrapper carries.
-#[test]
-fn should_report_exactly_the_listed_catch_up_failures() {
-    use super::AssetLockCatchUpReport as Report;
+fn should_name_a_reason_for_exactly_the_listed_failures() {
+    use AssetLockStuckReason::{InputContested, Other, SendUnconfirmed, TooManyInputs};
     use PlatformWalletError as E;
-    let mut reported = 0;
+    let mut named = 0;
     for (error, _) in table() {
         let source = error.dispatched_source();
         let expected = if matches!(
             source,
             E::AssetLockInputConflict { .. } | E::AssetLockInputContested { .. }
         ) {
-            Report::AtOnce
+            InputContested
         } else if matches!(source, E::AssetLockTooManyInputs { .. }) {
-            Report::AfterPass
+            TooManyInputs
         } else if matches!(source, E::TransactionBroadcastUnconfirmed(_)) {
-            Report::AfterPassLast
+            SendUnconfirmed
         } else {
-            Report::NotReported
+            Other
         };
-        assert_eq!(Report::of_failure(&error), expected, "{error:?}");
-        if expected != Report::NotReported {
-            reported += 1;
+        assert_eq!(
+            AssetLockStuckReason::of_failure(&error),
+            expected,
+            "{error:?}"
+        );
+        if expected != Other {
+            named += 1;
         }
     }
     // The input-cap refusal has two rows (a new build and a resume).
-    assert_eq!(reported, 5);
+    assert_eq!(named, 5);
+}
+
+#[test]
+fn should_name_the_reason_of_the_failure_a_payment_class_wrapper_carries() {
+    let wrapped = PlatformWalletError::PaymentAlreadyDispatched {
+        held_lock: None,
+        source: Box::new(PlatformWalletError::AssetLockTooManyInputs {
+            count: 101,
+            max: 100,
+            resumed: true,
+        }),
+    };
+    assert_eq!(
+        AssetLockStuckReason::of_failure(&wrapped),
+        AssetLockStuckReason::TooManyInputs
+    );
 }
 
 #[tokio::test]
@@ -1923,13 +1902,18 @@ async fn catch_up_lock_with(
             ),
         );
     }
-    let result = fixture
+    let attempt = fixture
         .manager
-        .catch_up_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
+        .catch_up_asset_lock(
+            &fixture.out_point,
+            Duration::from_millis(10),
+            &mut None,
+            || async { true },
+        )
         .await;
     let sent = broadcaster.transactions.lock().unwrap().clone();
     CaughtUp {
-        result,
+        attempt,
         sent,
         status: fixture.status().await,
         proof: fixture.proof().await,
@@ -1939,7 +1923,7 @@ async fn catch_up_lock_with(
 
 /// What [`catch_up_lock_with`] observed.
 struct CaughtUp {
-    result: WalletResult<Option<(AssetLockProof, DerivationPath)>>,
+    attempt: CatchUpAttempt,
     sent: Vec<Transaction>,
     status: Option<AssetLockStatus>,
     proof: Option<AssetLockProof>,
@@ -1947,13 +1931,10 @@ struct CaughtUp {
 }
 
 fn assert_sent(caught_up: &CaughtUp, context: &str) {
-    let Err(error) = &caught_up.result else {
-        panic!("{context}: no proof arrives: {:?}", caught_up.result);
-    };
     assert_matches!(
-        error.dispatched_source(),
-        PlatformWalletError::FinalityTimeout(_),
-        "{context}: the resume reached the proof wait: {error:?}"
+        caught_up.attempt,
+        CatchUpAttempt::AwaitingProof,
+        "{context}: the resume reached the proof wait"
     );
     assert_eq!(caught_up.sent.len(), 1, "{context}: the lock is sent");
     assert_eq!(
@@ -1964,12 +1945,6 @@ fn assert_sent(caught_up: &CaughtUp, context: &str) {
 }
 
 fn assert_left(caught_up: &CaughtUp, status: AssetLockStatus, context: &str) {
-    assert_matches!(
-        caught_up.result,
-        Ok(None),
-        "{context}: left as it is: {:?}",
-        caught_up.result
-    );
     assert!(caught_up.sent.is_empty(), "{context}: nothing sent");
     assert_eq!(
         caught_up.status,
@@ -2001,6 +1976,7 @@ async fn should_send_a_platform_address_lock_on_catch_up_only_while_the_network_
             false,
         )
         .await;
+        assert_matches!(at_16.attempt, CatchUpAttempt::NotCredited);
         assert_left(&at_16, status.clone(), &format!("{status:?} on 16"));
     }
 }
@@ -2016,6 +1992,7 @@ async fn should_leave_a_shielded_lock_needing_a_broadcast_for_an_explicit_resume
             false,
         )
         .await;
+        assert_matches!(caught_up.attempt, CatchUpAttempt::NotCredited);
         assert_left(
             &caught_up,
             AssetLockStatus::Built,
@@ -2036,14 +2013,11 @@ async fn should_complete_an_already_final_lock_on_catch_up_without_a_broadcast()
                 catch_up_lock_with(cold_mock_sdk_on_network_at(16), funding_type, status, true)
                     .await;
 
-            let (proof, _path) = caught_up
-                .result
-                .unwrap_or_else(|error| panic!("{context}: {error:?}"))
-                .unwrap_or_else(|| panic!("{context}: completed, not left"));
+            assert_matches!(caught_up.attempt, CatchUpAttempt::Settled, "{context}");
             assert_matches!(
-                proof,
-                AssetLockProof::Instant(_),
-                "{context}: the proof comes from the record: {proof:?}"
+                caught_up.proof,
+                Some(AssetLockProof::Instant(_)),
+                "{context}: the proof comes from the record"
             );
             assert!(caught_up.sent.is_empty(), "{context}: nothing sent");
             assert_eq!(
@@ -2064,6 +2038,10 @@ async fn should_leave_the_lock_unsent_on_catch_up_when_the_network_cannot_be_ask
         let (sdk, _port) = cold_sdk_refusing_connections();
         let caught_up = catch_up_lock_with(sdk, funding_type, AssetLockStatus::Built, false).await;
 
+        assert_matches!(
+            caught_up.attempt,
+            CatchUpAttempt::Failed(PlatformWalletError::Sdk(_))
+        );
         assert_left(
             &caught_up,
             AssetLockStatus::Built,
@@ -2073,7 +2051,7 @@ async fn should_leave_the_lock_unsent_on_catch_up_when_the_network_cannot_be_ask
 }
 
 #[tokio::test]
-async fn should_resume_an_address_crediting_lock_on_catch_up_once_it_needs_no_send() {
+async fn should_leave_a_used_lock_alone_on_catch_up() {
     let caught_up = catch_up_lock_with(
         cold_mock_sdk_on_network_at(16),
         AssetLockFundingType::AssetLockAddressTopUp,
@@ -2082,11 +2060,7 @@ async fn should_resume_an_address_crediting_lock_on_catch_up_once_it_needs_no_se
     )
     .await;
 
-    let error = caught_up.result.unwrap_err();
-    assert_matches!(
-        error.dispatched_source(),
-        PlatformWalletError::AssetLockAlreadyConsumed(_)
-    );
+    assert_matches!(caught_up.attempt, CatchUpAttempt::Settled);
     assert!(caught_up.sent.is_empty());
     assert_eq!(caught_up.status, Some(AssetLockStatus::Consumed));
 }

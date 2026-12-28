@@ -270,37 +270,34 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Some(amount)
     }
 
-    pub(crate) async fn refuse_uncreditable_catch_up_send(
-        &self,
-        out_point: &OutPoint,
-    ) -> WalletResult<()> {
+    /// Whether the catch-up of the tracked lock at `out_point`, which has no proof, may send its
+    /// Core transaction: whether Platform takes what the lock's payment can credit, at the
+    /// protocol version the network, asked afresh, runs. An error says that this could not be
+    /// learnt.
+    pub(super) async fn catch_up_send(&self, out_point: &OutPoint) -> WalletResult<CatchUpSend> {
         let Some(TrackedResumeMetadata { funding_type, .. }) =
             self.tracked_resume_metadata(out_point).await
         else {
-            return Ok(());
+            return Ok(CatchUpSend::Allowed);
         };
         let credits = TrackedLockCredits::of(funding_type);
         if matches!(credits, TrackedLockCredits::NoAddress) {
-            return Ok(());
-        }
-        let resume = AssetLockFunding::FromExistingAssetLock {
-            out_point: *out_point,
-            consume_invitation_voucher: false,
-        };
-        if !self.may_send_core_lock(&resume).await {
-            return Ok(());
-        }
-        if self
-            .wait_for_proof(out_point, Some(Duration::ZERO))
-            .await
-            .is_ok()
-        {
-            return Ok(());
+            return Ok(CatchUpSend::Allowed);
         }
         let network_version =
             verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
-        refuse_unless_valid(credits.at(network_version))
+        Ok(match refuse_unless_valid(credits.at(network_version)) {
+            Ok(()) => CatchUpSend::Allowed,
+            Err(refusal) => CatchUpSend::NotCredited(refusal),
+        })
     }
+}
+
+/// Whether the catch-up of an asset lock may send it.
+pub(super) enum CatchUpSend {
+    Allowed,
+    /// Platform would refuse the payment the lock is for.
+    NotCredited(PlatformWalletError),
 }
 
 /// The platform addresses the payment a tracked asset lock funds can credit, as far as its row

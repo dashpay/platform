@@ -1,5 +1,6 @@
 use super::{funded_wallet_manager, WalletSigner};
 use crate::changeset::{PersistenceError, PlatformWalletPersistence};
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::{ContactRequest, ManagedIdentity};
 use crate::wallet::persister::WalletPersister;
@@ -7,7 +8,10 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::BlockTime;
 use dash_sdk::platform::{types::epoch::EpochQuery, LimitQuery};
 use dash_sdk::query_types::ExtendedEpochInfos;
-use dashcore::{Address, Network, Transaction, TxIn, TxOut};
+use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+use dashcore::ephemerealdata::instant_lock::InstantLock;
+use dashcore::{Address, Network, OutPoint, Transaction, TxIn, TxOut};
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
@@ -15,6 +19,11 @@ use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
+use key_wallet::transaction_checking::{TransactionContext, TransactionType};
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet_manager::WalletManager;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,6 +41,76 @@ pub(crate) async fn funded_bip44() -> (
     WalletSigner,
 ) {
     funded_wallet_manager(StandardAccountType::BIP44Account).await
+}
+
+/// An asset lock `wallet` made for `funding_type`, at `status` and without a proof, `nonce` telling
+/// it apart from the others. Its transaction spends nothing.
+#[track_caller]
+pub(crate) fn asset_lock_of(
+    wallet: &ManagedWalletInfo,
+    funding_type: AssetLockFundingType,
+    status: AssetLockStatus,
+    nonce: u32,
+) -> TrackedAssetLock {
+    let accounts = &wallet.accounts;
+    let account = match funding_type {
+        AssetLockFundingType::IdentityRegistration => accounts.identity_registration.as_ref(),
+        AssetLockFundingType::IdentityTopUp => accounts.identity_topup.values().next(),
+        AssetLockFundingType::IdentityTopUpNotBound => accounts.identity_topup_not_bound.as_ref(),
+        AssetLockFundingType::IdentityInvitation => accounts.identity_invitation.as_ref(),
+        AssetLockFundingType::AssetLockAddressTopUp => accounts.asset_lock_address_topup.as_ref(),
+        AssetLockFundingType::AssetLockShieldedAddressTopUp => {
+            accounts.asset_lock_shielded_address_topup.as_ref()
+        }
+    };
+    let transaction = Transaction {
+        version: 3,
+        lock_time: nonce,
+        input: Vec::new(),
+        output: Vec::new(),
+        special_transaction_payload: Some(TransactionPayload::AssetLockPayloadType(
+            AssetLockPayload::new(vec![TxOut {
+                value: 1_000_000,
+                script_pubkey: account.unwrap().all_addresses()[0].script_pubkey(),
+            }]),
+        )),
+    };
+    TrackedAssetLock {
+        operation_id: None,
+        out_point: OutPoint::new(transaction.txid(), 0),
+        transaction,
+        account_index: 0,
+        funding_type,
+        identity_index: 0,
+        amount: 1_000_000,
+        status,
+        proof: None,
+        shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
+    }
+}
+
+/// The wallet has seen the InstantSend lock of `transaction`, which its first BIP44 account paid.
+pub(crate) fn see_instant_lock(wallet: &mut ManagedWalletInfo, transaction: Transaction) {
+    let record = TransactionRecord::new(
+        transaction,
+        BIP44,
+        TransactionContext::InstantSend(InstantLock::default()),
+        TransactionType::AssetLock,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .unwrap()
+        .transactions_mut()
+        .insert(record.txid, record);
 }
 
 #[track_caller]

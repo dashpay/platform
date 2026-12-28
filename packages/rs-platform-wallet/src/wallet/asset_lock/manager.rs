@@ -19,6 +19,7 @@ use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::platform_wallet::WalletId;
 
+use super::catch_up::InterruptedLocks;
 use super::sync::locate::{MinedHeightLocator, NoMinedHeightLocator};
 use super::tracked::TrackedAssetLock;
 #[cfg(test)]
@@ -64,6 +65,8 @@ pub(super) struct AssetLockOperations {
     /// one retry per attempt: a second deferral while the first is still waiting is a no-op. Held
     /// only for set arithmetic, never across an await.
     pub(super) deferred_resumes: Arc<std::sync::Mutex<BTreeSet<OutPoint>>>,
+    /// The locks this wallet was loaded with that still need a proof, for the catch-up loop.
+    pub(super) interrupted_locks: InterruptedLocks,
     #[cfg(test)]
     pub(super) build_serial_gate: std::sync::atomic::AtomicUsize,
 }

@@ -56,6 +56,28 @@ public struct UnfinishedAssetLock: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Why the wallet's last attempt to finish an asset lock left it without a
+/// proof, as Rust decided it. Rust tries again by itself unless a case says
+/// otherwise.
+public enum AssetLockStuckReason: Sendable, Equatable, CaseIterable {
+    /// There is no connection to the Core network yet.
+    case notConnected
+    /// Another confirmed transaction spends one of the lock's coins, so the
+    /// lock may never confirm.
+    case inputContested
+    /// The transaction spends more inputs than Platform accepts, so it is not
+    /// sent.
+    case tooManyInputs
+    /// The transaction could not be sent again, and whether an earlier send
+    /// reached the network is not known.
+    case sendUnconfirmed
+    /// Platform would not credit what the lock pays, so Rust does not send it
+    /// by itself. Only a resume the user asks for can.
+    case notCredited
+    /// The attempt failed otherwise.
+    case other
+}
+
 /// What a refresh of the unfinished asset locks got no answer about. Both are
 /// 0 when Platform answered for every lock.
 public struct UnfinishedAssetLocksRefresh: Sendable, Equatable {
@@ -106,7 +128,53 @@ extension UnfinishedAssetLock {
     }
 }
 
+extension AssetLockStuckReason {
+    /// The native code as a Swift value, `nil` for "no reason". Throws
+    /// `PlatformWalletError.deserialization` for a code this build of the
+    /// Swift layer has no case for.
+    nonisolated static func decode(_ ffi: AssetLockStuckReasonFFI) throws -> AssetLockStuckReason? {
+        switch ffi {
+        case ASSET_LOCK_STUCK_REASON_FFI_NONE: return nil
+        case ASSET_LOCK_STUCK_REASON_FFI_NOT_CONNECTED: return .notConnected
+        case ASSET_LOCK_STUCK_REASON_FFI_INPUT_CONTESTED: return .inputContested
+        case ASSET_LOCK_STUCK_REASON_FFI_TOO_MANY_INPUTS: return .tooManyInputs
+        case ASSET_LOCK_STUCK_REASON_FFI_SEND_UNCONFIRMED: return .sendUnconfirmed
+        case ASSET_LOCK_STUCK_REASON_FFI_NOT_CREDITED: return .notCredited
+        case ASSET_LOCK_STUCK_REASON_FFI_OTHER: return .other
+        default: throw PlatformWalletError.deserialization("Unknown asset lock stuck reason")
+        }
+    }
+}
+
 extension ManagedPlatformWallet {
+    /// Why the asset lock at `outPoint` still has no proof. Wraps
+    /// `platform_wallet_asset_lock_stuck_reason`, which reads only what the
+    /// wallet holds.
+    ///
+    /// Rust finishes a lock of any type that an earlier run of the app left
+    /// `.built` or `.broadcast` by itself, from the moment the wallet is
+    /// loaded: it sends the transaction and waits for the proof. `nil` when it
+    /// knows of nothing wrong with the lock, so also for one it has not tried
+    /// yet, one that waits for its proof, and one built since the wallet was
+    /// loaded. The reason is not stored, and nothing announces a change: read
+    /// it again while it is shown.
+    public func assetLockStuckReason(
+        of outPoint: AssetLockBuiltOutPoint
+    ) async throws -> AssetLockStuckReason? {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> AssetLockStuckReason? in
+            var native = OutPointFFI()
+            withUnsafeMutableBytes(of: &native.txid) { _ = outPoint.txid.copyBytes(to: $0) }
+            native.vout = outPoint.vout
+            var reason = ASSET_LOCK_STUCK_REASON_FFI_NONE
+            // Keep the wallet alive: its `deinit` destroys `handle`.
+            try withExtendedLifetime(self) {
+                try platform_wallet_asset_lock_stuck_reason(handle, &native, &reason).check()
+            }
+            return try AssetLockStuckReason.decode(reason)
+        }.value
+    }
+
     /// The wallet's unfinished asset locks for an identity's registration or
     /// top-up, in the order of their outpoints, each with what takes it
     /// further. Wraps `platform_wallet_unfinished_asset_locks`: Rust decides

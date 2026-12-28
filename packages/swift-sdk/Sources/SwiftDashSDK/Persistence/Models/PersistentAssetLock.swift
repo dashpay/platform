@@ -376,9 +376,7 @@ extension PersistentAssetLock {
         // storage, whose alignment Swift's `Data` does NOT guarantee
         // for `UInt32` (4-byte). On ARM64 a misaligned load traps;
         // copying the four bytes into an aligned local sidesteps the
-        // requirement. Matches the same pattern used elsewhere in
-        // this SDK (`PlatformWalletManager.runCatchUp`,
-        // `ManagedAssetLockManager`) for FFI byte-array decoding.
+        // requirement. `AssetLockBuiltOutPoint` decodes the same way.
         let vout = voutBytes.withUnsafeBytes { raw -> UInt32 in
             var value: UInt32 = 0
             withUnsafeMutableBytes(of: &value) { dst in

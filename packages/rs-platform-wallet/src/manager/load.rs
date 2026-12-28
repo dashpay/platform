@@ -14,6 +14,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{
     credit_output_scripts, extend_funding_pools_past_paid, restore_address_rows, GapRows,
 };
+use crate::wallet::asset_lock::catch_up::interrupted_locks;
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::WalletGeneration;
@@ -124,6 +125,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         )> = Vec::new();
         let mut inserted_in_wallets: Vec<(WalletId, Arc<crate::wallet::core::WalletGeneration>)> =
             Vec::new();
+        let mut interrupted_by_wallet = Vec::new();
         let mut load_error: Option<PlatformWalletError> = None;
         let mut load_locks_by_wallet: BTreeMap<WalletId, Vec<OutPoint>> = BTreeMap::new();
         // Wallets this load found already registered and skipped. Their
@@ -183,6 +185,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
 
             let wallet_id = wallet.compute_wallet_id();
+            let interrupted = interrupted_locks(&tracked_asset_locks);
 
             for pool in extend_funding_pools_past_paid(
                 &wallet,
@@ -449,6 +452,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 wallets
             });
             inserted_in_wallets.push((wallet_id, Arc::clone(platform_wallet.generation())));
+            if !interrupted.is_empty() {
+                interrupted_by_wallet.push((Arc::clone(&platform_wallet), interrupted));
+            }
 
             // Seed the atomic balance again after publication. SPV can change the balance
             // between the inner insert and publication, while the event handler cannot yet find
@@ -531,6 +537,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // The wallets are published: look for the outcome of the operations an earlier process
         // sent and did not see the result of.
         self.resume_pending_operations();
+        self.catch_up_asset_locks(interrupted_by_wallet);
 
         #[cfg(feature = "shielded")]
         if let Some(coordinator) = self.shielded_coordinator().await {

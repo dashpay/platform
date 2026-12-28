@@ -46,9 +46,6 @@ use crate::wallet::PlatformWallet;
 /// The stack of the loop thread: a pass verifies proofs, as a sync pass does.
 const RESUME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// How often a pass that reads the asset locks looks whether a drain waits for it.
-const DRAIN_CHECK_INTERVAL: Duration = Duration::from_millis(50);
-
 /// The operations a pass found still open, wallet by wallet, and whether
 /// every wallet could be listed.
 #[derive(Default)]
@@ -177,16 +174,9 @@ impl PendingOperationsManager {
             .iter()
             .map(|wallet| Arc::clone(wallet.asset_locks()))
             .collect();
-        // A drain waits for this pass for less time than a read of an unreachable network takes.
         tokio::select! {
             () = self.recovered_locks.settle(&asset_locks, &self.policy, clock) => {}
-            () = self.drain_begins() => {}
-        }
-    }
-
-    async fn drain_begins(&self) {
-        while !self.sync.admission_closed() {
-            tokio::time::sleep(DRAIN_CHECK_INTERVAL).await;
+            () = self.sync.drain_begins() => {}
         }
     }
 
@@ -345,8 +335,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Whether the resume loop can run on the runtime this is called from: it is
-/// a registry worker, which needs a multi-thread Tokio runtime.
-fn resume_loop_can_run() -> bool {
+/// Whether a loop the manager starts by itself can run on the runtime this is
+/// called from: it is a registry worker, which needs a multi-thread Tokio
+/// runtime.
+pub(super) fn resume_loop_can_run() -> bool {
     Handle::try_current().is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
 }

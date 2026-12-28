@@ -77,6 +77,12 @@ struct UnfinishedAssetLockRow: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("unfinishedLocks.explanation.\(outPointHex)")
+                if let stuckReason = row.stuckReason {
+                    Text(Self.text(for: stuckReason))
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("unfinishedLocks.stuckReason.\(outPointHex)")
+                }
                 Text(walletLabel)
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -143,6 +149,26 @@ struct UnfinishedAssetLockRow: View {
         let purpose = purpose(lock.action, identityLabel: identityLabel)
         guard lock.status == .recoveredFromChain else { return purpose }
         return purpose + " Found on the chain: Platform may already have used it."
+    }
+
+    /// Why the lock's transaction is not final yet, and what happens next.
+    nonisolated static func text(for reason: AssetLockStuckReason) -> String {
+        switch reason {
+        case .notConnected:
+            return "Waiting for a connection to the Core network. The app sends it as soon as there is one."
+        case .inputContested:
+            return "Another confirmed transaction spent one of its coins, so it may never confirm. "
+                + "The app keeps checking."
+        case .tooManyInputs:
+            return "It spends more inputs than Platform accepts, so it cannot be sent."
+        case .sendUnconfirmed:
+            return "It could not be sent again, and it is not known whether it reached the network before. "
+                + "The app keeps trying."
+        case .notCredited:
+            return "Platform would not credit it, so the app does not send it by itself."
+        case .other:
+            return "The last attempt to finish it failed. The app keeps trying."
+        }
     }
 
     private nonisolated static func purpose(
@@ -226,7 +252,7 @@ struct UnfinishedAssetLocksNotes: View {
 struct UnfinishedAssetLocksUpdates: ViewModifier {
     @ObservedObject var registrations: RegistrationCoordinator
     @ObservedObject var topUps: IdentityTopUpCoordinator
-    let model: UnfinishedAssetLocksModel
+    @ObservedObject var model: UnfinishedAssetLocksModel
     let wallets: [ManagedPlatformWallet]
     let identityIds: [Data]
     let identityLabel: (Data) -> String
@@ -237,6 +263,11 @@ struct UnfinishedAssetLocksUpdates: ViewModifier {
     private struct Scope: Equatable {
         let model: ObjectIdentifier
         let walletIds: [Data]
+    }
+
+    private struct ProofWait: Equatable {
+        let scope: Scope
+        let isWaiting: Bool
     }
 
     private struct StoredState: Equatable {
@@ -253,8 +284,15 @@ struct UnfinishedAssetLocksUpdates: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task(id: Scope(model: ObjectIdentifier(model), walletIds: wallets.map(\.walletId))) {
+            .task(id: scope) {
                 await model.refresh(from: wallets)
+            }
+            // The reason a lock is stuck lives in Rust's memory only, so
+            // nothing stored changes with it.
+            .task(id: ProofWait(scope: scope, isWaiting: model.isWaitingForProofs)) {
+                while model.isWaitingForProofs, (try? await Task.sleep(for: .seconds(5))) != nil {
+                    await model.reload(from: wallets)
+                }
             }
             .onChange(of: storedState) { _, _ in
                 Task { await model.reload(from: wallets) }
@@ -283,6 +321,10 @@ struct UnfinishedAssetLocksUpdates: ViewModifier {
                     dismissButton: .default(Text("OK"))
                 )
             }
+    }
+
+    private var scope: Scope {
+        Scope(model: ObjectIdentifier(model), walletIds: wallets.map(\.walletId))
     }
 
     private var storedState: StoredState {
