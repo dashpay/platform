@@ -351,8 +351,13 @@ pub(crate) fn tip_not_having_seen(tip: u64, nonce: u64) -> u64 {
 
 pub(crate) fn insufficient_balance() -> dash_sdk::Error {
     dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(
-        ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
-            IdentityInsufficientBalanceError::new(Identifier::from([5; 32]), 1, AMOUNT),
-        )),
+        insufficient_balance_refusal(),
     )))
+}
+
+/// Platform's rules refusing the spend: the identity holds less than it spends.
+pub(crate) fn insufficient_balance_refusal() -> ConsensusError {
+    ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
+        IdentityInsufficientBalanceError::new(Identifier::from([5; 32]), 1, AMOUNT),
+    ))
 }

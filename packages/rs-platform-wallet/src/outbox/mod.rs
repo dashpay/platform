@@ -1066,7 +1066,17 @@ impl Outbox {
         refusal: Option<Box<ConsensusError>>,
     ) -> Option<Box<ConsensusError>> {
         let refusal = refusal?;
-        let record = self.store.get(id).ok().flatten()?;
+        let record = match self.store.get(id) {
+            Ok(Some(record)) => record,
+            // Purged with its wallet since.
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(operation = %id, %error,
+                    "a pending operation could not be read to judge why its send ended; its \
+                     result is waited for");
+                return None;
+            }
+        };
         let sent_by_this_send_only = record.state == OperationState::Dispatched
             && record.rebroadcasts == 0
             && record.attempts.last().is_some_and(|latest| {

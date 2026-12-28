@@ -9,6 +9,7 @@ use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::consensus::ConsensusError;
 use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
@@ -23,7 +24,6 @@ use dpp::version::PlatformVersion;
 
 use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
-use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationKind};
@@ -325,8 +325,9 @@ impl IdentityWallet {
     ///
     /// What the wait answered is returned, not judged: the result proof shows the balance of the
     /// identity that paid, not that this transition executed, which only the receipt that may
-    /// come with it does. [`crate::outbox::Outbox::resolve`] alone closes the record. A node that refused the transition
-    /// outright is not waited on.
+    /// come with it does. [`crate::outbox::Outbox::resolve`] alone closes the record. A node that
+    /// refused the transition is not waited on when its refusal is the reason the send ended
+    /// ([`result_unless_refused`]).
     pub(crate) async fn send_signed_credit_spend(
         &self,
         wallet: &PlatformWallet,
@@ -346,23 +347,19 @@ impl IdentityWallet {
             .outbox
             .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
             .await;
-        let broadcast_answer = match sent {
-            // The tracker's `refusal` is not read: a spend judges the last error itself.
+        let (delivery, refusal) = match sent {
             Ok(Sent {
                 id,
                 hash,
                 delivery,
-                refusal: _,
+                refusal,
             }) => {
                 if id != operation || hash != raw.id() {
                     return Err(unconfirmed(dash_sdk::Error::Generic(format!(
                         "the recorded {noun} does not match the submission"
                     ))));
                 }
-                match delivery {
-                    SentDelivery::Admitted => None,
-                    SentDelivery::MaybeDelivered(error) => Some(error),
-                }
+                (delivery, refusal)
             }
             Err(SendError::NeverSent(error)) => return Err(spend.failure(error).before_dispatch()),
             Err(SendError::WalletRemoved) => {
@@ -388,37 +385,59 @@ impl IdentityWallet {
                      withdrawn and its bytes may be sent later"
                 ))));
             }
-            Err(SendError::StoreAfterDispatch(error)) => {
-                Some(dash_sdk::Error::Generic(error.to_string()))
-            }
+            Err(SendError::StoreAfterDispatch(error)) => (
+                SentDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string())),
+                None,
+            ),
         };
-        let waited = match broadcast_answer {
-            // The node answered with Platform's own refusal: it holds nothing to wait for.
-            // The answer is not proved, so the record stays as it is.
-            Some(refusal) if carries_consensus_rejection(&refusal) => Err(refusal),
-            maybe_delivered => {
-                if let Some(error) = &maybe_delivered {
-                    tracing::warn!(%operation, %error,
-                        "the broadcast of a {noun} may have been delivered; waiting for its result");
-                }
-                self.core
-                    .sdk
-                    .wait_for_raw_outcome_in_version(
-                        &raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await
-                    .map(|wait| WaitedResult {
-                        result: wait.outcome.into_result(),
-                        metadata: wait.metadata,
-                        receipt: wait.receipt,
-                    })
-            }
-        };
+        let waited = result_unless_refused(operation, noun, delivery, refusal, || async {
+            self.core
+                .sdk
+                .wait_for_raw_outcome_in_version(
+                    &raw,
+                    StateTransitionProofGuarantee::AffectedState,
+                    settings,
+                    version,
+                )
+                .await
+                .map(|wait| WaitedResult {
+                    result: wait.outcome.into_result(),
+                    metadata: wait.metadata,
+                    receipt: wait.receipt,
+                })
+        })
+        .await;
         Ok(SentCreditSpend { operation, waited })
     }
+}
+
+/// The result of a sent spend, from `wait`, or the refusal its send ended with.
+///
+/// `wait` does not run when `refusal` is the reason the send ended ([`Sent::refusal`]): the only
+/// node the bytes reached answered with it, so no node holds a result to wait for. The answer is
+/// not proved, so the record stays as it is.
+///
+/// A refusal that is not the reason can be the effect of an earlier dispatch that was delivered
+/// (the nonce it used), so it is not the answer, and the result is waited for.
+async fn result_unless_refused<Fut>(
+    operation: OperationId,
+    noun: &str,
+    delivery: SentDelivery,
+    refusal: Option<Box<ConsensusError>>,
+    wait: impl FnOnce() -> Fut,
+) -> Result<WaitedResult, dash_sdk::Error>
+where
+    Fut: Future<Output = Result<WaitedResult, dash_sdk::Error>>,
+{
+    match delivery {
+        SentDelivery::Admitted => {}
+        SentDelivery::MaybeDelivered(error) if refusal.is_some() => return Err(error),
+        SentDelivery::MaybeDelivered(error) => {
+            tracing::warn!(%operation, %error,
+                "the broadcast of a {noun} may have been delivered; waiting for its result");
+        }
+    }
+    wait().await
 }
 
 /// The bytes to send of `signed`, which carries its signature in its body, checked as a node at
@@ -442,3 +461,6 @@ pub(crate) fn unconfirmed(error: dash_sdk::Error) -> PlatformWalletError {
         dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
     })
 }
+
+#[cfg(test)]
+mod tests;
