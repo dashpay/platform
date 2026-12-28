@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use dashcore::{InstantLock, OutPoint, Transaction, Txid};
-use dpp::prelude::AssetLockProof;
+use dashcore::{OutPoint, Transaction, Txid};
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::transaction_context::TransactionContext;
 use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -21,10 +21,10 @@ use super::funding_account::funding_family;
 use super::tracked::TrackedAssetLock;
 
 /// What [`replay_unsettled_lock_spends`] did, counted in lock transactions.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct LockSpendReplay {
-    /// Applied: the inputs are spent and the change is held.
-    pub(crate) replayed: usize,
+    /// Applied: the inputs are spent and the change is held. The wallet's own records of each one.
+    pub(crate) replayed: BTreeMap<Txid, Vec<TransactionRecord>>,
     /// In a block or InstantSend-locked by the wallet's own record: nothing to apply.
     pub(crate) settled: usize,
     /// None of the inputs is a coin of the wallet any more.
@@ -32,11 +32,6 @@ pub(crate) struct LockSpendReplay {
     /// Another transaction has some of the inputs. The lock is not applied, so the others stay
     /// spendable.
     pub(crate) contested: usize,
-    /// The InstantSend locks in the proofs of the unsettled ones. Every transaction is applied as
-    /// unconfirmed, so the caller hands these to the wallet manager once it has the wallet: that
-    /// makes the change spendable and tells the store of the coins, as when the network sends them.
-    /// A transaction without one stays out of the store, because it may never have been sent.
-    pub(crate) instant_locks: Vec<InstantLock>,
 }
 
 /// Applies the spend of every lock transaction in `locks` that Core has not settled and whose
@@ -69,13 +64,6 @@ pub(crate) async fn replay_unsettled_lock_spends(
         .into_iter()
         .partition(|(txid, _)| wallet_info.transaction_is_settled(txid));
     outcome.settled = settled.len();
-    outcome.instant_locks = waiting
-        .iter()
-        .filter_map(|(_, lock)| match &lock.proof {
-            Some(AssetLockProof::Instant(proof)) => Some(proof.instant_lock().clone()),
-            _ => None,
-        })
-        .collect();
     // Of two locks built on one coin, the one with a proof is the one the network took.
     waiting.sort_by_key(|(_, lock)| lock.proof.is_none());
 
@@ -103,7 +91,11 @@ pub(crate) async fn replay_unsettled_lock_spends(
                 )
                 .await;
             if result.is_relevant {
-                outcome.replayed += 1;
+                let own = result
+                    .new_records
+                    .iter()
+                    .filter(|record| !record.account_type.is_contact_owned());
+                outcome.replayed.insert(txid, own.cloned().collect());
             }
         }
         waiting = blocked;

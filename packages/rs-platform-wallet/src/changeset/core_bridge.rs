@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use dashcore::blockdata::transaction::{txout::TxOut, OutPoint};
+use dashcore::blockdata::transaction::{txout::TxOut, OutPoint, Transaction};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::Txid;
 use key_wallet::account::AccountType;
@@ -1109,25 +1109,72 @@ async fn instant_lock_changeset(
     cs.records = cs.account_records.clone();
     fold_same_txid_records(&mut cs.records);
     cs.utxo_credit_verdicts = verdicts;
-    // This can be the first event about an asset lock the load replayed. The coins of any other
-    // known transaction are stored already.
-    if info
-        .tracked_asset_locks
-        .keys()
-        .any(|out_point| out_point.txid == *txid)
-    {
-        cs.merge(asset_lock_coins(info, txid));
-    }
+    cs.merge(linked_lock_coins(info, [*txid]));
     cs
+}
+
+/// The coins of every tracked asset lock among `txids`, or linked to one of them: a lock whose
+/// change it spends, or that spends its change.
+///
+/// The load replays an unsettled lock from its row, in memory only, so no `TransactionDetected`
+/// told the store of its coins. They go with the first write about a transaction of the chain. All
+/// of them, because the next load replays a lock only while the store has every input unspent: with
+/// the parent stored alone, the change its child spends is gone and the child's other inputs are
+/// offered again.
+pub(crate) fn linked_lock_coins(
+    info: &PlatformWalletInfo,
+    txids: impl IntoIterator<Item = Txid>,
+) -> CoreChangeSet {
+    if info.tracked_asset_locks.is_empty() {
+        return CoreChangeSet::default();
+    }
+    let locks: BTreeMap<Txid, &Transaction> = info
+        .tracked_asset_locks
+        .iter()
+        .map(|(out_point, lock)| (out_point.txid, &lock.transaction))
+        .collect();
+    let accounts = info.core_wallet.accounts.all_accounts();
+    let parents = |txid: &Txid| -> Vec<Txid> {
+        let recorded = || {
+            accounts
+                .iter()
+                .find_map(|account| account.transactions().get(txid))
+                .map(|record| &record.transaction)
+        };
+        let Some(transaction) = locks.get(txid).copied().or_else(recorded) else {
+            return Vec::new();
+        };
+        transaction
+            .input
+            .iter()
+            .map(|input| input.previous_output.txid)
+            .filter(|parent| locks.contains_key(parent))
+            .collect()
+    };
+    let mut coins = CoreChangeSet::default();
+    let mut seen: BTreeSet<Txid> = BTreeSet::new();
+    let mut next: Vec<Txid> = txids.into_iter().collect();
+    while let Some(txid) = next.pop() {
+        if !seen.insert(txid) {
+            continue;
+        }
+        if locks.contains_key(&txid) {
+            coins.merge(asset_lock_coins(info, &txid));
+            next.extend(locks.iter().filter_map(|(child, lock)| {
+                lock.input
+                    .iter()
+                    .any(|input| input.previous_output.txid == txid)
+                    .then_some(*child)
+            }));
+        }
+        next.extend(parents(&txid));
+    }
+    coins
 }
 
 /// The coins the asset lock transaction `txid` took from the wallet, those of its own the wallet
 /// still holds, and the InstantSend lock that makes these spendable before the block.
-///
-/// The load replays an unsettled lock from its row, so the wallet knows the transaction without a
-/// `TransactionDetected` that told the store of these coins. A lock that is settled or consumed is
-/// not replayed again, so the store has to have them from the same write.
-pub(crate) fn asset_lock_coins(info: &PlatformWalletInfo, txid: &Txid) -> CoreChangeSet {
+fn asset_lock_coins(info: &PlatformWalletInfo, txid: &Txid) -> CoreChangeSet {
     let mut coins = CoreChangeSet::default();
     for account in info.core_wallet.accounts.all_accounts() {
         if account.managed_account_type().is_contact_owned() {
@@ -1147,6 +1194,13 @@ pub(crate) fn asset_lock_coins(info: &PlatformWalletInfo, txid: &Txid) -> CoreCh
                 .new_utxos
                 .extend(held.filter(|coin| coin.outpoint.txid == *txid).cloned());
         }
+    }
+    if coins.spent_utxos.is_empty() {
+        // A ChainLock dropped the record.
+        let replayed = info.replayed_lock_spends.get(txid);
+        coins
+            .spent_utxos
+            .extend(replayed.into_iter().flatten().flat_map(derive_spent_utxos));
     }
     coins
 }
@@ -1193,7 +1247,13 @@ async fn build_core_changeset(
                 collect_usage_deltas(wallet_manager, wallet_id, vec![&**record]).await;
             let mut folded = owned.clone();
             fold_same_txid_records(&mut folded);
-            CoreChangeSet {
+            let linked = wallet_manager
+                .read()
+                .await
+                .get_wallet_info(wallet_id)
+                .map(|info| linked_lock_coins(info, [record.txid]))
+                .unwrap_or_default();
+            let mut cs = CoreChangeSet {
                 new_utxos: owned.iter().flat_map(derive_new_utxos).collect(),
                 spent_utxos: slices.iter().flat_map(derive_spent_utxos).collect(),
                 records: folded,
@@ -1204,7 +1264,9 @@ async fn build_core_changeset(
                 utxo_credit_verdicts,
                 outpoint_locks: newly_locked(locked_outpoints),
                 ..CoreChangeSet::default()
-            }
+            };
+            cs.merge(linked);
+            cs
         }
         WalletEvent::TransactionInstantLocked {
             wallet_id,
@@ -1258,6 +1320,10 @@ async fn build_core_changeset(
                     cs.new_utxos.push(utxo);
                 }
             }
+            let mined = inserted.iter().chain(updated).map(|r| r.txid);
+            if let Some(info) = wallet_manager.read().await.get_wallet_info(wallet_id) {
+                cs.merge(linked_lock_coins(info, mined));
+            }
             cs.last_processed_height = Some(*height);
             cs.addresses_derived = addresses_derived.clone();
             let records: Vec<&TransactionRecord> = inserted
@@ -1272,6 +1338,7 @@ async fn build_core_changeset(
             cs
         }
         WalletEvent::TransactionsSwept {
+            wallet_id,
             txids,
             superseded_by,
             winner_block,
@@ -1286,7 +1353,27 @@ async fn build_core_changeset(
                 winner_mined_height = ?winner_mined_height,
                 "Mirroring swept transactions to the persister"
             );
+            // A store reads the inputs of a swept transaction from its record. It may have none of an
+            // asset lock the load replayed, and the winner's record does not name a coin the lock had
+            // already taken. Stores apply the records of a round before its sweeps.
+            let account_records: Vec<TransactionRecord> = wallet_manager
+                .read()
+                .await
+                .get_wallet_info(wallet_id)
+                .into_iter()
+                .flat_map(|info| {
+                    txids
+                        .iter()
+                        .filter_map(|t| info.replayed_lock_spends.get(t))
+                })
+                .flatten()
+                .cloned()
+                .collect();
+            let mut records = account_records.clone();
+            fold_same_txid_records(&mut records);
             CoreChangeSet {
+                records,
+                account_records,
                 sweeps: vec![SweepBatch {
                     txids: txids.clone(),
                     superseded_by: *superseded_by,

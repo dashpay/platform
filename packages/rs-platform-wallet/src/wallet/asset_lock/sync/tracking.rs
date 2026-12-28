@@ -2,15 +2,14 @@
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
-use dashcore::{OutPoint, Txid};
+use dashcore::OutPoint;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::changeset::changeset::AssetLockChangeSet;
-use crate::changeset::changeset::CoreChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::changeset::ShieldedRecipientRaw;
-use crate::changeset::core_bridge::asset_lock_coins;
+use crate::changeset::core_bridge::linked_lock_coins;
 use crate::changeset::Merge;
 use crate::changeset::PersistenceCapabilities;
 use crate::changeset::PersistenceErrorKind;
@@ -30,16 +29,12 @@ pub(in crate::wallet::asset_lock) fn with_coins_of_ended_locks(
     info: &PlatformWalletInfo,
     changes: AssetLockChangeSet,
 ) -> PlatformWalletChangeSet {
-    let ended: BTreeSet<Txid> = changes
+    let ended = changes
         .asset_locks
         .iter()
         .filter(|(_, entry)| entry.status.is_consumed())
-        .map(|(out_point, _)| out_point.txid)
-        .collect();
-    let mut core = CoreChangeSet::default();
-    for txid in &ended {
-        core.merge(asset_lock_coins(info, txid));
-    }
+        .map(|(out_point, _)| out_point.txid);
+    let core = linked_lock_coins(info, ended);
     PlatformWalletChangeSet {
         core: (!core.is_empty()).then_some(core),
         asset_locks: Some(changes),
