@@ -109,12 +109,22 @@ impl IdentityWallet {
             // The SDK may still be at an older protocol version than the network runs, before
             // its first answer or when it is pinned, and the limits differ by version (the
             // maximum grew at 16). The network judges by its own, so a refusal stands only once
-            // its version agrees. A network that cannot be asked leaves the refusal as it is.
-            match self.network_platform_version_now().await {
-                Ok(network) if network.protocol_version != checked.protocol_version => {
+            // its version agrees. When the network cannot be asked now, the newest version a
+            // verified answer has shown this SDK stands in; with none, the refusal stays.
+            let network = match self.network_platform_version_now().await {
+                Ok(network) => Some(network),
+                Err(_) => self
+                    .core
+                    .sdk
+                    .protocol_version_info()
+                    .verified_version
+                    .and_then(|verified| PlatformVersion::get(verified).ok()),
+            };
+            match network {
+                Some(network) if network.protocol_version != checked.protocol_version => {
                     structure.ensure_the_network_takes_it(network)?
                 }
-                Ok(_) | Err(_) => return Err(refusal),
+                Some(_) | None => return Err(refusal),
             }
         }
 

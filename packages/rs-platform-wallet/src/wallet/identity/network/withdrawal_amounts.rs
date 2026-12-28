@@ -62,9 +62,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// [`PlatformWallet::withdraw_identity_credits`](crate::PlatformWallet::withdraw_identity_credits)
     /// refuses an amount outside the protocol's own limits before it signs. It does not check
-    /// that the balance covers the amount and the fee reserve, which this range adds: an amount
-    /// inside the limits and above `maximum` is signed and sent, and refused by the node. The
-    /// other withdrawal calls check neither.
+    /// that the balance covers the amount and the fee reserve, which this range adds. An amount
+    /// inside the protocol limits that the balance cannot cover is signed and sent, and refused
+    /// by the node. The other withdrawal calls check neither.
     pub fn identity_withdrawal_amounts(
         &self,
         balance: Credits,
