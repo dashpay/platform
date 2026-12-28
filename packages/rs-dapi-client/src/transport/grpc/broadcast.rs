@@ -44,16 +44,17 @@ impl TransportError {
     /// not accept this delivery. DAPI passes Drive's error info on still encoded only there.
     /// After a cache hit or a JSON-RPC error, which say nothing about admission, it decodes the
     /// text or sends none, even under the same status and code. Anything but the encoded info
-    /// is therefore `None`, and so is an answer that could be read two ways.
+    /// is therefore `None`, and so is an answer that could be read two ways, such as one with
+    /// a repeated header.
     pub fn check_tx_internal_error(&self) -> Option<String> {
         let Self::Grpc(status) = self;
-        let header = status.metadata().get("code")?.to_str().ok()?;
+        let header = only(status.metadata().get_all("code").iter())?
+            .to_str()
+            .ok()?;
         if status.code() != Code::Internal || header != DRIVE_INTERNAL_ERROR.to_string() {
             return None;
         }
-        let data = status
-            .metadata()
-            .get_bin("drive-error-data-bin")?
+        let data = only(status.metadata().get_all_bin("drive-error-data-bin").iter())?
             .to_bytes()
             .ok()?;
         let (code, info) = read_error_map(&data)?;
@@ -78,6 +79,12 @@ impl TransportError {
             .parse()
             .ok()
     }
+}
+
+/// The value `values` yields, when it yields exactly one.
+fn only<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
 }
 
 /// The `code` and the text `message` of the CBOR map that is the whole of `bytes`. `None` when
@@ -593,5 +600,51 @@ mod tests {
 
     fn info_of_length_over_the_limit() -> String {
         info(&"e".repeat(MAX_ENVELOPE_SIZE))
+    }
+
+    #[test]
+    fn should_keep_a_status_with_a_repeated_header_possibly_accepted() {
+        let data = drive_data(13, &info(BALANCE_OVERFLOW));
+        let other_data = drive_data(-32603, &info("another error"));
+        let repeated = |codes: &[&str], datas: &[&Vec<u8>]| {
+            let mut status = Status::internal("opaque");
+            for code in codes {
+                status.metadata_mut().append("code", code.parse().unwrap());
+            }
+            for data in datas {
+                status
+                    .metadata_mut()
+                    .append_bin("drive-error-data-bin", MetadataValue::from_bytes(data));
+            }
+            TransportError::Grpc(status)
+        };
+
+        // One value of each is the answer that is read, so only the repetition makes the
+        // cases below ambiguous.
+        assert!(repeated(&["13"], &[&data])
+            .check_tx_internal_error()
+            .is_some());
+
+        let cases = [
+            ("conflicting code after", vec!["13", "-32603"], vec![&data]),
+            ("conflicting code before", vec!["-32603", "13"], vec![&data]),
+            ("the same code twice", vec!["13", "13"], vec![&data]),
+            (
+                "conflicting data after",
+                vec!["13"],
+                vec![&data, &other_data],
+            ),
+            (
+                "conflicting data before",
+                vec!["13"],
+                vec![&other_data, &data],
+            ),
+            ("the same data twice", vec!["13"], vec![&data, &data]),
+        ];
+        for (name, codes, datas) in cases {
+            let error = repeated(&codes, &datas);
+            assert_eq!(error.check_tx_internal_error(), None, "{name}");
+            assert!(classify_error(&error).possibly_accepted, "{name}");
+        }
     }
 }
