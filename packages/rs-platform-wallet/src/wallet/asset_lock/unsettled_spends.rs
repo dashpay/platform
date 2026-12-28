@@ -9,10 +9,12 @@
 use std::collections::BTreeMap;
 
 use dashcore::{OutPoint, Transaction, Txid};
+use dpp::prelude::AssetLockProof;
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
 use key_wallet::transaction_checking::transaction_context::TransactionContext;
 use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
@@ -51,11 +53,14 @@ pub(crate) async fn replay_unsettled_lock_spends(
     locks: &BTreeMap<OutPoint, TrackedAssetLock>,
 ) -> LockSpendReplay {
     let mut outcome = LockSpendReplay::default();
-    // One transaction can fund several rows.
-    let transactions: BTreeMap<Txid, &TrackedAssetLock> = locks
-        .values()
-        .map(|lock| (lock.transaction.txid(), lock))
-        .collect();
+    // One transaction can fund several rows, and only some of them may have the proof.
+    let mut transactions: BTreeMap<Txid, &TrackedAssetLock> = BTreeMap::new();
+    for lock in locks.values() {
+        let kept = transactions.entry(lock.transaction.txid()).or_insert(lock);
+        if kept.proof.is_none() {
+            *kept = lock;
+        }
+    }
     let (settled, mut waiting): (Vec<_>, Vec<_>) = transactions
         .into_iter()
         .partition(|(txid, _)| wallet_info.transaction_is_settled(txid));
@@ -88,6 +93,9 @@ pub(crate) async fn replay_unsettled_lock_spends(
                 .await;
             if result.is_relevant {
                 outcome.replayed += 1;
+            }
+            if matches!(lock.proof, Some(AssetLockProof::Instant(_))) {
+                mark_change_locked(wallet_info, &txid);
             }
         }
         waiting = blocked;
@@ -128,6 +136,20 @@ fn forget_restored_record(wallet_info: &mut ManagedWalletInfo, txid: &Txid) {
     for mut account in wallet_info.accounts.all_accounts_mut() {
         account.transactions_mut().remove(txid);
     }
+}
+
+/// Marks the coins of `txid`, whose InstantSend lock the row's proof holds, as locked, so they can
+/// be spent before the block. The transaction itself stays in the `Mempool` context: key-wallet
+/// reports an InstantSend lock once, and the store still has to hear of it.
+fn mark_change_locked(wallet_info: &mut ManagedWalletInfo, txid: &Txid) {
+    for account in wallet_info.accounts.all_funding_accounts_mut() {
+        for coin in account.utxos.values_mut() {
+            if coin.outpoint.txid == *txid {
+                coin.is_instantlocked = true;
+            }
+        }
+    }
+    wallet_info.update_balance();
 }
 
 /// The accounts whose addresses the credit outputs of asset locks pay, as they are now.

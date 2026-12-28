@@ -1206,6 +1206,18 @@ pub fn encrypt_contact_xpub_for_test(shared_key: &[u8; 32], compact_xpub: &[u8])
     platform_encryption::encrypt_extended_public_key(shared_key, &[0x11u8; 16], compact_xpub)
 }
 
+/// Record that Platform used the asset lock at `out_point`, as every flow that spends one does.
+pub async fn consume_asset_lock_for_test(
+    wallet: &crate::wallet::platform_wallet::PlatformWallet,
+    out_point: &dashcore::OutPoint,
+) {
+    wallet
+        .asset_locks()
+        .consume_asset_lock(out_point)
+        .await
+        .expect("the wallet tracks the lock");
+}
+
 #[cfg(test)]
 pub(crate) const MESSAGE_SIGNING_TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon \

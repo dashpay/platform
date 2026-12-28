@@ -1,9 +1,9 @@
 //! An asset lock killed before its transaction was sent, over real SQLite relaunches.
 //!
 //! The load replays the lock from its row, so the wallet knows the transaction when it is sent and
-//! no `TransactionDetected` tells the store what it spends. The store has to learn it from the
-//! event that settles the transaction: `load()` leaves out a consumed registration lock, so on the
-//! next launch nothing else holds the input.
+//! no `TransactionDetected` tells the store which coins it took and left. `load()` leaves out a
+//! consumed registration lock, so the store has to have them by the time the lock is consumed,
+//! whether or not a Core event about the transaction was stored first.
 
 use crate::common::secure_tempdir;
 use crate::sqlite_dashpay_backfill_relaunch::{close, open, relaunch};
@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-use dashcore::{Block, InstantLock, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
+use dashcore::{Address, Block, InstantLock, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use platform_wallet::changeset::{
     AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet::key_wallet_manager::WalletInterface;
-use platform_wallet::test_support::test_platform_wallet_manager_with;
+use platform_wallet::test_support::{
+    consume_asset_lock_for_test, test_platform_wallet_manager_with,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet::{AssetLockStatus, PlatformWallet};
 use platform_wallet_storage::SqlitePersister;
@@ -27,6 +29,7 @@ use rusqlite::params;
 
 const COIN: u64 = 1_000_000;
 const CREDIT: u64 = 600_000;
+const FEE: u64 = 1_000;
 
 fn transaction(input: OutPoint, output: Vec<TxOut>) -> Transaction {
     Transaction {
@@ -41,8 +44,8 @@ fn transaction(input: OutPoint, output: Vec<TxOut>) -> Transaction {
     }
 }
 
-/// An asset lock that spends `coin` and leaves no change.
-fn asset_lock(coin: OutPoint) -> Transaction {
+/// An asset lock that spends `coin` and pays its change to `change`.
+fn asset_lock(coin: OutPoint, change: &Address) -> Transaction {
     let credit = TxOut {
         value: CREDIT,
         script_pubkey: ScriptBuf::new_p2pkh(&dashcore::PubkeyHash::from_byte_array([7; 20])),
@@ -51,21 +54,20 @@ fn asset_lock(coin: OutPoint) -> Transaction {
         value: CREDIT,
         script_pubkey: ScriptBuf::new_op_return(&[]),
     };
+    let change = TxOut {
+        value: COIN - CREDIT - FEE,
+        script_pubkey: change.script_pubkey(),
+    };
     Transaction {
         version: 3,
         special_transaction_payload: Some(TransactionPayload::AssetLockPayloadType(
             AssetLockPayload::new(vec![credit]),
         )),
-        ..transaction(coin, vec![burn])
+        ..transaction(coin, vec![burn, change])
     }
 }
 
-fn store_row(
-    persister: &SqlitePersister,
-    wallet_id: WalletId,
-    lock: &Transaction,
-    status: AssetLockStatus,
-) {
+fn store_built_row(persister: &SqlitePersister, wallet_id: WalletId, lock: &Transaction) {
     let out_point = OutPoint::new(lock.txid(), 0);
     let entry = AssetLockEntry {
         out_point,
@@ -74,7 +76,7 @@ fn store_row(
         funding_type: AssetLockFundingType::IdentityRegistration,
         identity_index: 0,
         amount_duffs: CREDIT,
-        status,
+        status: AssetLockStatus::Built,
         proof: None,
         operation_id: None,
         shielded_recipient: None,
@@ -124,7 +126,16 @@ async fn wait_for_row(persister: &SqlitePersister, table: &str, txid: Txid) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_not_offer_the_input_of_a_consumed_lock_the_load_had_replayed() {
+async fn should_keep_the_coins_of_a_replayed_lock_consumed_after_its_instant_lock() {
+    check_the_launch_after_a_consumed_lock(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_the_coins_of_a_replayed_lock_consumed_before_any_core_event() {
+    check_the_launch_after_a_consumed_lock(false).await;
+}
+
+async fn check_the_launch_after_a_consumed_lock(instant_lock_stored: bool) {
     let tmp = secure_tempdir().expect("tempdir");
     let path = tmp.path().join("wallet.db");
 
@@ -132,14 +143,14 @@ async fn should_not_offer_the_input_of_a_consumed_lock_the_load_had_replayed() {
     let persister = open(&path);
     let (manager, wallet_id) = test_platform_wallet_manager_with(persister.clone()).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-    let receive = {
+    let [receive, change] = {
         let mut state = wallet.state_mut().await;
         let account = state
             .core_wallet
             .first_bip44_managed_account_mut()
             .expect("bip44 account");
-        let pool = account.managed_account_type().address_pools()[0];
-        pool.address_at_index(0).expect("a receive address")
+        let pools = account.managed_account_type().address_pools();
+        [0, 1].map(|pool| pools[pool].address_at_index(0).expect("an address"))
     };
     let funding = transaction(
         OutPoint::new(Txid::from_byte_array([0xF0; 32]), 0),
@@ -157,33 +168,36 @@ async fn should_not_offer_the_input_of_a_consumed_lock_the_load_had_replayed() {
         .process_block_for_wallets(&block, block.block_hash(), 100, &[wallet_id].into())
         .await;
     wait_for_row(&persister, "core_transactions", funding.txid()).await;
-    let lock = asset_lock(coin);
-    store_row(&persister, wallet_id, &lock, AssetLockStatus::Built);
+    let lock = asset_lock(coin, &change);
+    let change = OutPoint::new(lock.txid(), 1);
+    store_built_row(&persister, wallet_id, &lock);
     close(manager, wallet, persister).await;
 
-    // The next launch holds the input, sends the lock and uses its InstantSend proof.
+    // The next launch holds the input and sends the lock, and Platform uses it.
     let persister = open(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-    assert_eq!(coins(&wallet).await, vec![], "the load replays the lock");
-    let instant_lock = InstantLock {
-        txid: lock.txid(),
-        ..InstantLock::default()
-    };
-    wallet
-        .wallet_manager()
-        .write()
-        .await
-        .process_mempool_transaction(&lock, Some(instant_lock))
-        .await;
-    wait_for_row(&persister, "core_instant_locks", lock.txid()).await;
-    store_row(&persister, wallet_id, &lock, AssetLockStatus::Consumed);
+    assert_eq!(coins(&wallet).await, vec![change], "the load replays it");
+    if instant_lock_stored {
+        let instant_lock = InstantLock {
+            txid: lock.txid(),
+            ..InstantLock::default()
+        };
+        wallet
+            .wallet_manager()
+            .write()
+            .await
+            .process_mempool_transaction(&lock, Some(instant_lock))
+            .await;
+        wait_for_row(&persister, "core_instant_locks", lock.txid()).await;
+    }
+    consume_asset_lock_for_test(&wallet, &OutPoint::new(lock.txid(), 0)).await;
     close(manager, wallet, persister).await;
 
     // Relaunched before the block: the consumed row is not loaded.
     let persister = open(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-    assert_eq!(coins(&wallet).await, vec![]);
+    assert_eq!(coins(&wallet).await, vec![change]);
     close(manager, wallet, persister).await;
 }

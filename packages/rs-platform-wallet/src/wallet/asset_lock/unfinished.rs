@@ -24,9 +24,9 @@ use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use super::manager::AssetLockManager;
+use super::sync::tracking::with_coins_of_ended_locks;
 use super::tracked::AssetLockStatus;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet, RegisteredAtSlot};
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
@@ -192,10 +192,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await;
         match advanced {
             Ok(Some(changes)) => {
-                if let Err(error) = self.persister.store_or_owe(PlatformWalletChangeSet {
-                    asset_locks: Some(changes),
-                    ..Default::default()
-                }) {
+                let changes = with_coins_of_ended_locks(&*self.core.read_info().await?, changes);
+                if let Err(error) = self.persister.store_or_owe(changes) {
                     tracing::warn!(
                         outpoint = %out_point,
                         %error,

@@ -9,8 +9,8 @@ use tokio::sync::Notify;
 use tokio::sync::RwLock;
 
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::changeset::AssetLockChangeSet;
-use crate::changeset::DurableCursors;
+use crate::changeset::changeset::{AssetLockChangeSet, PlatformWalletChangeSet};
+use crate::changeset::{DurableCursors, Merge};
 use crate::wallet::core::CoreWallet;
 #[cfg(test)]
 use crate::wallet::core::WalletGeneration;
@@ -120,16 +120,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     pub(crate) fn queue_asset_lock_changeset(&self, cs: AssetLockChangeSet) {
-        if <AssetLockChangeSet as crate::changeset::Merge>::is_empty(&cs) {
+        self.queue_changeset(PlatformWalletChangeSet {
+            asset_locks: Some(cs),
+            ..Default::default()
+        });
+    }
+
+    pub(super) fn queue_changeset(&self, changes: PlatformWalletChangeSet) {
+        if changes.is_empty() {
             return;
         }
-        if let Err(e) = self
-            .persister
-            .store_or_owe(crate::changeset::PlatformWalletChangeSet {
-                asset_locks: Some(cs),
-                ..Default::default()
-            })
-        {
+        if let Err(e) = self.persister.store_or_owe(changes) {
             tracing::error!(
                 error = %e,
                 "AssetLockManager: failed to store changeset"

@@ -1109,21 +1109,43 @@ async fn instant_lock_changeset(
     cs.records = cs.account_records.clone();
     fold_same_txid_records(&mut cs.records);
     cs.utxo_credit_verdicts = verdicts;
-    // The load replays an unsettled asset lock from its row, so the wallet knows that transaction
-    // without a `TransactionDetected` that told the store what it spends. This can be the first
-    // event about it. The spends of any other known transaction are stored already.
+    // This can be the first event about an asset lock the load replayed. The coins of any other
+    // known transaction are stored already.
     if info
         .tracked_asset_locks
         .keys()
         .any(|out_point| out_point.txid == *txid)
     {
-        cs.spent_utxos = cs
-            .account_records
-            .iter()
-            .flat_map(derive_spent_utxos)
-            .collect();
+        let coins = asset_lock_coins(info, txid);
+        cs.new_utxos = coins.new_utxos;
+        cs.spent_utxos = coins.spent_utxos;
     }
     cs
+}
+
+/// The coins the asset lock transaction `txid` took from the wallet, and those of its own the
+/// wallet still holds.
+///
+/// The load replays an unsettled lock from its row, so the wallet knows the transaction without a
+/// `TransactionDetected` that told the store of these coins. A lock that is settled or consumed is
+/// not replayed again, so the store has to have them from the same write.
+pub(crate) fn asset_lock_coins(info: &PlatformWalletInfo, txid: &Txid) -> CoreChangeSet {
+    let mut coins = CoreChangeSet::default();
+    for account in info.core_wallet.accounts.all_accounts() {
+        if account.managed_account_type().is_contact_owned() {
+            continue;
+        }
+        if let Some(record) = account.transactions().get(txid) {
+            coins.spent_utxos.extend(derive_spent_utxos(record));
+        }
+        if let Some(funds) = account.as_funds() {
+            let held = funds.utxos.values();
+            coins
+                .new_utxos
+                .extend(held.filter(|coin| coin.outpoint.txid == *txid).cloned());
+        }
+    }
+    coins
 }
 
 fn newly_locked(locked_outpoints: &[OutPoint]) -> BTreeMap<OutPoint, bool> {

@@ -2,13 +2,16 @@
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
-use dashcore::OutPoint;
+use dashcore::{OutPoint, Txid};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::changeset::changeset::AssetLockChangeSet;
+use crate::changeset::changeset::CoreChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::changeset::ShieldedRecipientRaw;
+use crate::changeset::core_bridge::asset_lock_coins;
+use crate::changeset::Merge;
 use crate::changeset::PersistenceCapabilities;
 use crate::changeset::PersistenceErrorKind;
 use crate::changeset::PlatformAddressRecipients;
@@ -20,6 +23,29 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 
 use super::super::manager::AssetLockManager;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
+
+/// `changes` to store, with the Core coins of every lock they end. An ended row can be left out of
+/// the next load, and then nothing but the stored coins keeps the lock's inputs spent.
+pub(in crate::wallet::asset_lock) fn with_coins_of_ended_locks(
+    info: &PlatformWalletInfo,
+    changes: AssetLockChangeSet,
+) -> PlatformWalletChangeSet {
+    let ended: BTreeSet<Txid> = changes
+        .asset_locks
+        .iter()
+        .filter(|(_, entry)| entry.status.is_consumed())
+        .map(|(out_point, _)| out_point.txid)
+        .collect();
+    let mut core = CoreChangeSet::default();
+    for txid in &ended {
+        core.merge(asset_lock_coins(info, txid));
+    }
+    PlatformWalletChangeSet {
+        core: (!core.is_empty()).then_some(core),
+        asset_locks: Some(changes),
+        ..Default::default()
+    }
+}
 
 /// One resume's hold on an outpoint's cleanup-exclusion window.
 pub(crate) struct ResumeDispatchClaim<'a> {
@@ -315,7 +341,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
     ) -> WalletResult<AssetLockChangeSet> {
-        let cs = {
+        let (cs, changes) = {
             let mut info = self.core.write_info().await?;
             let mut cs = AssetLockChangeSet::default();
             match info.tracked_asset_locks.get_mut(out_point) {
@@ -347,9 +373,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     );
                 }
             }
-            cs
+            let changes = with_coins_of_ended_locks(&info, cs.clone());
+            (cs, changes)
         };
-        self.queue_asset_lock_changeset(cs.clone());
+        self.queue_changeset(changes);
         Ok(cs)
     }
 
@@ -363,7 +390,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         info: &mut PlatformWalletInfo,
         out_point: &OutPoint,
-    ) -> Option<AssetLockChangeSet> {
+    ) -> Option<PlatformWalletChangeSet> {
         let entry = info.tracked_asset_locks.get_mut(out_point)?;
         if entry.operation_id.is_some() || entry.status.is_completion_receipt() {
             return None;
@@ -373,7 +400,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut changes = AssetLockChangeSet::default();
         changes.asset_locks.insert(*out_point, (&*entry).into());
         self.release_resume_dispatch_claims(out_point);
-        Some(changes)
+        Some(with_coins_of_ended_locks(info, changes))
     }
 
     /// End the lock at `out_point` as [`AssetLockStatus::Refunded`] and make that durable. Called
@@ -385,8 +412,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// and a failed store is an error the caller sees. The refund is remembered until a call
     /// stores it.
     pub(crate) async fn record_asset_lock_refund(&self, out_point: &OutPoint) -> WalletResult<()> {
-        let mut changes = AssetLockChangeSet::default();
-        {
+        let changes = {
+            let mut changes = AssetLockChangeSet::default();
             let mut info = self.core.write_info().await?;
             let entry = info
                 .tracked_asset_locks
@@ -399,12 +426,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
             }
             changes.asset_locks.insert(*out_point, (&*entry).into());
-        }
+            with_coins_of_ended_locks(&info, changes)
+        };
         self.release_resume_dispatch_claims(out_point);
-        let stored = self.persister.store_or_owe(PlatformWalletChangeSet {
-            asset_locks: Some(changes),
-            ..Default::default()
-        });
+        let stored = self.persister.store_or_owe(changes);
         let mut awaiting = self.refunds_awaiting_storage();
         match stored {
             Ok(()) => {
