@@ -65,7 +65,7 @@ use crate::version::drive_versions::{
 ///   describes the balances layer with a 33 byte key and the layer above it with the tree of
 ///   the stored public keys.
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_address_public_keys` `Some(0)`.
-/// * **Expired time range windows** (protocol v16 note 57): `create_initial_state_structure`
+/// * **Expired time range windows** (protocol v16 note 58): `create_initial_state_structure`
 ///   5 also creates `[Misc, TIME_RANGE_TTL_WINDOWS]`, the queue of the windows of `timeRange`
 ///   indexes that declare a `ttl`, and the upgrade to protocol v16 inserts it through the
 ///   same helper (`Drive::insert_time_range_ttl_windows_tree`). The `time_range_ttl` document
@@ -173,9 +173,9 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 ..DRIVE_VERSION_V10.methods.document.index_uniqueness
             },
             time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
-                insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 57)
-                add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 57)
-                drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 57)
+                insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 58)
+                add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 58)
+                drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 58)
             },
             ..DRIVE_VERSION_V10.methods.document
         },

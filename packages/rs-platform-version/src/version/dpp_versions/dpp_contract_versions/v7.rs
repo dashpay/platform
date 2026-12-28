@@ -92,6 +92,7 @@ pub const CONTRACT_VERSIONS_V7: DPPContractVersions = DPPContractVersions {
         validate_no_transient_summed_property: Some(0),
         validate_distinct_index_properties: None,
         validate_added_tokens: None,
+        validate_other_contracts_named: None,
         // changed: the objects a contract gains have required lists a document can meet (note 49)
         validate_gained_requirements: Some(0),
         // changed: the fee estimate bills an index without compiling its field matches

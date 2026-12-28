@@ -562,6 +562,11 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
             action
                 .data_contract_ref()
                 .validate_distinct_index_properties(platform_version)?;
+            // Edited in place: the method's gate, `validate_other_contracts_named`, is `None`
+            // before protocol version 16, so it refuses nothing there
+            action
+                .data_contract_ref()
+                .validate_other_contracts_named(platform_version)?;
             Ok(action)
         });
 

@@ -82,6 +82,9 @@ use crate::version::system_limits::SystemLimits;
 ///   values the platform writes into one document that leaves them out take at most 65,535
 ///   bytes together, the size of the largest transition, so what the platform adds to a
 ///   document is never more than a transition could have carried.
+/// * Referenced contracts (`max_referenced_contracts_per_document`, `None` before): the
+///   references of one document write read at most 16 different contracts, and a document
+///   type names at most 16 other contracts in its references and roles.
 /// * Expired windows of a `timeRange` index with a `ttl` are removed after each block's
 ///   state transitions, at most 1,024 trees and entries of the queue of windows per block
 ///   (`max_time_range_ttl_drops_per_block`, `None` before), and no longer inside the writes
@@ -108,6 +111,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_transitions_in_documents_batch: 1,
     max_paid_rewinds_per_block: Some(4),
     max_document_generated_bytes: Some(65_535), // changed: the platform writes at most 65,535 bytes of generated text into one document
+    max_referenced_contracts_per_document: Some(16), // changed: the references of one document write read at most 16 different contracts
     min_time_range_ttl_drop_operations_per_write: None, // changed: a write removes no expired window
     max_time_range_ttl_drops_per_block: Some(1_024), // changed: the block end removes expired windows, this many trees and queue entries per block
     ..SYSTEM_LIMITS_V5
