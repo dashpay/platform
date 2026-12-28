@@ -378,10 +378,30 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             AssignTopUpRecipientView.refusal(of: identity, on: .testnet, in: context),
             PersistentIdentity.votingOnlyRecipientMessage
         )
-        XCTAssertNil(
-            AssignTopUpRecipientView.refusal(of: Data(repeating: 9, count: 32), on: .testnet, in: context),
-            "an identity the device does not know is not a voter's"
-        )
+    }
+
+    /// Rust does not look at the recipient's keys, so what the device cannot
+    /// vouch for is refused, a stored row without a wallet included.
+    func testShouldAssignALockOnlyToAnIdentityOfAWalletOnThisDevice() throws {
+        let container = try DashModelContainer.createInMemory()
+        let context = container.mainContext
+        let wallet = PersistentWallet(walletId: Data(repeating: 1, count: 32), network: .testnet)
+        context.insert(wallet)
+        let held = PersistentIdentity(identityId: identity, network: .testnet)
+        context.insert(held)
+        held.wallet = wallet
+        let loadedById = Data(repeating: 8, count: 32)
+        context.insert(PersistentIdentity(identityId: loadedById, identityType: .user, network: .testnet))
+        try context.save()
+
+        func refusal(of id: Data, on network: Network = .testnet) -> String? {
+            AssignTopUpRecipientView.refusal(of: id, on: network, in: context)
+        }
+        let refused = AssignTopUpRecipientView.notInAWalletMessage
+        XCTAssertNil(refusal(of: identity))
+        XCTAssertEqual(refusal(of: loadedById), refused, "stored, but no wallet holds it")
+        XCTAssertEqual(refusal(of: Data(repeating: 9, count: 32)), refused, "not stored")
+        XCTAssertEqual(refusal(of: identity, on: .mainnet), refused, "held on another network")
     }
 
     /// Rust stores the assignment before the call can still fail.

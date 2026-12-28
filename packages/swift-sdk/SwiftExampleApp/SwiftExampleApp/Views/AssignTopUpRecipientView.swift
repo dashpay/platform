@@ -66,7 +66,10 @@ struct AssignTopUpRecipientView: View {
                 } header: {
                     Text("Identity to Top Up")
                 } footer: {
-                    Text("The whole lock goes to this identity. Once assigned, it cannot be changed.")
+                    Text(
+                        "The whole lock goes to this identity, which must belong to a wallet on this device. "
+                            + "Once assigned, it cannot be changed."
+                    )
                 }
                 Section {
                     Toggle("Platform may already have used this lock", isOn: $acknowledged)
@@ -149,15 +152,27 @@ struct AssignTopUpRecipientView: View {
         }
     }
 
-    /// Why the lock must not be assigned to the identity: a recipient this
-    /// device stores as a masternode's voter identity holds only a voting key,
-    /// so the credits could not be spent, and the assignment cannot be undone.
-    /// `nil` when nothing speaks against it.
+    static let notInAWalletMessage =
+        "The recipient does not belong to a wallet on this device. Choose one of the identities listed under Local."
+
+    /// Why the lock must not be assigned to the identity, `nil` when nothing
+    /// speaks against it.
+    ///
+    /// The assignment cannot be undone, and a masternode's voter identity
+    /// holds only a voting key, so it could not spend the credits. Rust does
+    /// not look at the recipient's keys, so only an identity of a wallet on
+    /// this device passes, the ones the picker lists under Local. A stored row
+    /// is not enough: a voter identity loaded by its id as a user, or seen by
+    /// a sync, is stored without that role.
     static func refusal(of identityId: Data, on network: Network, in context: ModelContext) -> String? {
         do {
-            return try PersistentIdentity.isKnownVotingOnlyIdentity(identityId, on: network, in: context)
-                ? PersistentIdentity.votingOnlyRecipientMessage
-                : nil
+            if try PersistentIdentity.isKnownVotingOnlyIdentity(identityId, on: network, in: context) {
+                return PersistentIdentity.votingOnlyRecipientMessage
+            }
+            let held = try context.fetch(FetchDescriptor(
+                predicate: PersistentIdentity.walletOwnedIdentitiesPredicate(network: network)
+            ))
+            return held.contains { $0.identityId == identityId } ? nil : notInAWalletMessage
         } catch {
             return "The recipient could not be checked: \(error.localizedDescription)"
         }
