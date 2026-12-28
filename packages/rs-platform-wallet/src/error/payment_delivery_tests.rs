@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 193;
+const VARIANT_COUNT: usize = 194;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -219,6 +219,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::ShieldedBalanceHeld { .. } => 190,
         E::ShieldedDispatchRefused { .. } => 191,
         E::ShieldedKeysetMismatch { .. } => 192,
+        E::PublicContactRequestAlreadyDelivered(_) => 193,
     }
 }
 
@@ -600,6 +601,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::PrivateContactRequestNeedsPrivateReply(id()), NotSent),
         (E::PrivateContactRequestPending(id()), NotSent),
         (E::PublicContactRequestUnconfirmed(id()), MaybeSent),
+        (E::PublicContactRequestAlreadyDelivered(id()), NotSent),
         (E::PrivateContactStoreNotRead(id()), NotSent),
         (E::PrivateContactPaymentsNotRestored, NotSent),
         (E::PrivateContactRecoveryUnsupported, NotSent),

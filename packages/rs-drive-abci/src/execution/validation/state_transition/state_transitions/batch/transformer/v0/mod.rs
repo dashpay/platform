@@ -691,7 +691,8 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
         // writes a replace on a type with `permissions` in the stored owner's name, and one not
         // signed by the owner leaves the storage with whoever holds it: on such a type each
         // document is fetched by id with its storage flags, which name the holder, instead.
-        // Every earlier version fetches as before.
+        // It reads no document of an indexOnly type at all. Every earlier version fetches as
+        // before.
         let per_document_generation = platform_version
             .drive_abci
             .validation_and_processing
@@ -699,9 +700,16 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             .batch_state_transition
             .transform_into_action;
         // Chosen with the per-document generation itself, so a new generation names both
-        let reads_storage_holders = match per_document_generation {
-            0..=2 => false,
-            3 => document_type.permissions().is_some(),
+        let (fetches_stored_documents, reads_storage_holders) = match per_document_generation {
+            // The constants every version selecting these generations always had
+            0..=2 => (true, false),
+            // An indexOnly type keeps no rows, and Drive fails a read of one by id. The
+            // per-document generation 1 refuses every transition that needs such a row, so
+            // none is read.
+            3 => (
+                !document_type.index_only(),
+                document_type.permissions().is_some(),
+            ),
             version => {
                 return Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                     method: "documents batch transition: transform_document_transition".to_string(),
@@ -710,7 +718,9 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                 }))
             }
         };
-        let (replaced_documents, storage_holders) = if reads_storage_holders {
+        let (replaced_documents, storage_holders) = if !fetches_stored_documents {
+            (Vec::new(), BTreeMap::new())
+        } else if reads_storage_holders {
             let mut replaced_documents = Vec::with_capacity(replace_and_transfer_transitions.len());
             let mut storage_holders = BTreeMap::new();
             for transition in &replace_and_transfer_transitions {

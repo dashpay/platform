@@ -11,6 +11,8 @@
 
 use super::*;
 
+mod refused_actions;
+
 pub(super) mod index_only_tests {
     use super::*;
     use crate::platform_types::platform_state::PlatformState;

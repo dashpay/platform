@@ -1470,6 +1470,17 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text with the available, required and held credits. It is not a stable format.
     /// Swift mirror: `PlatformWalletError.shieldedBalanceHeld`.
     ErrorShieldedBalanceHeld = 130,
+    /// Maps `PlatformWalletError::PublicContactRequestAlreadyDelivered`: a private contact
+    /// request was asked for while a public one to the same identity had no proved outcome, and
+    /// the wallet's read proved the public one on Platform. The wallet recorded it as sent, and
+    /// signed and paid for nothing: the two identities are linked on chain already, which a
+    /// private request cannot undo. Not retryable as it is. A host says that the public request
+    /// was delivered and lets the user choose whether to send a private one too; the same call,
+    /// made again, sends it.
+    ///
+    /// Message: the wallet error's text, naming the recipient. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.publicContactRequestAlreadyDelivered`.
+    ErrorPublicContactRequestAlreadyDelivered = 131,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2559,6 +2570,9 @@ impl PlatformWalletFFIResult {
             // submit it again.
             PlatformWalletError::PublicContactRequestUnconfirmed(..) => {
                 PlatformWalletFFIResultCode::ErrorPublicContactRequestUnconfirmed
+            }
+            PlatformWalletError::PublicContactRequestAlreadyDelivered(..) => {
+                PlatformWalletFFIResultCode::ErrorPublicContactRequestAlreadyDelivered
             }
             // The identity or key lookup failed before payment.
             PlatformWalletError::IdentityLookupFailed { .. } => {
@@ -6206,6 +6220,38 @@ mod private_contact_request_error_tests {
             misconfigured.code,
             PlatformWalletFFIResultCode::ErrorUnknown
         );
+    }
+
+    /// Code 131 is ABI, mirrored by hand in the host enums. Nothing was signed or paid, and the
+    /// same call is not to be offered as a retry: it would send a private request beside the
+    /// public one, which is the user's choice.
+    ///
+    /// Both paths that report it carry it so: the blanket conversion, and the shielded spend
+    /// contract the private send uses, which gives an error it does not name the generic wallet
+    /// operation code.
+    #[test]
+    fn should_carry_a_delivered_public_request_by_its_own_code() {
+        let delivered =
+            || PlatformWalletError::PublicContactRequestAlreadyDelivered([7; 32].into());
+        let mut results = vec![PlatformWalletFFIResult::from(delivered())];
+        #[cfg(feature = "shielded")]
+        results.push(map_spend_result(
+            Err(delivered()),
+            "private contact request",
+        ));
+        for result in results {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorPublicContactRequestAlreadyDelivered
+            );
+            assert_eq!(result.code as i32, 131);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(!result.retryable);
+            assert!(!result.message.is_null());
+        }
     }
 
     #[test]

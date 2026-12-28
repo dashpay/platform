@@ -103,8 +103,8 @@ final class IdentityRegistrationController: ObservableObject {
         ///
         /// `.completed` is NOT active here: by the time the
         /// controller flips to `.completed` the persister has
-        /// (or is about to) write a `PersistentIdentity` row,
-        /// which the identity-slot anti-join already covers.
+        /// (or is about to) write a `PersistentIdentity` row, and
+        /// Rust no longer lists the used lock as unfinished.
         /// `.failed` is NOT active either: its lock resurfaces for
         /// selection, and what may run on the slot again is decided by
         /// `permitsSubmit` from the failure's payment class.
@@ -193,6 +193,10 @@ final class IdentityRegistrationController: ObservableObject {
     /// unchanged.
     let fundingKind: FundingKind
 
+    /// The asset lock the most recent `submit` call resumes, `nil` for a
+    /// fresh registration.
+    private(set) var resuming: AssetLockBuiltOutPoint?
+
     /// Timestamp of the most recent `submit` call. Used by the
     /// coordinator's TTL-based retention policy (`.completed` rows
     /// purge ~30s after the success transition).
@@ -265,6 +269,7 @@ final class IdentityRegistrationController: ObservableObject {
         body: @escaping () async throws -> Data
     ) {
         guard phase.permitsSubmit(resuming: resuming) else { return }
+        self.resuming = resuming
         phase = .inFlight
         // Clear any stage attribution carried over from a previous failed
         // attempt before this one runs.

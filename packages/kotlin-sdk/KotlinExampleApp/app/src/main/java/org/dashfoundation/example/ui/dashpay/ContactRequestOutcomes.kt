@@ -241,6 +241,15 @@ sealed interface ContactRequestSubmissionOutcome {
             "a public one would show that you are connected. To accept theirs, try again: you are " +
             "then asked about a private reply. To send one, turn on Send privately."
 
+        /**
+         * The wallet found that the public request it was waiting on had
+         * arrived (code 131), and did not send the private one: the two
+         * identities are linked on chain already.
+         */
+        const val PUBLIC_REQUEST_DELIVERED_MESSAGE = "Your earlier public request to this " +
+            "contact did arrive, so it is already public that you are connected. A private " +
+            "request cannot hide that. To send one as well, send again."
+
         /** The wallet's last restoration of its private payments failed. */
         fun restoreFailedMessage(reason: String): String =
             "Restoring this wallet's private payments failed: $reason. Contact requests " +
@@ -316,6 +325,8 @@ sealed interface ContactRequestSubmissionOutcome {
                 Failed(RECOVERY_UNSUPPORTED_MESSAGE)
             is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion -> Failed(SDK_PINNED_MESSAGE)
             is DashSdkError.PlatformWallet.PrivateContactRequestNeedsPrivateReply -> Failed(NEEDS_PRIVATE_REPLY_MESSAGE)
+            is DashSdkError.PlatformWallet.PublicContactRequestAlreadyDelivered ->
+                Failed(PUBLIC_REQUEST_DELIVERED_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangePending -> KeyExchangePending
             is DashSdkError.PlatformWallet.ShieldedBalanceHeld -> Failed(SHIELDED_BALANCE_HELD_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds -> Failed(NO_SHIELDED_FUNDS_MESSAGE)
