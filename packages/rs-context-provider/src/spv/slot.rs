@@ -55,6 +55,8 @@ pub trait SpvQuorumReader: Send + Sync {
     /// when the lookup fails.
     ///
     /// - [`ContextProviderError::QuorumHistoryNotCovered`] for missing local history.
+    /// - [`ContextProviderError::Generic`] for a quorum the client does not hold,
+    ///   or holds as invalid.
     /// - [`ContextProviderError::QuorumSourceUnavailable`] for an unavailable source
     ///   or a key that has yet to be verified.
     /// - [`ContextProviderError::InvalidQuorum`] for a disallowed quorum type.
