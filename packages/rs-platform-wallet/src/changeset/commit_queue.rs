@@ -186,13 +186,12 @@ impl WalletCommits {
     }
 
     fn keep_registration_slots(&self, changeset: &mut PlatformWalletChangeSet) {
+        let Some(locks) = changeset.asset_locks.as_mut() else {
+            return;
+        };
         let slots = locked(&self.registration_slots);
-        for (out_point, slot) in slots.iter() {
-            let lock = changeset
-                .asset_locks
-                .as_mut()
-                .and_then(|locks| locks.asset_locks.get_mut(out_point));
-            if let Some(lock) = lock {
+        for (out_point, lock) in locks.asset_locks.iter_mut() {
+            if let Some(slot) = slots.get(out_point) {
                 lock.identity_index = *slot;
             }
         }
