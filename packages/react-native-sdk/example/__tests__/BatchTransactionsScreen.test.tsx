@@ -93,6 +93,8 @@ test('should explain PV16 execution and still pass any item count to the SDK', a
   expect(text('batch-limit-note')).toContain('2 to 10 items');
   expect(text('batch-limit-note')).toContain('paid refusal');
   expect(text('batch-limit-note')).toContain('10412');
+  expect(text('batch-limit-note')).toContain('after signing');
+  expect(text('batch-limit-note')).toContain('batchMayStillExecute');
   expect(text('batch-store-note')).toContain('configureShielded');
   expect(text('batch-store-note')).toContain('No bindShielded is needed');
   const empty = batchRejection({

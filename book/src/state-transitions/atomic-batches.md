@@ -58,6 +58,12 @@ authenticates the result code, and the index is detail supplied by the node.
 
 ## SDKs and recovery
 
+The Rust SDK checks the batch size against its stored protocol version before
+reading contracts or reserving nonces. By default an unpinned SDK starts at PV14.
+If a batch is the first operation, call `sdk.refresh_protocol_version().await?`
+and check the returned version before building it. A verified response can
+advance the SDK to PV16. A pinned SDK keeps its configured version.
+
 | Surface | Batch workflow |
 | --- | --- |
 | Rust SDK (`rs-sdk`) | Build an ordered batch with `BatchBuilder`. Keep its signed `BatchIntent` to submit, wait again, or resolve by transaction hash. |
@@ -90,8 +96,3 @@ nonce range and produce a different transaction.
 
 See [Waiting for results](../evo-sdk/state-transitions.md#waiting-for-results)
 for the distinction between a receipt and an affected-state snapshot.
-The Rust SDK checks the batch size against its stored protocol version before
-reading contracts or reserving nonces. A new unpinned SDK starts at PV14.
-If a batch is the first operation, call `sdk.refresh_protocol_version().await?`
-and check the returned version before building it. A verified response can
-advance the SDK to PV16. A pinned SDK keeps its configured version.
