@@ -121,8 +121,7 @@ struct PrivateBalanceSection: View {
                 // On the one row that always stands: a section gives its
                 // modifiers to each row, and the control that opens the sheet
                 // goes while a move runs
-                .readsReceivedPayments(
-                    of: identity.identityId, walletId: walletId, reload: reloads, into: $received)
+                .readsReceivedPayments(of: identity, reload: reloads, into: $received)
                 .onChange(of: transfers.permitsTransfer(from: walletId)) { _, _ in reloads += 1 }
                 .sheet(isPresented: $isMoveShown) {
                     MovePrivateBalanceSheet(identity: identity, walletId: walletId)

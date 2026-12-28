@@ -34,12 +34,14 @@ struct ReceivedPaymentsRead: Equatable {
 }
 
 private struct ReceivedPaymentsReader: ViewModifier {
-    let walletId: Data?
-    let identityId: Data
+    let identity: PersistentIdentity
     let reload: Int
     @Binding var read: ReceivedPaymentsRead
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
+    /// The one read of the contact requests, whichever screen started it: they tell
+    /// whose address a payment was paid to.
+    @ObservedObject private var requests = ContactRequestReads.shared
     @State private var syncs = 0
     /// The identity that `read` is of.
     @State private var readIdentity: Data?
@@ -47,15 +49,22 @@ private struct ReceivedPaymentsReader: ViewModifier {
     private struct Inputs: Equatable {
         let walletId: Data?
         let identityId: Data
+        let requests: ContactRequestReads.State
         let reload: Int
         let syncs: Int
     }
 
+    private var walletId: Data? { identity.wallet?.walletId }
+
+    private var inputs: Inputs {
+        Inputs(
+            walletId: walletId, identityId: identity.identityId,
+            requests: requests.state(of: identity.persistentModelID), reload: reload, syncs: syncs)
+    }
+
     func body(content: Content) -> some View {
         content
-            .task(id: Inputs(walletId: walletId, identityId: identityId, reload: reload, syncs: syncs)) {
-                await readUntilSettled()
-            }
+            .task(id: inputs) { await readUntilSettled() }
             .onReceive(walletManager.$lastShieldedSyncEvent) { event in
                 guard let walletId, ShieldedSyncEventScope.covers(event, walletId: walletId) else { return }
                 syncs += 1
@@ -65,6 +74,7 @@ private struct ReceivedPaymentsReader: ViewModifier {
     /// Reads, and again after a pause while the wallet is busy. A newer trigger
     /// cancels the task, and a cancelled one applies nothing.
     private func readUntilSettled() async {
+        let (walletId, identityId) = (walletId, identity.identityId)
         // One identity's payments never stand for another's
         if readIdentity != identityId { read = ReceivedPaymentsRead() }
         readIdentity = identityId
@@ -85,13 +95,13 @@ private struct ReceivedPaymentsReader: ViewModifier {
 }
 
 extension View {
-    /// Keeps `read` at the private payments `identityId` received: read when the
-    /// view appears, after each shielded sync of the wallet and when `reload`
-    /// changes.
+    /// Keeps `read` at the private payments `identity` received: read when the view
+    /// appears, after each shielded sync of its wallet, when its contact requests
+    /// were read and when `reload` changes.
     func readsReceivedPayments(
-        of identityId: Data, walletId: Data?, reload: Int = 0, into read: Binding<ReceivedPaymentsRead>
+        of identity: PersistentIdentity, reload: Int = 0, into read: Binding<ReceivedPaymentsRead>
     ) -> some View {
-        modifier(ReceivedPaymentsReader(walletId: walletId, identityId: identityId, reload: reload, read: read))
+        modifier(ReceivedPaymentsReader(identity: identity, reload: reload, read: read))
     }
 }
 

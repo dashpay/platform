@@ -841,8 +841,7 @@ struct DashPayTabView: View {
         }
         .padding(.horizontal)
         .padding(.bottom, 6)
-        .readsReceivedPayments(
-            of: identity.identityId, walletId: identity.wallet?.walletId, into: $receivedPrivately)
+        .readsReceivedPayments(of: identity, into: $receivedPrivately)
     }
 
     private func headerDisplayName(

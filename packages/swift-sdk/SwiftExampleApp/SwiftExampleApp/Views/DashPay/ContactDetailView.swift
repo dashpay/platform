@@ -39,9 +39,6 @@ struct ContactDetailView: View {
     @ObservedObject private var reads = ContactRequestReads.shared
     /// The private payments this identity received, of all its contacts.
     @State private var receivedPrivately = ReceivedPaymentsRead()
-    /// Bumped when the contact requests, which tell whose address a payment was
-    /// paid to, were read further.
-    @State private var requestReads = 0
     @State private var showAliasEditor = false
     @State private var showNoteEditor = false
     @State private var isRefreshingPayments = false
@@ -183,10 +180,7 @@ struct ContactDetailView: View {
             KeyExchangeRotationState(of: pair, activity: activity, holds: rotationHolds, latest: latest)
         )
         .readsLatestRequests(of: pair, walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
-        .readsReceivedPayments(
-            of: identity.identityId, walletId: identity.wallet?.walletId, reload: requestReads,
-            into: $receivedPrivately)
-        .onChange(of: reads.state(of: identity.persistentModelID)) { _, _ in requestReads += 1 }
+        .readsReceivedPayments(of: identity, into: $receivedPrivately)
         // An attempt that began or ended, here or on another screen
         .onChange(of: activity.running) { _, _ in latestReads += 1 }
         .navigationTitle(displayName)
