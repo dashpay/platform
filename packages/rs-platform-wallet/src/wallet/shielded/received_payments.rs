@@ -11,7 +11,7 @@ use platform_encryption::SHIELDED_DIVERSIFIER_INDEX_LEN;
 use super::activity::{compute_activity_id, independent_receipts};
 use super::keys::AccountViewingKeys;
 use super::note_selection::{lone_note_transfer_fee, transferable_amount};
-use super::operations::deserialize_note;
+use super::operations::note_recipient;
 use super::store::{ShieldedNote, ShieldedStore, SubwalletId};
 use super::tip_payment::SHIELDED_IDENTITY_BALANCE_WAIT;
 use super::{shielded_identity_account_index, NetworkShieldedCoordinator};
@@ -80,6 +80,10 @@ pub struct ReceivedShieldedPayments {
     /// proved. A plan for that transfer ([`PlatformWallet::shielded_plan_spend`] with
     /// [`ShieldedSpendAmount::Sweep`]) has the exact amount and fee to confirm.
     ///
+    /// Priced, as `lone_transfer_fee` is, at the protocol version the SDK builds at. While the
+    /// network is verified to run another one (a pinned SDK, or a network newer than this SDK), a
+    /// plan or a spend of it is refused with nothing sent.
+    ///
     /// [`ShieldedSpendAmount::Sweep`]: super::note_selection::ShieldedSpendAmount::Sweep
     pub movable_credits: Credits,
     /// The credits of the listed payments to an address given to a contact that are not spent.
@@ -105,9 +109,11 @@ impl PlatformWallet {
     ///   earlier one is [`PaidShieldedAddress::OfUnknownContact`].
     ///
     /// Fails with [`PlatformWalletError::IdentityNotFound`] for an identity this wallet does not
-    /// hold, with [`PlatformWalletError::IdentityIndexNotSet`] for one with no known slot, and with
+    /// hold, with [`PlatformWalletError::IdentityIndexNotSet`] for one with no known slot, with
     /// [`PlatformWalletError::ShieldedNotBound`] for a `coordinator` other than the one the wallet
-    /// is bound on.
+    /// is bound on, with [`PlatformWalletError::WalletNotFound`] when the wallet was removed
+    /// meanwhile, and with [`PlatformWalletError::ShieldedStoreError`] for a stored note that
+    /// cannot be read.
     pub async fn received_shielded_payments(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -129,25 +135,33 @@ impl PlatformWallet {
             )
         };
         self.ensure_shielded_bound_on(coordinator)?;
-        let is_established = self
-            .established_shielded_account(coordinator, account)
-            .await?
-            .is_some();
+        let (is_established, receipts, unspent) = {
+            // The notes and whether they are all of them, at one moment
+            let (ledger, store) = coordinator.local_ledger(self.wallet_id()).await?;
+            let id = SubwalletId::new(self.wallet_id(), account);
+            let (receipts, unspent) = match store {
+                Some(store) => (
+                    receipts_of(&*store, id)?,
+                    store
+                        .get_unspent_notes(id)
+                        .map_err(PlatformWalletError::shielded_store)?,
+                ),
+                None => (Vec::new(), Vec::new()),
+            };
+            (
+                ledger.established_account(account).is_some(),
+                receipts,
+                unspent,
+            )
+        };
         let views = {
             let keys = self.shielded().keys.read().await;
             keys.as_ref().and_then(|keys| keys.get(&account).cloned())
         };
-        let (receipts, unspent) = {
-            let store = coordinator.store().read().await;
-            let id = SubwalletId::new(self.wallet_id(), account);
-            let unspent = store
-                .get_unspent_notes(id)
-                .map_err(PlatformWalletError::shielded_store)?;
-            (receipts_of(&*store, id)?, unspent)
-        };
-        // Last, so that it stands for the account that was read
+        // Last, so that they stand for the account that was read
         let is_account_proved =
             self.prepared_shielded_identity_account(identity_id).await == Some(account);
+        self.ensure_shielded_attached()?;
         let version = self.sdk().version();
         let lone_transfer_fee = lone_note_transfer_fee(version)?;
         let movable_credits = if is_account_proved {
@@ -156,25 +170,24 @@ impl PlatformWallet {
             0
         };
         // An identity found since the last bind has no account to receive in yet
-        let payments: Vec<_> = views.map_or_else(Vec::new, |views| {
+        let mut payments = Vec::new();
+        if let Some(views) = views {
             let contacts = contact_indices(&views, identity_id, &given);
-            receipts
-                .into_iter()
-                .map(|(note, first_seen_ms)| ReceivedShieldedPayment {
-                    paid_to: paid_address(&views, &contacts, &note),
-                    credits: note.value,
-                    note_commitment: note.cmx,
-                    seen_at_height: note.block_height,
-                    first_seen_ms,
-                    is_spent: note.is_spent,
-                    needs_others_to_spend: note.value <= lone_transfer_fee,
-                })
-                .filter(|payment| {
-                    is_account_proved
-                        || matches!(payment.paid_to, PaidShieldedAddress::OfContact(_))
-                })
-                .collect()
-        });
+            for (note, first_seen_ms) in receipts {
+                let paid_to = paid_address(&views, &contacts, &note)?;
+                if is_account_proved || matches!(paid_to, PaidShieldedAddress::OfContact(_)) {
+                    payments.push(ReceivedShieldedPayment {
+                        paid_to,
+                        credits: note.value,
+                        note_commitment: note.cmx,
+                        seen_at_height: note.block_height,
+                        first_seen_ms,
+                        is_spent: note.is_spent,
+                        needs_others_to_spend: note.value <= lone_transfer_fee,
+                    });
+                }
+            }
+        }
         let unspent_from_contacts = payments
             .iter()
             .filter(|payment| !payment.is_spent && payment.paid_to != PaidShieldedAddress::Other)
@@ -255,15 +268,20 @@ fn paid_address(
     views: &AccountViewingKeys,
     contacts: &ContactIndices,
     note: &ShieldedNote,
-) -> PaidShieldedAddress {
-    let Some(index) = deserialize_note(&note.note_data)
-        .and_then(|note| views.contact_index_of(&note.recipient()))
-    else {
-        return PaidShieldedAddress::Other;
-    };
-    contacts
-        .get(&index)
-        .map_or(PaidShieldedAddress::OfUnknownContact, |contact| {
-            PaidShieldedAddress::OfContact(*contact)
-        })
+) -> WalletResult<PaidShieldedAddress> {
+    // As a spend refuses it: the payment of a damaged note is of nobody the wallet can name
+    let address = note_recipient(&note.note_data).ok_or_else(|| {
+        PlatformWalletError::ShieldedStoreError(format!(
+            "the stored note at position {} has no readable address",
+            note.position
+        ))
+    })?;
+    Ok(match views.contact_index_of(&address) {
+        None => PaidShieldedAddress::Other,
+        Some(index) => contacts
+            .get(&index)
+            .map_or(PaidShieldedAddress::OfUnknownContact, |contact| {
+                PaidShieldedAddress::OfContact(*contact)
+            }),
+    })
 }

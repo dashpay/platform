@@ -93,6 +93,11 @@ public struct ReceivedShieldedPayments: Sendable, Equatable {
     /// in credits, its fee taken: 0 when the fee takes all of it, when pending
     /// spends hold the notes, and while the account is not proved. Plan the
     /// transfer (`shieldedPlanSpend`) for the exact amount and fee to confirm.
+    ///
+    /// Priced, as `loneTransferFee` is, at the protocol version the SDK builds
+    /// at. While the network is verified to run another one (a pinned SDK, or a
+    /// network newer than this SDK), a plan or a spend of it is refused with
+    /// nothing sent.
     public let movableCredits: UInt64
     /// The credits of the listed payments to an address given to a contact
     /// that are not spent.

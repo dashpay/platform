@@ -1,6 +1,8 @@
 //! What an identity was paid in its own shielded account: whose address each payment was paid to,
 //! payments to an identity found after the bind, and moving the money on.
 
+use std::task::Poll;
+
 use crate::test_support::prelude::*;
 
 use dash_sdk::{
@@ -25,7 +27,7 @@ use super::{
     shielded_identity_account_index,
     viewing_key_bind_tests::{add_identity_at_slot, CapturingPersistence},
     AccountViewingKeys, NetworkShieldedCoordinator, PaidShieldedAddress, ReceivedShieldedPayment,
-    ReceivedShieldedPayments, ShieldedStore, SubwalletId,
+    ReceivedShieldedPayments, ShieldedNote, ShieldedStore, SubwalletId,
 };
 use crate::{
     wallet::identity::{
@@ -398,7 +400,7 @@ async fn should_list_a_spent_payment_and_leave_out_the_change_of_its_spend() {
         store
             .save_note(
                 id,
-                &super::ShieldedNote {
+                &ShieldedNote {
                     position: paid.position + 1,
                     ..fixtures::note(
                         id_of_change.try_into().unwrap(),
@@ -438,10 +440,70 @@ async fn should_not_wait_for_a_store_that_is_held() {
         .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_refuse_to_name_who_was_paid_by_a_note_it_cannot_read() {
+    let receiver = Receiver::over(&[]).await;
+    receiver.scan().await;
+    let note = ShieldedNote {
+        position: 1,
+        cmx: [1; 32],
+        nullifier: [1; 32],
+        block_height: 1,
+        is_spent: false,
+        value: LARGE,
+        note_data: vec![0xFF; 115],
+    };
+    let id = SubwalletId::new(receiver.wallet.wallet_id(), account_of(SLOT));
+    let mut store = receiver.coordinator.store().write().await;
+    store.save_note(id, &note).unwrap();
+    drop(store);
+    let refused = receiver
+        .wallet
+        .received_shielded_payments(&receiver.coordinator, &receiver.id)
+        .await;
+    assert_matches!(refused, Err(PlatformWalletError::ShieldedStoreError(_)));
+}
+
+/// An empty list of a removed wallet would read as an account that received nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_list_nothing_for_a_wallet_removed_while_it_is_read() {
+    let receiver = Receiver::over(&[]).await;
+    receiver.scan().await;
+    // The read is past its check of the binding, and waits for the store
+    let held = receiver.coordinator.store().write().await;
+    let mut read = Box::pin(
+        receiver
+            .wallet
+            .received_shielded_payments(&receiver.coordinator, &receiver.id),
+    );
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    receiver.wallet.mark_shielded_detached();
+    drop(held);
+    assert_matches!(read.await, Err(PlatformWalletError::WalletNotFound(_)));
+}
+
+/// The ways a restored wallet finds an identity.
+#[derive(Clone, Copy, Debug)]
+enum Search {
+    Discovery,
+    LoadFromSeed,
+    LoadFromResidentWallet,
+}
+
 /// A restored wallet binds before it knows its identities. One found later is watched at once, and
 /// the next scan finds what was paid to it before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_find_a_payment_to_an_identity_found_after_the_bind() {
+    for search in [
+        Search::Discovery,
+        Search::LoadFromSeed,
+        Search::LoadFromResidentWallet,
+    ] {
+        find_a_payment_after(search).await;
+    }
+}
+
+async fn find_a_payment_after(search: Search) {
     let (seed, _) = seed_and_owner().await;
     let slot = SLOT + 1;
     let account = account_of(slot);
@@ -458,22 +520,27 @@ async fn should_find_a_payment_to_an_identity_found_after_the_bind() {
     ] {
         expect_index_lookups(&mut sdk, &seed, Network::Testnet, at, &identities).await;
     }
-    let discovered = receiver
-        .wallet
-        .identity()
-        .discover_from_seed(
-            IdentityDiscoveryOptions {
-                start_index: Some(slot),
-                gap_limit: 1,
-            },
-            &seed,
-        )
-        .await
-        .unwrap();
-    assert_eq!(discovered.len(), 1);
+    let identities = receiver.wallet.identity();
+    let options = IdentityDiscoveryOptions {
+        start_index: Some(slot),
+        gap_limit: 1,
+    };
+    let found: Vec<_> = match search {
+        Search::Discovery => identities.discover_from_seed(options, &seed).await.unwrap(),
+        Search::LoadFromSeed => {
+            let loaded = identities.load_identity_by_index_from_seed(slot, &seed);
+            loaded.await.unwrap().into_iter().collect()
+        }
+        Search::LoadFromResidentWallet => {
+            let loaded = identities.load_identity_by_index(slot).await;
+            loaded.unwrap().into_iter().collect()
+        }
+    };
+    assert_eq!(found.len(), 1, "{search:?}");
     assert_eq!(
         receiver.wallet.shielded_account_indices().await,
-        vec![0, account_of(SLOT), account]
+        vec![0, account_of(SLOT), account],
+        "{search:?}"
     );
 
     receiver.scan().await;
