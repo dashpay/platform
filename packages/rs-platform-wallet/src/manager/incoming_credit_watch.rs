@@ -98,9 +98,10 @@
 //!   identity
 //!   ([`remove_identity_from_device`](crate::PlatformWalletManager::remove_identity_from_device),
 //!   `PlatformWallet::apply`) holds that lock for writing; nothing tells the watch of it. A
-//!   read that finds an identity gone, or held under another incarnation, drops its heights
-//!   and its part of the pending write: held again, it is new. The host's heights belong to
-//!   the first incarnation only, and each waits until the generation first holds its
+//!   read that finds an identity gone, or held under another incarnation, drops its heights,
+//!   its scanned checkpoint, its owed rows, its remembered rows and its part of the pending
+//!   write: held again, it is new. The host's heights belong to the first incarnation only,
+//!   and each waits until the generation first holds its
 //!   identity: a wallet registered again finds its identities only later.
 //! - **One store.** The watch writes in one place, under the wallet manager's read lock:
 //!   only for a generation that is still the wallet's, and only the parts of identities it
