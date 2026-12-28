@@ -2,6 +2,15 @@ use crate::error::WasmSdkError;
 use crate::impl_wasm_serde_conversions;
 use crate::queries::ProofMetadataResponseWasm;
 use crate::sdk::WasmSdk;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
+    self, WaitForStateTransitionResultRequestV0,
+};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    self, wait_for_state_transition_result_response_v0::Result as V0Result,
+};
+use dapi_grpc::platform::v0::{
+    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+};
 use dash_sdk::dpp::core_types::validator_set::v0::ValidatorSetV0Getters;
 use dash_sdk::drive::grovedb::{element::reference_path::path_from_reference_path_type, Element};
 use dash_sdk::platform::Identifier;
@@ -1248,6 +1257,58 @@ impl StateTransitionResultWasm {
     }
 }
 
+/// A wait by hash alone. It asks for no proof: nothing here could verify one, and a node refuses
+/// a version 0 wait that asks for the proof of a batch of several items, which executed.
+fn status_wait_request(
+    state_transition_hash: Vec<u8>,
+    request_user_balance: bool,
+) -> WaitForStateTransitionResultRequest {
+    WaitForStateTransitionResultRequest {
+        version: Some(wait_for_state_transition_result_request::Version::V0(
+            WaitForStateTransitionResultRequestV0 {
+                state_transition_hash,
+                prove: false,
+                request_user_balance,
+                prove_state_before_block: false,
+            },
+        )),
+    }
+}
+
+/// What the answer to [`status_wait_request`] says of the transition.
+fn status_wait_result(
+    state_transition_hash: String,
+    response: WaitForStateTransitionResultResponse,
+) -> Result<StateTransitionResultWasm, WasmSdkError> {
+    let (status, error, owner_balance) = match response.version {
+        Some(wait_for_state_transition_result_response::Version::V0(v0)) => match v0.result {
+            Some(V0Result::Error(e)) => (
+                "ERROR",
+                Some(format!("Code: {}, Message: {}", e.code, e.message)),
+                None,
+            ),
+            Some(V0Result::SuccessWithOwnerBalance(success)) => {
+                ("SUCCESS", None, Some(success.owner_balance))
+            }
+            // An unproved wait answers success with no result.
+            Some(V0Result::Proof(_)) | None => ("SUCCESS", None, None),
+        },
+        Some(wait_for_state_transition_result_response::Version::V1(_)) => {
+            return Err(WasmSdkError::generic(
+                "Unexpected V1 waitForStateTransitionResult response to a V0 request",
+            ));
+        }
+        None => ("UNKNOWN", Some("No version in response".to_string()), None),
+    };
+
+    Ok(StateTransitionResultWasm::new(
+        state_transition_hash,
+        status.to_string(),
+        error,
+        owner_balance,
+    ))
+}
+
 #[wasm_bindgen]
 impl WasmSdk {
     #[wasm_bindgen(js_name = "getStatus")]
@@ -1601,16 +1662,15 @@ impl WasmSdk {
         ))
     }
 
+    /// Wait for a state transition by its hash, and report what the node says became of it.
+    ///
+    /// The answer is the node's word: the hash alone does not say what a proof would have to
+    /// show, so this asks for no proof. Use a full-transition wait for a verified result.
     #[wasm_bindgen(js_name = "waitForStateTransitionResult")]
     pub async fn wait_for_state_transition_result(
         &self,
         #[wasm_bindgen(js_name = "stateTransitionHash")] state_transition_hash: &str,
     ) -> Result<StateTransitionResultWasm, WasmSdkError> {
-        use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
-            Version, WaitForStateTransitionResultRequestV0,
-        };
-        use dapi_grpc::platform::v0::WaitForStateTransitionResultRequest;
-
         use dash_sdk::RequestSettings;
         use rs_dapi_client::DapiRequestExecutor;
 
@@ -1619,18 +1679,8 @@ impl WasmSdk {
             WasmSdkError::invalid_argument(format!("Invalid state transition hash: {}", e))
         })?;
 
-        // Create the gRPC request
-        let request = WaitForStateTransitionResultRequest {
-            version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
-                state_transition_hash: hash_bytes,
-                prove: self.prove(),
-                // Without a proof, ask for the owner's balance instead.
-                request_user_balance: !self.prove(),
-                prove_state_before_block: false,
-            })),
-        };
-
-        // Execute the request
+        // An SDK that verifies proofs is not given a balance no proof backs.
+        let request = status_wait_request(hash_bytes, !self.prove());
         let response = self
             .as_ref()
             .execute(request, RequestSettings::default())
@@ -1639,53 +1689,7 @@ impl WasmSdk {
                 WasmSdkError::generic(format!("Failed to wait for state transition result: {}", e))
             })?;
 
-        // Parse the response
-        use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-            wait_for_state_transition_result_response_v0::Result as V0Result,
-            Version as ResponseVersion,
-        };
-
-        let (status, error, owner_balance) = match response.inner.version {
-            Some(ResponseVersion::V0(v0)) => match v0.result {
-                Some(V0Result::Error(e)) => {
-                    let error_message = format!("Code: {}, Message: {}", e.code, e.message);
-                    ("ERROR".to_string(), Some(error_message), None)
-                }
-                Some(V0Result::Proof(_)) => {
-                    // State transition was successful
-                    ("SUCCESS".to_string(), None, None)
-                }
-                // A wait that asked for the owner's balance without a proof
-                Some(V0Result::SuccessWithOwnerBalance(success)) => {
-                    ("SUCCESS".to_string(), None, Some(success.owner_balance))
-                }
-                // A wait without a proof answers success with no result
-                None if !self.prove() => ("SUCCESS".to_string(), None, None),
-                None => (
-                    "UNKNOWN".to_string(),
-                    Some("No result returned".to_string()),
-                    None,
-                ),
-            },
-            Some(ResponseVersion::V1(_)) => {
-                return Err(WasmSdkError::generic(
-                    "Unexpected V1 waitForStateTransitionResult response to a V0 request"
-                        .to_string(),
-                ));
-            }
-            None => (
-                "UNKNOWN".to_string(),
-                Some("No version in response".to_string()),
-                None,
-            ),
-        };
-
-        Ok(StateTransitionResultWasm::new(
-            state_transition_hash.to_string(),
-            status,
-            error,
-            owner_balance,
-        ))
+        status_wait_result(state_transition_hash.to_string(), response.inner)
     }
 
     #[wasm_bindgen(
@@ -1866,7 +1870,63 @@ mod tests {
     }
 
     use super::*;
+    use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+        SuccessWithOwnerBalance, WaitForStateTransitionResultResponseV0,
+    };
+    use dapi_grpc::platform::v0::StateTransitionBroadcastError;
     use dash_sdk::drive::grovedb::element::reference_path::ReferencePathType;
+
+    /// A node refuses a version 0 wait that asks for the proof of a batch of several items, and
+    /// that refusal reads like the refusal of the batch, which executed.
+    #[test]
+    fn should_ask_for_no_proof_when_waiting_by_hash() {
+        for request_user_balance in [false, true] {
+            let request = status_wait_request(vec![7; 32], request_user_balance);
+            let Some(wait_for_state_transition_result_request::Version::V0(v0)) = request.version
+            else {
+                panic!("expected a version 0 wait");
+            };
+            assert_eq!(v0.state_transition_hash, vec![7; 32]);
+            assert!(!v0.prove && !v0.prove_state_before_block);
+            assert_eq!(v0.request_user_balance, request_user_balance);
+        }
+    }
+
+    #[test]
+    fn should_report_what_the_node_says_of_a_waited_hash() {
+        let refusal = V0Result::Error(StateTransitionBroadcastError {
+            code: 40100,
+            message: "refused".to_string(),
+            data: vec![],
+        });
+        let with_balance =
+            V0Result::SuccessWithOwnerBalance(SuccessWithOwnerBalance { owner_balance: 5 });
+        for (result, status, error, owner_balance) in [
+            (None, "SUCCESS", None, None),
+            (Some(with_balance), "SUCCESS", None, Some(5)),
+            (
+                Some(refusal),
+                "ERROR",
+                Some("Code: 40100, Message: refused"),
+                None,
+            ),
+        ] {
+            let response = WaitForStateTransitionResultResponse {
+                version: Some(wait_for_state_transition_result_response::Version::V0(
+                    WaitForStateTransitionResultResponseV0 {
+                        result,
+                        ..Default::default()
+                    },
+                )),
+            };
+            let Ok(waited) = status_wait_result("hash".to_string(), response) else {
+                panic!("expected a status");
+            };
+            assert_eq!(waited.status, status);
+            assert_eq!(waited.error.as_deref(), error);
+            assert_eq!(waited.owner_balance, owner_balance);
+        }
+    }
 
     #[test]
     fn should_render_bidirectional_elements_without_losing_payloads() {

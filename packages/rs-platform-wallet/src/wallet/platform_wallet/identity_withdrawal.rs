@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::error::StaleNodeError;
 use dash_sdk::platform::documents::document_query::DocumentQuery;
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
@@ -378,22 +379,8 @@ impl PlatformWallet {
         ) else {
             return Ok(Attribution::Unknown);
         };
-        let document_id =
-            withdrawal_document_id(&withdrawal.identity_id, signed.nonce(), &output_script);
-        let contract = self
-            .sdk()
-            .fetch_system_data_contract(withdrawals_contract::ID)
-            .await?
-            .ok_or_else(|| {
-                dash_sdk::Error::MissingDependency(
-                    "withdrawals contract".to_string(),
-                    format!("{}", withdrawals_contract::ID),
-                )
-            })?;
-        let query = DocumentQuery::new(contract, withdrawal::NAME)
-            .map_err(dash_sdk::Error::from)?
-            .with_document_id(&document_id);
-        let (document, metadata) = Document::fetch_with_metadata(self.sdk(), query, None).await?;
+        let (stored, metadata) =
+            read_withdrawal_document(self.sdk(), &signed, &output_script).await?;
         // A node behind the block that used the nonce shows the documents from before it,
         // which tells nothing. Asked again, however old the record is.
         if metadata.height < consumed_by_height {
@@ -402,17 +389,8 @@ impl PlatformWallet {
                 "the withdrawal document was read before the block that used the nonce");
             return Ok(Attribution::ReadBehind);
         }
-        let Some(document) = document else {
-            return Ok(Attribution::NotLanded);
-        };
-        let stored =
-            IdentityWithdrawalDocument::try_from_document(&document, self.platform().network())?;
-        // Another withdrawal on the same nonce to the same script has the same id. Only one
-        // of the two executed, and the amounts tell which.
         Ok(
-            if stored.amount == signed.amount()
-                && stored.core_fee_per_byte == signed.core_fee_per_byte()
-            {
+            if stored.is_some_and(|stored| is_stored_by(&stored, &signed)) {
                 Attribution::Landed {
                     height: metadata.height,
                 }
@@ -509,6 +487,44 @@ fn signed_withdrawal(record: &PendingOperation) -> Option<IdentityCreditWithdraw
     }
 }
 
+/// A proved read of the `withdrawal` document that `signed` stores when it executes and pays
+/// `output_script`, with the metadata of the read. One that is there is `signed`'s own only
+/// when [`is_stored_by`] says so.
+pub(crate) async fn read_withdrawal_document(
+    sdk: &dash_sdk::Sdk,
+    signed: &IdentityCreditWithdrawalTransition,
+    output_script: &CoreScript,
+) -> WalletResult<(Option<IdentityWithdrawalDocument>, ResponseMetadata)> {
+    let document_id = withdrawal_document_id(&signed.identity_id(), signed.nonce(), output_script);
+    let contract = sdk
+        .fetch_system_data_contract(withdrawals_contract::ID)
+        .await?
+        .ok_or_else(|| {
+            dash_sdk::Error::MissingDependency(
+                "withdrawals contract".to_string(),
+                format!("{}", withdrawals_contract::ID),
+            )
+        })?;
+    let query = DocumentQuery::new(contract, withdrawal::NAME)
+        .map_err(dash_sdk::Error::from)?
+        .with_document_id(&document_id);
+    let (document, metadata) = Document::fetch_with_metadata(sdk, query, None).await?;
+    let stored = document
+        .map(|document| IdentityWithdrawalDocument::try_from_document(&document, sdk.network))
+        .transpose()?;
+    Ok((stored, metadata))
+}
+
+/// Whether `signed` stored the document `stored`, found under its id. Another withdrawal on
+/// the same nonce to the same script has the same id; only one of the two executed, and the
+/// amounts tell which.
+pub(crate) fn is_stored_by(
+    stored: &IdentityWithdrawalDocument,
+    signed: &IdentityCreditWithdrawalTransition,
+) -> bool {
+    stored.amount == signed.amount() && stored.core_fee_per_byte == signed.core_fee_per_byte()
+}
+
 /// The id of the `withdrawal` document an identity credit withdrawal stores when it executes.
 ///
 /// Drive derives it in `IdentityCreditWithdrawalTransitionActionV0`, for both versions of the
@@ -530,4 +546,4 @@ pub(crate) fn withdrawal_document_id(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -8,7 +8,7 @@ mod binding;
 #[cfg(feature = "shielded")]
 mod funding;
 mod identity_asset_lock;
-mod identity_withdrawal;
+pub(crate) mod identity_withdrawal;
 #[cfg(feature = "shielded")]
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]

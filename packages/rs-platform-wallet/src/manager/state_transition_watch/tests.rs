@@ -1526,6 +1526,54 @@ async fn should_read_what_another_client_did_with_our_identity() {
         .await;
 }
 
+/// A subscription that ends with an error is followed by one that starts live. What our
+/// identity did in the blocks between them is read whole, keys included: raised limits of a
+/// key show in neither its balance nor its revision.
+#[tokio::test(start_paused = true)]
+async fn should_read_our_identity_whole_after_blocks_no_stream_delivered() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    let ended = || dash_sdk::Error::Generic("ended".to_string());
+    fixture
+        .following(async {
+            let script = &fixture.script;
+            script.checkpoint(LIVE_START + 9).await;
+            fixture.watch().set_stream_platform_addresses(true);
+            assert_eq!(script.asked(2).await, Some(LIVE_START + 10));
+            script.checkpoint(LIVE_START + 10).await;
+            assert!(
+                fixture.asked().identities.is_empty(),
+                "each stream goes on where the one before stopped"
+            );
+
+            // One ends, and the next subscribe is refused: the one after it still starts live.
+            script.refuse_next(ended());
+            script.start_live_at(LIVE_START + 60);
+            script.send(Err(ended())).await;
+            assert_eq!(script.asked(4).await, None);
+            script.checkpoint(LIVE_START + 60).await;
+            let asked = fixture.asked();
+            assert_eq!(
+                asked.identities,
+                BTreeMap::from([(me, (true, LIVE_START + 59))])
+            );
+            assert_eq!(asked.dashpay, Some(true));
+
+            // A stream that was to go on where the last one stopped is refused.
+            script.refuse_next(ended());
+            script.start_live_at(LIVE_START + 80);
+            fixture.watch().set_stream_platform_addresses(false);
+            assert_eq!(script.asked(5).await, Some(LIVE_START + 61));
+            assert_eq!(script.asked(6).await, None);
+            script.checkpoint(LIVE_START + 80).await;
+            assert_eq!(
+                fixture.asked().identities,
+                BTreeMap::from([(me, (true, LIVE_START + 79))])
+            );
+        })
+        .await;
+}
+
 /// A transition this wallet sent itself and was given the result of is not read again: once
 /// its sender has stored the balance the result proved, nothing is left to read, though the
 /// transition was a DashPay document.
@@ -1674,7 +1722,11 @@ async fn should_not_wait_for_a_sender_longer_than_the_grace_or_past_the_stream()
                 .await;
             script.asked(2).await;
             let asked = fixture.asked();
-            assert_eq!(asked.identities, whole.identities);
+            assert_eq!(
+                asked.identities,
+                BTreeMap::from([(me, (true, LIVE_START + 4))]),
+                "its keys too, as the next stream started live"
+            );
             assert_eq!(asked.dashpay, Some(true));
         })
         .await;

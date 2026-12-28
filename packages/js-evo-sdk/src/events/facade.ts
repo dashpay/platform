@@ -18,6 +18,9 @@ export class EventsFacade {
    * Only transitions that executed successfully are delivered. Save `resumeHeight` (on each
    * `checkpoint`, and once the subscription ends) and pass it as `fromBlockHeight` to resume
    * after a restart. On `interrupted`, read what you watch another way until `resumed`.
+   * Resuming from an old height can end the subscription with an error, because nodes no
+   * longer replay it or the key of the quorum that signed it is gone: read the current state
+   * with a proof and subscribe from the height after that read's.
    * `matchedFilters` and `matchedBatchPositions` are the node's word, not proved.
    */
   subscribe(
