@@ -2268,7 +2268,7 @@ mod tests {
                 .system_limits
                 .max_transitions_in_documents_batch;
             let mut block = (1..=3)
-                .map(|n| registered_preorder_creates(&platform, u8::try_from(cap + n).unwrap()).1)
+                .map(|n| registered_preorder_creates(&platform, u32::from(cap) + n).1)
                 .collect::<Vec<_>>();
             block.push(transfer);
             let budget = |milliseconds| BlockProvingBudget {
@@ -2337,8 +2337,10 @@ mod tests {
         /// needs no signature, only the contract its items name.
         fn registered_preorder_creates(
             platform: &TempPlatform<MockCoreRPCLike>,
-            creates: u8,
+            creates: u32,
         ) -> (StateTransition, Vec<u8>) {
+            let creates = u8::try_from(creates)
+                .expect("each registered preorder needs a distinct nonzero one-byte document ID");
             let transitions = (1..=creates)
                 .map(|n| {
                     BatchedTransition::Document(DocumentTransition::Create(
@@ -2575,8 +2577,7 @@ mod tests {
             let cap = platform_version
                 .system_limits
                 .max_transitions_in_documents_batch;
-            let (batch, raw) =
-                registered_preorder_creates(&platform, u8::try_from(cap + 1).unwrap());
+            let (batch, raw) = registered_preorder_creates(&platform, u32::from(cap) + 1);
             assert!(
                 !Drive::state_transition_proof_has_fixed_keys(&batch, platform_version)
                     .expect("expected the prover to answer")
