@@ -275,7 +275,9 @@ class IdentityRegistration internal constructor(
      * is relayed or anything is signed, an [identityIndex] other than
      * [lock]'s [TrackedAssetLock.registrationIndex]
      * ([DashSdkError.PlatformWallet.AssetLockRegistrationSlotMismatch], not
-     * sent, the lock still tracked), and [keys] whose rows are not all the
+     * sent, the lock still tracked; a lock rebuilt after a restore, whose slot
+     * is not known, takes any slot that has no identity and no unfinished
+     * registration), and [keys] whose rows are not all the
      * keys the wallet derives at [identityIndex] for their key ids and types
      * ([DashSdkError.PlatformWallet.IdentityKeysNotDerivedAtSlot], the lock
      * held for a resume). For that check Rust reads the seed through

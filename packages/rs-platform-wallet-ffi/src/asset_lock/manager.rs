@@ -47,7 +47,10 @@ pub struct TrackedAssetLockFFI {
     /// Funding type (0=IdentityRegistration, 1=IdentityTopUp, 2=IdentityTopUpNotBound,
     /// 3=IdentityInvitation, 4=AssetLockAddressTopUp, 5=AssetLockShieldedAddressTopUp).
     pub funding_type: u32,
-    /// Identity index.
+    /// Identity index as the row records it. `u32::MAX` for a registration
+    /// lock rebuilt from the chain, whose slot is not known;
+    /// `TrackedAssetLockEntryFFI::registration_index` names the slot to resume
+    /// it at.
     pub identity_index: u32,
     /// Amount in duffs.
     pub amount: u64,

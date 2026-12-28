@@ -1,5 +1,6 @@
 use super::*;
 use crate::broadcast_outcome::test_sdks;
+use crate::changeset::AssetLockChangeSet;
 use crate::seed_for_mnemonic;
 use crate::test_support::prelude::*;
 use crate::test_support::{
@@ -7,10 +8,12 @@ use crate::test_support::{
     TEST_PLATFORM_WALLET_MNEMONIC,
 };
 use crate::wallet::asset_lock::tracked::TrackedAssetLock;
-use crate::wallet::asset_lock::AssetLockFunding;
+use crate::wallet::asset_lock::{AssetLockFunding, UNKNOWN_REGISTRATION_SLOT};
 use crate::wallet::identity::network::classical_new_identity_keys;
+use crate::wallet::identity::network::master_key_lookup_test_support::expect_index_lookups;
 use crate::wallet::identity::IdentityManager;
 use crate::wallet::persister::WalletPersister;
+use crate::PaymentDelivery;
 use crate::CLASSICAL_NEW_IDENTITY_KEY_COUNT;
 use dash_sdk::dapi_grpc::tonic::{
     body::Body,
@@ -26,6 +29,7 @@ use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::identity::accessors::IdentitySettersV0;
 use std::convert::Infallible;
 use std::future::{ready, Ready};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use zeroize::Zeroizing;
 use AssetLockFundingType::{
@@ -142,6 +146,8 @@ struct Tracking {
     manager: Arc<PlatformWalletManager<RecordingPersister>>,
     wallet: Arc<PlatformWallet>,
     persister: Arc<RecordingPersister>,
+    /// The slot [`Self::reconcile`] resumes at.
+    resumed_at: u32,
 }
 
 impl Tracking {
@@ -166,6 +172,7 @@ impl Tracking {
             manager,
             wallet,
             persister,
+            resumed_at: SLOT,
         };
         let proof = matches!(status, InstantSendLocked | ChainLocked | RecoveredFromChain)
             .then(chain_proof);
@@ -197,6 +204,16 @@ impl Tracking {
             .insert(row.out_point, row);
     }
 
+    fn persister_of_the_wallet(&self) -> WalletPersister {
+        self.wallet.identity().persister.clone()
+    }
+
+    async fn record_slot(&self, identity_index: u32) {
+        let mut row = self.row().await;
+        row.identity_index = identity_index;
+        self.put_row(row).await;
+    }
+
     async fn listed(&self) -> Vec<UnfinishedLock> {
         self.wallet.identity().unfinished_locks().await.unwrap()
     }
@@ -224,7 +241,7 @@ impl Tracking {
     async fn try_reconcile(&self) -> WalletResult<LockReconciliation> {
         self.wallet
             .identity()
-            .reconcile_unfinished_lock(&out_point(), Some(&wallet_seed))
+            .reconcile_unfinished_lock(&out_point(), Some((self.resumed_at, &wallet_seed)))
             .await
     }
 
@@ -236,7 +253,7 @@ impl Tracking {
     async fn settle(&self, read: OutpointRead) -> LockReconciliation {
         self.wallet
             .identity()
-            .settle_registration_lock(&out_point(), SLOT, read, Some(&wallet_seed))
+            .settle_registration_lock(&out_point(), Some(SLOT), read, Some((SLOT, &wallet_seed)))
             .await
             .unwrap()
     }
@@ -245,7 +262,7 @@ impl Tracking {
     async fn settle_without_seed(&self, read: OutpointRead) -> LockReconciliation {
         self.wallet
             .identity()
-            .settle_registration_lock(&out_point(), SLOT, read, None)
+            .settle_registration_lock(&out_point(), Some(SLOT), read, None)
             .await
             .unwrap()
     }
@@ -485,12 +502,11 @@ async fn should_store_a_refused_status_once_the_backend_takes_it() {
     assert_eq!(tracking.committed_statuses(), [Consumed]);
 }
 
-/// A lock rebuilt from the chain records slot 0, whatever slot it paid for.
+/// A lock rebuilt from the chain, which does not say which slot it paid for, resumed at slot 0.
 async fn rebuilt_from_the_chain(platform: Platform) -> Tracking {
-    let tracking = Tracking::lock(platform, IdentityRegistration, RecoveredFromChain).await;
-    let mut row = tracking.row().await;
-    row.identity_index = 0;
-    tracking.put_row(row).await;
+    let mut tracking = Tracking::lock(platform, IdentityRegistration, RecoveredFromChain).await;
+    tracking.record_slot(UNKNOWN_REGISTRATION_SLOT).await;
+    tracking.resumed_at = 0;
     tracking
 }
 
@@ -624,7 +640,7 @@ async fn should_change_nothing_when_the_seed_given_is_unreadable_or_another_wall
         let error = tracking
             .wallet
             .identity()
-            .reconcile_unfinished_lock(&out_point(), Some(seed))
+            .reconcile_unfinished_lock(&out_point(), Some((SLOT, seed)))
             .await
             .unwrap_err();
 
@@ -1046,6 +1062,109 @@ async fn should_hold_a_lock_proved_used_for_another_resume_when_its_identity_cou
         assert_eq!(error.held_asset_lock(), Some(out_point()));
         assert_eq!(tracking.row().await.status, status);
     }
+}
+
+/// A Platform that proves the lock unused and holds no identity at [`SLOT`].
+async fn platform_with_a_free_slot() -> dash_sdk::Sdk {
+    let mut sdk = Platform::proving(StoredAssetLockInfo::NotPresent)
+        .sdk()
+        .await;
+    let seed = wallet_seed().unwrap();
+    expect_index_lookups(&mut sdk, &seed, Network::Testnet, SLOT, &[]).await;
+    sdk
+}
+
+#[tokio::test]
+async fn should_resume_a_registration_lock_whose_slot_is_not_known_at_the_slot_asked_for() {
+    let mut tracking = Tracking::lock_on(
+        platform_with_a_free_slot().await,
+        IdentityRegistration,
+        RecoveredFromChain,
+    )
+    .await;
+    tracking.record_slot(UNKNOWN_REGISTRATION_SLOT).await;
+    tracking.resumed_at = SLOT;
+    // As a chain event read before the resume, and stored after it, has the row.
+    let late = AssetLockChangeSet {
+        asset_locks: [(out_point(), (&tracking.row().await).into())].into(),
+        ..Default::default()
+    };
+    let seed_reads = AtomicUsize::new(0);
+    let key_seed = || {
+        seed_reads.fetch_add(1, Ordering::SeqCst);
+        wallet_seed()
+    };
+
+    let error = refused_registration(&tracking, Some(&key_seed)).await;
+    tracking
+        .persister_of_the_wallet()
+        .store_or_owe(PlatformWalletChangeSet {
+            asset_locks: Some(late),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Past every check of the lock: only the fixture's transaction, which has no payload to find
+    // the lock's key by, ends it.
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(_)
+    );
+    assert_eq!(seed_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(tracking.row().await.identity_index, SLOT);
+    let stored = tracking.persister.committed(&tracking.wallet.wallet_id());
+    let stored_slots: Vec<_> = stored
+        .iter()
+        .filter_map(|changes| changes.asset_locks.as_ref()?.asset_locks.get(&out_point()))
+        .map(|lock| lock.identity_index)
+        .collect();
+    // The first is the repair of the row's status, before the slot is taken; the last, the late one.
+    let (first, later) = stored_slots.split_first().unwrap();
+    assert_eq!(*first, UNKNOWN_REGISTRATION_SLOT);
+    assert!(later.len() >= 2, "{later:?}");
+    assert!(later.iter().all(|slot| *slot == SLOT), "{later:?}");
+}
+
+#[tokio::test]
+async fn should_not_resume_a_lock_whose_slot_could_not_be_stored() {
+    let tracking = Tracking::lock_on(
+        platform_with_a_free_slot().await,
+        IdentityRegistration,
+        ChainLocked,
+    )
+    .await;
+    tracking.record_slot(UNKNOWN_REGISTRATION_SLOT).await;
+    tracking
+        .persister
+        .fail_next_store(PersistenceErrorKind::Transient);
+
+    let error = refused_registration(&tracking, Some(&wallet_seed)).await;
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::Persistence(_)
+    );
+    assert_eq!(
+        tracking.row().await.identity_index,
+        UNKNOWN_REGISTRATION_SLOT
+    );
+}
+
+#[tokio::test]
+async fn should_refuse_a_lock_whose_slot_is_not_known_at_another_identitys_slot() {
+    let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
+    tracking.record_slot(UNKNOWN_REGISTRATION_SLOT).await;
+    let other = fixtures::identity(identifier(5), BTreeMap::new());
+    tracking.hold(other).await;
+
+    let error = refused_registration(&tracking, Some(&wallet_seed)).await;
+
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        tracking.row().await.identity_index,
+        UNKNOWN_REGISTRATION_SLOT
+    );
 }
 
 #[tokio::test]

@@ -165,11 +165,13 @@ impl IdentityWallet {
         if lock.status.is_consumed() {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
         }
+        let free_slot = self.lowest_free_slot(&info)?;
         let mut acknowledged = self.acknowledged_locks();
         UnfinishedLock::of(
             lock,
             &info.identity_manager,
             &self.core.wallet_id,
+            free_slot,
             &acknowledged,
         )
         .ok_or_else(|| {

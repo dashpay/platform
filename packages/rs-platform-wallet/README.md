@@ -37,6 +37,11 @@ The contracts are on the types they bind. These rules span more than one type:
   a network whose contract has no field for the address still takes one without.
   A request waits for a first bind that runs. A host that binds in steps, or asks for the
   seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
+- **What an identity is paid privately is in its own shielded account.** The wallet's shielded
+  balance leaves it out, and a spend draws from one account. Finding an identity
+  (`IdentityWallet::discover`, `load_identity_by_index`) binds its account where the wallet is
+  bound, so that the scan finds earlier payments; without a bind the next one does.
+  `PlatformWallet::received_shielded_payments` names whose address was paid, which is not who paid.
 - **A wallet keeps its signed batches in its manager's shielded store.**
   `PlatformWalletManager::configure_shielded` gives the store to every wallet
   of the manager, the ones it holds and the ones created or loaded later, with

@@ -860,6 +860,18 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_the_unknown_slot_of_a_rebuilt_registration_lock() {
+        let mut entry = entry_with_proof(
+            sample_outpoint(91),
+            AssetLockStatus::RecoveredFromChain,
+            None,
+        );
+        entry.funding_type = AssetLockFundingType::IdentityRegistration;
+        entry.identity_index = platform_wallet::UNKNOWN_REGISTRATION_SLOT;
+        assert_eq!(roundtrip_through_db(&entry), entry);
+    }
+
+    #[test]
     fn should_preserve_a_completion_receipt_over_a_stale_consumed_snapshot() {
         for receipt in [AssetLockStatus::DrainCompleted, AssetLockStatus::Refunded] {
             let mut conn = migrated_conn();

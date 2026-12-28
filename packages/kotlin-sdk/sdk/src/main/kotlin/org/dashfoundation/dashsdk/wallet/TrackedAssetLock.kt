@@ -17,6 +17,11 @@ import org.dashfoundation.dashsdk.ffi.TrackedAssetLocksNativeResult
  * stuck-lock retry sweep; blind retries of historical locks are the
  * failure mode the dedicated status exists to prevent.
  *
+ * [registrationIndex] is the identity slot to resume the lock at. A
+ * registration lock rebuilt after a restore does not say which slot it was made
+ * for: Rust then gives the lowest slot the wallet has free, the same for
+ * several such locks, so read the list again after each resume.
+ *
  * Recipient fields, from `TrackedAssetLockEntryFFI`
  * (`packages/rs-platform-wallet-ffi/src/core_wallet_types.rs`):
  *

@@ -271,6 +271,43 @@ async fn should_refuse_beside_a_recovered_lock_proved_to_hold_value() {
     assert_eq!(tracking.row().await.status, ChainLocked);
 }
 
+/// The identity is taken in when the slot the list names is the one the lock paid for. When it is
+/// not, a discovery scan finds the identity, and the lock is settled all the same.
+#[tokio::test]
+async fn should_let_a_registration_pass_beside_a_used_lock_whose_slot_is_not_known() {
+    for (slots_in_use, taken_in) in [(0, None), (SLOT, Some(registered_identity().id()))] {
+        let tracking = rebuilt_from_the_chain(
+            Platform::proving(StoredAssetLockInfo::FullyConsumed)
+                .with_identity(Some(registered_identity())),
+        )
+        .await;
+        for slot in 0..slots_in_use {
+            let other = fixtures::identity(identifier(0x50 + slot as u8), BTreeMap::new());
+            tracking.hold_at(other, slot).await;
+        }
+
+        assert_eq!(tracking.refusal_of(Registration).await, None);
+        assert_eq!(tracking.row().await.status, Consumed);
+        assert_eq!(tracking.held_at_the_slot().await, taken_in);
+    }
+}
+
+/// Only the resume takes a slot for the lock.
+#[tokio::test]
+async fn should_offer_the_resume_of_an_unused_lock_whose_slot_is_not_known() {
+    let tracking = rebuilt_from_the_chain(Platform::proving(StoredAssetLockInfo::NotPresent)).await;
+    tracking.hold_at(another_identity(), 0).await;
+
+    assert_eq!(
+        tracking.refusal_of(Registration).await,
+        refused_for(out_point())
+    );
+    assert_eq!(
+        tracking.row().await.identity_index,
+        UNKNOWN_REGISTRATION_SLOT
+    );
+}
+
 /// A wallet restored from its seed holds a recovered row for every bound top-up it ever made, and
 /// nothing can settle them there.
 #[tokio::test]

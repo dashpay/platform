@@ -13,6 +13,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 
 use super::{identity_id_of, LockReconciliation};
 use crate::error::PlatformWalletError;
+use crate::wallet::asset_lock::registration_slot::{registration_slot, slot_to_resume_at};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet};
 use crate::wallet::identity::state::manager::IdentityManager;
@@ -45,6 +46,9 @@ pub enum UnfinishedLockAction {
     /// Resume the registration at this slot
     /// ([`IdentityWallet::register_identity_with_funding`]). When the lock already registered its
     /// identity, held by the wallet or not, the resume returns that one and sends nothing.
+    ///
+    /// For a lock rebuilt from the chain, whose slot is not known, it is the lowest slot the wallet
+    /// has free. Several such locks name the same one: read the list again after each resume.
     RegisterIdentity { identity_index: u32 },
     /// Nothing: another identity is at the slot the lock registers. Platform refuses a second
     /// identity with the keys of that slot and charges the lock for the attempt.
@@ -76,6 +80,7 @@ impl UnfinishedLock {
         lock: &TrackedAssetLock,
         identities: &IdentityManager,
         wallet_id: &WalletId,
+        free_slot: u32,
         acknowledged: &BTreeSet<OutPoint>,
     ) -> Option<Self> {
         if lock.status.is_consumed() {
@@ -86,7 +91,13 @@ impl UnfinishedLock {
         let action = match lock.funding_type {
             AssetLockFundingType::IdentityRegistration => {
                 let its_own = identity_id_of(&lock.out_point);
-                if at_slot.is_none() || identities.wallet_identity(wallet_id, &its_own).is_some() {
+                if registration_slot(lock, identities, wallet_id).is_none() {
+                    UnfinishedLockAction::RegisterIdentity {
+                        identity_index: slot_to_resume_at(lock, identities, wallet_id, free_slot),
+                    }
+                } else if at_slot.is_none()
+                    || identities.wallet_identity(wallet_id, &its_own).is_some()
+                {
                     UnfinishedLockAction::RegisterIdentity { identity_index }
                 } else {
                     UnfinishedLockAction::RegistrationSlotTaken { identity_index }
@@ -113,6 +124,19 @@ impl UnfinishedLock {
             acknowledged: acknowledged.contains(&lock.out_point),
         })
     }
+
+    /// The slot the list names for a registration lock, `None` for a top-up.
+    fn registration_slot(&self) -> Option<u32> {
+        match self.action {
+            UnfinishedLockAction::RegisterIdentity { identity_index }
+            | UnfinishedLockAction::RegistrationSlotTaken { identity_index } => {
+                Some(identity_index)
+            }
+            UnfinishedLockAction::TopUpIdentity { .. }
+            | UnfinishedLockAction::LoadIdentity { .. }
+            | UnfinishedLockAction::AssignRecipient => None,
+        }
+    }
 }
 
 impl IdentityWallet {
@@ -121,6 +145,7 @@ impl IdentityWallet {
     /// paying with is among them.
     pub async fn unfinished_locks(&self) -> WalletResult<Vec<UnfinishedLock>> {
         let info = self.core.ledger().read().await?;
+        let free_slot = self.lowest_free_slot(&info)?;
         let acknowledged = self.acknowledged_locks();
         Ok(info
             .tracked_asset_locks
@@ -130,6 +155,7 @@ impl IdentityWallet {
                     lock,
                     &info.identity_manager,
                     &self.core.wallet_id,
+                    free_slot,
                     &acknowledged,
                 )
             })
@@ -157,16 +183,21 @@ impl IdentityWallet {
     }
 
     /// Reconcile each of `locks` with what Platform proves about it
-    /// ([`Self::reconcile_unfinished_lock`]), and return what gave no answer.
+    /// ([`Self::reconcile_unfinished_lock`]), and return what gave no answer. With `key_seed` a
+    /// registration is settled as by a resume at the slot the list names.
     pub(super) async fn reconcile_locks(
         &self,
         locks: &[UnfinishedLock],
         key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> Unanswered {
-        let out_points: Vec<OutPoint> = locks.iter().map(|lock| lock.out_point).collect();
-        let mut answers = stream::iter(out_points)
-            .map(|out_point| async move {
-                let answer = Box::pin(self.reconcile_unfinished_lock(&out_point, key_seed)).await;
+        let locks: Vec<_> = locks
+            .iter()
+            .map(|lock| (lock.out_point, lock.registration_slot()))
+            .collect();
+        let mut answers = stream::iter(locks)
+            .map(|(out_point, slot)| async move {
+                let resume = slot.zip(key_seed);
+                let answer = Box::pin(self.reconcile_unfinished_lock(&out_point, resume)).await;
                 (out_point, answer)
             })
             .buffer_unordered(READS_AT_ONCE);

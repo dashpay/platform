@@ -122,6 +122,52 @@ async fn should_offer_the_resume_of_a_lock_whose_own_identity_the_wallet_holds()
 }
 
 #[tokio::test]
+async fn should_offer_a_free_slot_for_a_registration_lock_whose_slot_is_not_known() {
+    // The second as a build before the unknown slot recorded it, with another identity there.
+    for recorded in [UNKNOWN_REGISTRATION_SLOT, 0] {
+        let tracking = Tracking::lock(
+            Platform::default(),
+            IdentityRegistration,
+            RecoveredFromChain,
+        )
+        .await;
+        tracking.record_slot(recorded).await;
+        assert_eq!(
+            tracking.listed_action().await,
+            Some(RegisterIdentity { identity_index: 0 })
+        );
+
+        tracking.hold_at(another_identity(), 0).await;
+        // Another lock is for slot 1.
+        let mut other = tracking.row().await;
+        other.out_point = other_out_point(0x72);
+        other.identity_index = 1;
+        tracking.put_row(other).await;
+        let offered = Some(RegisterIdentity { identity_index: 2 });
+        assert_eq!(tracking.listed_action().await, offered);
+
+        // The snapshot the hosts resume from names the same slot.
+        let (manager, wallet_id) = (Arc::clone(&tracking.manager), tracking.wallet.wallet_id());
+        let shown: Vec<_> =
+            tokio::task::spawn_blocking(move || manager.tracked_asset_locks_blocking(&wallet_id))
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|lock| (lock.outpoint, lock.registration_index))
+                .collect();
+        assert_eq!(shown, [(out_point(), 2), (other_out_point(0x72), 1)]);
+
+        tracking.hold(registered_identity()).await;
+        assert_eq!(
+            tracking.listed_action().await,
+            Some(RegisterIdentity {
+                identity_index: if recorded == 0 { 0 } else { SLOT }
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn should_name_the_identity_a_top_up_lock_pays() {
     let bound = Tracking::lock(Platform::default(), IdentityTopUp, ChainLocked).await;
     bound.hold(another_identity()).await;
