@@ -105,7 +105,7 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 }
 
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
-const TYPES: [KeyType; 8] = WALLET_SIGNING_KEY_TYPES;
+const TYPES: [KeyType; 9] = WALLET_SIGNING_KEY_TYPES;
 
 fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
     key.set_key_type(KeyType::ECDSA_HASH160);
@@ -924,7 +924,8 @@ fn platform_verifies_signatures_by(key_type: KeyType) -> bool {
         | KeyType::ML_DSA_65_HASH256
         | KeyType::SLH_DSA_SHA2_128S
         | KeyType::ECDSA_P384
-        | KeyType::ML_DSA_65_ECDSA_P384 => true,
+        | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => true,
         KeyType::BIP13_SCRIPT_HASH
         | KeyType::EDDSA_25519_HASH160
         | KeyType::ML_KEM_768
@@ -1312,6 +1313,21 @@ fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
     assert_eq!(
         pick_preferring(vec![
             key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+            key_of_type(2, KeyType::ML_DSA_65_HASH256),
+        ]),
+        Some(KeyType::ML_DSA_65_HASH256)
+    );
+    // The signature of a hashed composite key, 5,406 bytes, lies between those two.
+    assert_eq!(
+        pick_preferring(vec![
+            key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+            key_of_type(2, KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+        ]),
+        Some(KeyType::ML_DSA_65_ECDSA_P384_HASH256)
+    );
+    assert_eq!(
+        pick_preferring(vec![
+            key_of_type(1, KeyType::ML_DSA_65_ECDSA_P384_HASH256),
             key_of_type(2, KeyType::ML_DSA_65_HASH256),
         ]),
         Some(KeyType::ML_DSA_65_HASH256)

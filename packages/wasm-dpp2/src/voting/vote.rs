@@ -51,6 +51,7 @@ export type EmergencySwitchName =
     | "keyTypeMlDsa65EcdsaP384"
     | "keyTypeMlDsa44"
     | "keyTypeMlKem768EcdhP384"
+    | "keyTypeMlDsa65EcdsaP384Hash256"
     | "smartContracts";
 
 /**

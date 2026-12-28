@@ -140,6 +140,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 | `ML_DSA_44` | 12 | 1,312 bytes | Yes | ML-DSA-44 (FIPS 204), the smaller parameter set beside `ML_DSA_65`. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 | `ML_KEM_768_ECDH_P384` | 13 | 1,233 bytes | No | ML-KEM-768 and ECDH on P-384 together (`id-MLKEM768-ECDH-P384-SHA3-256`), to encrypt to. Post-quantum. Signs nothing. From protocol version 16. |
+| `ML_DSA_65_ECDSA_P384_HASH256` | 14 | 32 bytes | No | SHA-256 of an `ML_DSA_65_ECDSA_P384` public key. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -331,6 +332,37 @@ costs 500,000 credits, the sum of the `ML_DSA_65` and `ECDSA_P384` entries: on t
 measured it a check took about 437 microseconds. The key type has its own emergency switch,
 `KeyTypeMlDsa65EcdsaP384`; the switches of `ML_DSA_65` and `ECDSA_P384` do not reach it.
 
+An `ML_DSA_65_ECDSA_P384_HASH256` key is the hashed form of that composite key, as an
+`ML_DSA_65_HASH256` key is of an `ML_DSA_65` key, and follows the same rules:
+
+- The identity holds the 32 byte SHA-256 of the 2,001 byte public key, with no prefix or tag.
+  Data of another size is refused with `InvalidIdentityPublicKeyDataError` (10511). The private
+  key is the 80 bytes of the composite key.
+- A transition signed with one carries the public key: the signature field is the 2,001 byte key
+  followed by the 3,405 byte signature, 5,406 bytes. Platform checks the size, then the hash of
+  the carried key, then both halves of the signature. Anything else is refused with
+  `InvalidStateTransitionSignatureError` (20002).
+- The signature is made under a context string of its own, the bytes of
+  `ML_DSA_65_ECDSA_P384_HASH256`, as the `ctx` of the composite, so it binds both halves. An
+  identity may hold a key pair in both forms, and a signature made for one is not one of the
+  other. A signer for this key type has to pass that context string.
+- It is not unique to an identity and is registered without a proof of possession; one that
+  carries a signature is refused with `SignatureShouldNotBePresentError` (20008).
+- It is post-quantum and allowed wherever the composite key is, a `MASTER` key included, but not
+  for `ENCRYPTION` or `DECRYPTION` (10540).
+- Its emergency switch is `KeyTypeMlDsa65EcdsaP384Hash256`; those of the full composite key and
+  of `ML_DSA_65_HASH256` do not reach it.
+- A platform address does not take one: an address is a hash of a key already.
+
+Checking one signature costs 505,000 credits, the 500,000 of the composite and one SHA-256 over
+the carried key. Registering the hash stores far less than the full key and checks no proof of
+possession, while every signature carries 2,001 bytes more, so it suits a key that seldom signs.
+
+The wallets do not derive a key of this type from the recovery phrase: key-wallet has no branch
+for it, and it is not derived in the branch of `ML_DSA_65_ECDSA_P384` instead. A new identity
+registers the full composite key as its master key. That key is unique, so the identity can be
+found by it from the recovery phrase alone, where anyone may register the hash of a key.
+
 An `ML_DSA_44` key is the smaller parameter set of the same scheme as `ML_DSA_65`: ML-DSA-44
 of FIPS 204, at security category 2 where ML-DSA-65 is at category 3. Its public key is 1,312
 bytes and each of its signatures is 2,420 bytes, against 1,952 and 3,309, so it suits a key
@@ -400,8 +432,8 @@ Three kinds of classical key may still be added:
   for their key exchange until a post-quantum one replaces it.
 
 A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
-`ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` or `ML_DSA_44` key. Its transfer keys are post-quantum too, so a withdrawal names its output
-script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
+`ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_65_ECDSA_P384_HASH256` or `ML_DSA_44` key.
+Its transfer keys are post-quantum too, so a withdrawal names its output script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
 key, which a new identity cannot have. The system writes
 [masternode identity keys](../architecture/masternode-identities.md) from Core's masternode
 list, outside identity creation transitions. From protocol version 16 it writes a masternode
@@ -417,8 +449,8 @@ This distinction is critical for understanding how keys are stored and enforced:
   registers an ECDSA key, identity B cannot register the same key bytes.
 
 - **Non-unique key types** (ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160,
-  ML_DSA_65_HASH256):
-  Only a hash is stored, of 20 bytes, or of 32 for ML_DSA_65_HASH256. Multiple identities can share the same hash. This
+  ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384_HASH256):
+  Only a hash is stored, of 20 bytes, or of 32 for the two HASH256 types. Multiple identities can share the same hash. This
   makes sense for address-based key types where the same Dash address might legitimately
   be associated with multiple identities (e.g., through asset lock transactions).
   `ML_KEM_768`, `ML_KEM_1024` and `ML_KEM_768_ECDH_P384` are non-unique too, for another
@@ -610,6 +642,9 @@ All key types are hashed to 20 bytes for storage in the hash tables:
   `SHA256(pubkey)`. This is not the hash the `ML_DSA_65` key of the same key pair is found
   by, so the full key in the unique table and its hash in the non-unique table never share
   an entry, and neither can keep the other from being registered.
+- **ML_DSA_65_ECDSA_P384_HASH256** (32 bytes): `RIPEMD160(SHA256(data))`, where the data is
+  already `SHA256(pubkey)`, in the same way and apart from the hash of the
+  `ML_DSA_65_ECDSA_P384` key.
 
 From protocol version 16, registering a key whose hash is computed pays for that hash as
 a processing fee, at the SHA-256 + RIPEMD-160 rate of the

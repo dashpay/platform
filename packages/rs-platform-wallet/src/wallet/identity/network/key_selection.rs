@@ -39,7 +39,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// refuses it. The wallet's own choice of a credit transfer or withdrawal key uses them too.
 /// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_44` and
 /// every type after it sign from protocol version 16; no identity holds a key of one before it.
-pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
+pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 10] = [
     KeyType::ECDSA_SECP256K1,
     KeyType::BLS12_381,
     KeyType::ECDSA_HASH160,
@@ -49,13 +49,14 @@ pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
     KeyType::SLH_DSA_SHA2_128S,
     KeyType::ECDSA_P384,
     KeyType::ML_DSA_65_ECDSA_P384,
+    KeyType::ML_DSA_65_ECDSA_P384_HASH256,
 ];
 
 /// The key types the wallet picks its own signing keys from, except for a credit transfer or
 /// withdrawal key, which may be any of [`PLATFORM_SIGNING_KEY_TYPES`]. Pass these as
 /// `key_types` to [`usable_signing_key`] to choose the key the wallet itself would; a key the
 /// caller chose is checked against [`PLATFORM_SIGNING_KEY_TYPES`] instead.
-pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 8] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
+pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 9] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
 /// What a signature authorizes, as far as a key's contract bounds go.
 #[derive(Debug, Clone, Copy, PartialEq)]

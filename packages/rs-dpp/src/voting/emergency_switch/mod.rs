@@ -115,15 +115,20 @@ pub enum EmergencySwitch {
     /// and is not gated. It is a switch of its own: the switches of `ML_KEM_768` and
     /// `ECDSA_P384` do not reach it.
     KeyTypeMlKem768EcdhP384 = 17,
+    /// Identity keys of type `ML_DSA_65_ECDSA_P384_HASH256`: a state transition signed with one,
+    /// or adding one, is refused. It is a switch of its own: the switches of
+    /// `ML_DSA_65_ECDSA_P384`, the key it is the hash of, and of `ML_DSA_65_HASH256` do not
+    /// reach it.
+    KeyTypeMlDsa65EcdsaP384Hash256 = 18,
     /// The code of contracts (protocol version 17): no call, upload or deployment of code is
     /// accepted, scheduled calls wait, and a document write that a contract's code decides on is
     /// refused. Contracts can still be managed, given to and voted on, and what they hold is
     /// not touched.
-    SmartContracts = 18,
+    SmartContracts = 19,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 18] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 19] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -142,11 +147,12 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 18] = [
     EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
     EmergencySwitch::KeyTypeMlDsa44,
     EmergencySwitch::KeyTypeMlKem768EcdhP384,
+    EmergencySwitch::KeyTypeMlDsa65EcdsaP384Hash256,
 ];
 
 /// The switches of protocol version 17, in id order.
-const EMERGENCY_SWITCHES_V1: [EmergencySwitch; 19] = {
-    let mut switches = [EmergencySwitch::SmartContracts; 19];
+const EMERGENCY_SWITCHES_V1: [EmergencySwitch; 20] = {
+    let mut switches = [EmergencySwitch::SmartContracts; 20];
     let mut index = 0;
     while index < EMERGENCY_SWITCHES_V0.len() {
         switches[index] = EMERGENCY_SWITCHES_V0[index];
@@ -216,6 +222,9 @@ impl EmergencySwitch {
             KeyType::ML_DSA_65_ECDSA_P384 => EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
             KeyType::ML_DSA_44 => EmergencySwitch::KeyTypeMlDsa44,
             KeyType::ML_KEM_768_ECDH_P384 => EmergencySwitch::KeyTypeMlKem768EcdhP384,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                EmergencySwitch::KeyTypeMlDsa65EcdsaP384Hash256
+            }
         }
     }
 }
@@ -241,6 +250,7 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeMlDsa65EcdsaP384 => "KeyTypeMlDsa65EcdsaP384",
             EmergencySwitch::KeyTypeMlDsa44 => "KeyTypeMlDsa44",
             EmergencySwitch::KeyTypeMlKem768EcdhP384 => "KeyTypeMlKem768EcdhP384",
+            EmergencySwitch::KeyTypeMlDsa65EcdsaP384Hash256 => "KeyTypeMlDsa65EcdsaP384Hash256",
             EmergencySwitch::SmartContracts => "SmartContracts",
         };
         write!(f, "{}", name)

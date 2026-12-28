@@ -44,15 +44,15 @@
 //!   MASTER key the seed derives there in each type it finds an identity
 //!   by: the post-quantum types whose keys are unique, so that Platform
 //!   indexes an identity by them, and the ECDSA key of the BIP32 path. An
-//!   identity whose MASTER key is an `ML_DSA_65_HASH256` key is not looked
-//!   up, so "no identity" does not rule one out. Each
-//!   found key's breadcrumb
-//!   candidate is derived by key type, the keys of the hardened tree and
-//!   the P-384 tree from the seed those trees start at). The mnemonic and
-//!   seed live in `Zeroizing` buffers and are scrubbed before this function
-//!   returns. This is the path the iOS app takes. If the resolver is null for such a wallet,
-//!   the call returns an error hinting that a mnemonic resolver handle
-//!   is required for this wallet shape.
+//!   identity whose MASTER key is an `ML_DSA_65_HASH256` or an
+//!   `ML_DSA_65_ECDSA_P384_HASH256` key is not looked up, so "no identity"
+//!   does not rule one out. Each found key's breadcrumb candidate is derived
+//!   by key type, the keys of the hardened tree and the P-384 tree from the
+//!   seed those trees start at). The mnemonic and seed live in `Zeroizing`
+//!   buffers and are scrubbed before this function returns. This is the path
+//!   the iOS app takes. If the resolver is null for such a wallet, the call
+//!   returns an error hinting that a mnemonic resolver handle is required for
+//!   this wallet shape.
 //!
 //! A discovered identity lands in the wallet's `IdentityManager` and is
 //! forwarded to Swift via the existing persister callback
