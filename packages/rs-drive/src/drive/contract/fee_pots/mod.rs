@@ -37,6 +37,10 @@
 //! itself, whenever it is owed something. The arithmetic is dpp's
 //! (`data_contract::config::fee_shares::accounting`). No protocol version admits a contract
 //! that declares fee shares yet, and nothing moves a share.
+//!
+//! Two public queries read them, with proofs: one identity's holding with the pot and what was
+//! paid out of it (`contract_fee_share_holding_state_query`), which together say what the holding
+//! is owed, and the holders of a contract, paged (`contract_fee_share_holders_query`).
 
 #[cfg(feature = "server")]
 mod add_to_contract_fee_pot;
@@ -55,6 +59,8 @@ mod fetch_contract_fee_pot;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_pot_credits;
 #[cfg(feature = "server")]
+mod fetch_contract_fee_share_holders;
+#[cfg(feature = "server")]
 mod fetch_contract_fee_share_holding;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_shares_paid_out;
@@ -64,6 +70,10 @@ mod insert_contract_fee_pot_trees;
 mod insert_contract_fee_shares;
 #[cfg(feature = "server")]
 mod prove_contract_fee_pots;
+#[cfg(feature = "server")]
+mod prove_contract_fee_share_holders;
+#[cfg(feature = "server")]
+mod prove_contract_fee_share_holding_state;
 mod queries;
 #[cfg(feature = "server")]
 mod remove_contract_fee_share_holding;
@@ -77,6 +87,9 @@ pub mod types;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_share_claim_tests;
+#[cfg(test)]
+#[cfg(feature = "server")]
+mod fee_share_query_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_shares_tests;

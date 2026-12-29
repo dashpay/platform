@@ -202,6 +202,61 @@ async fn should_fetch_mocked_contract_fee_pots_by_contract_id() {
 }
 
 #[tokio::test]
+/// Given what an identity holds of a contract's fee shares, when I fetch it using mock API, then
+/// I get the same answer, a holder with nothing settled apart from an identity that holds none,
+/// and a contract without fee shares apart from both
+async fn should_fetch_mocked_contract_fee_share_holdings() {
+    use dash_sdk::platform::contract_fee_shares::{
+        ContractFeeShareHolding, ContractFeeShareHoldingQuery, ContractFeeShareHoldingState,
+    };
+
+    let mut sdk = Sdk::new_mock();
+
+    let query = |seed: u8| ContractFeeShareHoldingQuery {
+        contract_id: Identifier::from([7u8; 32]),
+        identity_id: Identifier::from([seed; 32]),
+    };
+    let answers = [
+        ContractFeeShareHoldingState {
+            holding: Some(ContractFeeShareHolding {
+                shares: 600_000,
+                settled_index: 12,
+                unclaimed: u64::MAX,
+            }),
+            pot_credits: 5_145_000,
+            paid_out: Some(7_200_000),
+        },
+        ContractFeeShareHoldingState {
+            holding: Some(ContractFeeShareHolding::new_allocated(1)),
+            pot_credits: 0,
+            paid_out: Some(0),
+        },
+        ContractFeeShareHoldingState {
+            holding: None,
+            pot_credits: 700,
+            paid_out: Some(0),
+        },
+        ContractFeeShareHoldingState {
+            holding: None,
+            pot_credits: 700,
+            paid_out: None,
+        },
+    ];
+    for (seed, answer) in (1u8..).zip(answers) {
+        sdk.mock()
+            .expect_fetch(query(seed), Some(answer))
+            .await
+            .unwrap();
+    }
+    for (seed, answer) in (1u8..).zip(answers) {
+        let fetched = ContractFeeShareHoldingState::fetch(&sdk, query(seed))
+            .await
+            .unwrap();
+        assert_eq!(fetched, Some(answer));
+    }
+}
+
+#[tokio::test]
 /// Given the moderation action counts of an elected contract, when I fetch them by the contract
 /// id or the named query using mock API, then I get the same counts back
 async fn should_fetch_mocked_moderation_action_counts_by_contract_id() {

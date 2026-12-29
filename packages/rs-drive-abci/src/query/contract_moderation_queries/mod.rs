@@ -1,11 +1,13 @@
 //! Contract moderation queries: one identity's status on a moderated contract, one page of a
 //! contract's banlist, suspension list or warning list, the records of the documents its
 //! moderators deleted, the actions its seated team votes on, how many moderation actions each
-//! member of that team signed since the last payout, and the fee pots a contract's document
-//! action fees collect in.
+//! member of that team signed since the last payout, the fee pots a contract's document
+//! action fees collect in, and who holds the shares a contract divides its owner fee pot into.
 
 mod contract_document_removals;
 mod contract_fee_pots;
+mod contract_fee_share_holders;
+mod contract_fee_share_holding;
 mod contract_moderation_action_counts;
 mod contract_moderation_entries;
 mod contract_moderation_status;
@@ -23,6 +25,7 @@ use dapi_grpc::platform::v0::get_contract_team_actions_response::{
     contract_team_action, ContractTeamAction as ContractTeamActionProto,
     DeleteSettledDocument as DeleteSettledDocumentProto,
 };
+use dapi_grpc::platform::v0::ContractFeeShareHolding as ContractFeeShareHoldingProto;
 use dapi_grpc::platform::v0::ContractModerationDocument as ContractModerationDocumentProto;
 use dapi_grpc::platform::v0::ContractModerationList as ContractModerationListProto;
 use dapi_grpc::platform::v0::ContractModerationReason as ContractModerationReasonProto;
@@ -35,6 +38,7 @@ use dpp::data_contract::config::moderation::{
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
+use drive::drive::contract::fee_pots::types::ContractFeeShareHolding;
 use drive::drive::contract::moderation::types::{
     ContractDocumentRemovalEntry, ContractTeamActionEntry,
 };
@@ -51,6 +55,22 @@ pub(super) fn identifier_from_request(
             "{field} must be a valid identifier (32 bytes long)"
         ))
     })
+}
+
+/// A u128 as the wire carries it: 16 bytes big-endian, as protobuf has no integer that wide.
+pub(super) fn u128_to_response(value: u128) -> Vec<u8> {
+    value.to_be_bytes().to_vec()
+}
+
+/// A holding of a contract's fee shares as the wire carries it.
+pub(super) fn fee_share_holding_to_response(
+    holding: ContractFeeShareHolding,
+) -> ContractFeeShareHoldingProto {
+    ContractFeeShareHoldingProto {
+        shares: holding.shares,
+        settled_index: u128_to_response(u128::from(holding.settled_index)),
+        unclaimed: holding.unclaimed,
+    }
 }
 
 /// The list a request names, or the error when the number is not one.
@@ -272,6 +292,8 @@ pub(super) mod tests {
     use crate::test::helpers::setup::TempPlatform;
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+    use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
     use dpp::data_contract::config::moderation::{
         ContractModerationConfig, ContractModerationList, ContractModerationReason,
         ContractModerators, ContractWarning,
@@ -285,6 +307,7 @@ pub(super) mod tests {
     use dpp::identifier::Identifier;
     use dpp::platform_value::platform_value;
     use dpp::tests::fixtures::get_data_contract_fixture;
+    use dpp::version::mocks::v10_test::TEST_PROTOCOL_VERSION_10;
     use dpp::version::PlatformVersion;
     use drive::drive::contract::moderation::types::ContractTeamActionWrite;
     use drive::drive::Drive;
@@ -301,6 +324,34 @@ pub(super) mod tests {
     pub const SUSPENSION_REASON_CODE: u16 = 7;
     /// The reason [`warn`] gives.
     pub const WARNING_REASON: &str = "first strike";
+
+    /// The one version that selects fee shares. No network runs it.
+    pub const FEE_SHARES_PROTOCOL_VERSION: u32 = TEST_PROTOCOL_VERSION_10;
+
+    /// Stores a contract declaring fee shares, with one allocation per `(identity, shares)`.
+    pub fn store_contract_with_fee_shares(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        allocations: &[([u8; 32], u32)],
+        platform_version: &PlatformVersion,
+    ) -> DataContract {
+        let mut contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let fee_shares = ContractFeeShares::V0(ContractFeeSharesV0 {
+            total: allocations.iter().map(|(_, shares)| shares).sum(),
+            locked_until: None,
+            allocations: allocations
+                .iter()
+                .map(|(identity, shares)| ContractFeeShareAllocation {
+                    identity: Identifier::from(*identity),
+                    shares: *shares,
+                    release: None,
+                })
+                .collect(),
+        });
+        contract.set_config(contract.config().clone().with_fee_shares(Some(fee_shares)));
+        store_data_contract(platform, &contract, platform_version);
+        contract
+    }
 
     /// Stores a contract that keeps the lists asked for (none: an unmoderated contract).
     pub fn store_contract(

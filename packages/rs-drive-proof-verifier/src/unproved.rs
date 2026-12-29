@@ -1,3 +1,7 @@
+use crate::types::contract_fee_shares::{
+    holders_from_response, holders_query_from_request, holding_state_from_response,
+    ContractFeeShareHolders, ContractFeeShareHoldingState,
+};
 use crate::types::contract_groups::{
     contract_group_info_from_proto, members_page_from_response, members_query_from_request,
     memberships_from_response, ContractGroupInfo, ContractGroupMembersPage,
@@ -1383,6 +1387,90 @@ impl FromUnproved<platform::GetContractFeePotsRequest> for ContractFeePots {
         };
 
         Ok((pots, metadata))
+    }
+}
+
+impl FromUnproved<platform::GetContractFeeShareHoldingRequest> for ContractFeeShareHoldingState {
+    type Request = platform::GetContractFeeShareHoldingRequest;
+    type Response = platform::GetContractFeeShareHoldingResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        _request: I,
+        response: O,
+        _network: Network,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error>
+    where
+        Self: Sized,
+    {
+        use platform::get_contract_fee_share_holding_response::get_contract_fee_share_holding_response_v0::Result as V0Result;
+
+        let response: Self::Response = response.into();
+
+        let platform::get_contract_fee_share_holding_response::Version::V0(v0) =
+            response.version.ok_or(Error::EmptyVersion)?;
+        let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
+
+        let state = match v0.result {
+            Some(V0Result::HoldingState(state)) => Some(holding_state_from_response(state)?),
+            Some(V0Result::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected an unproved contract fee share holding, got a proof"
+                        .to_string(),
+                })
+            }
+            None => None,
+        };
+
+        Ok((state, metadata))
+    }
+}
+
+impl FromUnproved<platform::GetContractFeeShareHoldersRequest> for ContractFeeShareHolders {
+    type Request = platform::GetContractFeeShareHoldersRequest;
+    type Response = platform::GetContractFeeShareHoldersResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error>
+    where
+        Self: Sized,
+    {
+        use platform::get_contract_fee_share_holders_response::get_contract_fee_share_holders_response_v0::Result as V0Result;
+
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+
+        // The request bounds what the response may hold, so it is read back here too, under
+        // the same rules the node applied.
+        let platform::get_contract_fee_share_holders_request::Version::V0(request_v0) =
+            request.version.ok_or(Error::EmptyVersion)?;
+        let query = holders_query_from_request(
+            request_v0.start_after.as_deref(),
+            request_v0.limit,
+            platform_version,
+        )?;
+
+        let platform::get_contract_fee_share_holders_response::Version::V0(v0) =
+            response.version.ok_or(Error::EmptyVersion)?;
+        let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
+
+        let holders = match v0.result {
+            Some(V0Result::Holders(holders)) => {
+                Some(holders_from_response(holders.holders, &query)?)
+            }
+            Some(V0Result::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected unproved contract fee share holders, got a proof".to_string(),
+                })
+            }
+            None => None,
+        };
+
+        Ok((holders, metadata))
     }
 }
 

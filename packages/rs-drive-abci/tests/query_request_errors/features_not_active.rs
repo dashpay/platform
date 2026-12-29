@@ -11,6 +11,8 @@ use dapi_grpc::platform::v0::get_contract_document_removals_request::{
     get_contract_document_removals_request_v0, GetContractDocumentRemovalsRequestV0, Page,
 };
 use dapi_grpc::platform::v0::get_contract_fee_pots_request::GetContractFeePotsRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_holders_request::GetContractFeeShareHoldersRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_info_request::GetContractGroupInfoRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_members_request::{
     get_contract_group_members_request_v0, ContractMembersQuery, DocumentTypeMembersQuery,
@@ -404,6 +406,7 @@ async fn should_answer_every_query_added_in_5_1_without_a_retryable_status_at_pr
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_answer_every_query_added_in_5_2_without_a_retryable_status_at_protocol_15() {
     let fixture = QueryFixture::new_with_version(PlatformVersion::get(15).expect("protocol 15"));
+    let (contract_id, _) = fixture.store_contract();
     let (mut client, server) = fixture.client();
     let mut refusals = Vec::new();
     for prove in [false, true] {
@@ -442,6 +445,29 @@ async fn should_answer_every_query_added_in_5_2_without_a_retryable_status_at_pr
             .await
             .map(|_| ());
         refusals.push(("addresses public keys", prove, public_keys, "not active"));
+        let holding = client
+            .get_contract_fee_share_holding(wire::GetContractFeeShareHoldingRequest::from(
+                GetContractFeeShareHoldingRequestV0 {
+                    contract_id: contract_id.to_vec(),
+                    identity_id: vec![5; 32],
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("contract fee share holding", prove, holding, "not active"));
+        let holders = client
+            .get_contract_fee_share_holders(wire::GetContractFeeShareHoldersRequest::from(
+                GetContractFeeShareHoldersRequestV0 {
+                    contract_id: contract_id.to_vec(),
+                    start_after: None,
+                    limit: None,
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("contract fee share holders", prove, holders, "not active"));
     }
     server.abort();
     for (name, prove, result, reason) in refusals {

@@ -1423,6 +1423,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `DRIVE_VERIFY_METHOD_VERSIONS_V5`). On such a contract the contract owner pays the owner
 ///       part of a document action fee in full, as the signer and as the gas sponsor. The
 ///       moderators pot, and the owner pot and action fees of every other contract, are as before.
+///     - The queries `getContractFeeShareHolding` and `getContractFeeShareHolders` are answered,
+///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). Until a
+///       contract can declare fee shares they answer that there are none.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
