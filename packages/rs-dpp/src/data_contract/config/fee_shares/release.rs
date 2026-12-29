@@ -44,7 +44,7 @@ impl FeeShareReleaseRule {
 #[derive(
     Serialize, Deserialize, Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, DecodeUntrusted,
 )]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GradualFeeShareRelease {
     /// The time the release is counted from.
     pub start: TimestampMillis,

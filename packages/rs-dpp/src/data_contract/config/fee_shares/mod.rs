@@ -156,6 +156,33 @@ mod tests {
         assert_eq!(read_back, declaration);
     }
 
+    /// A misspelled key is refused, from JSON and from a platform value: read as if it were not
+    /// there, an optional one would leave the declaration without its lock or release for good.
+    #[test]
+    fn should_refuse_an_unknown_key_anywhere_in_a_declaration() {
+        let json = serde_json::to_value(declaration()).expect("the declaration serializes");
+        for (parent, misspelled) in [
+            ("", "lockedUntill"),
+            ("/allocations/1", "relese"),
+            ("/allocations/1/release", "cliff"),
+        ] {
+            let mut json = json.clone();
+            json.pointer_mut(parent)
+                .and_then(serde_json::Value::as_object_mut)
+                .expect("the declaration holds the object")
+                .insert(misspelled.to_string(), serde_json::json!(1));
+
+            let error = serde_json::from_value::<ContractFeeShares>(json.clone())
+                .expect_err("the unknown key is refused in JSON");
+            assert!(error.to_string().contains(misspelled), "{error}");
+
+            let value: platform_value::Value = json.into();
+            let error = platform_value::from_value::<ContractFeeShares>(value)
+                .expect_err("the unknown key is refused in a platform value");
+            assert!(error.to_string().contains(misspelled), "{error}");
+        }
+    }
+
     /// The bytes a declaration writes, pinned: a field reordered, added before another or
     /// removed changes them, which a round trip does not see.
     #[test]

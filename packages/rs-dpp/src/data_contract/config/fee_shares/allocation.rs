@@ -7,10 +7,11 @@ use platform_value::Identifier;
 use serde::{Deserialize, Serialize};
 
 /// One allocation of a fee shares declaration: the shares an identity gets when the shares
-/// are declared.
+/// are declared. An unknown key is refused, so a misspelled `release` never leaves the shares
+/// free from the start.
 #[cfg_attr(feature = "json-conversion", json_safe_fields)]
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, Clone, PartialEq, Eq, DecodeUntrusted)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContractFeeShareAllocation {
     /// The identity that gets the shares.
     pub identity: Identifier,
