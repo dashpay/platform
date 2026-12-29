@@ -1,4 +1,4 @@
-use crate::state_transitions::wait_result::BatchErrorWasm;
+use crate::state_transitions::wait_result::{BatchErrorWasm, VerifiedTransactionReceiptWasm};
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
@@ -90,6 +90,11 @@ pub struct WasmSdkError {
     batch_error: Option<BatchErrorWasm>,
     /// What a permissions refusal (code 40156) says, when its consensus error came with it.
     document_action_not_permitted: Option<Box<DocumentActionNotPermittedWasm>>,
+    /// The verified receipt of the refusal the SDK error reported (`Error::refusal_receipt`).
+    refusal_receipt: Option<VerifiedTransactionReceiptWasm>,
+    /// Whether the SDK left the outcome unconfirmed
+    /// (`Error::is_state_transition_result_unconfirmed`).
+    result_unconfirmed: bool,
 }
 
 // wasm-bindgen getters defined below in the second impl block
@@ -98,6 +103,10 @@ impl WasmSdkError {
     /// Preserve the typed cause while identifying the phase of a combined call.
     pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
         let witnesses_forbidden = error.is_witnesses_forbidden();
+        // Read before the cause is unwrapped, like the verdict below: the cause alone no longer
+        // says that the outcome is unconfirmed
+        let refusal_receipt = error.refusal_receipt().copied().map(Into::into);
+        let result_unconfirmed = error.is_state_transition_result_unconfirmed();
         // Read before the cause is unwrapped: an unconfirmed result carries no verdict
         // (`SdkError::consensus_error`), whatever its last node reported
         let document_action_not_permitted = error
@@ -116,6 +125,8 @@ impl WasmSdkError {
         error.is_retriable = false;
         error.witnesses_forbidden = witnesses_forbidden;
         error.document_action_not_permitted = document_action_not_permitted;
+        error.refusal_receipt = refusal_receipt;
+        error.result_unconfirmed = result_unconfirmed;
         error
     }
 
@@ -150,6 +161,8 @@ impl WasmSdkError {
             witnesses_forbidden: false,
             batch_error: None,
             document_action_not_permitted: None,
+            refusal_receipt: None,
+            result_unconfirmed: false,
         }
     }
 
@@ -231,6 +244,8 @@ impl From<SdkError> for WasmSdkError {
         // of the SDK's node-health retryability, even after retry exhaustion.
         let retriable = err.can_retry() || err.is_quorum_source_unavailable();
         let witnesses_forbidden = err.is_witnesses_forbidden();
+        let refusal_receipt = err.refusal_receipt().copied().map(Into::into);
+        let result_unconfirmed = err.is_state_transition_result_unconfirmed();
         let mut error = match err {
             AlreadyExists(msg) => Self::new(WasmSdkErrorKind::AlreadyExists, msg, None, retriable),
             Config(msg) => Self::new(
@@ -392,6 +407,8 @@ impl From<SdkError> for WasmSdkError {
             }
         };
         error.witnesses_forbidden = witnesses_forbidden;
+        error.refusal_receipt = refusal_receipt;
+        error.result_unconfirmed = result_unconfirmed;
         error
     }
 }
@@ -512,6 +529,8 @@ impl From<WasmDppError> for WasmSdkError {
             witnesses_forbidden: false,
             batch_error: None,
             document_action_not_permitted: None,
+            refusal_receipt: None,
+            result_unconfirmed: false,
         }
     }
 }
@@ -601,6 +620,30 @@ impl WasmSdkError {
     #[wasm_bindgen(getter = "isRetriable")]
     pub fn is_retriable(&self) -> bool {
         self.is_retriable
+    }
+
+    /// The verified receipt of the refusal this error reports, `undefined` when the SDK verified
+    /// none: a quorum-signed block at `blockHeight` holds the exact transition the SDK sent,
+    /// refused with the nonzero `code`, and `gasUsed` is the fee in credits that block's result
+    /// records for it, what Platform charged for the refusal.
+    ///
+    /// It settles nothing on its own. When `isResultUnconfirmed` is `true` the outcome is still
+    /// unconfirmed, receipt or not: the kind's own flow accounts for the refusal (an asset-lock
+    /// or address-funded write, a transfer or withdrawal of an identity's credits), so reconcile
+    /// the original operation before sending another. When it is `false`, the refusal is
+    /// Platform's settled verdict and `code` names it. A batch intent's refusal carries its
+    /// receipt in `batchError.refusal.receipt` instead.
+    #[wasm_bindgen(getter = "refusalReceipt")]
+    pub fn refusal_receipt(&self) -> Option<VerifiedTransactionReceiptWasm> {
+        self.refusal_receipt
+    }
+
+    /// Whether the SDK left the outcome of a submission unconfirmed: a node accepted the
+    /// transition or may have received it, and nothing proved what became of it. Reconcile the
+    /// original operation before sending a replacement. A `refusalReceipt` does not change it.
+    #[wasm_bindgen(getter = "isResultUnconfirmed")]
+    pub fn is_result_unconfirmed(&self) -> bool {
+        self.result_unconfirmed
     }
 
     /// The Rust SDK classified the send as definitely refused because it carried a witness.
@@ -945,6 +988,7 @@ mod tests {
                 code: 40156,
                 message: "not permitted".to_string(),
                 cause,
+                receipt: None,
             })
         };
 
@@ -1195,6 +1239,7 @@ mod tests {
                 code: 40132,
                 message: "fee agreement not set".to_string(),
                 cause: None,
+                receipt: None,
             }),
         );
 
@@ -1203,5 +1248,69 @@ mod tests {
             WasmSdkErrorKind::StateTransitionBroadcastError
         );
         assert_eq!(error.code(), 40132);
+    }
+
+    /// The receipt of a refusal Platform charged for in block 42, code 41107.
+    fn proved_refusal() -> SdkError {
+        SdkError::from(StateTransitionBroadcastError {
+            code: 41107,
+            message: "refused".to_string(),
+            cause: Some(contract_user_banned()),
+            receipt: Some(
+                dash_sdk::platform::transition::batch::VerifiedTransactionReceipt {
+                    block_height: 42,
+                    code: 41107,
+                    gas_used: 4_321,
+                },
+            ),
+        })
+    }
+
+    fn proved_receipt() -> VerifiedTransactionReceiptWasm {
+        VerifiedTransactionReceiptWasm {
+            block_height: 42,
+            code: 41107,
+            gas_used: 4_321,
+        }
+    }
+
+    /// A settled refusal reaches JavaScript with its receipt and as confirmed, however the call
+    /// converted it; an unconfirmed one carries the same receipt and says it is unconfirmed,
+    /// with no verdict, even where the combined call renders it with its cause's kind and code.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_pass_the_refusal_receipt_on_with_the_sdks_classification() {
+        for settled in [
+            WasmSdkError::from(proved_refusal()),
+            WasmSdkError::with_context("Failed to put", proved_refusal()),
+            WasmSdkError::broadcast_and_wait(proved_refusal()),
+        ] {
+            assert_eq!(settled.refusal_receipt(), Some(proved_receipt()));
+            assert!(!settled.is_result_unconfirmed());
+            assert_eq!(settled.code(), 41107);
+        }
+
+        let unconfirmed = || SdkError::StateTransitionResultUnconfirmed(Box::new(proved_refusal()));
+        for error in [
+            WasmSdkError::from(unconfirmed()),
+            WasmSdkError::broadcast_and_wait(unconfirmed()),
+            WasmSdkError::from(SdkError::NoAvailableAddressesToRetry(Box::new(
+                unconfirmed(),
+            ))),
+        ] {
+            assert_eq!(error.refusal_receipt(), Some(proved_receipt()));
+            assert!(error.is_result_unconfirmed(), "{}", error.message());
+            assert!(!error.is_retriable());
+            assert_eq!(error.document_action_not_permitted(), None);
+        }
+
+        for error in [
+            WasmSdkError::from(refused_by_platform(&contract_user_banned())),
+            WasmSdkError::from(SdkError::Generic("boom".to_string())),
+            WasmSdkError::generic("boom"),
+        ] {
+            assert_eq!(error.refusal_receipt(), None);
+            assert!(!error.is_result_unconfirmed());
+        }
     }
 }
