@@ -220,5 +220,7 @@ pub fn get_security_level_requirement(v: &Value, default: SecurityLevel) -> Secu
 
 impl OptionallyAssetLockProved for BatchTransition {}
 
+#[cfg(all(test, feature = "validation", feature = "state-transition-signing"))]
+mod share_tests;
 #[cfg(test)]
 mod tests;
