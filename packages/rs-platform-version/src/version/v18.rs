@@ -87,6 +87,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 kilobyte: 90,
                 signature: 100,
                 curve_signature: 1_500,
+                hash_signature: 1_200,
                 address: 400,
                 identity_key: 450,
                 batch_member: 3_050,

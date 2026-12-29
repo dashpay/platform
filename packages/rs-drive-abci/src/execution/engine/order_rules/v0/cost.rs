@@ -3,7 +3,6 @@ use crate::execution::validation::state_transition::authorization::shielded_bund
 use dpp::address_funds::{AddressWitness, P2pqshKeyWitness};
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::identity::state_transition::AssetLockProved;
-use dpp::platform_value::BinaryData;
 use dpp::prelude::AssetLockProof;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::address_funds_transfer_transition::accessors::AddressFundsTransferTransitionAccessorsV0;
@@ -15,6 +14,7 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::util::ml_dsa_65_ecdsa_p384::{SIGNATURE_SIZE, SIGNATURE_WITH_PUBLIC_KEY_SIZE};
+use dpp::util::slh_dsa_sha2_128s;
 use dpp::version::OrderCosts;
 
 /// The size of a signature over BLS12-381 or P-384.
@@ -49,6 +49,7 @@ pub(crate) fn static_cost(transition: &StateTransition, size: usize, costs: &Ord
             curve_signatures(transition) + checks_of_an_asset_lock(transition),
             costs.curve_signature,
         )
+        + part(hash_signatures(transition), costs.hash_signature)
         + part(addresses(transition), costs.address)
         + part(changed_keys(transition), costs.identity_key)
         + own
@@ -67,12 +68,21 @@ fn looks_for_a_key(transition: &StateTransition) -> bool {
 /// How many signatures there are of the length that BLS12-381 and P-384 have in common, or with one
 /// over P-384 beside one of ML-DSA-65.
 fn curve_signatures(transition: &StateTransition) -> usize {
-    let is_one = |signature: &&BinaryData| {
+    signatures_of(transition, |size| {
         matches!(
-            signature.len(),
+            size,
             CURVE_SIGNATURE_SIZE | SIGNATURE_SIZE | SIGNATURE_WITH_PUBLIC_KEY_SIZE
         )
-    };
+    })
+}
+
+/// How many signatures there are of the length that SLH-DSA has.
+fn hash_signatures(transition: &StateTransition) -> usize {
+    signatures_of(transition, |size| size == slh_dsa_sha2_128s::SIGNATURE_SIZE)
+}
+
+/// How many signatures of the transition, its new keys and its addresses have such a size.
+fn signatures_of(transition: &StateTransition, is_one: impl Fn(usize) -> bool) -> usize {
     let of_keys = new_keys(transition).iter().map(|key| key.signature());
     let of_addresses = witnesses(transition)
         .iter()
@@ -91,7 +101,7 @@ fn curve_signatures(transition: &StateTransition) -> usize {
     let own = transition.signature().into_iter();
     own.chain(of_keys)
         .chain(of_addresses)
-        .filter(is_one)
+        .filter(|signature| is_one(signature.len()))
         .count()
 }
 
@@ -299,9 +309,10 @@ mod tests {
             let more = cost(identity_entry_len(key_type).unwrap()) - cost(65);
             assert_eq!(more, u64::from(costs.curve_signature), "{key_type}");
         }
-        for key_type in [KeyType::ML_DSA_65_HASH256, KeyType::SLH_DSA_SHA2_128S] {
-            assert_eq!(cost(identity_entry_len(key_type).unwrap()), cost(65));
-        }
+        let size = |key_type| identity_entry_len(key_type).unwrap();
+        assert_eq!(cost(size(KeyType::ML_DSA_65_HASH256)), cost(65));
+        let more = cost(size(KeyType::SLH_DSA_SHA2_128S)) - cost(65);
+        assert_eq!(more, u64::from(costs.hash_signature));
     }
 
     #[test]

@@ -71,9 +71,11 @@ pub struct OrderCosts {
     /// Each signature for an address. That of an identity is part of its transition.
     pub signature: u32,
     /// Each signature of 96 bytes, whoever gave it, on top of the above. Two curves have such, which
-    /// take far longer to check than the others. Post-quantum ones count by their size. Each check
+    /// take far longer to check than the others. Other post-quantum ones count by their size. Each check
     /// that an asset lock may need counts as one.
     pub curve_signature: u32,
+    /// Each signature of SLH-DSA, whoever gave it, on top of the above.
+    pub hash_signature: u32,
     /// Each platform address that it takes from or pays to, beside the two of a plain payment.
     pub address: u32,
     /// Each key that an identity gets or disables.

@@ -187,6 +187,7 @@ use std::iter::successors;
 enum Constant {
     Signature,
     CurveSignature,
+    HashSignature,
     Address,
     IdentityKey,
     BatchMember,
@@ -278,6 +279,7 @@ impl Parts {
             kilobyte,
             signature,
             curve_signature,
+            hash_signature,
             address,
             identity_key,
             batch_member,
@@ -322,6 +324,7 @@ impl Parts {
                 }
                 Constant::Signature => count * u64::from(signature),
                 Constant::CurveSignature => count * u64::from(curve_signature),
+                Constant::HashSignature => count * u64::from(hash_signature),
                 Constant::IdentityKey => count * u64::from(identity_key),
                 Constant::BatchMember => count * u64::from(batch_member),
                 Constant::Contract => {
@@ -790,10 +793,12 @@ impl Parts {
         self.add_signature(signature);
     }
 
-    /// The kinds of keys whose signatures have 96 bytes take long to check.
+    /// The kinds of keys whose signatures have 96 bytes take long to check, and so does SLH-DSA.
     fn add_signature(&mut self, signature: &BinaryData) {
-        if signature.len() == 96 {
-            self.count("signature", Constant::CurveSignature, 1);
+        match signature.len() {
+            96 => self.count("signature", Constant::CurveSignature, 1),
+            7_856 => self.count("signature", Constant::HashSignature, 1),
+            _ => {}
         }
     }
 
@@ -2718,9 +2723,12 @@ fn transitions(count: usize) -> Vec<StateTransition> {
 fn should_count_the_sum_of_the_parts_of_every_transition() {
     let ordering = PlatformVersion::latest().consensus.ordering;
     let costs = ordering.expect("orders").costs;
-    // The last is also the length of some signatures that take long to check.
-    for count in [0, 1, 2, 7, 96] {
-        for transition in transitions(count) {
+    // The last two are lengths of signatures that take long to check.
+    for (count, signature) in [(0, 0), (1, 1), (2, 2), (7, 7), (96, 96), (1, 7_856)] {
+        for mut transition in transitions(count) {
+            if transition.signature().is_some() {
+                transition.set_signature(bytes(signature));
+            }
             let parts = Parts::of(&transition);
             for size in [100, 1024, 60_000] {
                 let list = parts.0.iter();
