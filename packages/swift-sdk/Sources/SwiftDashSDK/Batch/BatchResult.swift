@@ -129,6 +129,43 @@ public enum StateBeforeBlockVerification: Sendable, Equatable {
     }
 }
 
+/// The state of a refused transition's keys around the block that refused it
+/// after its signer paid, as Rust verified it beside the refusal's receipt
+/// (`PlatformConsensusError.stateAroundBlock`). `before` is what those keys
+/// held at the block before the receipt's block, `after` what they held at
+/// the receipt's block, each one of the verified cases of
+/// `StateBeforeBlockVerification` with its own block's metadata. The pair
+/// shows what the block changed in those keys, the other transitions of that
+/// block included; the cost of the refusal alone is the receipt's `gasUsed`.
+/// This type only carries it.
+public struct RefusalStateAroundBlock: Sendable, Equatable {
+    public let before: StateBeforeBlockVerification
+    public let after: StateBeforeBlockVerification
+
+    public init(before: StateBeforeBlockVerification, after: StateBeforeBlockVerification) {
+        self.before = before
+        self.after = after
+    }
+
+    /// The JSON rs-sdk-ffi writes beside a refusal's receipt
+    /// (`DashSDKError.refusal_state_around_block`), or `nil` for none, or for
+    /// text that does not decode as one: an unreadable pair must not replace
+    /// the error it came with.
+    init?(refusalStateAroundBlock json: UnsafePointer<CChar>?) {
+        guard let json,
+              let value = try? BatchJSONValue(json: String(cString: json)),
+              let object = try? BatchJSONObject(value, path: "refusal_state_around_block"),
+              let before = try? StateBeforeBlockVerification(
+                  json: object.value("before"), path: "refusal_state_around_block.before"),
+              let after = try? StateBeforeBlockVerification(
+                  json: object.value("after"), path: "refusal_state_around_block.after")
+        else {
+            return nil
+        }
+        self.init(before: before, after: after)
+    }
+}
+
 /// An identity's balance and revision at the block before, as the state
 /// before a credit transfer, a top-up or a credit withdrawal holds them.
 /// `nil` when the identity had no balance yet, or the kind does not read its

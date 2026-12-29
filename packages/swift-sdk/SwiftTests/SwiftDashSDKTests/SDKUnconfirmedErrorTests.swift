@@ -15,7 +15,8 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
                 consensus_detail: nil,
-                refusal_receipt: nil
+                refusal_receipt: nil,
+                refusal_state_around_block: nil
             ))
             free(message)
 
@@ -36,7 +37,8 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
             consensus_code: 40603,
             consensus_kind: ConsensusErrorKindState,
             consensus_detail: nil,
-            refusal_receipt: nil
+            refusal_receipt: nil,
+            refusal_state_around_block: nil
         )
         // Rust emits no consensus fields for this code. Even contradictory
         // input must not turn a possibly completed write into a safe refusal.
