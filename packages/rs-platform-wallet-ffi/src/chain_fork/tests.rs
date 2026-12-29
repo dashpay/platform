@@ -1,0 +1,252 @@
+use dashcore::consensus::encode::serialize;
+use dashcore::{Transaction, TxIn};
+
+use super::*;
+
+fn txid(byte: u8) -> Txid {
+    Txid::from_byte_array([byte; 32])
+}
+
+fn coin(byte: u8) -> OutPoint {
+    OutPoint::new(txid(byte), 1)
+}
+
+fn replaced(byte: u8) -> ReplacedTransactionFFI {
+    ReplacedTransactionFFI {
+        txid: [byte; 32],
+        has_instant_lock: false,
+        funds_locked_asset_lock: false,
+    }
+}
+
+fn spender(byte: u8) -> StoredSpenderFFI {
+    StoredSpenderFFI {
+        txid: [byte; 32],
+        has_block: false,
+        block_height: 0,
+        has_instant_lock: false,
+        funds_locked_asset_lock: false,
+        linked_coins: std::ptr::null(),
+        linked_coins_count: 0,
+        tx_bytes: std::ptr::null(),
+        tx_bytes_len: 0,
+    }
+}
+
+fn spending(coins: &[OutPoint]) -> Vec<u8> {
+    serialize(&Transaction {
+        version: 2,
+        lock_time: 0,
+        input: coins
+            .iter()
+            .map(|coin| TxIn {
+                previous_output: *coin,
+                ..Default::default()
+            })
+            .collect(),
+        output: Vec::new(),
+        special_transaction_payload: None,
+    })
+}
+
+fn plan(
+    planner: &mut ChainForkPlannerFFI,
+    replaced: &[ReplacedTransactionFFI],
+    spenders: &[StoredSpenderFFI],
+) -> (PlatformWalletFFIResultCode, ChainForkPlanFFI) {
+    let mut out = std::mem::MaybeUninit::uninit();
+    unsafe {
+        let result = platform_wallet_plan_chain_fork(
+            planner,
+            replaced.as_ptr(),
+            replaced.len(),
+            spenders.as_ptr(),
+            spenders.len(),
+            out.as_mut_ptr(),
+        );
+        (result.code, out.assume_init())
+    }
+}
+
+fn txids(ptr: *const [u8; 32], count: usize) -> Vec<u8> {
+    unsafe { items(ptr, count) }
+        .unwrap()
+        .iter()
+        .map(|txid| txid[0])
+        .collect()
+}
+
+#[test]
+fn should_give_the_host_the_plan_rust_keeps() {
+    let coins: Vec<OutPoint> = (0x10..0x16).map(coin).collect();
+    let mut planner = ChainForkPlannerFFI::new(&ChainTruncation {
+        height: 100,
+        txids: vec![txid(1), txid(9)],
+        unconfirmed_txids: vec![txid(2)],
+        restored_outpoints: coins.clone(),
+    });
+    let linked = [OutPointFFI::from(&coins[4])];
+    let bytes: Vec<Vec<u8>> = coins.iter().map(|coin| spending(&[*coin])).collect();
+    let spends = |byte: u8, bytes: &[u8]| StoredSpenderFFI {
+        tx_bytes: bytes.as_ptr(),
+        tx_bytes_len: bytes.len(),
+        ..spender(byte)
+    };
+
+    let (code, out) = plan(
+        &mut planner,
+        &[
+            replaced(1),
+            replaced(2),
+            replaced(3),
+            ReplacedTransactionFFI {
+                has_instant_lock: true,
+                ..replaced(4)
+            },
+            ReplacedTransactionFFI {
+                funds_locked_asset_lock: true,
+                ..replaced(5)
+            },
+        ],
+        &[
+            StoredSpenderFFI {
+                has_block: true,
+                block_height: 100,
+                ..spends(0x20, &bytes[0])
+            },
+            StoredSpenderFFI {
+                has_block: true,
+                block_height: 101,
+                ..spends(0x21, &bytes[1])
+            },
+            StoredSpenderFFI {
+                has_instant_lock: true,
+                ..spends(0x22, &bytes[2])
+            },
+            // Unconfirmed by its own row, settled by the asset lock it funds.
+            StoredSpenderFFI {
+                funds_locked_asset_lock: true,
+                ..spends(0x23, &bytes[3])
+            },
+            StoredSpenderFFI {
+                has_block: true,
+                block_height: 5,
+                linked_coins: linked.as_ptr(),
+                linked_coins_count: 1,
+                ..spender(0x24)
+            },
+        ],
+    );
+
+    assert_eq!(code, PlatformWalletFFIResultCode::Success);
+    assert_eq!(txids(out.removed_txids, out.removed_txids_count), [1, 3, 9]);
+    assert_eq!(
+        txids(out.unconfirmed_txids, out.unconfirmed_txids_count),
+        [2, 4, 5]
+    );
+    let unspent: Vec<OutPoint> =
+        unsafe { items(out.unspent_outpoints, out.unspent_outpoints_count) }
+            .unwrap()
+            .iter()
+            .map(OutPoint::from)
+            .collect();
+    assert_eq!(unspent, [coins[1], coins[5]]);
+
+    let kept = planner.into_plan().unwrap();
+    assert_eq!(kept.removed, [txid(1), txid(3), txid(9)].into());
+    assert_eq!(kept.unspent, unspent.into_iter().collect());
+}
+
+#[test]
+fn should_plan_a_fork_once_and_keep_the_first_plan() {
+    let mut planner = ChainForkPlannerFFI::new(&ChainTruncation::default());
+    assert!(!planner.is_planned());
+    assert_eq!(
+        plan(&mut planner, &[replaced(1)], &[]).0,
+        PlatformWalletFFIResultCode::Success
+    );
+
+    let (code, out) = plan(&mut planner, &[replaced(2)], &[]);
+
+    assert_eq!(code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
+    assert!(out.removed_txids.is_null());
+    assert_eq!(planner.into_plan().unwrap().removed, [txid(1)].into());
+}
+
+#[test]
+fn should_refuse_a_count_at_a_null_pointer_and_plan_nothing() {
+    let mut planner = ChainForkPlannerFFI::new(&ChainTruncation {
+        restored_outpoints: vec![coin(1)],
+        ..Default::default()
+    });
+    let mut out = std::mem::MaybeUninit::uninit();
+    for (replaced_count, spenders_count) in [(1, 0), (0, 1)] {
+        let code = unsafe {
+            platform_wallet_plan_chain_fork(
+                &mut planner,
+                std::ptr::null(),
+                replaced_count,
+                std::ptr::null(),
+                spenders_count,
+                out.as_mut_ptr(),
+            )
+        }
+        .code;
+        assert_eq!(code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+    for row in [
+        StoredSpenderFFI {
+            linked_coins_count: 1,
+            ..spender(1)
+        },
+        StoredSpenderFFI {
+            tx_bytes_len: 1,
+            ..spender(1)
+        },
+    ] {
+        let (code, _) = plan(&mut planner, &[], &[row]);
+        assert_eq!(code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+    let code = unsafe {
+        platform_wallet_plan_chain_fork(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            out.as_mut_ptr(),
+        )
+    }
+    .code;
+    assert_eq!(code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    assert!(planner.into_plan().is_none());
+}
+
+/// The rows cross by pointer, so a host reads and writes them by these offsets.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn should_keep_the_layout_hosts_were_built_against() {
+    use std::mem::{offset_of, size_of};
+    assert_eq!(
+        [
+            offset_of!(ChainTruncationFFI, restored_outpoints),
+            offset_of!(ChainTruncationFFI, restored_outpoints_count),
+            size_of::<ChainTruncationFFI>(),
+        ],
+        [8, 16, 24]
+    );
+    assert_eq!(size_of::<ReplacedTransactionFFI>(), 34);
+    assert_eq!(
+        [
+            offset_of!(StoredSpenderFFI, has_block),
+            offset_of!(StoredSpenderFFI, block_height),
+            offset_of!(StoredSpenderFFI, has_instant_lock),
+            offset_of!(StoredSpenderFFI, funds_locked_asset_lock),
+            offset_of!(StoredSpenderFFI, linked_coins),
+            offset_of!(StoredSpenderFFI, tx_bytes),
+            size_of::<StoredSpenderFFI>(),
+        ],
+        [32, 36, 40, 41, 48, 64, 80]
+    );
+    assert_eq!(size_of::<ChainForkPlanFFI>(), 48);
+}

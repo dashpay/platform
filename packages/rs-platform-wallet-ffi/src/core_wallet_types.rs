@@ -185,6 +185,17 @@ pub(crate) fn build_outpoint_locks_for_callback(
         .collect()
 }
 
+/// The transactions whose InstantSend lock the round carries, for the
+/// extension's `on_persist_wallet_changeset_instant_locks_fn`.
+pub(crate) fn build_instant_locks_for_callback(
+    cs: &platform_wallet::changeset::CoreChangeSet,
+) -> Vec<[u8; 32]> {
+    cs.instant_locks_for_non_final_records
+        .keys()
+        .map(|txid| *txid.as_byte_array())
+        .collect()
+}
+
 /// This wallet's Core balance in one account, carried by the persistence
 /// extension's `on_persist_wallet_changeset_account_balances_fn` slot for
 /// the host's stored account rows (see
@@ -443,7 +454,9 @@ pub struct AccountChangeSetFFI {
     /// Outpoints of UTXOs spent.
     pub utxos_spent: *mut SpentOutPointFFI,
     pub utxos_spent_count: usize,
-    /// Outpoints that became InstantSend-locked.
+    /// Always null, with a count of 0. The layout is frozen (see
+    /// [`WalletChangeSetFFI`]), so the pair cannot go. Locks reach a host
+    /// through `on_persist_wallet_changeset_instant_locks_fn`.
     pub utxos_instant_locked: *mut OutPointFFI,
     pub utxos_instant_locked_count: usize,
     /// Transactions added/updated.
@@ -588,31 +601,6 @@ pub struct SweepBatchFFI {
     pub winner_mined_height: u32,
 }
 
-/// A chain fork for a host's store to follow: the C form of
-/// [`ChainTruncation`](platform_wallet::changeset::ChainTruncation), delivered
-/// through `PersistenceCallbacksExtension::on_persist_chain_truncation_fn`,
-/// whose doc says what a host does with it.
-///
-/// The lists are what the running wallet changed, and after a restart they can
-/// miss rows of the replaced blocks: `height` alone says which blocks are gone.
-///
-/// The struct crosses by bare pointer, so its layout is frozen. Each list
-/// pointer is null when its count is zero, and none outlives the call.
-#[repr(C)]
-pub struct ChainTruncationFFI {
-    /// The last block the fork keeps.
-    pub height: u32,
-    /// Transactions the wallet dropped with their blocks, raw 32-byte txids.
-    pub txids: *const [u8; 32],
-    pub txids_count: usize,
-    /// InstantSend-locked transactions the wallet kept as unconfirmed.
-    pub unconfirmed_txids: *const [u8; 32],
-    pub unconfirmed_txids_count: usize,
-    /// Coins the wallet holds again.
-    pub restored_outpoints: *const OutPointFFI,
-    pub restored_outpoints_count: usize,
-}
-
 // ---------------------------------------------------------------------------
 // Conversion
 // ---------------------------------------------------------------------------
@@ -637,15 +625,9 @@ impl WalletChangeSetFFI {
     /// snapshots delivered through the `BalanceUpdateHandler`, not as
     /// a delta on the persistence path.
     ///
-    /// TODO(events): wire `instant_locks_for_non_final_records` through
-    /// the FFI surface. Today the Swift side learns about IS-lock state
-    /// only when a re-emitted `TransactionRecord` flows through `records`
-    /// with `context = InstantSend(..)`. The standalone IS-lock map is
-    /// dropped here. Acceptable as long as the event adapter re-emits
-    /// affected records (it does for `TransactionDetected`,
-    /// `BlockProcessed` and `TransactionInstantLocked`).
-    /// When the standalone IS-lock event needs to flow to Swift, add
-    /// a `BTreeMap`-shaped FFI field here and populate it.
+    /// `instant_locks_for_non_final_records` is not in it: a mined record does
+    /// not show its lock, and the lock can come without the record. It has a
+    /// slot of its own ([`build_instant_locks_for_callback`]).
     pub fn from_changeset(cs: &platform_wallet::changeset::CoreChangeSet) -> Self {
         use key_wallet::account::AccountType;
         use std::ffi::CString;
@@ -836,8 +818,6 @@ impl WalletChangeSetFFI {
                 utxos_added_count,
                 utxos_spent: vec_to_ptr(utxos_spent),
                 utxos_spent_count,
-                // IS-locked outpoints aren't carried as a separate
-                // bucket on the new path — see TODO above.
                 utxos_instant_locked: std::ptr::null_mut(),
                 utxos_instant_locked_count: 0,
                 transactions: vec_to_ptr(transactions),
@@ -966,56 +946,6 @@ pub(crate) fn build_sweep_batches_for_callback(
         .collect();
 
     (batches, storage)
-}
-
-/// Backing storage of a [`ChainTruncationFFI`], kept alive by the caller for
-/// the callback window like [`SweepBatchStorage`].
-pub(crate) struct ChainTruncationStorage {
-    height: u32,
-    txids: Vec<[u8; 32]>,
-    unconfirmed_txids: Vec<[u8; 32]>,
-    restored_outpoints: Vec<OutPointFFI>,
-}
-
-impl From<&platform_wallet::changeset::ChainTruncation> for ChainTruncationStorage {
-    fn from(truncation: &platform_wallet::changeset::ChainTruncation) -> Self {
-        let raw = |txids: &[dashcore::Txid]| txids.iter().map(|txid| *txid.as_ref()).collect();
-        Self {
-            height: truncation.height,
-            txids: raw(&truncation.txids),
-            unconfirmed_txids: raw(&truncation.unconfirmed_txids),
-            restored_outpoints: truncation
-                .restored_outpoints
-                .iter()
-                .map(OutPointFFI::from)
-                .collect(),
-        }
-    }
-}
-
-impl ChainTruncationStorage {
-    /// The C form, which borrows from `self`.
-    pub(crate) fn as_ffi(&self) -> ChainTruncationFFI {
-        fn list<T>(items: &[T]) -> (*const T, usize) {
-            if items.is_empty() {
-                (std::ptr::null(), 0)
-            } else {
-                (items.as_ptr(), items.len())
-            }
-        }
-        let (txids, txids_count) = list(&self.txids);
-        let (unconfirmed_txids, unconfirmed_txids_count) = list(&self.unconfirmed_txids);
-        let (restored_outpoints, restored_outpoints_count) = list(&self.restored_outpoints);
-        ChainTruncationFFI {
-            height: self.height,
-            txids,
-            txids_count,
-            unconfirmed_txids,
-            unconfirmed_txids_count,
-            restored_outpoints,
-            restored_outpoints_count,
-        }
-    }
 }
 
 /// The text of `AccountChangeSetFFI::account_type_name`: the derived
@@ -2000,13 +1930,6 @@ pub unsafe fn free_wallet_changeset_ffi(cs: &WalletChangeSetFFI) {
                 acc.utxos_spent,
                 acc.utxos_spent_count,
                 acc.utxos_spent_count,
-            ));
-        }
-        if !acc.utxos_instant_locked.is_null() && acc.utxos_instant_locked_count > 0 {
-            drop(Vec::from_raw_parts(
-                acc.utxos_instant_locked,
-                acc.utxos_instant_locked_count,
-                acc.utxos_instant_locked_count,
             ));
         }
         // Transactions
