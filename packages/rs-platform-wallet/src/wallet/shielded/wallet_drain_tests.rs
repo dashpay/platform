@@ -2790,6 +2790,40 @@ async fn should_complete_a_resumed_drain_from_the_proved_outpoint_without_submit
 }
 
 #[tokio::test]
+async fn should_keep_a_resumed_drain_pending_when_its_proved_completion_is_not_stored() {
+    let drain = ResumableDrain::with_lock_state(Some(StoredAssetLockInfo::FullyConsumed)).await;
+    drain
+        .persistence
+        .fail_next_lock_store
+        .store(true, Ordering::SeqCst);
+
+    let error = drain
+        .resume(drain.by_operation_id(), drain.recipient)
+        .await
+        .unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::Persistence(_));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    drain
+        .assert_is(
+            AssetLockStatus::ChainLocked,
+            AssetLockOperationState::Pending,
+        )
+        .await;
+
+    drain
+        .resume(drain.by_operation_id(), drain.recipient)
+        .await
+        .unwrap();
+    drain
+        .assert_is(
+            AssetLockStatus::DrainCompleted,
+            AssetLockOperationState::Completed,
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn should_refuse_another_recipient_of_a_drain_whose_lock_is_proved_used() {
     let drain = ResumableDrain::with_lock_state(Some(StoredAssetLockInfo::FullyConsumed)).await;
 
