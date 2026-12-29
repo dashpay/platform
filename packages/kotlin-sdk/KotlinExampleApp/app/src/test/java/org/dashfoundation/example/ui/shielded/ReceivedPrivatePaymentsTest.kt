@@ -136,6 +136,8 @@ class ReceivedPrivatePaymentsTest {
         val all = ReceivedPaymentsRead(received(isAccountProved = false))
         assertNull(all.note)
         assertTrue(all.hasEveryPayment)
+        val busy = all.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("busy"))
+        assertFalse("what it left standing does not speak for what arrived since", busy.hasEveryPayment)
         for (unknown in listOf(ReceivedPaymentsRead(), ReceivedPaymentsRead(received(isEstablished = false)))) {
             assertFalse(unknown.hasEveryPayment)
             assertFalse("no read of the requests helps", unknown.missesAContact)

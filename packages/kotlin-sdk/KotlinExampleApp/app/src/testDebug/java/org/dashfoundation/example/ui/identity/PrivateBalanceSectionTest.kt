@@ -95,6 +95,13 @@ class PrivateBalanceSectionTest {
         node(".move").assertIsEnabled().performClick()
         assertEquals(1, moves)
         node(".belowFee").assertDoesNotExist()
+        // What a busy wallet left standing can be spent by now
+        isBusy = true
+        compose.waitForIdle()
+        node(".move").assertIsNotEnabled()
+        isBusy = false
+        compose.waitForIdle()
+        node(".move").assertIsEnabled()
         canMove = false
         compose.waitForIdle()
         node(".move").assertIsNotEnabled()

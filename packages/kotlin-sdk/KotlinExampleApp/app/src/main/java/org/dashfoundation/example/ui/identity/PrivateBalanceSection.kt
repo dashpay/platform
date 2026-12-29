@@ -289,7 +289,8 @@ internal fun PrivateBalanceSection(
             payments == null || !payments.isAccountProved -> Unit
             payments.movableCredits > 0 -> OutlinedButton(
                 onClick = onMove,
-                enabled = canMove,
+                // What a busy wallet left standing can be spent by now
+                enabled = canMove && !received.isBusy,
                 modifier = Modifier.fillMaxWidth().testTag("identity.privateBalance.move"),
             ) { Text("Move to the wallet's shielded balance") }
             // Nor does an older answer that a busy wallet left standing speak for what arrived since

@@ -55,9 +55,12 @@ internal data class ReceivedPaymentsRead(
     val missesAContact: Boolean
         get() = received?.isEstablished == true && !received.isEveryContactKnown
 
-    /** Whether the page of a contact has every private payment, so that it can say that there is none. */
+    /**
+     * Whether the page of a contact has every private payment, so that it can say that there is none.
+     * An answer that a busy wallet left standing does not speak for what arrived since.
+     */
     val hasEveryPayment: Boolean
-        get() = received?.isEstablished == true && received.isEveryContactKnown
+        get() = !isBusy && received?.isEstablished == true && received.isEveryContactKnown
 
     /** What the page of a contact can miss of the private payments, null when nothing is. */
     val note: String?
