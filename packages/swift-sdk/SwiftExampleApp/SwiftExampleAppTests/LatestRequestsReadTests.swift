@@ -354,6 +354,43 @@ final class LatestRequestsReadTests: XCTestCase {
         }
     }
 
+    /// **Read now** beside Pay privately, or a refresh of a list, reads the requests of
+    /// every contact. A page that was told "not read" before does not go on saying so: it
+    /// asks the wallet again, whether the read went to the end or not.
+    func testShouldAskTheWalletAgainOnceTheRequestsOfTheIdentityWereRead() {
+        let ofAnotherIdentity = ContactRequestPair(identityId: Data(repeating: 9, count: 32), contactId: pair.contactId)
+        for isComplete in [true, false] {
+            let activity = ContactRequestActivity()
+            let notRead = LatestRequestsRead.answer(.notReadYet, of: pair, activity)
+            let notReadElsewhere = LatestRequestsRead.answer(.notReadYet, of: ofAnotherIdentity, activity)
+            XCTAssertEqual(page(notRead, activity).text, KeyExchangeRotationState.notReadYetMessage)
+            let before = activity.lastCheck(of: pair)
+
+            activity.noteRead(of: pair.identityId, readAt: activity.moment, isComplete: isComplete)
+            XCTAssertNotEqual(activity.lastCheck(of: pair), before, "the page asks again")
+            XCTAssertNil(page(notRead, activity).text, "said before the read")
+            XCTAssertTrue(page(.answer(.possible, of: pair, activity), activity).offersRotation)
+            XCTAssertEqual(
+                page(.answer(.notReadYet, of: pair, activity), activity).text,
+                KeyExchangeRotationState.notReadYetMessage, "the wallet's own word since")
+            XCTAssertNil(activity.lastCheck(of: ofAnotherIdentity))
+            XCTAssertNotNil(notReadElsewhere.current(of: ofAnotherIdentity, activity))
+        }
+    }
+
+    /// A read that ran already when an attempt ended says nothing of that attempt.
+    func testShouldNotCountAReadThatStartedBeforeTheLastAttempt() {
+        let activity = ContactRequestActivity()
+        let start = activity.moment
+        XCTAssertTrue(activity.begin(pair, .preparing))
+        activity.end(pair)
+        let asked = LatestRequestsRead.answer(.possible, of: pair, activity)
+        activity.noteRead(of: pair.identityId, readAt: start, isComplete: true)
+        XCTAssertNil(activity.lastCheck(of: pair))
+        XCTAssertNotNil(asked.current(of: pair, activity))
+        XCTAssertNotNil(activity.lastCheck(of: other), "no attempt for this one")
+    }
+
     /// The scan of a contact's code is an attempt of its own, and asks the wallet before
     /// it looks for an earlier request. A rotation that is settled does not stop it: the
     /// requests were read to the end since. Without that it does.

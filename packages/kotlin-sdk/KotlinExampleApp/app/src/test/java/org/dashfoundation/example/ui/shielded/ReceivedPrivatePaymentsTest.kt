@@ -110,6 +110,9 @@ class ReceivedPrivatePaymentsTest {
         val failed = busy.applyFailure(DashSdkError.PlatformWallet.WalletOperation("no store"))
         assertEquals("Private payments could not be read: no store", failed.note)
         assertNull(failed.received)
+        val again = failed.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("busy"))
+        assertNull("it is read again, so the failure before says nothing any more", again.note)
+        assertTrue(again.isBusy)
         assertEquals(
             "Private payments are not known yet. A shielded sync reads them.",
             ReceivedPaymentsRead(received(isEstablished = false)).note,
@@ -187,7 +190,8 @@ class ReceivedPrivatePaymentsTest {
         assertEquals(listOf("01 02"), asked)
         assertEquals("At the private address alice gave Bob", origins.of(row(KIND_RECEIVED, 11))?.text)
         // A row an older version made of several receipts
-        assertEquals("At the private address alice gave Bob", origins.of(row(KIND_RECEIVED, 99, 12))?.text)
+        assertEquals("At the private address alice gave Bob", origins.of(row(KIND_RECEIVED, 11, 12))?.text)
+        assertNull("one of them can have arrived anywhere", origins.of(row(KIND_RECEIVED, 99, 12)))
         assertEquals(
             "At a private address alice gave a contact. The contact requests read so far do not say which.",
             origins.of(row(KIND_RECEIVED, 13))?.text,
