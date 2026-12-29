@@ -215,7 +215,7 @@ class JsPackagesTest(unittest.TestCase):
                 run.return_value.returncode = 1
                 self.assertEqual(js.run(entries), 1)
                 run.assert_called_once_with([
-                    "yarn", "workspaces", "foreach", "--all", "--parallel", "--jobs", "4", "-vv",
+                    "yarn", "workspaces", "foreach", "--all", "--parallel", "--jobs", "2", "-vv",
                     "--include", packages[0], "--include", packages[1], "run", command,
                 ], stdin=js.subprocess.DEVNULL)
 

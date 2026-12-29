@@ -7,7 +7,7 @@ artifact download, which for most packages takes longer than their tests or
 ESLint, so one job lints every package and the packages are tested in the
 GROUPS below. A package in no group keeps a job of its own.
 
-`run` lets Yarn run up to four lints or Node-only suites at once. Browser
+`run` lets Yarn run up to two lints or Node-only suites at once. Browser
 and Docker tests take turns so they can reuse ports and services. Both
 paths run every selected package even when one fails.
 """
@@ -172,7 +172,7 @@ def run_parallel(packages, command):
     for directory in json.loads((ROOT / "package.json").read_text())["workspaces"]:
         manifest = json.loads((ROOT / directory / "package.json").read_text())
         scripts[manifest["name"]] = manifest.get("scripts", {})
-    argv = ["yarn", "workspaces", "foreach", "--all", "--parallel", "--jobs", "4", "-vv"]
+    argv = ["yarn", "workspaces", "foreach", "--all", "--parallel", "--jobs", "2", "-vv"]
     for package in packages:
         if command not in scripts.get(package, {}):
             raise ValueError(f"Missing workspace script: {package} {command}")
