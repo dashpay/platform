@@ -90,7 +90,7 @@ mod tests {
         })
     }
 
-    /// No protocol version a network runs selects fee shares: protocol versions 15 and 16, and
+    /// No protocol version a network runs selects fee shares: protocol versions 16 and 17, and
     /// every one before them, refuse a declaration as not active, whatever it holds.
     #[test]
     fn should_refuse_fee_shares_as_not_active_on_every_protocol_version() {
@@ -117,7 +117,7 @@ mod tests {
             }
             assert_eq!(result.errors[0].code(), 10603);
         }
-        assert_eq!(PlatformVersion::latest().protocol_version, 16);
+        assert_eq!(PlatformVersion::latest().protocol_version, 17);
     }
 
     /// The test version that selects fee shares judges the declaration by its rules.

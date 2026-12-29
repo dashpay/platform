@@ -5921,7 +5921,7 @@ mod tests {
                     assert!(!active_version_range.contains(&protocol_version));
                 }
             }
-            assert_eq!(LATEST_VERSION, 16);
+            assert_eq!(LATEST_VERSION, 17);
 
             let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
                 &bytes,
