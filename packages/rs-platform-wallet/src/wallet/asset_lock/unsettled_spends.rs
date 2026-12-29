@@ -18,7 +18,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use super::funding_account::funding_family;
-use super::tracked::TrackedAssetLock;
+use super::tracked::{AssetLockStatus, TrackedAssetLock};
 
 /// What [`replay_unsettled_lock_spends`] did, counted in lock transactions.
 #[derive(Debug, Default)]
@@ -42,6 +42,11 @@ pub(crate) struct LockSpendReplay {
 /// is left alone, because its transaction can no longer confirm and applying it would hold its
 /// other inputs for good.
 ///
+/// A lock the network took ([`network_took`]) did not lose its missing inputs: the store has them
+/// as spent by it. An input it still has came back at this load, with the transaction that made
+/// the coin (an unconfirmed send, or another lock applied here). Such a lock is applied with the
+/// inputs it has.
+///
 /// This is bookkeeping only. Sending the transaction again stays with
 /// [`catch_up_asset_lock`](super::manager::AssetLockManager::catch_up_asset_lock), which refuses
 /// some locks. A lock whose transaction never confirms therefore keeps its inputs for as long as
@@ -52,11 +57,11 @@ pub(crate) async fn replay_unsettled_lock_spends(
     locks: &BTreeMap<OutPoint, TrackedAssetLock>,
 ) -> LockSpendReplay {
     let mut outcome = LockSpendReplay::default();
-    // One transaction can fund several rows, and only some of them may have the proof.
+    // One transaction can fund several rows, and only some of them may have the network's answer.
     let mut transactions: BTreeMap<Txid, &TrackedAssetLock> = BTreeMap::new();
     for lock in locks.values() {
         let kept = transactions.entry(lock.transaction.txid()).or_insert(lock);
-        if kept.proof.is_none() {
+        if !network_took(kept) {
             *kept = lock;
         }
     }
@@ -64,19 +69,21 @@ pub(crate) async fn replay_unsettled_lock_spends(
         .into_iter()
         .partition(|(txid, _)| wallet_info.transaction_is_settled(txid));
     outcome.settled = settled.len();
-    // Of two locks built on one coin, the one with a proof is the one the network took.
-    waiting.sort_by_key(|(_, lock)| lock.proof.is_none());
+    // Of two locks built on one coin, the one the network took goes first.
+    waiting.sort_by_key(|(_, lock)| !network_took(lock));
 
     let credit_accounts = credit_accounts(wallet_info);
-    // A lock built on the change of another one has its input only once that one is applied.
+    // A lock built on the change of another one has its input only once that one is applied, so
+    // one with only some of its inputs waits until no lock has all of them.
+    let mut some_inputs_do = false;
     loop {
         let before = waiting.len();
         let mut blocked = Vec::new();
         for (txid, lock) in waiting {
             let transaction = &lock.transaction;
-            if transaction.input.is_empty()
-                || held_inputs(wallet_info, transaction) < transaction.input.len()
-            {
+            let held = held_inputs(wallet_info, transaction);
+            let applies = held == transaction.input.len() || (some_inputs_do && network_took(lock));
+            if held == 0 || !applies {
                 blocked.push((txid, lock));
                 continue;
             }
@@ -99,9 +106,11 @@ pub(crate) async fn replay_unsettled_lock_spends(
             }
         }
         waiting = blocked;
-        if waiting.len() == before {
+        let stuck = waiting.len() == before;
+        if stuck && some_inputs_do {
             break;
         }
+        some_inputs_do = stuck;
     }
     put_back(wallet_info, credit_accounts);
 
@@ -113,6 +122,15 @@ pub(crate) async fn replay_unsettled_lock_spends(
         }
     }
     outcome
+}
+
+/// Whether the network has the lock's transaction for good. The status says it, not the proof: a
+/// used lock keeps none.
+fn network_took(lock: &TrackedAssetLock) -> bool {
+    !matches!(
+        lock.status,
+        AssetLockStatus::Built | AssetLockStatus::Broadcast
+    )
 }
 
 /// How many inputs of `transaction` are coins the wallet can still spend. The check is on `utxos`

@@ -503,7 +503,7 @@ async fn should_replay_a_lock_funded_by_the_change_of_another_unfinished_lock() 
 
 /// Two locks on one coin: what a wallet loaded before this replay existed could build.
 #[tokio::test]
-async fn should_give_a_contested_input_to_the_lock_that_has_a_proof() {
+async fn should_give_a_contested_input_to_the_lock_the_network_took() {
     let mut orders = BTreeSet::new();
     for nonce in 1..64 {
         let (mut host, coins) = Host::holding(1).await;
@@ -511,7 +511,7 @@ async fn should_give_a_contested_input_to_the_lock_that_has_a_proof() {
         let locked = host.lock_spending(&coins, COIN, nonce);
         let rows = [
             row(&dead, AssetLockStatus::Broadcast),
-            proven_row(&locked, AssetLockStatus::InstantSendLocked),
+            row(&locked, AssetLockStatus::Consumed),
         ];
         if !orders.insert(rows[0].out_point < rows[1].out_point) {
             continue;
@@ -528,34 +528,194 @@ async fn should_give_a_contested_input_to_the_lock_that_has_a_proof() {
     assert_eq!(orders.len(), 2, "both key orders ran");
 }
 
-/// The rows of one transaction share its proof, so it still beats a dead lock on the same coin.
+/// The host has the inputs of a lock the network took as spent, but the load applies the send that
+/// made one of them again, and that credits the coin.
 #[tokio::test]
-async fn should_use_the_proof_of_any_row_that_shares_the_transaction() {
-    for proven_vout in [0, 1] {
+async fn should_keep_the_change_of_a_send_spent_when_a_settled_lock_took_it() {
+    for status in [
+        AssetLockStatus::InstantSendLocked,
+        AssetLockStatus::ChainLocked,
+        AssetLockStatus::RecoveredFromChain,
+        AssetLockStatus::Consumed,
+    ] {
+        let (mut host, coins) = Host::holding(2).await;
+        let change = host.change_address();
+        let send = transaction_spending(coins[1], &[change], COIN - FEE);
+        let spent_change = OutPoint::new(send.txid(), 0);
+        let lock = host.lock_spending(&[coins[0], spent_change], 2 * COIN, 0);
+        host.account().utxos.remove(&coins[0]);
+        host.store_change(&lock);
+        // No proof: a used lock keeps none.
+        host.locks = vec![row(&lock, status.clone())];
+        host.sends = vec![send.clone()];
+
+        let loaded = host.load().await;
+        assert_eq!(
+            loaded.outpoints().await,
+            [change_of(&lock)],
+            "{status:?}, loaded"
+        );
+        assert_eq!(loaded.total().await, 2 * COIN - CREDIT - FEE, "{status:?}");
+
+        loaded.mine(&send, 101).await;
+        assert_eq!(
+            loaded.outpoints().await,
+            [change_of(&lock)],
+            "{status:?}, the send is mined"
+        );
+    }
+}
+
+/// Another transaction took one input of a lock the network never took, so nothing may hold the
+/// other one, the change of a send the load applies again.
+#[tokio::test]
+async fn should_leave_the_change_of_a_send_free_when_the_lock_on_it_lost_its_other_input() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let (mut host, coins) = Host::holding(2).await;
+        let change = host.change_address();
+        let send = transaction_spending(coins[1], &[change], COIN - FEE);
+        let free_change = OutPoint::new(send.txid(), 0);
+        let lock = host.lock_spending(&[coins[0], free_change], 2 * COIN, 0);
+        // A block gave the first coin to a transaction from another device.
+        host.account().utxos.remove(&coins[0]);
+        host.locks = vec![row(&lock, status.clone())];
+        host.sends = vec![send.clone()];
+
+        let loaded = host.load().await;
+        assert_eq!(loaded.outpoints().await, [free_change], "{status:?}");
+
+        loaded.mine(&send, 101).await;
+        assert_eq!(
+            loaded.outpoints().await,
+            [free_change],
+            "{status:?}, the send is mined"
+        );
+        assert_eq!(loaded.total().await, COIN - FEE, "{status:?}");
+    }
+}
+
+/// The same with another lock in place of the send: the host never heard that the network took it.
+#[tokio::test]
+async fn should_keep_the_change_of_a_broadcast_lock_spent_when_a_settled_lock_took_it() {
+    let (mut host, coins) = Host::holding(2).await;
+    let first = host.lock_spending(&coins[1..], COIN, 0);
+    let second = host.lock_spending(&[coins[0], change_of(&first)], COIN + CHANGE, 0);
+    host.account().utxos.remove(&coins[0]);
+    host.store_change(&second);
+    host.locks = vec![
+        row(&first, AssetLockStatus::Broadcast),
+        row(&second, AssetLockStatus::Consumed),
+    ];
+
+    let loaded = host.load().await;
+
+    assert_eq!(loaded.outpoints().await, [change_of(&second)]);
+}
+
+/// The settled lock waits for the change of the other one. Its coins are in two accounts and it has
+/// no change, so if it were applied with the first coin alone, the account of the second would not
+/// hear that this coin is spent.
+#[tokio::test]
+async fn should_not_apply_a_settled_lock_before_the_lock_that_gives_it_a_coin() {
+    let (mut host, coins) = Host::holding(1).await;
+    let first = host.lock_spending(&coins, COIN, 0);
+    let other_account = host
+        .ctx
+        .managed_wallet
+        .accounts
+        .standard_bip32_accounts
+        .values_mut()
+        .next()
+        .unwrap();
+    let pool = other_account.managed_account_type().address_pools()[0];
+    let address = pool.address_at_index(0).unwrap();
+    let output = TxOut {
+        value: COIN,
+        script_pubkey: address.script_pubkey(),
+    };
+    let coin = OutPoint::new(Txid::from_byte_array([7; 32]), 0);
+    let mut held = Utxo::new(coin, output, address, 100, false);
+    held.is_confirmed = true;
+    other_account.utxos.insert(coin, held);
+    let mut second = host.lock_spending(&[coin, change_of(&first)], COIN + CHANGE, 0);
+    second.output.truncate(1);
+    host.locks = vec![
+        row(&first, AssetLockStatus::Broadcast),
+        row(&second, AssetLockStatus::InstantSendLocked),
+    ];
+
+    let loaded = host.load().await;
+
+    assert!(loaded.outpoints().await.is_empty());
+    assert_eq!(loaded.total().await, 0);
+}
+
+/// Each of the locks also spent the change of a send, and the second one the change of the first.
+/// Applying the first credits that change, whichever of them goes first.
+#[tokio::test]
+async fn should_keep_the_change_between_two_settled_locks_spent() {
+    let mut orders = BTreeSet::new();
+    for nonce in 0..64 {
+        let (mut host, coins) = Host::holding(4).await;
+        let changes = [host.change_address(), host.change_address()];
+        let sends = [0, 1].map(|i| transaction_spending(coins[2 + i], &changes[i..=i], COIN - FEE));
+        let [first_change, second_change] =
+            [&sends[0], &sends[1]].map(|send| OutPoint::new(send.txid(), 0));
+        let first = host.lock_spending(&[coins[0], first_change], 2 * COIN, 0);
+        let inputs = [coins[1], second_change, change_of(&first)];
+        let second = host.lock_spending(&inputs, 3 * COIN, nonce);
+        if !orders.insert(first.txid() < second.txid()) {
+            continue;
+        }
+        host.account()
+            .utxos
+            .retain(|outpoint, _| coins[2..].contains(outpoint));
+        host.store_change(&second);
+        host.locks = [&first, &second]
+            .map(|lock| row(lock, AssetLockStatus::Consumed))
+            .to_vec();
+        host.sends = sends.to_vec();
+
+        let loaded = host.load().await;
+        assert_eq!(loaded.outpoints().await, [change_of(&second)]);
+
+        loaded.mine(&first, 101).await;
+        assert_eq!(loaded.outpoints().await, [change_of(&second)]);
+        if orders.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(orders.len(), 2, "both key orders ran");
+}
+
+/// One row is enough to say that the network took the transaction, so it still beats a dead lock on
+/// the same coin.
+#[tokio::test]
+async fn should_use_the_status_of_any_row_that_shares_the_transaction() {
+    for used_vout in [0, 1] {
         let (mut host, coins) = Host::holding(1).await;
-        // Without the proof the lower txid goes first.
+        // Without the status the lower txid goes first.
         let mut locks = [0, 1].map(|nonce| host.lock_spending(&coins, COIN, nonce));
         locks.sort_by_key(|lock| lock.txid());
         let [dead, lock] = locks;
         host.locks = [0, 1]
             .map(|vout| TrackedAssetLock {
                 out_point: OutPoint::new(lock.txid(), vout),
-                ..if vout == proven_vout {
-                    proven_row(&lock, AssetLockStatus::InstantSendLocked)
-                } else {
-                    row(&lock, AssetLockStatus::Broadcast)
-                }
+                ..row(
+                    &lock,
+                    if vout == used_vout {
+                        AssetLockStatus::Consumed
+                    } else {
+                        AssetLockStatus::Broadcast
+                    },
+                )
             })
             .to_vec();
         host.locks.push(row(&dead, AssetLockStatus::Broadcast));
 
         let loaded = host.load().await;
 
-        assert_eq!(
-            loaded.outpoints().await,
-            [change_of(&lock)],
-            "{proven_vout}"
-        );
+        assert_eq!(loaded.outpoints().await, [change_of(&lock)], "{used_vout}");
     }
 }
 
