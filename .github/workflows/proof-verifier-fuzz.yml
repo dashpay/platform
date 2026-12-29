@@ -148,25 +148,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
-    # Holds the token, for the development branches only.
+    # Holds the token, for the default branch only: name the new one there when that changes.
     environment: qa-assets
     env:
       CORPUS: fuzz_corpora/platform_from_proof
     steps:
       - name: Check out the corpus repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dashpay/qa-assets
-          token: ${{ secrets.QA_ASSETS_TOKEN }}
           sparse-checkout: ${{ env.CORPUS }}
+          persist-credentials: false
 
       - name: Download corpus
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: proof-verifier-fuzz-corpus
           path: ${{ env.CORPUS }}
 
-      - name: Push new inputs
+      - name: Commit new inputs
+        id: commit
         run: |
           git add "$CORPUS"
           added=$(git diff --cached --name-only | wc -l)
@@ -178,7 +179,16 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --quiet -m "corpus: add $added inputs of platform_from_proof" \
             -m "Found by $GITHUB_REPOSITORY@$GITHUB_SHA"
-          git push
+          echo "new=true" >> "$GITHUB_OUTPUT"
+
+      # The only step that gets the token, which it neither writes to disk nor passes as an argument.
+      - name: Push new inputs
+        if: steps.commit.outputs.new == 'true'
+        run: |
+          # shellcheck disable=SC2016 # git runs the helper, which expands it
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$QA_ASSETS_TOKEN"; }; f' push
+        env:
+          QA_ASSETS_TOKEN: ${{ secrets.QA_ASSETS_TOKEN }}
 
   report-nightly-failure:
     name: Report a failed nightly run
