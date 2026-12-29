@@ -24,8 +24,8 @@ jobs:
     if: >-
       (github.event.action != 'closed' && !github.event.pull_request.draft)
       || (github.event.action == 'closed' && github.event.pull_request.merged)
-    uses: dashpay/dash-selfhosted-image/.github/workflows/platform-candidate.yml@a31d2adb0b51f379e7e76c85e411b2107e321fbc
+    uses: dashpay/dash-selfhosted-image/.github/workflows/platform-candidate.yml@9cf248c0fac2d5f72fdcf0e94c8bff7b4020c70f
     with:
       pull_request: ${{ github.event.pull_request.number }}
-      control_revision: a31d2adb0b51f379e7e76c85e411b2107e321fbc
+      control_revision: 9cf248c0fac2d5f72fdcf0e94c8bff7b4020c70f
       mode: ${{ github.event.action == 'closed' && 'promote' || 'candidate' }}
