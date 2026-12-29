@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""Generate immutable SwiftData snapshots from the exact sources that shipped.
+"""Generate SwiftData snapshots of released schemas from the sources that shipped.
+
+A snapshot holds what a store depends on, not the whole model class: every
+stored property as written (macros, type, optionality, default), every #Index
+and #Unique, the initializers and the helpers they call (slim_model). Methods,
+computed properties and extensions are left out. For a released version the
+stored shape, the fixture, the source commit and the registry entry never
+change. The generated text changes only with a reviewed change to this
+generator that regenerates every version, and only while the native tests
+named below still find each version equal to its fixture.
 
 V1's accepted historical FREEZES rows remain unchanged. New App Store releases
 are recorded in schema-releases.json, using the full Platform SHA and the model
 inventory committed at that SHA. Intermediate TestFlight builds only capture
 evidence; they do not add released schema versions.
 
-Each release snapshot copies the complete model graph and stored value types
-into a separate DashSchemaSnapshotVN namespace. It is not an additional runtime
+Each release snapshot covers the complete model graph and copies its stored
+value types whole, in a separate DashSchemaSnapshotVN namespace. It is not an additional runtime
 migration stage: DashSchemaVN stays on live model types until a later shape
 change moves it onto the snapshot and introduces a new live version/migration.
 
@@ -16,8 +25,9 @@ fixture digests. --check-inventory rejects missing transitive stored value types
 within the supported explicit storage grammar. Standard Swift/Foundation type
 names must not be shadowed elsewhere in the SDK. Custom Codable methods and
 other helper behavior remain outside this declaration check. The runtime
-DashReleasedSchemaTests compares SwiftData's hashes and SQLite indexes against
-the captured fixture, after constructing the live schema first. This also
+DashReleasedSchemaTests compares SwiftData's hashes, SQLite indexes and the
+archived Core Data model (defaults, delete rules) against the captured
+fixture, after constructing the live schema first. This also
 catches inline value types or relationship references accidentally left live.
 Do not replace those runtime checks with a static scan of model source.
 
@@ -328,10 +338,10 @@ def render_model(freeze, sha, source, model, sibling, *, slim=False, names=()):
     )
 
 
-# Whether the committed snapshots hold only the stored shape (slim_model) or
-# whole copies of the model classes. The source-reconstructed legacy fixture
-# graph is always rendered whole: its manifest records digests of that text.
-SLIM_SNAPSHOTS = False
+# The committed snapshots hold only the stored shape (slim_model), not whole
+# copies of the model classes. The source-reconstructed legacy fixture graph
+# is still rendered whole: its manifest records digests of that text.
+SLIM_SNAPSHOTS = True
 
 
 def render_baseline(root, *, slim=None):
