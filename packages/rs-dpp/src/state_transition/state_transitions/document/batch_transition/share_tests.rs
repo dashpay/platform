@@ -201,10 +201,13 @@ fn should_leave_the_bytes_of_document_and_token_items_unchanged() {
 #[test]
 fn should_refuse_a_batch_carrying_a_share_item_as_not_active_on_every_protocol_version() {
     let transition = share_batch(250_000);
+    let active = transition.active_version_range();
     assert_eq!(
-        transition.active_version_range(),
-        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        *active.start(),
+        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
     );
+    assert_eq!(*active.end(), LATEST_VERSION);
+    assert!(active.is_empty(), "{active:?} holds a protocol version");
     let bytes = transition
         .serialize_to_bytes()
         .expect("expected to serialize");
@@ -238,7 +241,6 @@ fn should_refuse_a_batch_carrying_a_share_item_as_not_active_on_every_protocol_v
         }
     }
     assert_eq!(LATEST_VERSION, 16);
-    assert!(CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION > LATEST_VERSION);
 
     // A mock version is not bound by the range, and this one does not select fee shares
     let decoded =

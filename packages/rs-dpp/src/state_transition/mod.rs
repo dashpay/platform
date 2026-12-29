@@ -1351,6 +1351,13 @@ impl DataContractInSerializationFormat {
 #[allow(clippy::reversed_empty_ranges)]
 const NO_VERSION: RangeInclusive<ProtocolVersion> = 1..=0;
 
+/// The active range of a batch carrying a fee share item: from the version fee shares start
+/// at. It holds no version while that one is above the latest, which is until a protocol
+/// version selects fee shares.
+#[allow(clippy::reversed_empty_ranges)]
+const FEE_SHARE_ITEM_VERSIONS: RangeInclusive<ProtocolVersion> =
+    CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION;
+
 fn batch_carries_a_version_1_claim_to_pool(batch: &BatchTransition) -> bool {
     batch.transitions_iter().any(|transition| {
         matches!(
@@ -1617,7 +1624,7 @@ impl StateTransition {
                 // without charging, exactly as they do. Until a protocol version selects fee
                 // shares the range holds no version at all.
                 if batch_carries_a_share_transition(batch_transition) {
-                    return CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION;
+                    return FEE_SHARE_ITEM_VERSIONS;
                 }
                 if batch_carries_a_version_2_document_base(batch_transition) {
                     return 14..=LATEST_VERSION;
