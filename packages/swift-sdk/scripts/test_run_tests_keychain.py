@@ -21,12 +21,16 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "run_tests.sh"
 
 FAKE_COMMAND = r'''#!/usr/bin/env python3
+import fcntl
 import json
 import os
 from pathlib import Path
 import sys
+import time
 
 path = Path(os.environ["KEYCHAIN_TEST_STATE"])
+lock = path.with_suffix(".lock").open("w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.loads(path.read_text())
 command = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -82,6 +86,10 @@ elif operation == "xcrun":
     assert args[0] == "simctl" and args[1] in ("create", "bootstatus", "delete"), args
     if args[1] == "create":
         output = "9F88E007-4C07-4D61-A6D3-D19E3747A0F8"
+    if args[1] == "bootstatus":
+        operation = "bootstatus"
+    if args[1:] == ["delete", "9F88E007-4C07-4D61-A6D3-D19E3747A0F8"]:
+        state["simulator_deleted"] = True
 elif operation in ("build-step", "swift", "xcodebuild"):
     state["build_commands"].append([command, *args])
     if os.environ.get("CI"):
@@ -98,6 +106,15 @@ if operation in state.get("fail", []):
     error = "injected failure: " + operation
     output = ""
 path.write_text(json.dumps(state))
+lock.close()
+if state.get("overlap") and operation in ("swift", "xcodebuild"):
+    path.with_suffix("." + operation).touch()
+    other = "swift" if operation == "xcodebuild" else "xcodebuild"
+    deadline = time.monotonic() + 10
+    while not path.with_suffix("." + other).exists():
+        assert time.monotonic() < deadline, "test suites did not overlap"
+        time.sleep(0.01)
+    assert Path(state["created"]).exists(), "keychain removed during tests"
 if output:
     print(output)
 if error:
@@ -161,8 +178,9 @@ class KeychainLifecycleTests(unittest.TestCase):
                 result, state = self.run_entrypoint(default, search)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_restored(state, default, search)
-                self.assertEqual(state["build_commands"], [
-                    ["build-step", "--target", "tests", "--profile", "dev"],
+                self.assertEqual(state["build_commands"][0],
+                                 ["build-step", "--target", "tests", "--profile", "dev"])
+                self.assertCountEqual(state["build_commands"][1:], [
                     ["swift", "test"],
                     ["xcodebuild", "test", "-project",
                      "SwiftExampleApp/SwiftExampleApp.xcodeproj", "-scheme",
@@ -201,12 +219,22 @@ class KeychainLifecycleTests(unittest.TestCase):
         self.assert_restored(state)
 
     def test_should_preserve_build_and_test_failures_while_cleaning_up(self):
-        for index, operation in enumerate(("build-step", "swift", "xcodebuild"), 1):
+        for operation, commands in (("build-step", 1), ("bootstatus", 2),
+                                    ("swift", 3), ("xcodebuild", 3)):
             with self.subTest(operation=operation):
                 result, state = self.run_entrypoint(fail=[operation])
                 self.assertEqual(result.returncode, 37, result.stderr)
-                self.assertEqual(len(state["build_commands"]), index)
+                self.assertEqual(len(state["build_commands"]), commands)
+                if operation != "build-step":
+                    self.assertTrue(state["simulator_deleted"])
+                    self.assertEqual(state["calls"][-1], "delete-keychain")
                 self.assert_restored(state)
+
+    def test_should_overlap_ci_tests_and_keep_the_keychain_alive_for_both(self):
+        result, state = self.run_entrypoint(overlap=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state["calls"][-1], "delete-keychain")
+        self.assert_restored(state)
 
     def test_should_report_cleanup_failure_without_masking_a_test_failure(self):
         for fail, status in ((["default-keychain-set-restore"], 1),
