@@ -472,6 +472,7 @@ async fn should_price_the_chosen_form() {
                 .fee_version
                 .state_transition_min_fees
                 .document_batch_sub_transition
+                + version.fee_version.batch_rewind_fee
                 + archive_fee(bytes, &version).unwrap()
         );
     }

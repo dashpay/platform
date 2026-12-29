@@ -21,7 +21,13 @@ not prove that any other contract's nonce advanced.
 PV16 raises `SystemLimits::max_transitions_in_documents_batch` from one
 item in PV1–15 to ten items for V1 batches. V0 batches still take one item.
 Platform refuses batches above the cap at admission and limits paid
-rewinds to four per block.
+rewinds to seven per block. A validator stops processing the proposal if
+an eighth batch needs a paid rewind.
+
+The local `proposer_batch_rewind_limit` defaults to eight. A proposer needs
+two rewinds available to start a trial, one for the item prefix and one for
+the outer scope. After seven paid rewinds the default proposer delays
+further multi-item batches, including valid ones.
 
 ## Fees and gas sponsorship
 
@@ -29,6 +35,11 @@ PV16's `FEE_VERSION5` uses `FEE_ARCHIVE_VERSION2`. The archive fee is 6,750
 credits per transaction byte plus 844 credits per declared witness byte.
 The witness archive rate covers those bytes in the split form, and no
 separate witness processing rate applies.
+
+When a paid refusal undoes earlier items, the signer pays a flat
+`batch_rewind_fee` of 19,000,000 credits on top of metered processing,
+archive and nonce storage fees. A successful batch or a refusal on the
+first item incurs no rewind fee.
 
 On success, a single gas sponsor that pays for every item also pays the
 shared processing charge (`O`) and the archive fee if its remaining balance

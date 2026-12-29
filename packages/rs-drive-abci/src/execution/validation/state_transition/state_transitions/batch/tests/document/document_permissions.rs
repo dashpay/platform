@@ -2151,8 +2151,8 @@ mod document_permissions_tests {
             .fee_version
             .state_transition_min_fees
             .document_batch_sub_transition;
-        let floor = minimum + fees.archive_fee;
-        // The two action minima alone fall short of the archive-inclusive floor.
+        let floor = minimum + v.fee_version.batch_rewind_fee + fees.archive_fee;
+        // The two action minima alone leave the rewind and archive fees uncovered.
         setup.set_balance(Who::Stranger, minimum);
         let below = check(&setup.platform, &raw, &[], CheckTxLevel::FirstTimeCheck, &v).unwrap();
         assert!(matches!(

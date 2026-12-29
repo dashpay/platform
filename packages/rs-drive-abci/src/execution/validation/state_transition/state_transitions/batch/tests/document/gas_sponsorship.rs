@@ -1077,6 +1077,7 @@ pub(crate) mod gas_sponsorship_tests {
             panic!()
         };
         let floor = batch.calculate_min_required_fee(&v).unwrap()
+            + v.fee_version.batch_rewind_fee
             + archive_fee(ArchiveBytes::legacy(raw.len() as u64), &v).unwrap();
         game.platform
             .drive

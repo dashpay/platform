@@ -1,6 +1,7 @@
 use super::item::BatchItemView;
 use super::settlement::Settlement;
 use super::*;
+use crate::abci::config::AbciConfig;
 use crate::execution::check_tx::CheckTxLevel::FirstTimeCheck;
 use crate::execution::platform_events::state_transition_processing::execute_event::BatchSettlement;
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_metered_overrun;
@@ -232,6 +233,24 @@ impl Fixture {
             contract: contract.id(),
             token,
         }
+    }
+
+    fn use_new_token_owner(&mut self, seed: u64, balance: Credits) {
+        let (owner, signer, key) = setup_identity(&mut self.platform, seed, balance);
+        let (contract, token) = create_token_contract_with_owner_identity(
+            &mut self.platform,
+            owner.id(),
+            None::<fn(&mut TokenConfiguration)>,
+            None,
+            None,
+            None,
+            PlatformVersion::latest(),
+        );
+        self.owner = owner.id();
+        self.key = key;
+        self.signer = signer;
+        self.contract = contract.id();
+        self.token = token;
     }
 
     async fn transfer(&self, amount: u64, nonce: u64) -> StateTransition {
@@ -606,21 +625,7 @@ async fn should_stop_the_validator_after_one_excess_rewind_and_delay_on_the_prop
 async fn should_delay_a_second_proposer_identity_at_the_paid_rewind_limit() {
     let mut f = Fixture::new();
     let first = f.batch([1, 100_001], 2).await;
-    let (other, signer, key) = setup_identity(&mut f.platform, 723, 100_000_000_000);
-    let (contract, token) = create_token_contract_with_owner_identity(
-        &mut f.platform,
-        other.id(),
-        None::<fn(&mut TokenConfiguration)>,
-        None,
-        None,
-        None,
-        PlatformVersion::latest(),
-    );
-    f.owner = other.id();
-    f.key = key;
-    f.signer = signer;
-    f.contract = contract.id();
-    f.token = token;
+    f.use_new_token_owner(723, 100_000_000_000);
     let second = f.batch([1, 100_001], 2).await;
     let tx = f.platform.drive.grove.start_transaction();
     let control = f
@@ -648,6 +653,123 @@ async fn should_delay_a_second_proposer_identity_at_the_paid_rewind_limit() {
     );
     assert_eq!(REWINDS.get(), 2);
     assert_eq!(f.root(&tx), root);
+}
+
+#[test]
+fn should_keep_the_default_proposer_within_the_paid_rewind_budget() {
+    let local = AbciConfig::default().proposer_batch_rewind_limit;
+    let paid = PlatformVersion::latest()
+        .system_limits
+        .max_paid_rewinds_per_block
+        .unwrap();
+    // Each trial needs room for two rewinds, even when only one is used.
+    assert!(local <= paid + 1, "local limit {local}, paid limit {paid}");
+    assert_eq!((local, paid), (8, 7));
+}
+
+fn late_refusal_fees(result: &Outcome) -> &FeeResult {
+    let Outcome::PaidConsensusError {
+        error: ConsensusError::StateError(StateError::IdentityDoesNotHaveEnoughTokenBalanceError(_)),
+        item_index: Some(1),
+        actual_fees,
+        ..
+    } = result
+    else {
+        panic!("expected a paid refusal on the second item, got {result:?}")
+    };
+    actual_fees
+}
+
+#[tokio::test]
+async fn should_charge_seven_rewinds_before_delaying_another_owners_valid_batch() {
+    const BALANCE: Credits = 100_000_000_000;
+    let v = PlatformVersion::latest();
+    let mut f = Fixture::new();
+    assert_eq!(f.platform.config.abci.proposer_batch_rewind_limit, 8);
+    let mut owners = Vec::new();
+    let mut block = Vec::new();
+    for seed in 800..807 {
+        f.use_new_token_owner(seed, BALANCE);
+        owners.push(f.owner);
+        // Each transfer fits on its own, but together they exceed the 100,000 supply.
+        block.push(f.batch([50_001, 50_000], 2).await);
+    }
+    f.use_new_token_owner(807, BALANCE);
+    block.push(f.batch([2, 3], 2).await);
+
+    let tx = f.platform.drive.grove.start_transaction();
+    let proposed = f.run(&block, &tx, true.into(), v).unwrap();
+    assert_eq!(proposed.len(), 8);
+    assert_eq!(REWINDS.get(), 7);
+    assert_eq!(
+        proposed[7],
+        Outcome::NotExecuted(NotExecutedReason::ProposerRewindCapReached)
+    );
+    assert!(!proposed.contains(&Outcome::NotExecuted(
+        NotExecutedReason::PaidRewindLimitReached
+    )));
+
+    // Isolate the surcharge from the metered work on the same seven prefixes.
+    let mut unpriced = v.clone();
+    unpriced.fee_version.batch_rewind_fee = 0;
+    let control_tx = f.platform.drive.grove.start_transaction();
+    let control = f
+        .run(&block[..7], &control_tx, true.into(), &unpriced)
+        .unwrap();
+    assert_eq!(control.len(), 7);
+    assert_eq!(v.fee_version.batch_rewind_fee, 19_000_000);
+    for (i, owner) in owners.iter().enumerate() {
+        let fees = late_refusal_fees(&proposed[i]);
+        let mut expected = late_refusal_fees(&control[i]).clone();
+        assert!(
+            expected.processing_fee > 0 && expected.archive_fee > 0 && expected.storage_fee > 0
+        );
+        expected.processing_fee += v.fee_version.batch_rewind_fee;
+        assert_eq!(fees, &expected);
+        let balance = f
+            .platform
+            .drive
+            .fetch_identity_balance(owner.to_buffer(), Some(&tx), v)
+            .unwrap();
+        assert_eq!(
+            balance,
+            Some(BALANCE - expected.checked_total_fee().unwrap())
+        );
+    }
+    drop(control_tx);
+    drop(tx);
+
+    let tx = f.platform.drive.grove.start_transaction();
+    let alone = f.run(&block[7..], &tx, true.into(), v).unwrap();
+    assert!(
+        matches!(alone.as_slice(), [Outcome::SuccessfulExecution { .. }]),
+        "{alone:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_stop_the_validator_at_the_eighth_refused_batch() {
+    let mut f = Fixture::new();
+    let mut block = Vec::new();
+    for seed in 800..808 {
+        f.use_new_token_owner(seed, 100_000_000_000);
+        block.push(f.batch([50_001, 50_000], 2).await);
+    }
+    // A trailing success would appear in the results if validation continued.
+    block.push(f.batch([2, 3], 2).await);
+    let tx = f.platform.drive.grove.start_transaction();
+    let validated = f
+        .run(&block, &tx, false.into(), PlatformVersion::latest())
+        .unwrap();
+    assert_eq!(validated.len(), 8);
+    for result in &validated[..7] {
+        late_refusal_fees(result);
+    }
+    assert_eq!(
+        validated[7],
+        Outcome::NotExecuted(NotExecutedReason::PaidRewindLimitReached)
+    );
+    assert_eq!(REWINDS.get(), 8);
 }
 
 #[tokio::test]

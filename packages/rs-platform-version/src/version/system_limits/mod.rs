@@ -895,7 +895,7 @@ mod tests {
             } else if protocol == 16 {
                 assert_eq!(limits.max_transitions_in_documents_batch, 10);
                 assert_eq!(processing.process_batch, Some(0));
-                assert_eq!(limits.max_paid_rewinds_per_block, Some(4));
+                assert_eq!(limits.max_paid_rewinds_per_block, Some(7));
                 assert_eq!(
                     version.drive.methods.prove.prove_batch_state_transition,
                     Some(0)

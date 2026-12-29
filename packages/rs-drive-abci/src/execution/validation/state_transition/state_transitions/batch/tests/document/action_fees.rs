@@ -1611,6 +1611,7 @@ mod action_fee_tests {
             let batch = signed_pair(purchases.remove(0), purchases.remove(0), &signer, &key).await;
             let raw = batch.serialize_to_bytes().unwrap();
             let floor = principal_and_processing
+                + v.fee_version.batch_rewind_fee
                 + archive_fee(ArchiveBytes::legacy(raw.len() as u64), v).unwrap();
             let balance = balance.unwrap_or(floor);
             buyer.set_balance(balance);

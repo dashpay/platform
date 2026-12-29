@@ -831,7 +831,8 @@ mod tests {
                     .expect("shielded compute fee")
                     + dpp::shielded::compute_shielded_verification_fee(2, platform_version)
                         .expect("shielded compute fee");
-            let floor = both_bundles + flat_minimum * 2;
+            let floor =
+                both_bundles + flat_minimum * 2 + platform_version.fee_version.batch_rewind_fee;
 
             let result = st
                 .validate_identity_minimum_balance_pre_check(
@@ -842,7 +843,7 @@ mod tests {
                 .expect("pre check should not error");
             assert!(
                 !result.is_valid(),
-                "one credit short of the {both_bundles} both bundles will be charged"
+                "one credit short of the batch floor of {floor}"
             );
 
             let result = st
