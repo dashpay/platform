@@ -172,6 +172,10 @@ impl WasmSdk {
     /// it returns `ExecutionNotProved`. Use `waitForAffectedState` when a snapshot is the
     /// intended result.
     ///
+    /// A refusal is settled as `broadcastAndWait` settles it: only a batch, a contract create or
+    /// update, an identity update, a key limits update, a contract moderation or a contract fee
+    /// claim is Platform's refusal; any other kind's is unconfirmed (`isResultUnconfirmed`).
+    ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
     /// @returns The execution-proved state transition result
@@ -236,6 +240,10 @@ impl WasmSdk {
     /// authenticates state at the proof's block; it does not prove this specific
     /// transition executed. The wait result includes the
     /// proof height, guarantee, owner balance and optional execution receipt.
+    ///
+    /// A refusal is settled as `broadcastAndWait` settles it: only a batch, a contract create or
+    /// update, an identity update, a key limits update, a contract moderation or a contract fee
+    /// claim is Platform's refusal; any other kind's is unconfirmed (`isResultUnconfirmed`).
     ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)

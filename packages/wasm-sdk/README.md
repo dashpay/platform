@@ -367,6 +367,10 @@ unconfirmed, receipt or not, and the original operation has to be
 reconciled; when it is `false` the refusal is Platform's verdict. Kinds whose
 refusal stays unconfirmed get a receipt only when the wait's answer carried
 one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
+`waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
+a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
+kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
+`true`).
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can
