@@ -12,6 +12,20 @@ pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
     err.is_definite_consensus_refusal()
 }
 
+/// The consensus error a result wait's refusal carries, as the node reported it: settled as
+/// Platform's, or inside the `StateTransitionResultUnconfirmed` the SDK wraps a refusal in when
+/// nothing proves it or when the kind's own flow settles it (a wait after a separate broadcast
+/// settles a refusal as a combined broadcast and wait does). Unproved either way: it never shows
+/// that the transition did not execute.
+pub(crate) fn wait_refusal_cause(err: &dash_sdk::Error) -> Option<&ConsensusError> {
+    match err {
+        dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.cause.as_ref(),
+        dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        | dash_sdk::Error::NoAvailableAddressesToRetry(inner) => wait_refusal_cause(inner),
+        _ => None,
+    }
+}
+
 /// A final consensus or server refusal, failed connection or lack of addresses can explain a
 /// failed call, not establish non-delivery. Responses are unauthenticated; a reset can follow
 /// delivery and the client retains only the last attempt. Timeouts, cancellation and ambiguous
@@ -431,32 +445,32 @@ fn is_address_nonce_ahead(
 
 #[cfg(test)]
 pub(crate) mod test_sdks {
-    use dash_sdk::dapi_grpc::tonic::{
-        metadata::{MetadataMap, MetadataValue},
-        Code, Status,
+    use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
+    use dash_sdk::dapi_client::{
+        DapiClientError, DumpData, ExecutionError, ExecutionResponse, ExecutionResult,
     };
+    use dash_sdk::dapi_grpc::platform::v0::{
+        BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
+    };
+    use dash_sdk::dapi_grpc::tonic::metadata::{MetadataMap, MetadataValue};
+    use dash_sdk::dapi_grpc::tonic::{Code, Status};
     use dash_sdk::dpp::dashcore::Network;
     use dash_sdk::dpp::prelude::CoreBlockHeight;
     use dash_sdk::error::ContextProviderError;
+    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use dash_sdk::platform::ContextProvider;
     use dash_sdk::sdk::AddressList;
     use dpp::consensus::ConsensusError;
     use dpp::data_contract::{DataContract, TokenConfiguration};
+    use dpp::platform_value::string_encoding::{encode, Encoding};
+    use dpp::platform_value::{platform_value, Value};
     use dpp::prelude::Identifier;
     use dpp::serialization::PlatformSerializableWithPlatformVersion;
+    use dpp::state_transition::StateTransition;
     use dpp::version::PlatformVersion;
+    use std::path::Path;
     use std::str::FromStr;
     use std::sync::Arc;
-    #[cfg(feature = "shielded")]
-    use {
-        dash_sdk::dapi_client::{
-            transport::TransportError, DapiClientError, DumpData, ExecutionError,
-            ExecutionResponse, ExecutionResult,
-        },
-        dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse,
-        dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition,
-        dpp::state_transition::StateTransition,
-    };
 
     /// A context provider that knows no contract and no quorum key: the
     /// tests' requests fail before a proof is verified.
@@ -561,6 +575,56 @@ pub(crate) mod test_sdks {
     #[cfg(feature = "shielded")]
     pub(crate) fn sdk_accepting(transition: &StateTransition) -> dash_sdk::Sdk {
         sdk_answering(transition, Ok(ExecutionResponse::default()))
+    }
+
+    /// DAPI's answer when Drive failed to evaluate the CheckTx of the bytes just sent.
+    fn failed_check_tx_status() -> Status {
+        let cbor = |value: Value| value.to_cbor_buffer().unwrap();
+        let info = encode(
+            &cbor(platform_value!({ "message": "storage: identity: drive failed" })),
+            Encoding::Base64,
+        );
+        let mut metadata = MetadataMap::new();
+        metadata.insert("code", MetadataValue::from_static("13"));
+        metadata.insert_bin(
+            "drive-error-data-bin",
+            MetadataValue::from_bytes(&cbor(platform_value!({ "code": 13, "message": info }))),
+        );
+        Status::with_metadata(Code::Internal, "drive failed", metadata)
+    }
+
+    /// A mock SDK whose node answers `transition` with [`failed_check_tx_status`]. The mock
+    /// runs no retry loop, so the history of the call is what the transport says of this one
+    /// answer, or `sent_before` for an earlier attempt that may have been accepted.
+    pub(crate) fn sdk_failing_check_tx(
+        transition: &StateTransition,
+        sent_before: bool,
+    ) -> dash_sdk::Sdk {
+        let request = transition.broadcast_request_for_state_transition().unwrap();
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        let directory = tempfile::tempdir().unwrap();
+        save_failed_check_tx(directory.path(), &request, sent_before);
+        sdk.mock().load_expectations_sync(directory.path()).unwrap();
+        sdk
+    }
+
+    /// The expectation of [`sdk_failing_check_tx`], for a mock SDK that expects more.
+    pub(crate) fn save_failed_check_tx(
+        directory: &Path,
+        request: &BroadcastStateTransitionRequest,
+        sent_before: bool,
+    ) {
+        let error = TransportError::Grpc(failed_check_tx_status());
+        let answer: ExecutionResult<BroadcastStateTransitionResponse, DapiClientError> =
+            Err(ExecutionError {
+                possibly_accepted: sent_before || request.classify_error(&error).possibly_accepted,
+                inner: DapiClientError::Transport(error),
+                retries: 0,
+                address: None,
+            });
+        let dump = DumpData::new(request, &answer);
+        dump.save(&directory.join(dump.filename().unwrap()))
+            .unwrap();
     }
 
     #[cfg(feature = "shielded")]

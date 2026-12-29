@@ -1,5 +1,6 @@
 //! In-memory transport fixtures for the real public combined put methods.
 use super::{SdkBuilder, SdkInstance};
+use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use crate::platform::transition::broadcast::{
     default_wait_request, StateBeforeBlock, StateBeforeBlockVerification, TypedWaitResult,
 };
@@ -7,7 +8,7 @@ use crate::platform::transition::broadcast_request::BroadcastRequestForStateTran
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
-    Result as WaitResult, TransactionReceipt,
+    Error as WaitError, Result as WaitResult, TransactionReceipt,
 };
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     StateBeforeBlock as StateBeforeBlockInResponse, WaitForStateTransitionResultResponseV1,
@@ -18,6 +19,9 @@ use dapi_grpc::platform::v0::{
 };
 use dapi_grpc::tonic::Status;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::signature::IdentityNotFoundError;
+use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::document_type::DocumentType;
@@ -27,6 +31,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
+use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::proof_result::{
     BatchItemResult, EntryState, StateEntry, StateKey, StateTransitionProofOutcome,
     StateTransitionProofResult,
@@ -452,6 +457,91 @@ pub(crate) async fn expect_executed(
         .expect_wait_with_state_before_block(transition, answer.into(), outcome, read)
         .await
         .expect("the wait is expected");
+}
+
+/// The fee in credits the result of the block [`expect_refused`] answers with records for the
+/// refused transition.
+pub(crate) const REFUSAL_FEE: i64 = 4_321;
+
+/// The consensus error [`expect_refused`] answers with.
+pub(crate) fn refusal_cause() -> ConsensusError {
+    IdentityNotFoundError::new(Identifier::new([1; 32])).into()
+}
+
+/// The receipt [`expect_refused`]'s answer proves: the transition refused in block
+/// [`EXECUTED_AT`] with [`refusal_cause`]'s code, for [`REFUSAL_FEE`] credits.
+pub(crate) fn refusal_receipt() -> VerifiedTransactionReceipt {
+    VerifiedTransactionReceipt {
+        block_height: EXECUTED_AT,
+        code: refusal_cause().code(),
+        gas_used: REFUSAL_FEE,
+    }
+}
+
+/// Answers the broadcast of `transition` and its wait as a node that saw Platform refuse it in
+/// block [`EXECUTED_AT`] answers: the refusal with [`refusal_cause`]'s code and serialized
+/// detail, beside the receipt of its inclusion with that code and [`REFUSAL_FEE`]
+/// ([`refusal_receipt`]). The receipt is verified against the bytes sent, so `sdk` must verify
+/// with the test quorum ([`verify_receipts_of_test_quorum`]).
+pub(crate) async fn expect_refused(sdk: &mut Sdk, transition: &StateTransition) {
+    let cause = refusal_cause();
+    let transaction = transition
+        .broadcast_request_for_state_transition()
+        .expect("the transition is sent in the legacy form")
+        .state_transition;
+    let mut block = owner_answer(
+        EXECUTED_AT,
+        &[(transaction, cause.code(), vec![], REFUSAL_FEE)],
+        &[0],
+    );
+    let included = block
+        .transactions
+        .pop()
+        .expect("the block holds the transition");
+    let answer = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Error(WaitError {
+            code: cause.code(),
+            message: "identity not found".into(),
+            data: cause
+                .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+                .expect("the cause serializes"),
+            item_index: None,
+        })),
+        transaction_receipt: Some(TransactionReceipt {
+            code: cause.code(),
+            result_data: included.result_data,
+            gas_used: included.gas_used,
+            block_proof: block.proof,
+            transaction_proof: included.proof,
+        }),
+        ..Default::default()
+    };
+    sdk.mock()
+        .expect_batch_wait(transition, answer.into(), None)
+        .await
+        .expect("the wait is expected");
+}
+
+/// Checks that `error` is what [`expect_refused`]'s answer ends a write with, keeping
+/// [`refusal_receipt`]: Platform's settled refusal when `settles`, and otherwise an unconfirmed
+/// error that carries the same receipt inside it and no consensus verdict.
+pub(crate) fn assert_refused_with_receipt(error: &Error, settles: bool) {
+    assert_eq!(
+        error.refusal_receipt(),
+        Some(&refusal_receipt()),
+        "{error:?}"
+    );
+    if settles {
+        assert!(
+            matches!(error, Error::StateTransitionBroadcastError(refusal) if refusal.code == refusal_cause().code()),
+            "{error:?}"
+        );
+        assert_eq!(error.consensus_error(), Some(&refusal_cause()));
+        assert!(!error.is_state_transition_result_unconfirmed());
+    } else {
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert!(error.consensus_error().is_none(), "{error:?}");
+    }
 }
 
 /// Checks that `waited` carries what [`expect_executed`] answered: the receipt of the

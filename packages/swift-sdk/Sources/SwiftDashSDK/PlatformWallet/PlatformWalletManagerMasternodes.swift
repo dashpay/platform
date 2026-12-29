@@ -288,8 +288,8 @@ extension PlatformWalletManager {
     ///
     /// Outcomes: only a failure before anything was sent throws an ordinary
     /// error and may be retried. Once the withdrawal may have reached a node,
-    /// any outcome short of the proved balance (a failed result wait, a
-    /// node's refusal or a consensus verdict) throws
+    /// any outcome short of proof that it executed (a failed result wait,
+    /// a balance alone, a node's refusal or a consensus verdict) throws
     /// `PlatformWalletError.masternodeWithdrawalUnconfirmed`: the claim may
     /// have executed and a retry signs a second withdrawal, so callers must
     /// NOT retry until they have re-read the claimable balance.

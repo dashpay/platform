@@ -2131,10 +2131,11 @@ fn should_read_a_stored_permission_contract_from_pinned_bytes() {
     assert_eq!(
         (bytes.len(), hex::encode(hash_single(&bytes)).as_str()),
         // The club's `startsAt` names the type it is stored as, `u64`, where it said
-        // `integer`: four bytes fewer
+        // `integer`: four bytes fewer. The config V3 ends with the fee shares it does not
+        // declare: one byte more
         (
-            2653,
-            "6dd55f30f97bfd9f05bd925c3a85b6bf8d28e1d5430ce1e67e98e8598bfec2b3"
+            2654,
+            "e2f8502fdcc11212390da8612313e87ba81fc69f9232a5455090b6767a180c03"
         ),
         "stored bytes changed"
     );

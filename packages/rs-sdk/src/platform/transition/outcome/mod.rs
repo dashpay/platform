@@ -11,6 +11,10 @@
 //! node says it saw, unproved. The two are separate types so that nothing unproved can stand in
 //! for a proven outcome.
 //!
+//! A transition funded by an asset lock has no such outcome here. For an identity create,
+//! [`asset_lock_records_paid_failure`] tells from a proven read of its asset lock whether a block
+//! refused it and charged the lock.
+//!
 //! # Privacy
 //!
 //! The reads name the transition's nullifiers or nonces, so a node that answers them learns that
@@ -19,10 +23,13 @@
 //! node): it already holds the transition, and asking several nodes spreads the link between the
 //! client's network address and the transition.
 
+mod asset_lock;
 #[cfg(test)]
 mod fixtures;
 mod inputs;
 mod judge;
+
+pub use asset_lock::asset_lock_records_paid_failure;
 
 use crate::error::StaleNodeError;
 use crate::platform::{Fetch, FetchMany};

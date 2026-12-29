@@ -20,6 +20,8 @@ mod voting;
 
 #[cfg(test)]
 mod contract_cache_tests;
+#[cfg(test)]
+mod proof_fuzz_seeds;
 
 use crate::error::query::QueryError;
 

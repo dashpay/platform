@@ -68,10 +68,10 @@ yarn setup
 # Start the local development environment (runs a local Dash network in Docker)
 yarn start
 
-# Run the recursive JavaScript package tests (Platform E2E is separate)
+# Run the recursive JavaScript package tests (the Platform Test Suite is separate)
 yarn test
 
-# Run the Rust Platform E2E smoke tier against the local node
+# Run the Rust Platform Test Suite smoke tier against the local node
 yarn test:suite --tier smoke
 
 # Stop the local environment (frees system resources)

@@ -13,8 +13,9 @@ use crate::consensus::basic::contract_group::{
 };
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, ContractModerationSelfTargetError,
-    DocumentActionFeesWithoutModerationError, InvalidContractModerationConfigError,
-    InvalidContractModerationDocumentFieldsError, InvalidContractModerationReasonDocumentsError,
+    DocumentActionFeesWithoutModerationError, InvalidContractFeeSharesError,
+    InvalidContractModerationConfigError, InvalidContractModerationDocumentFieldsError,
+    InvalidContractModerationReasonDocumentsError,
 };
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
@@ -979,6 +980,11 @@ pub enum BasicError {
     // (protocol version 16).
     #[error(transparent)]
     IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
+
+    // A contract's fee shares declaration (`config.feeShares`) breaking one of its pure-data
+    // rules. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    InvalidContractFeeSharesError(InvalidContractFeeSharesError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1369,6 +1375,13 @@ mod tests {
                 IdentityPublicKeyTypeNotAllowedForMasterError::new(1, KeyType::ML_DSA_65)
             )),
             228
+        );
+        // A contract's fee shares declaration breaking one of its rules.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidContractFeeSharesError(
+                InvalidContractFeeSharesError::new("reason".to_string())
+            )),
+            229
         );
     }
 

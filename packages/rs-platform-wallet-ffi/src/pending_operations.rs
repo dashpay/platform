@@ -46,8 +46,10 @@ pub enum PendingOperationStatusFFI {
     Dispatched = 1,
     /// It executed, by `height`.
     Landed = 2,
-    /// The block at `height` holds it with the error `error_code`, which it
-    /// paid for.
+    /// It failed in a block, by `height`, with an error it paid for. With an
+    /// `error_code` other than 0 the block at `height` holds it with that
+    /// error. With 0 the state of its asset lock proves the failure, and
+    /// `height` can be that of a later block.
     FailedPaid = 3,
     /// It did not execute and never will.
     CannotLand = 4,
@@ -85,7 +87,8 @@ pub struct PendingOperationFFI {
     /// the height of the block that holds that attempt. 0 otherwise.
     pub height: u64,
     /// The error code of `FailedPaid`, or of the failed attempt of a
-    /// `Dispatched` operation. 0 otherwise.
+    /// `Dispatched` operation. 0 otherwise, and for a `FailedPaid` that the
+    /// state of the asset lock proves: its code is not known.
     pub error_code: u32,
     /// Whether it still holds what it reserved: while it does, the same
     /// operation and any spend from its inputs are refused.
