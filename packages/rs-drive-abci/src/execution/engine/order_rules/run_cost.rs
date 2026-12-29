@@ -7,7 +7,9 @@
 
 use super::content::Content;
 use super::v0::ledger::new_keys;
-use super::v0::{costs, decode, static_cost, LONG_TURNS, MOST_MODERATORS};
+use super::v0::{
+    costs, decode, static_cost, LONG_TURNS, MANY_TREES_TURNS, MOST_MODERATORS,
+};
 use super::RanOrder;
 use crate::error::Error;
 use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
@@ -100,6 +102,8 @@ pub(crate) struct RunCost {
     pub(crate) stated: u64,
     /// What the contracts add that it has to do with.
     pub(crate) read: u64,
+    /// What it takes later blocks to remove what it creates that expires.
+    pub(crate) later: u64,
     /// How many trees it may create that a later block has to remove as they expire.
     pub(crate) trees: u64,
     /// What its documents that expire themselves weigh together when blocks delete them, if it writes
@@ -108,8 +112,14 @@ pub(crate) struct RunCost {
 }
 
 impl RunCost {
-    /// All of it.
-    pub(crate) fn total(&self) -> u64 {
+    /// What it takes the block that runs it and the later ones that remove what it creates. Orders have
+    /// room for so much, or more would come than blocks have time for.
+    pub(crate) fn with_later_blocks(&self) -> u64 {
+        self.in_its_own_block().saturating_add(self.later)
+    }
+
+    /// What it takes the block that runs it, for which all others wait.
+    pub(crate) fn in_its_own_block(&self) -> u64 {
         self.stated.saturating_add(self.read)
     }
 
@@ -118,23 +128,30 @@ impl RunCost {
     pub(crate) fn room(&self, costs: &OrderCosts) -> u64 {
         match self.is_long(costs) {
             true => self.stated,
-            false => self.total(),
+            false => self.with_later_blocks(),
         }
     }
 
     /// Whether it takes nearly all the time that an order may, or more. Few orders have room for one.
     pub(crate) fn is_long(&self, costs: &OrderCosts) -> bool {
-        self.total() > usual_limit(costs)
+        self.with_later_blocks() > usual_limit(costs)
     }
 
     /// Whether no block runs it, as all others would wait for it.
     pub(crate) fn is_too_long(&self, costs: &OrderCosts) -> bool {
-        self.total() > costs.longest.into()
+        self.in_its_own_block() > costs.longest.into()
     }
 
     /// Whether no block runs it, as what it creates would expire faster than blocks can remove it.
     pub(crate) fn has_too_many_trees(&self, platform_version: &PlatformVersion) -> bool {
         self.trees > most_trees(platform_version)
+    }
+
+    /// Whether it creates so much of that that it runs in fewer blocks than others which take long.
+    pub(crate) fn has_many_trees(&self, platform_version: &PlatformVersion) -> bool {
+        let limits = &platform_version.system_limits;
+        let most = limits.max_expiring_trees_in_each_long_turn;
+        most.is_some_and(|most| self.trees > most.into())
     }
 
     /// Whether no block runs it, as its documents would expire faster than blocks can delete them.
@@ -158,7 +175,7 @@ pub(super) fn most_weight(platform_version: &PlatformVersion) -> u64 {
 }
 
 /// The most that a transition of the usual kind may cost.
-pub(super) fn usual_limit(costs: &OrderCosts) -> u64 {
+pub(crate) fn usual_limit(costs: &OrderCosts) -> u64 {
     let limit = u64::from(costs.limit);
     limit - limit / u64::from(costs.rest_share).max(1)
 }
@@ -170,6 +187,8 @@ pub(crate) struct ReadCost {
     pub(crate) total: u64,
     /// What it took to load them, which has happened once this is known.
     pub(crate) loaded: u64,
+    /// What it takes later blocks to remove what it creates that expires, on top of that.
+    pub(crate) later: u64,
     /// How many trees it may create that expire.
     pub(crate) trees: u64,
     /// What its documents that expire weigh together, if it writes several.
@@ -193,26 +212,31 @@ pub(crate) enum Entry {
 
 /// What is left of the time that the run of an order may take.
 #[derive(Debug)]
-pub(crate) struct RunRoom {
+pub(crate) struct RunRoom<'a> {
     costs: OrderCosts,
-    most_trees: u64,
-    most_weight: u64,
+    platform_version: &'a PlatformVersion,
     cost: u64,
     /// Whether there is room for a long one. Only few blocks have any, and then for one.
     takes_long: bool,
-    /// All that the last one counts which runs.
+    /// Whether that may create many trees that expire.
+    takes_many_trees: bool,
+    /// What the last one which runs counts for this block.
     last: u64,
 }
 
-impl RunRoom {
+impl<'a> RunRoom<'a> {
     /// The time of the order whose block has this height.
-    pub(crate) fn new(costs: OrderCosts, height: u64, platform_version: &PlatformVersion) -> Self {
+    pub(crate) fn new(
+        costs: OrderCosts,
+        height: u64,
+        platform_version: &'a PlatformVersion,
+    ) -> Self {
         Self {
             costs,
-            most_trees: most_trees(platform_version),
-            most_weight: most_weight(platform_version),
+            platform_version,
             cost: 0,
             takes_long: height.is_multiple_of(LONG_TURNS),
+            takes_many_trees: height.is_multiple_of(MANY_TREES_TURNS),
             last: 0,
         }
     }
@@ -223,7 +247,7 @@ impl RunRoom {
         self.takes_long &= !one.is_long(&self.costs);
     }
 
-    /// All that the last transition counts which runs.
+    /// What the last transition which runs counts for this block.
     pub(crate) fn last(&self) -> u64 {
         self.last
     }
@@ -255,12 +279,16 @@ impl RunRoom {
         let one = RunCost {
             stated,
             read: read.total,
+            later: read.later,
             trees: read.trees,
             weight: read.weight,
         };
         let needs = one.room(&self.costs);
-        self.last = one.total();
-        let leaves_too_much = one.trees > self.most_trees || one.weight > self.most_weight;
+        self.last = one.in_its_own_block();
+        let version = self.platform_version;
+        let leaves_too_much = one.has_too_many_trees(version)
+            || one.has_too_much_weight(version)
+            || one.has_many_trees(version) && !self.takes_many_trees;
         let (entry, counted) = match one.is_long(&self.costs) {
             true if self.takes_long && !one.is_too_long(&self.costs) && !leaves_too_much => {
                 self.takes_long = false;
@@ -291,6 +319,8 @@ struct Reads<'a, C> {
     trees: u64,
     /// The documents that it writes and that expire, and what they weigh together.
     expiring: (u64, u64),
+    /// What it takes later blocks to remove those trees and documents.
+    later: u64,
     /// What it takes to load the contracts once that it has looked at.
     contract_loads: u64,
     /// The contracts that it has looked at. Whether they are in the cache depends on the node.
@@ -300,6 +330,12 @@ struct Reads<'a, C> {
 impl<C> Reads<'_, C> {
     fn add(&mut self, count: u64, cost: u32) {
         self.cost = self.cost.saturating_add(part(count, cost));
+    }
+
+    /// The time that a later block takes counts here, so no more comes than can go. It has nothing to do
+    /// with how long the block takes that runs this.
+    fn add_later(&mut self, count: u64, cost: u32) {
+        self.later = self.later.saturating_add(part(count, cost));
     }
 
     fn add_load(&mut self, count: u64, cost: u32) {
@@ -409,20 +445,20 @@ impl<C> Reads<'_, C> {
         Ok(())
     }
 
-    /// The trees that a new or changed document of this type may create in windows that expire. The
-    /// time that a later block takes to remove them counts here, so no more come than can go.
+    /// The trees that a new or changed document of this type may create in windows that expire.
     fn add_expiring_trees(&mut self, document_type: DocumentTypeRef<'_>, data: SentValues<'_>) {
         let trees = expiring_trees_of_document(document_type, data);
         self.trees = self.trees.saturating_add(trees);
-        self.add(trees, self.costs.expiring_tree);
+        self.add_later(trees, self.costs.expiring_tree);
     }
 
-    /// A new or changed document that expires, if its type says so. A later block deletes it.
+    /// A new or changed document that expires, if its type says so.
     fn add_expiring_document(&mut self, document_type: DocumentTypeRef<'_>, data: SentValues<'_>) {
         if document_type.documents_ttl_seconds().is_some() {
             let weight = own_levels(document_type, data).saturating_add(1);
             let (documents, all) = self.expiring;
             self.expiring = (documents + 1, all.saturating_add(weight));
+            self.add_later(weight, self.costs.expiring_weight);
         }
     }
 
@@ -865,6 +901,7 @@ impl<C> Platform<C> {
         Ok(RunCost {
             stated,
             read: read.total,
+            later: read.later,
             trees: read.trees,
             weight: read.weight,
         })
@@ -891,6 +928,7 @@ impl<C> Platform<C> {
             most,
             trees: 0,
             expiring: (0, 0),
+            later: 0,
             contracts: BTreeMap::new(),
         };
         match state_transition {
@@ -918,6 +956,7 @@ impl<C> Platform<C> {
                     reads.add_levels(levels_of_moderation(contract, moderation.action()));
                     if let Some(written) = written_by_moderation(contract, moderation.action()) {
                         reads.add_expiring_trees(written, None);
+                        reads.add_expiring_document(written, None);
                     }
                     let (content, passes) = content_of_moderation(
                         contract,
@@ -1026,6 +1065,7 @@ impl<C> Platform<C> {
         Ok(ReadCost {
             total: reads.cost,
             loaded: reads.loaded,
+            later: reads.later,
             trees: reads.trees,
             weight: match reads.expiring {
                 (0 | 1, _) => 0,
@@ -1446,7 +1486,7 @@ mod tests {
     }
 
     /// That of a block which may run a long transition.
-    fn empty_room() -> RunRoom {
+    fn empty_room() -> RunRoom<'static> {
         RunRoom::new(costs(), LONG_TURNS, PlatformVersion::latest())
     }
 
@@ -1474,26 +1514,20 @@ mod tests {
         let around = usual_limit(&costs) + lookups + contracts;
         let written = levels * u64::from(costs.index_level_written);
         let removed = levels * u64::from(costs.index_level_removed);
-        let trees = most_trees(PlatformVersion::latest()) * u64::from(costs.expiring_tree);
         // Each of its properties can rank, but not the time that its windows are of.
         let ranked = levels * 9 / 10;
         let passed = ranked * (2 * levels - ranked) / 2;
         let ranking = passed * u64::from(costs.write_before_ranking_nanos) / 1_000;
         for (action, own) in [
-            ("create", written + trees + ranking),
-            ("replace", written + removed + trees),
-            ("replace what never expires", written + removed + ranking),
+            ("create", written + ranking),
+            ("replace", written + removed + ranking),
             ("delete", removed),
         ] {
             let most = around + own;
             assert!(most <= costs.longest.into(), "{action}: {most}");
         }
 
-        // One exception: where all of its indexes rank and expire, such a document can be created and
-        // deleted, but not replaced.
-        assert!(around + written + removed + trees + ranking > costs.longest.into());
-
-        // Another one: the strings of such a document may also be held to as many patterns as a
+        // One exception: the strings of such a document may also be held to as many patterns as a
         // contract may have, each as long as it may be. With all of that nobody can create or replace
         // it with long strings, only delete it or shorten them. A delete checks none.
         let patterns = u64::from(limits.max_contract_schema_patterns);
@@ -1503,13 +1537,14 @@ mod tests {
             let steps = patterns * (60_000 + bytes * (states + 130));
             steps.div_ceil(1_000) * u64::from(costs.pattern_steps)
         };
-        let replace = around + written + removed + trees;
+        let replace = around + written + removed + ranking;
         assert!(replace + of_strings(STRINGS_THAT_FIT + 10) > costs.longest.into());
         assert!(replace + of_strings(STRINGS_THAT_FIT) <= costs.longest.into());
     }
 
-    /// So many bytes of strings fit into the dearest document under all patterns there can be.
-    const STRINGS_THAT_FIT: u64 = 250;
+    /// So many bytes of strings fit into the dearest document under all patterns there can be, where all
+    /// of its indexes rank.
+    const STRINGS_THAT_FIT: u64 = 60;
 
     /// Posts with one index, likes with two preallocated ones of two levels and of one, and orders
     /// that consume a voucher with two indexes of three levels in all.
@@ -2003,113 +2038,107 @@ mod tests {
         }
     }
 
+    /// One that creates many trees which expire has only each fourth of these turns.
+    #[test]
+    fn should_run_what_creates_many_trees_only_in_fewer_blocks() {
+        let version = PlatformVersion::latest();
+        let limits = &version.system_limits;
+        let few = u64::from(limits.max_expiring_trees_in_each_long_turn.unwrap());
+        for height in 1..=2 * MANY_TREES_TURNS {
+            for (trees, turns) in [(few, LONG_TURNS), (few + 1, MANY_TREES_TURNS)] {
+                let mut room = RunRoom::new(costs(), height, version);
+                let entry = match height.is_multiple_of(turns) {
+                    true => Entry::Runs,
+                    false => Entry::LeftOut,
+                };
+                let found = room.enter(1, |_| {
+                    Ok::<_, ()>(ReadCost {
+                        total: costs().limit.into(),
+                        trees,
+                        ..Default::default()
+                    })
+                });
+                assert_eq!(found, Ok(entry), "{trees} at {height}");
+            }
+        }
+    }
+
     /// Blocks remove what expires at least as fast as anybody can create it. Whoever changes one of these
-    /// limits or costs has to see to that.
+    /// limits or costs has to see to that. It is an upper bound, as whatever creates such a tree counts at
+    /// least the tree.
     #[test]
     fn should_remove_what_expires_as_fast_as_it_can_come() {
         let version = PlatformVersion::latest();
-        let costs = costs();
-        let (level, tree) = (costs.index_level_written, costs.expiring_tree);
-        let in_an_order = |levels: u32, trees: u32| costs.limit / (levels * level / trees + tree);
-        // The first level of an index in a window has the most trees for its time: the window, that of
-        // its entries, and the entry of the queue. Each further level has two.
-        let usual = in_an_order(1, 3);
-        let go = version.system_limits.max_time_range_ttl_drops_per_block;
-        assert!(usual <= go.unwrap().into(), "{usual}");
-        // What the draw of a value makes in the next block counts with the creation, as often as it comes.
-        let come = u64::from(usual) + most_trees(version).div_ceil(LONG_TURNS);
-        let go = version
-            .system_limits
-            .max_time_range_ttl_drops_per_late_block;
-        assert!(come <= go.unwrap().into(), "{come}");
+        let (costs, limits) = (costs(), &version.system_limits);
+        let usual = (costs.limit - costs.transition) / costs.expiring_tree;
+        let go = limits.max_time_range_ttl_drops_per_block.unwrap();
+        assert!(usual <= go.into(), "{usual}");
+        // Beside those, each long transition creates as many as it may in its turn.
+        let few = u64::from(limits.max_expiring_trees_in_each_long_turn.unwrap());
+        let others = MANY_TREES_TURNS / LONG_TURNS - 1;
+        let come = MANY_TREES_TURNS * u64::from(usual) + most_trees(version) + others * few;
+        let go =
+            MANY_TREES_TURNS * u64::from(limits.max_time_range_ttl_drops_per_late_block.unwrap());
+        assert!(come <= go, "{come}");
+        assert_eq!((come, go), (15_920, 16_384));
     }
 
-    /// So do they delete documents that expire. A block goes through them in their order and ends before
-    /// the first one that does not fit any more. Here orders bring one long batch in each turn, wherever it
-    /// stands in its order, or one large document, and beside it as many usual ones as there is time for.
-    /// Whoever gives them different lifetimes can also choose which goes when.
+    /// The weight of each document that expires and has room in an order, and the least that it has counted
+    /// in all of its transitions together. Moderators change or restore only what has counted so much.
+    fn documents_that_expire() -> impl Iterator<Item = (u32, u32)> {
+        let costs = costs();
+        let limits = &PlatformVersion::latest().system_limits;
+        let in_a_batch = u32::from(limits.max_transitions_in_documents_batch);
+        let all = (0..).map(move |levels: u32| {
+            let written = (levels * costs.index_level_written).max(costs.batch_member);
+            let weight = 1 + levels;
+            let time = costs.transition / in_a_batch + written + weight * costs.expiring_weight;
+            (weight, time)
+        });
+        all.take_while(move |(_, time)| *time <= costs.limit)
+    }
+
+    /// So do they delete documents that expire, whatever these are and in whatever order they go.
+    ///
+    /// It is an upper bound, as a block ends only before a document with which it would delete more than it
+    /// may: so all blocks together delete less than all documents weigh, if those with which a block begins
+    /// weigh twice. There is one of these to a block, so they may have a price, whatever that is, and an
+    /// order brings no more than if all of its documents were those that are worth most for their time.
     #[test]
     fn should_delete_documents_as_fast_as_they_can_come_to_expire() {
-        let version = PlatformVersion::latest();
-        let (costs, limits) = (costs(), &version.system_limits);
-        let count =
-            |time: u32, levels: u32| time / (costs.transition + levels * costs.index_level_written);
-        // An index has ten properties at most.
-        let most_levels = u32::from(limits.max_index_entries_per_document.unwrap()) * 10;
-        let most = u32::try_from(most_weight(version)).unwrap();
-        let orders = 20 * LONG_TURNS;
+        let limits = &PlatformVersion::latest().system_limits;
+        let most = limits.max_document_expiration_weight_per_block;
         let in_a_batch = u32::from(limits.max_transitions_in_documents_batch);
-        let brought = |large: u32, usual: u32| {
-            let in_a_batch = (most / (1 + large)).min(in_a_batch);
-            let batch =
-                vec![1 + large; count(costs.longest, large).min(in_a_batch).max(1) as usize];
-            (batch, vec![1 + usual; count(costs.limit, usual) as usize])
+        // A block also ends after so many documents, which then are worth as much as it may delete.
+        let least = most.div_ceil(limits.max_document_expirations_per_block.into());
+        let blocks = |price: u32| {
+            let worth = |weight: u32| weight + weight.min(most).saturating_sub(price);
+            let for_its_time = documents_that_expire()
+                .map(|(weight, time)| f64::from(worth(weight).max(least)) / f64::from(time));
+            let of_an_order = for_its_time.fold(0.0, f64::max) * f64::from(costs().limit);
+            // The long transition in each turn brings at most a batch of what a block deletes, a large
+            // document and small ones at worst, or one that has a block of its own and ends the one before.
+            let small_ones = (least.max(2) - 2) * (in_a_batch - 1);
+            let of_a_long_one = 2 * most - price + small_ones;
+            let come = LONG_TURNS as f64 * of_an_order + f64::from(of_a_long_one);
+            come / f64::from(most - price)
         };
-        let as_they_came = |large: u32, usual: u32, before: usize| {
-            let (batch, usual) = brought(large, usual);
-            let (first, last) = usual.split_at(before.min(usual.len()));
-            let order = |turn: u64| match turn {
-                0 => [first, &batch, last].concat(),
-                _ => usual.clone(),
-            };
-            let heights = 0..orders;
-            heights
-                .flat_map(|height| order(height % LONG_TURNS))
-                .collect::<Vec<_>>()
-        };
-        // A usual one before each large one, so that the next large one does not fit any more.
-        let in_the_worst_order = |large: u32, usual: u32| {
-            let (batch, usual) = brought(large, usual);
-            let mut large = batch.repeat((orders / LONG_TURNS) as usize).into_iter();
-            let mut usual = usual.repeat(orders as usize).into_iter();
-            let mut documents = Vec::new();
-            while large.len() > 0 {
-                documents.extend(usual.next());
-                documents.extend(large.next());
-            }
-            documents.extend(usual);
-            documents
-        };
-        let blocks = |all: Vec<u32>| {
-            let (mut blocks, mut weight, mut documents) = (1, 0, 0);
-            for one in all {
-                let is_full = documents == limits.max_document_expirations_per_block;
-                if documents > 0 && (is_full || weight + one > most) {
-                    (blocks, weight, documents) = (blocks + 1, 0, 0);
-                }
-                weight += one;
-                documents += 1;
-            }
-            blocks
-        };
-        let as_large_as_fits = (1..=in_a_batch).map(|count| most / count - 1);
-        let mut longest = 0;
-        for large in (0..=most_levels).step_by(3).chain(as_large_as_fits) {
-            for usual in [0, 1, 2, 5, 10, 30, 63, 128, 199] {
-                for before in [0, 1, 40, 91] {
-                    let blocks = blocks(as_they_came(large, usual, before));
-                    assert!(blocks <= orders, "{blocks}: {large}, {usual}, {before}");
-                }
-                let blocks = blocks(in_the_worst_order(large, usual));
-                assert!(blocks <= orders, "{blocks}: {large}, {usual}");
-                longest = longest.max(blocks);
-            }
-        }
-        // 7.7 blocks for eight orders.
-        assert_eq!(longest, 154);
+        let blocks = (1..most).map(blocks).fold(f64::MAX, f64::min);
+        assert!(blocks < LONG_TURNS as f64, "{blocks}");
+        assert_eq!((100.0 * blocks).ceil(), 694.0);
     }
 
     #[test]
     fn should_leave_out_what_creates_too_many_trees() {
         let most = most_trees(PlatformVersion::latest());
+        let room = || RunRoom::new(costs(), MANY_TREES_TURNS, PlatformVersion::latest());
         for (trees, entry) in [(most, Entry::Runs), (most + 1, Entry::LeftOut)] {
             for total in [0, u64::from(costs().limit)] {
-                let found = empty_room().enter(1, |_| {
+                let found = room().enter(1, |_| {
                     Ok::<_, ()>(ReadCost {
                         total,
-                        loaded: 0,
                         trees,
-                        weight: 0,
+                        ..Default::default()
                     })
                 });
                 assert_eq!(found, Ok(entry), "{trees} in {total}");
@@ -2143,6 +2172,32 @@ mod tests {
         }
         let asked = room.enter::<()>(1, |_| panic!("asked"));
         assert_eq!(asked, Ok(Entry::LeftOut));
+    }
+
+    /// What it takes to delete its documents counts for the order that creates them, and not for how long
+    /// its own block takes.
+    #[test]
+    fn should_count_the_deletion_of_documents_in_the_order_that_creates_them() {
+        let costs = costs();
+        let (limit, longest) = (u64::from(costs.limit), u64::from(costs.longest));
+        let mut room = RunRoom::new(costs, 1, PlatformVersion::latest());
+        let writes = |later: u64| {
+            move |_| {
+                Ok::<_, ()>(ReadCost {
+                    total: 1_000,
+                    later,
+                    ..Default::default()
+                })
+            }
+        };
+        let half = limit / 2 - 1_001;
+        assert_eq!(room.enter(1, writes(half)), Ok(Entry::Runs));
+        assert_eq!(room.last(), 1_001);
+        assert_eq!(room.enter(1, writes(half + 1)), Ok(Entry::LeftOut));
+        assert_eq!(room.enter(1, writes(half - 1)), Ok(Entry::Runs));
+        // It makes a transition one of those that take long, but never too long.
+        assert_eq!(room.enter(1, writes(limit)), Ok(Entry::LeftOut));
+        assert_eq!(empty_room().enter(1, writes(2 * longest)), Ok(Entry::Runs));
     }
 
     /// A block goes on after one that it has no room for.

@@ -70,11 +70,13 @@ mod tests {
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
-    use dpp::platform_value::Value;
+    use dpp::data_contract::errors::DataContractError;
+    use dpp::platform_value::{platform_value, Value};
     use dpp::prelude::IdentityNonce;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
     use dpp::tests::fixtures::get_data_contract_fixture;
     use drive::state_transition_action::system::bump_identity_nonce_action::BumpIdentityNonceActionAccessorsV0;
+    use std::collections::BTreeMap;
     use platform_version::{DefaultForPlatformVersion, TryIntoPlatformVersioned};
 
     /// The fixture contract, with `item` added when `item` is given.
@@ -188,6 +190,60 @@ mod tests {
             result.data,
             Some(StateTransitionAction::BumpIdentityNonceAction(action))
                 if action.identity_id() == owner_id && action.identity_nonce() == 0
+        );
+    }
+
+    /// Two indexes of ten properties over 24 windows are 480 levels, three are 720.
+    #[test]
+    fn should_refuse_a_new_contract_whose_documents_take_a_block_too_long_to_delete() {
+        let platform_version = PlatformVersion::latest();
+        let item = |indexes: u64| {
+            let mut properties = BTreeMap::new();
+            let mut below = Vec::new();
+            for position in 0..9_u64 {
+                let word =
+                    platform_value!({ "type": "string", "maxLength": 9, "position": position });
+                properties.insert(format!("word{position}"), word);
+                below.push(platform_value!({ format!("word{position}"): "asc" }));
+            }
+            let index = |number: u64| {
+                let time = platform_value!({ "$createdAt": "asc" });
+                platform_value!({
+                    "name": format!("index{number}"),
+                    "properties": Value::Array([vec![time], below.clone()].concat()),
+                    "timeRange": {
+                        "on": "$createdAt", "range": 2_400, "step": 100, "phase": number,
+                    },
+                })
+            };
+            platform_value!({
+                "type": "object",
+                "properties": Value::from(properties),
+                "required": ["$createdAt"],
+                "indices": Value::Array((0..indexes).map(index).collect()),
+                "ttl": 3_600,
+                "additionalProperties": false,
+            })
+        };
+        let judge = |indexes: u64| {
+            let contract = fixture_contract(platform_version);
+            let transition = create_transition(contract, Some(item(indexes)), platform_version);
+            validate_state(&transition, None, platform_version)
+        };
+        let fits = judge(2);
+        assert!(fits.is_valid(), "{:?}", fits.errors);
+        let result = judge(3);
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::BasicError(BasicError::ContractError(
+                DataContractError::InvalidContractStructure(details)
+            ))] if details.contains("weigh 721") && details.contains("maximum of 512"),
+            "{:?}",
+            result.errors
+        );
+        assert_matches!(
+            result.data,
+            Some(StateTransitionAction::BumpIdentityNonceAction(_))
         );
     }
 

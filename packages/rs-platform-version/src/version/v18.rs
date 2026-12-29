@@ -1,6 +1,8 @@
 use crate::version::consensus_versions::{
     ConsensusBlockParams, ConsensusOrderingParams, ConsensusVersions, OrderCosts,
 };
+use crate::version::dpp_versions::dpp_contract_versions::v10::CONTRACT_VERSIONS_V10;
+use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v14::DRIVE_ABCI_METHOD_VERSIONS_V14;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v13::DRIVE_ABCI_VALIDATION_VERSIONS_V13;
 use crate::version::drive_abci_versions::drive_abci_withdrawal_constants::v4::DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V4;
@@ -46,8 +48,15 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 ///    version 16, but fewer in one block, more when they are late, and all in one batch
 ///    (`DRIVE_VERSION_V13`, `SYSTEM_LIMITS_V8`). Whoever creates what will expire counts the time of
 ///    its removal, and one state transition creates no more than one document can (`OrderCosts`).
+/// 7. **Expired documents go in smaller parts too** (`SYSTEM_LIMITS_V8`), and whoever writes one
+///    counts the time of its deletion (`OrderCosts`). A block deletes a document whole, so there is a
+///    limit to what one may weigh whose type is new (`CONTRACT_VERSIONS_V10`).
 pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_18,
+    dpp: DPPVersion {
+        contract_versions: CONTRACT_VERSIONS_V10, // changed: what one document that expires may weigh (note 7)
+        ..PLATFORM_V17.dpp
+    },
     drive: DRIVE_VERSION_V13, // changed: the block schedule (note 1), marks of blocks and anchors by time (note 4), expired time windows (note 6)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V14, // changed: gather_epoch_info 1 (note 1), advance_block_schedule Some(0), block_protocol_version 1, decide_validator_set_rotation 1 (note 5), validator_set_update 4 and consensus_params_update 4 (note 2)
@@ -55,7 +64,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
         withdrawal_constants: DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V4, // changed: withdrawals are pooled by time (note 4)
         ..PLATFORM_V17.drive_abci
     },
-    system_limits: SYSTEM_LIMITS_V8, // changed: what goes of expired time windows, and what may come (note 6)
+    system_limits: SYSTEM_LIMITS_V8, // changed: what goes of expired time windows and documents, and what may come (notes 6 and 7)
     // changed: blocks ordered ahead (note 3)
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 5,
@@ -109,7 +118,8 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 passes_of_a_deletion: 3,
                 group_member: 60,
                 claimed_epoch: 110,
-                expiring_tree: 400,
+                expiring_tree: 600,
+                expiring_weight: 600,
                 contract: 20_000,
                 contract_kilobyte: 2_000,
                 contract_unpacked_kilobyte: 600,

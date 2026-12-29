@@ -85,7 +85,10 @@ where
                     None => Length::Usual,
                 };
                 if let Some(bill) = &mut bill {
-                    bill.is_long = matches!(length, Length::Long { .. });
+                    if let Length::Long { has_many_trees, .. } = length {
+                        bill.is_long = true;
+                        bill.has_many_trees = has_many_trees;
+                    }
                 }
                 let standing = platform.standing(&raw.transaction, bill, platform_version)?;
                 match (length, standing) {
@@ -111,7 +114,12 @@ where
                         )
                         .into(),
                     ),
-                    (Length::Long { cost_us, usual_us }, Standing::Refused(None)) => {
+                    (
+                        Length::Long {
+                            cost_us, usual_us, ..
+                        },
+                        Standing::Refused(None),
+                    ) => {
                         errors.push(StateTransitionTakesTooLongError::new(cost_us, usual_us).into())
                     }
                     // Found long at an earlier check.

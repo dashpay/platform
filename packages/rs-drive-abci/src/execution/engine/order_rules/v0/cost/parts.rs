@@ -303,6 +303,7 @@ impl Parts {
             group_member: _,
             claimed_epoch: _,
             expiring_tree: _,
+            expiring_weight: _,
             write_before_ranking_nanos: _,
             contract,
             contract_kilobyte,

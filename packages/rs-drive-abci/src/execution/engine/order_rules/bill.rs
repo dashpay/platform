@@ -122,6 +122,8 @@ pub struct Bill {
     pub(super) expires_at: Option<TimestampMillis>,
     /// Whether it takes nearly all the time that an order may, or more.
     pub(crate) is_long: bool,
+    /// Whether it also creates so many trees that expire that it runs in fewer blocks than others.
+    pub(crate) has_many_trees: bool,
 }
 
 impl Bill {
@@ -246,6 +248,7 @@ impl Bill {
                     is_tight: false,
                     expires_at: key.expires_at,
                     is_long: false,
+                    has_many_trees: false,
                     owed,
                 }
             }
@@ -378,6 +381,7 @@ impl Bill {
             is_tight: false,
             expires_at: key.expires_at,
             is_long: false,
+            has_many_trees: false,
         })
     }
 

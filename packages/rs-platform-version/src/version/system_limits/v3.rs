@@ -140,10 +140,12 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     late_time_range_ttl_window_ms: None,           // read only from protocol version 18
     max_time_range_ttl_contract_loads_per_block: None, // read only from protocol version 18
     max_expiring_trees_per_transition: None,       // read only from protocol version 18
+    max_expiring_trees_in_each_long_turn: None,    // read only from protocol version 18
     min_document_ttl_seconds: None,
     max_document_ttl_seconds: None,
     max_document_expirations_per_block: 0,
     max_document_expiration_weight_per_block: 0,
+    max_document_expiration_weight_per_document: None,
     max_contested_summed_value_magnitude: None, // read only by parser generation 3 (v14)
     max_expiring_signed_summed_value_magnitude: None, // read only by parser generation 3 (v14)
     max_summed_value_magnitude_without_type_total: None, // read from protocol version 15

@@ -36,8 +36,9 @@ const DOUBTFUL_SHARE: u64 = 8;
 
 /// The part of what an order may cost, one of so many, up to which a transition that nobody might
 /// pay for finds a place kept free, one in each order. Payments, token actions and documents of up
-/// to 16 kB are below it; contracts, proofs and batches of several items are not.
-const KEPT_SHARE: u64 = 24;
+/// to 16 kB are below it; contracts, proofs, batches of several items and documents that expire and
+/// have more than one index level are not.
+pub(crate) const KEPT_SHARE: u64 = 24;
 
 /// The part of an order, one of so many, that one signer gets while others wait. Nobody can tell for
 /// sure that somebody pays for a transition, so nobody may fill an order alone.
@@ -59,6 +60,10 @@ const MOST_BLAMED: usize = 256;
 /// One in so many orders has a transition in it that takes nearly all the time that an order may, or
 /// more. It can take that of several blocks, so most of the orders are for all others.
 pub(super) const LONG_TURNS: u64 = 8;
+
+/// One of so many orders may have one of those that also create many trees which expire. It takes blocks
+/// longer to remove them than to create them.
+pub(super) const MANY_TREES_TURNS: u64 = 4 * LONG_TURNS;
 
 /// A transition that waits: its place there, what it costs, its bill, and the work of its draws.
 type Offer = (usize, StateTransition, RunCost, Option<Arc<Bill>>, u32);
@@ -368,6 +373,11 @@ impl<C: CoreRPCLike> Platform<C> {
             if tries.contains_key(waiting.transaction) {
                 continue;
             }
+            let bill = self.bills.get(&hash_single(waiting.transaction));
+            let is_other_turn = !draft.height.is_multiple_of(MANY_TREES_TURNS);
+            if is_other_turn && bill.as_ref().is_some_and(|bill| bill.has_many_trees) {
+                continue;
+            }
             let transition = decode(waiting.transaction, Some(waiting.witness), platform_version)
                 .filter(|one| self.is_sound(one, platform_version));
             let Some(transition) = transition else {
@@ -385,11 +395,13 @@ impl<C: CoreRPCLike> Platform<C> {
                 choices[index] = OrderChoice::Refused;
                 continue;
             };
+            if is_other_turn && own.has_many_trees(platform_version) {
+                continue;
+            }
             let draws = self.draw_work_of(&transition, platform_version)?;
             if draws > draw_limit {
                 continue;
             }
-            let bill = self.bills.get(&hash_single(waiting.transaction));
             let booking = match judge(ledger, &transition, bill.as_deref())? {
                 Verdict::Funded(booking) => booking,
                 Verdict::Refused => {
@@ -420,7 +432,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let own = self.run_cost_v0(&transition, size, platform_version)?;
         Ok(if own.is_too_long(&costs) {
             Length::TooLong {
-                cost_us: own.total(),
+                cost_us: own.in_its_own_block(),
                 longest_us: costs.longest.into(),
             }
         } else if own.has_too_many_trees(platform_version) {
@@ -435,8 +447,9 @@ impl<C: CoreRPCLike> Platform<C> {
             }
         } else if own.is_long(&costs) {
             Length::Long {
-                cost_us: own.total(),
+                cost_us: own.with_later_blocks(),
                 usual_us: usual_limit(&costs),
+                has_many_trees: own.has_many_trees(platform_version),
             }
         } else {
             Length::Usual
@@ -513,7 +526,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let Some(own) = tolerate(own)? else {
             return Ok(None);
         };
-        let is_small = own.total() <= u64::from(costs.limit) / KEPT_SHARE;
+        let is_small = own.with_later_blocks() <= u64::from(costs.limit) / KEPT_SHARE;
         // Draws have a room of their own.
         let fits = is_small && self.draw_work_of(transition, platform_version)? == 0;
         Ok(fits.then_some(own))

@@ -80,7 +80,7 @@ fn room_for(game: &Sponsorship, offered: &[Vec<u8>]) -> Vec<bool> {
 
 /// How many of these the share of an order holds that goes to those whom nobody might pay for.
 fn share(game: &Sponsorship, one: &[u8]) -> usize {
-    let share = tests::cost_limit() / 8 / tests::run_cost(&game.platform, one).total();
+    let share = tests::cost_limit() / 8 / tests::run_cost(&game.platform, one).with_later_blocks();
     assert_eq!(share, 2, "of cards with their references");
     share as usize
 }

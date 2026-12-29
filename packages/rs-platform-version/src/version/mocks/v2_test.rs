@@ -769,10 +769,12 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         late_time_range_ttl_window_ms: None, // read only from protocol version 18
         max_time_range_ttl_contract_loads_per_block: None, // read only from protocol version 18
         max_expiring_trees_per_transition: None, // read only from protocol version 18
+        max_expiring_trees_in_each_long_turn: None, // read only from protocol version 18
         min_document_ttl_seconds: None,
         max_document_ttl_seconds: None,
         max_document_expirations_per_block: 0,
         max_document_expiration_weight_per_block: 0,
+        max_document_expiration_weight_per_document: None, // read only from protocol version 18
         max_contested_summed_value_magnitude: None,
         max_expiring_signed_summed_value_magnitude: None,
         max_summed_value_magnitude_without_type_total: None,

@@ -686,6 +686,10 @@ pub struct SystemLimits {
     /// create more, so this only keeps a batch from creating many times as much. `None` before
     /// protocol version 18.
     pub max_expiring_trees_per_transition: Option<u32>,
+    /// The most of those trees and entries that a state transition may create to run in every block
+    /// which has room for a long one. One that creates more runs only in each fourth of these blocks,
+    /// so that late blocks can remove as much as comes. `None` before protocol version 18.
+    pub max_expiring_trees_in_each_long_turn: Option<u32>,
     /// Minimum time to live, in seconds, a document type may declare with its `ttl`
     /// keyword, enforced when a contract is registered or updated (full validation only,
     /// like `max_document_ttl_seconds`). A document the cleanup deletes before its writer
@@ -728,6 +732,13 @@ pub struct SystemLimits {
     ///
     /// 0 on protocol versions that predate document expiry, where the event does not run.
     pub max_document_expiration_weight_per_block: u32,
+    /// The most that one document of a type with a `ttl` may weigh when a block deletes it, counted as
+    /// `max_document_expiration_weight_per_block` does and with all the index levels that its type
+    /// allows. Enforced when a contract is registered, and for the types that an update adds. A type
+    /// that a contract has already keeps its indexes and its `ttl`, and may weigh more.
+    ///
+    /// `None` before protocol version 18.
+    pub max_document_expiration_weight_per_document: Option<u32>,
     /// The largest magnitude a summed property may admit on a document type with a
     /// contested index, enforced when a contract is registered or updated (full validation
     /// only, like `max_document_ttl_seconds`): the property's schema must declare a

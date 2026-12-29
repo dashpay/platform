@@ -122,19 +122,7 @@ pub fn document_type_weighted_index_levels(document_type: DocumentTypeRef) -> u6
 
 /// The levels of one index of a type, counted as [`document_type_weighted_index_levels`] does.
 pub(crate) fn weighted_levels(index: &Index, document_type: DocumentTypeRef) -> u64 {
-    let properties = index.properties.len() as u64;
-    let levels = match index.indexed_array_fan_out(document_type.flattened_properties()) {
-        Some((position, max_items)) => {
-            let above = position as u64;
-            above.saturating_add(
-                properties
-                    .saturating_sub(above)
-                    .saturating_mul(u64::from(max_items.max(1))),
-            )
-        }
-        None => properties,
-    };
-    levels.saturating_mul(index.windows_per_document())
+    index.levels_per_document(document_type.flattened_properties())
 }
 
 /// The processing a document of this type, `document_bytes` long when stored, prepays for its
