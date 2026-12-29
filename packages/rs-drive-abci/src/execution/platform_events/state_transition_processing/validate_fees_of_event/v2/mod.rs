@@ -264,7 +264,9 @@ where
         }
 
         // The sponsor is judged on the batch as it runs when they pay: estimated with the
-        // action fees they owe, never an owner part, since a sponsor is the contract owner.
+        // action fees they owe: a sponsor is the contract owner, so never an owner part, except
+        // on a contract that declares fee shares, whose owner pot belongs to the holders of the
+        // shares (`ResolvedDocumentActionFee::owed_by` decides, here and at execution).
         // The user fee increase is the signer's choice, so the signer pays it and the sponsor
         // pays the gas as if none was chosen.
         if let Some(gas_sponsor) = gas_sponsor {

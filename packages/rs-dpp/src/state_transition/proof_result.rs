@@ -1,6 +1,7 @@
 use crate::address_funds::PlatformAddress;
 use crate::asset_lock::StoredAssetLockInfo;
 use crate::balances::credits::TokenAmount;
+use crate::data_contract::config::fee_shares::ContractFeeShareHolding;
 use crate::data_contract::config::moderation::{
     ContractDocumentRemoval, ContractModerationListStatuses,
 };
@@ -280,6 +281,26 @@ pub enum StateTransitionProofResult {
     // Kept out of the `TryInto` derive for the reason `VerifiedCreatedIdentity` is.
     #[try_into(ignore)]
     VerifiedCreatedIdentityWithShieldedNullifiers(PartialIdentity, Vec<(Vec<u8>, bool)>),
+    /// Returned by a `ContractFeeClaim` of the owner pot of a contract that declares fee
+    /// shares, where each holder of the shares claims for itself: the contract, the claimant,
+    /// the claimant's balance, and the claimant's holding of the contract's fee shares, `None`
+    /// when the proof shows it holds none, as after the claim of a holding with no shares
+    /// left, which is removed. A claim leaves the holding settled with nothing unclaimed; a
+    /// later change of the holding verifies just the same, so this is the affected state.
+    /// Nobody else is paid, so no other balance is proved, and such a claim records no last
+    /// claim of the pot.
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeShareClaim(
+        Identifier,
+        Identifier,
+        #[cfg_attr(
+            feature = "json-conversion",
+            serde(with = "crate::serialization::json_safe_u64")
+        )]
+        Credits,
+        Option<ContractFeeShareHolding>,
+    ),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -703,6 +724,59 @@ mod json_convertible_tests {
         assert!(
             refused.is_err(),
             "the created keys are not a whole identity"
+        );
+    }
+
+    /// The claim of a fee share holding carries credits and an index, both 64 bits: above
+    /// what JavaScript holds exactly they travel as strings, and come back as they went.
+    #[test]
+    fn should_round_trip_a_fee_share_claim_through_json_with_large_amounts_as_strings() {
+        use crate::data_contract::config::fee_shares::ContractFeeShareHolding;
+        use crate::serialization::JsonConvertible;
+
+        let original = StateTransitionProofResult::VerifiedContractFeeShareClaim(
+            Identifier::new([0xab; 32]),
+            Identifier::new([0xcd; 32]),
+            9_007_199_254_740_993,
+            Some(ContractFeeShareHolding {
+                shares: 600_000,
+                settled_index: 9_007_199_254_740_993,
+                unclaimed: 7,
+            }),
+        );
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "VerifiedContractFeeShareClaim": [
+                    "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",
+                    "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    "9007199254740993",
+                    {
+                        "shares": 600_000,
+                        "settledIndex": "9007199254740993",
+                        "unclaimed": 7,
+                    },
+                ],
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
+        );
+
+        // A holding the claim removed.
+        let removed = StateTransitionProofResult::VerifiedContractFeeShareClaim(
+            Identifier::new([0xab; 32]),
+            Identifier::new([0xcd; 32]),
+            12,
+            None,
+        );
+        let json = removed.to_json().expect("to_json");
+        assert_eq!(json["VerifiedContractFeeShareClaim"][3], json!(null));
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            removed
         );
     }
 

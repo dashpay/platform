@@ -4,6 +4,11 @@
 //! or the contract owner when they sponsor the gas. The contract owner never pays into their
 //! own owner pot, a transition that fails pays no fee, and the credits only ever move, so the
 //! sum of all credits changes by the gas alone.
+//!
+//! On a contract that declares fee shares the owner pot belongs to the holders of the shares,
+//! so there the contract owner pays the owner part in full, as the signer and as the gas
+//! sponsor. No protocol version admits such a contract yet: those tests run under the test
+//! version that selects fee shares.
 
 use super::gas_sponsorship::gas_sponsorship_tests::{
     balance_of, credits_in_trees_of, process_alone, process_batch_pair, signed_pair, total_fee,
@@ -31,7 +36,13 @@ mod action_fee_tests {
     use dpp::consensus::ConsensusError;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::accessors::v1::DataContractV1Getters;
+    use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
     use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
+    use dpp::state_transition::contract_fee_claim_transition::methods::ContractFeeClaimTransitionMethodsV0;
+    use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
+    use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
+    use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
     use dpp::data_contract::document_type::accessors::{
         DocumentTypeV0MutGetters, DocumentTypeV2Getters,
     };
@@ -344,6 +355,271 @@ mod action_fee_tests {
             dash_to_credits!(0.1) - gas - MODERATORS_PART
         );
         assert_eq!(pots(&setup, &tx), (0, MODERATORS_PART));
+    }
+
+    /// The platform version that selects fee shares. No network runs it.
+    fn fee_shares_version() -> &'static PlatformVersion {
+        &TEST_PLATFORM_V10
+    }
+
+    /// Who holds the other share of the game with fee shares: an identity that is not the
+    /// contract owner.
+    const PARTNER: Identifier = Identifier::new([0x77; 32]);
+
+    /// `game` under the version that selects fee shares. With `fee_shares` the contract
+    /// declares two shares, one the contract owner's and one a partner's, so half of its
+    /// owner pot belongs to somebody else. Without, it is the same game with an owner pot
+    /// that is all the owner's.
+    fn game_at_the_fee_shares_version(
+        offered: GasFeesPaidBy,
+        fee_shares: bool,
+        owner_credits: Credits,
+        user_credits: Credits,
+    ) -> Sponsorship {
+        Sponsorship::build_customized(
+            fee_shares_version(),
+            offered,
+            false,
+            owner_credits,
+            user_credits,
+            15,
+            None,
+            move |contract| {
+                if fee_shares {
+                    let declaration = ContractFeeShares::V0(ContractFeeSharesV0 {
+                        total: 2,
+                        locked_until: None,
+                        allocations: vec![
+                            ContractFeeShareAllocation {
+                                identity: contract.owner_id(),
+                                shares: 1,
+                                release: None,
+                            },
+                            ContractFeeShareAllocation {
+                                identity: PARTNER,
+                                shares: 1,
+                                release: None,
+                            },
+                        ],
+                    });
+                    contract
+                        .set_config(contract.config().clone().with_fee_shares(Some(declaration)));
+                }
+                declare_action_fees(
+                    contract,
+                    "card",
+                    card_action_fees("fixed"),
+                    true,
+                    fee_shares_version(),
+                )
+            },
+        )
+    }
+
+    /// On a contract with fee shares the contract owner who signs pays the owner part in
+    /// full, like anyone else: part of the owner pot belongs to the other holders. Without
+    /// fee shares, under the same version, the owner still pays no owner part.
+    #[tokio::test]
+    async fn should_charge_a_signing_contract_owner_the_owner_part_only_with_fee_shares() {
+        for fee_shares in [true, false] {
+            let setup = game_at_the_fee_shares_version(
+                GasFeesPaidBy::DocumentOwner,
+                fee_shares,
+                dash_to_credits!(0.1),
+                dash_to_credits!(0.1),
+            );
+            // The contract owner holds no gold; give them some to pay for the card.
+            add_tokens_to_identity_in(&setup, 15);
+            let transition = setup
+                .card_creation_by_the_contract_owner(GasFeesPaidBy::DocumentOwner)
+                .await;
+            assert_eq!(setup.check_tx(&transition), Vec::<u32>::new());
+            let tx = setup.platform.drive.grove.start_transaction();
+            let credits_before = credits_in_trees(&setup, &tx);
+
+            let result = setup.process(&transition, &tx);
+
+            assert_matches!(result, SuccessfulExecution { .. });
+            let gas = total_fee(&result);
+            let owner_part = if fee_shares { OWNER_PART } else { 0 };
+            assert_eq!(
+                setup.credits(&setup.contract_owner, &tx),
+                dash_to_credits!(0.1) - gas - owner_part - MODERATORS_PART,
+                "fee shares: {fee_shares}"
+            );
+            assert_eq!(
+                pots(&setup, &tx),
+                (owner_part, MODERATORS_PART),
+                "fee shares: {fee_shares}"
+            );
+            // The fee only moved, from a balance into the pots.
+            assert_eq!(credits_before - credits_in_trees(&setup, &tx), gas);
+        }
+    }
+
+    /// The same for the contract owner who sponsors the gas of a user's action: with fee
+    /// shares the sponsor pays the gas and both parts, without them the gas and the
+    /// moderators part.
+    #[tokio::test]
+    async fn should_charge_a_sponsoring_contract_owner_the_owner_part_only_with_fee_shares() {
+        for fee_shares in [true, false] {
+            let setup = game_at_the_fee_shares_version(
+                GasFeesPaidBy::ContractOwner,
+                fee_shares,
+                dash_to_credits!(0.1),
+                0,
+            );
+            let transition = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
+            assert_eq!(setup.check_tx(&transition), Vec::<u32>::new());
+            let tx = setup.platform.drive.grove.start_transaction();
+            let credits_before = credits_in_trees(&setup, &tx);
+
+            let result = setup.process(&transition, &tx);
+
+            assert_matches!(result, SuccessfulExecution { .. });
+            let gas = total_fee(&result);
+            let owner_part = if fee_shares { OWNER_PART } else { 0 };
+            assert_eq!(setup.credits(&setup.user, &tx), 0);
+            assert_eq!(
+                setup.credits(&setup.contract_owner, &tx),
+                dash_to_credits!(0.1) - gas - owner_part - MODERATORS_PART,
+                "fee shares: {fee_shares}"
+            );
+            assert_eq!(
+                pots(&setup, &tx),
+                (owner_part, MODERATORS_PART),
+                "fee shares: {fee_shares}"
+            );
+            assert_eq!(credits_before - credits_in_trees(&setup, &tx), gas);
+        }
+    }
+
+    /// What an insisted sponsor without credits is told its balance has to cover
+    async fn required_of_an_unfunded_sponsor(fee_shares: bool) -> Credits {
+        let setup = game_at_the_fee_shares_version(
+            GasFeesPaidBy::ContractOwner,
+            fee_shares,
+            0,
+            dash_to_credits!(0.1),
+        );
+        let transition = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
+        let tx = setup.platform.drive.grove.start_transaction();
+        match setup.process(&transition, &tx) {
+            UnpaidConsensusError(ConsensusError::StateError(
+                StateError::GasSponsorInsufficientBalanceError(error),
+            )) => error.required_balance(),
+            other => panic!("expected the sponsor to be refused, got {other:?}"),
+        }
+    }
+
+    /// Fee validation requires of a sponsor what execution charges: on a contract with fee
+    /// shares the sponsor's balance has to cover the owner part too. A contract owner with
+    /// what a sponsor needs without fee shares sponsors there, and is refused, unpaid, on the
+    /// contract with them, by check tx and by a block.
+    #[tokio::test]
+    async fn should_require_a_sponsor_to_cover_the_owner_part_only_with_fee_shares() {
+        let required_without = required_of_an_unfunded_sponsor(false).await;
+        let required_with = required_of_an_unfunded_sponsor(true).await;
+        assert!(
+            required_with >= required_without + OWNER_PART,
+            "with fee shares a sponsor needs {required_with}, without {required_without}"
+        );
+        // The gas of the extra pot write is far below the owner part itself.
+        assert!(required_with < required_without + 2 * OWNER_PART);
+        // What is required moves by a few credits with the sponsor's own balance (the write
+        // of a balance is estimated by its size), far less than the owner part.
+        let sponsor_credits = required_without + 1_000;
+        assert!(sponsor_credits < required_with);
+
+        for fee_shares in [true, false] {
+            let setup = game_at_the_fee_shares_version(
+                GasFeesPaidBy::ContractOwner,
+                fee_shares,
+                sponsor_credits,
+                dash_to_credits!(0.1),
+            );
+            let transition = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
+            let tx = setup.platform.drive.grove.start_transaction();
+
+            if fee_shares {
+                assert_eq!(
+                    setup.check_tx(&transition),
+                    vec![GAS_SPONSOR_INSUFFICIENT_BALANCE]
+                );
+                let result = setup.process(&transition, &tx);
+                assert_eq!(
+                    unpaid_codes(&result),
+                    vec![GAS_SPONSOR_INSUFFICIENT_BALANCE]
+                );
+                assert_eq!(pots(&setup, &tx), (0, 0));
+                assert_eq!(setup.credits(&setup.contract_owner, &tx), sponsor_credits);
+            } else {
+                // Check tx reserves more gas than a block estimates, so a balance this tight
+                // is judged by the block alone.
+                let result = setup.process(&transition, &tx);
+                assert_matches!(result, SuccessfulExecution { .. });
+                assert_eq!(pots(&setup, &tx), (0, MODERATORS_PART));
+                assert_eq!(
+                    setup.credits(&setup.contract_owner, &tx),
+                    sponsor_credits - total_fee(&result) - MODERATORS_PART
+                );
+            }
+            assert_eq!(setup.credits(&setup.user, &tx), dash_to_credits!(0.1));
+        }
+    }
+
+    /// What the contract owner paid into the pot is the holders': the owner claims back its
+    /// own share of it, half, and the other half stays in the pot for the partner.
+    #[tokio::test]
+    async fn should_pay_a_contract_owner_back_only_its_share_of_the_owner_part_it_paid() {
+        let setup = game_at_the_fee_shares_version(
+            GasFeesPaidBy::DocumentOwner,
+            true,
+            dash_to_credits!(0.1),
+            dash_to_credits!(0.1),
+        );
+        add_tokens_to_identity_in(&setup, 15);
+        let creation = setup
+            .card_creation_by_the_contract_owner(GasFeesPaidBy::DocumentOwner)
+            .await;
+        let tx = setup.platform.drive.grove.start_transaction();
+        assert_matches!(setup.process(&creation, &tx), SuccessfulExecution { .. });
+        assert_eq!(pots(&setup, &tx), (OWNER_PART, MODERATORS_PART));
+        let balance_before = setup.credits(&setup.contract_owner, &tx);
+
+        let nonce = setup
+            .platform
+            .drive
+            .fetch_identity_contract_nonce(
+                setup.contract_owner.id().to_buffer(),
+                setup.contract.id().to_buffer(),
+                true,
+                Some(&tx),
+                setup.platform_version,
+            )
+            .expect("expected to fetch the contract nonce")
+            .expect("expected the nonce the creation left");
+        let claim = ContractFeeClaimTransition::try_from_identity_with_signer(
+            &setup.contract_owner,
+            &setup.contract_owner_key.id(),
+            setup.contract.id(),
+            ContractFeePot::Owner,
+            (nonce & IDENTITY_NONCE_VALUE_FILTER) + 1,
+            0,
+            &setup.contract_owner_signer,
+            setup.platform_version,
+            None,
+        )
+        .await
+        .expect("expected to build the claim");
+        let result = setup.process(&claim, &tx);
+
+        assert_matches!(result, SuccessfulExecution { .. });
+        assert_eq!(
+            setup.credits(&setup.contract_owner, &tx),
+            balance_before - total_fee(&result) + OWNER_PART / 2
+        );
+        assert_eq!(pots(&setup, &tx), (OWNER_PART / 2, MODERATORS_PART));
     }
 
     #[tokio::test]

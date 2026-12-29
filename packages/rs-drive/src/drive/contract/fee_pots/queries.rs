@@ -1,5 +1,6 @@
 use crate::drive::contract::paths::{
-    contract_fee_pots_path_vec, contract_last_fee_claim_key, contract_other_path_vec,
+    contract_fee_pots_path_vec, contract_fee_share_holdings_path_vec, contract_last_fee_claim_key,
+    contract_other_path_vec,
 };
 use crate::drive::Drive;
 use crate::error::Error;
@@ -30,6 +31,21 @@ impl Drive {
         }
         PathQuery::new(
             contract_other_path_vec(&contract_id),
+            SizedQuery::new(query, None, None),
+        )
+    }
+
+    /// The query for one identity's holding of a contract's fee shares:
+    /// `[64, contract id, 2, 80, H] -> identity id`. Its proof shows the holding, or that the
+    /// identity holds none.
+    pub fn contract_fee_share_holding_query(
+        contract_id: [u8; 32],
+        identity_id: [u8; 32],
+    ) -> PathQuery {
+        let mut query = Query::new();
+        query.insert_key(identity_id.to_vec());
+        PathQuery::new(
+            contract_fee_share_holdings_path_vec(&contract_id),
             SizedQuery::new(query, None, None),
         )
     }

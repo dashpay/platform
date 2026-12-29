@@ -21,6 +21,7 @@ use crate::consensus::state::contract_moderation::{
     ModerationCharterAddedModeratorLimitReachedError, ModerationReasonNotListedError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
     ContractFeeClaimNotAllowedError, ContractFeeShareIdentityNotFoundError,
+    ContractFeeSharesAmountOverflowError,
     ContractFeesAlreadyClaimedThisEpochError,
     ContractFeesNothingToClaimError, ContractModerationCounterpartyBarredError,
     ContractModerationTargetNotFoundError,
@@ -851,6 +852,11 @@ pub enum StateError {
     // identity that does not exist. No protocol version selects fee shares yet.
     #[error(transparent)]
     ContractFeeShareIdentityNotFoundError(ContractFeeShareIdentityNotFoundError),
+
+    // An amount of a contract's fee shares accounting that does not fit in 64 bits, at the
+    // claim of a holding. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    ContractFeeSharesAmountOverflowError(ContractFeeSharesAmountOverflowError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1930,6 +1936,13 @@ mod tests {
                 ContractFeeShareIdentityNotFoundError::new(group_id, identity_id)
             )),
             196
+        );
+        // An amount of a contract's fee shares accounting that does not fit in 64 bits.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeSharesAmountOverflowError(
+                ContractFeeSharesAmountOverflowError::new(group_id, identity_id)
+            )),
+            197
         );
     }
 }

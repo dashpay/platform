@@ -4,6 +4,7 @@ use crate::state_transition_action::batch::v0::BatchTransitionActionV0;
 use crate::state_transition_action::contract::moderators_pot_settlement::ModeratorsPotSettlement;
 use derive_more::From;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV1Getters};
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::{DataContract, TokenContractPosition};
@@ -84,18 +85,27 @@ impl ResolvedGasSponsor {
 pub struct ResolvedDocumentActionFee {
     /// The contract the document type belongs to, whose pots the fee goes to
     pub contract_id: Identifier,
-    /// The owner of that contract, who never pays into their own owner pot
+    /// The owner of that contract, who never pays into an owner pot that is all theirs
     pub contract_owner_id: Identifier,
+    /// Whether the contract declares fee shares (`config.feeShares`): its owner pot then
+    /// belongs to the holders of the shares, so the contract owner owes the owner part like
+    /// anyone else
+    pub contract_declares_fee_shares: bool,
     /// The credits charged
     pub fee: DocumentActionFee,
 }
 
 impl ResolvedDocumentActionFee {
     /// What `payer_id` owes for this fee. The owner part is dropped when the payer is the
-    /// contract owner: it would travel through the owner pot back to them and only cost
-    /// writes. The moderators part is always owed.
+    /// contract owner and the owner pot is all theirs: it would travel through the pot back
+    /// to them and only cost writes. On a contract that declares fee shares the pot belongs to
+    /// the holders of the shares, so the owner part is owed in full by whoever pays, the
+    /// contract owner included, as the signer or as the gas sponsor. The moderators part is
+    /// always owed.
+    ///
+    /// Fee validation, the balance it requires and execution all ask here, so they agree.
     pub fn owed_by(&self, payer_id: &Identifier) -> DocumentActionFee {
-        if *payer_id == self.contract_owner_id {
+        if *payer_id == self.contract_owner_id && !self.contract_declares_fee_shares {
             DocumentActionFee {
                 owner: 0,
                 moderators: self.fee.moderators,
@@ -416,6 +426,30 @@ impl BatchTransitionAction {
     pub fn declared_action_fees(
         &self,
     ) -> Vec<(Identifier, Identifier, ActionFeePricing, DocumentActionFee)> {
+        self.declared_action_fees_with_fee_shares()
+            .into_iter()
+            .map(|(contract_id, contract_owner_id, _, pricing, fee)| {
+                (contract_id, contract_owner_id, pricing, fee)
+            })
+            .collect()
+    }
+
+    /// [`Self::declared_action_fees`], each with whether its contract declares fee shares
+    /// (third), which decides whether the contract owner owes the owner part.
+    ///
+    /// Every protocol version resolves its action fees through here. Before protocol version
+    /// 16 no contract can declare fee shares (only a version 3 config holds them, which
+    /// protocol version 16 introduces), so the flag is `false` for every contract there and a
+    /// fee is owed exactly as before.
+    fn declared_action_fees_with_fee_shares(
+        &self,
+    ) -> Vec<(
+        Identifier,
+        Identifier,
+        bool,
+        ActionFeePricing,
+        DocumentActionFee,
+    )> {
         match self {
             BatchTransitionAction::V0(v0) => v0
                 .transitions
@@ -428,6 +462,7 @@ impl BatchTransitionAction {
                         Some((
                             contract.id(),
                             contract.owner_id(),
+                            contract.config().fee_shares().is_some(),
                             declared.pricing,
                             declared.agreed_fee(),
                         ))
@@ -537,9 +572,11 @@ impl BatchTransitionAction {
     /// transformer ran, and a bump declares nothing, so a fee is only ever owed for an action
     /// that executes.
     pub fn resolved_action_fees(&self) -> Result<Vec<ResolvedDocumentActionFee>, ProtocolError> {
-        self.declared_action_fees()
+        self.declared_action_fees_with_fee_shares()
             .into_iter()
-            .map(|(contract_id, contract_owner_id, pricing, fee)| {
+            .map(|declared| {
+                let (contract_id, contract_owner_id, contract_declares_fee_shares, pricing, fee) =
+                    declared;
                 let fee_multiplier_permille = match pricing {
                     ActionFeePricing::Fixed => FEE_MULTIPLIER_PERMILLE_BASE,
                     ActionFeePricing::FeeMultiplier => self
@@ -553,6 +590,7 @@ impl BatchTransitionAction {
                 Ok(ResolvedDocumentActionFee {
                     contract_id,
                     contract_owner_id,
+                    contract_declares_fee_shares,
                     fee: fee.charged(pricing, fee_multiplier_permille)?,
                 })
             })

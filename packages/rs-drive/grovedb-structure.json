@@ -2119,7 +2119,7 @@
             "presence": "always",
             "source": "packages/rs-drive/src/drive/contract/paths.rs",
             "book": "fees/overview.md",
-            "description": "The owner parts of every contract's document action fees, until the contract owner claims them.",
+            "description": "The owner parts of every contract's document action fees, until the contract owner claims them, or, on a contract that declares fee shares, the holders of its shares.",
             "children": [
               {
                 "id": "prefunded_balances.owner_fee_pots.pot",
@@ -2140,7 +2140,7 @@
                 "since": 14,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/contract/paths.rs",
-                "description": "What the contract's owner can claim, at most once per epoch.",
+                "description": "What the contract's owner can claim, at most once per epoch. On a contract that declares fee shares, what the holders of its shares claim their holdings from, each for itself.",
                 "children": []
               }
             ]

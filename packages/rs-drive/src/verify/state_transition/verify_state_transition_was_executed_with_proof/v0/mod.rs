@@ -85,7 +85,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
-use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
+use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractFeeShareClaim, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dpp::voting::vote_polls::VotePoll;
@@ -1889,7 +1889,7 @@ impl Drive {
                     VerifiedContractModerationListStatuses(contract_id, identity_id, statuses),
                 ))
             }
-            StateTransition::ContractFeeClaim(transition) => {
+            StateTransition::ContractFeeClaim(transition) => 'claim: {
                 let contract_id = transition.data_contract_id();
                 let pot = transition.pot();
                 let contract = known_contracts_provider_fn(&contract_id)?.ok_or(Error::Proof(
@@ -1898,6 +1898,50 @@ impl Drive {
                         contract_id
                     )),
                 ))?;
+                // The claim of a holding of a contract's fee shares pays the claimant alone
+                // and records no last claim: the proof holds the claimant's balance and its
+                // holding, or shows it holds none, each verified as a subset of it, and they
+                // must agree on the state they are read from. Every generation of this
+                // verifier runs this body, and before protocol version 16 no contract can
+                // declare fee shares (only a version 3 config holds them, which protocol
+                // version 16 introduces), so no earlier verification changes.
+                if pot.claims_fee_share_holding(&contract) {
+                    let claimant_id = transition.owner_id();
+                    let (root_hash, balances): (RootHash, BTreeMap<Identifier, Option<Credits>>) =
+                        Drive::verify_identity_balances_for_identity_ids(
+                            proof,
+                            true,
+                            &[claimant_id.to_buffer()],
+                            platform_version,
+                        )?;
+                    let (holding_root_hash, holding) = Drive::verify_contract_fee_share_holding(
+                        proof,
+                        contract_id,
+                        claimant_id,
+                        true,
+                        platform_version,
+                    )?;
+                    if holding_root_hash != root_hash {
+                        return Err(Error::Proof(ProofError::CorruptedProof(
+                            "the balance and the holding of a fee share claim proof are read from different states"
+                                .to_string(),
+                        )));
+                    }
+                    let balance = balances.get(&claimant_id).copied().flatten().ok_or(
+                        Error::Proof(ProofError::IncorrectProof(format!(
+                            "proof did not contain the balance of {}, the claimant of a fee share holding of contract {}",
+                            claimant_id, contract_id
+                        ))),
+                    )?;
+                    // A claim leaves the holding settled with nothing unclaimed, or removes
+                    // one with no shares left. A later settle of the same holding verifies
+                    // just the same, so this only authenticates the affected state.
+                    break 'claim Ok((
+                        root_hash,
+                        VerifiedContractFeeShareClaim(contract_id, claimant_id, balance, holding),
+                    ));
+                }
+
                 // The prover's identities: the recipients the contract names when the claimant
                 // is one, the claimant alone otherwise (a seated moderation team's member). A
                 // contract fee claim exists from protocol version 14 only, so no earlier proof

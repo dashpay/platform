@@ -375,7 +375,9 @@ impl Drive {
             // The pot the claim paid out with its last claim (epoch, time, claimant), and the balance
             // of every identity the contract names as a recipient of that pot, or the claimant's
             // alone when the contract does not name it (a seated moderation team's member).
-            StateTransition::ContractFeeClaim(st) => {
+            // For the claim of a holding of a contract's fee shares, the claimant's balance
+            // and the claimant's holding instead.
+            StateTransition::ContractFeeClaim(st) => 'claim: {
                 let contract_id = st.data_contract_id();
                 let Some(contract_fetch_info) = contract_lookup(&contract_id)? else {
                     return Err(Error::Proof(ProofError::UnknownContract(format!(
@@ -383,6 +385,28 @@ impl Drive {
                         contract_id
                     ))));
                 };
+                // The owner pot of a contract that declares fee shares pays the claimant alone,
+                // what its own holding is owed, and records no last claim: the proof shows
+                // the claimant's balance and its holding, or that it holds none once a
+                // holding with no shares left is removed. Every protocol version builds its
+                // query here, and before protocol version 16 no contract can declare fee
+                // shares (only a version 3 config holds them, which protocol version 16
+                // introduces), so no earlier proof changes.
+                if st
+                    .pot()
+                    .claims_fee_share_holding(contract_fetch_info.as_ref())
+                {
+                    let claimant_id = st.owner_id().to_buffer();
+                    let balance_query = Drive::balances_for_identity_ids_query(&[claimant_id]);
+                    let holding_query = Drive::contract_fee_share_holding_query(
+                        contract_id.to_buffer(),
+                        claimant_id,
+                    );
+                    break 'claim PathQuery::merge(
+                        vec![&balance_query, &holding_query],
+                        &platform_version.drive.grove_version,
+                    )?;
+                }
                 // A claimant the contract does not name as a recipient is on a seated
                 // moderation team, which the contract does not name either: its balance alone
                 // is proved. Only a contract fee claim takes this arm, a transition protocol

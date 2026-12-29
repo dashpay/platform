@@ -99,6 +99,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_contract_team_action_signers: 0,
         verify_contract_team_action_signature: 0,
         verify_contract_moderation_action_counts: 0,
+        verify_contract_fee_share_holding: None,
     },
     token: DriveVerifyTokenMethodVersions {
         verify_token_balances_for_identity_ids: 0,

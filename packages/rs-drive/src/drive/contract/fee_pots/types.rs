@@ -1,5 +1,6 @@
 use dpp::balances::credits::Credits;
 use dpp::block::epoch::EpochIndex;
+pub use dpp::data_contract::config::fee_shares::ContractFeeShareHolding;
 use dpp::data_contract::document_type::action_fees::{ContractFeePot, ContractFeePotLastClaim};
 use dpp::identifier::Identifier;
 use dpp::prelude::TimestampMillis;
@@ -87,32 +88,6 @@ pub fn decode_last_claim(value: &[u8]) -> Result<ContractFeePotLastClaim, String
         ),
         claimant_id: Identifier::from_bytes(claimant_id).map_err(|_| malformed("claimant id"))?,
     })
-}
-
-/// One identity's holding of a contract's fee shares, as Drive stores it. It stores no dates:
-/// what a release rule still locks is read from the contract, whose declaration never changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ContractFeeShareHolding {
-    /// How many of the contract's shares the identity holds
-    pub shares: u32,
-    /// The credits one share had earned when the holding was last settled: what the owner pot
-    /// had ever taken in then, divided by the contract's number of shares. 0 for a holding
-    /// that was never settled.
-    pub settled_index: u64,
-    /// The credits the holding earned up to its last settle and has not claimed
-    pub unclaimed: Credits,
-}
-
-impl ContractFeeShareHolding {
-    /// The holding an allocation of a fee shares declaration starts as: its shares, nothing
-    /// settled and nothing unclaimed.
-    pub fn new_allocated(shares: u32) -> Self {
-        Self {
-            shares,
-            settled_index: 0,
-            unclaimed: 0,
-        }
-    }
 }
 
 /// The stored size of a fee share holding: the shares (4 bytes), the settled index (8 bytes)

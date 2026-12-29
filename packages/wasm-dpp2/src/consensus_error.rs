@@ -552,8 +552,8 @@ pub enum TokenClaimToPoolErrorCodeWasm {
     AmountMismatch = 40727,
 }
 
-/// Consensus error codes of a contract's fee shares declaration
-/// (`config.feeShares`), which no protocol version selects yet.
+/// Consensus error codes of a contract's fee shares (`config.feeShares`),
+/// which no protocol version selects yet.
 ///
 /// Branch on an error's `code` against this instead of matching its message.
 #[wasm_bindgen(js_name = "ContractFeeSharesErrorCode")]
@@ -568,6 +568,9 @@ pub enum ContractFeeSharesErrorCodeWasm {
     /// Refused in a block, with a fee, when the contract is created or when
     /// the update that adds the declaration is applied.
     FeeShareIdentityNotFound = 41125,
+    /// An amount of the contract's fee shares accounting does not fit in 64
+    /// bits. Refused, with a fee, when a holder claims.
+    FeeSharesAmountOverflow = 41126,
 }
 
 impl ContractFeeSharesErrorCodeWasm {
@@ -576,6 +579,7 @@ impl ContractFeeSharesErrorCodeWasm {
         match code {
             10906 => Some(Self::InvalidFeeShares),
             41125 => Some(Self::FeeShareIdentityNotFound),
+            41126 => Some(Self::FeeSharesAmountOverflow),
             _ => None,
         }
     }
@@ -693,8 +697,8 @@ impl ConsensusErrorWasm {
         (self.0.code() == mismatch as u32).then_some(mismatch)
     }
 
-    /// The fee shares error this is, or `undefined` when it is neither code
-    /// 10906 nor code 41125.
+    /// The fee shares error this is, or `undefined` when it is none of the
+    /// codes 10906, 41125 and 41126.
     #[wasm_bindgen(getter = "contractFeeSharesErrorCode")]
     pub fn contract_fee_shares_error_code(&self) -> Option<ContractFeeSharesErrorCodeWasm> {
         ContractFeeSharesErrorCodeWasm::from_code(self.0.code())
@@ -878,11 +882,13 @@ mod tests {
         );
     }
 
-    /// Both fee shares codes, built from the real DPP errors, and no neighbouring code.
+    /// Every fee shares code, built from the real DPP errors, and no neighbouring code.
     #[test]
     fn should_mirror_the_fee_shares_error_codes() {
         use dpp::consensus::basic::contract_moderation::InvalidContractFeeSharesError;
-        use dpp::consensus::state::contract_moderation::ContractFeeShareIdentityNotFoundError;
+        use dpp::consensus::state::contract_moderation::{
+            ContractFeeShareIdentityNotFoundError, ContractFeeSharesAmountOverflowError,
+        };
 
         let invalid: ConsensusError =
             InvalidContractFeeSharesError::new("reason".to_string()).into();
@@ -906,8 +912,20 @@ mod tests {
             Some(ContractFeeSharesErrorCodeWasm::FeeShareIdentityNotFound)
         );
 
+        let overflow: ConsensusError =
+            ContractFeeSharesAmountOverflowError::new(id(), Identifier::from([2u8; 32])).into();
+        assert_eq!(
+            ContractFeeSharesErrorCodeWasm::FeeSharesAmountOverflow as u32,
+            overflow.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(overflow).contract_fee_shares_error_code(),
+            Some(ContractFeeSharesErrorCodeWasm::FeeSharesAmountOverflow)
+        );
+
         assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10905), None);
         assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41124), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41127), None);
     }
 
     /// Built from the real DPP error, for the same reason as the test above.
