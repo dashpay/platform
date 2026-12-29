@@ -36,6 +36,7 @@ use dpp::state_transition::batch_transition::{
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
+use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v7_test::TEST_PLATFORM_V7;
 
 fn deletes(
@@ -284,13 +285,18 @@ fn should_check_count_before_nonce_reads_only_from_generation_one() {
     assert!(matches!(check(true, &[26, 27], 0, latest).as_slice(),
         [ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(error))]
         if error.max_transitions() == 1));
-    assert!(check(false, &[26, 27], 2, latest).is_empty());
+    assert!(matches!(check(false, &[26, 27], 0, latest).as_slice(),
+        [ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(error))]
+        if error.max_transitions() == 1));
+
+    let enabled = &TEST_PLATFORM_V11;
+    assert!(check(false, &[26, 27], 2, enabled).is_empty());
     // The second nonce would fit after merging the first. It must fit the starting window.
-    assert!(matches!(check(false, &[26, 50], 2, latest).as_slice(),
+    assert!(matches!(check(false, &[26, 50], 2, enabled).as_slice(),
         [ConsensusError::StateError(StateError::InvalidIdentityNonceError(error))]
         if error.error == MergeIdentityNonceResult::NonceTooFarInFuture));
     for pair in [[27, 26], [26, 26]] {
-        assert!(matches!(check(false, &pair, 2, latest).as_slice(),
+        assert!(matches!(check(false, &pair, 2, enabled).as_slice(),
             [ConsensusError::BasicError(BasicError::NonIncreasingBatchNonceError(error))]
             if error.item_index() == 1));
     }

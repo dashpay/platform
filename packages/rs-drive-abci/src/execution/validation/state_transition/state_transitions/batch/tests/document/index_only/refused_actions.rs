@@ -1,6 +1,6 @@
 //! The transitions that act on a stored document, a replace, a transfer, a price update and a
 //! purchase, on `indexOnly` types, which store none. From protocol version 16 each is refused
-//! with `InvalidDocumentTransitionActionError`, alone or as an item of a longer batch. At
+//! with `InvalidDocumentTransitionActionError`, alone or in an enabled multi-item batch. At
 //! versions 14 and 15 the read of the document fails inside Drive, as an internal error.
 
 use super::index_only_tests::*;
@@ -22,6 +22,7 @@ use crate::platform_types::state_transitions_processing_result::StateTransitionE
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use dpp::consensus::basic::BasicError;
+use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
@@ -1311,7 +1312,7 @@ const VALID_ITEMS: [ValidItem; 4] = [
 
 #[tokio::test]
 async fn should_refuse_a_batch_whose_first_item_acts_on_an_index_only_document() {
-    let mut likes = Likes::new().await;
+    let mut likes = Likes::build(&TEST_PLATFORM_V11, |_| {}).await;
     let token = alices_token(&mut likes);
     let create = |nonce| likes.valid_item(ValidItem::CreateLike, nonce, token);
     for action in ACTIONS {
@@ -1343,7 +1344,7 @@ async fn should_refuse_a_batch_whose_first_item_acts_on_an_index_only_document()
 
 #[tokio::test]
 async fn should_undo_earlier_items_when_a_later_one_acts_on_an_index_only_document() {
-    let mut likes = Likes::new().await;
+    let mut likes = Likes::build(&TEST_PLATFORM_V11, |_| {}).await;
     let token = alices_token(&mut likes);
     for valid_item in VALID_ITEMS {
         // The contract of the first item, whose nonce the refusal uses
@@ -1393,7 +1394,7 @@ async fn should_undo_earlier_items_when_a_later_one_acts_on_an_index_only_docume
 
 #[tokio::test]
 async fn should_name_the_item_in_check_tx_when_a_batch_acts_on_an_index_only_document() {
-    let mut likes = Likes::new().await;
+    let mut likes = Likes::build(&TEST_PLATFORM_V11, |_| {}).await;
     let token = alices_token(&mut likes);
     for action in ACTIONS {
         let mut batches = vec![(
@@ -1438,7 +1439,7 @@ async fn should_name_the_item_in_check_tx_when_a_batch_acts_on_an_index_only_doc
 /// the same item alone would be judged
 #[tokio::test]
 async fn should_refuse_a_batch_below_the_balance_floor_before_its_items() {
-    let likes = Likes::new().await;
+    let likes = Likes::build(&TEST_PLATFORM_V11, |_| {}).await;
     likes.set_balance(&likes.alice, 0);
     let items = [
         (Action::Replace, &likes.alices_like),

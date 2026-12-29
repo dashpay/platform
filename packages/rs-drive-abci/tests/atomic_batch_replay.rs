@@ -1,4 +1,4 @@
-//! Drive the split atomic batch through the ABCI handlers at the latest protocol version.
+//! Exercise split batches through ABCI at the active cap and with multi-item execution enabled.
 
 #[allow(dead_code)]
 #[path = "strategy_tests/witness_blocks.rs"]
@@ -34,6 +34,7 @@ use dpp::state_transition::proof_result::{
 };
 use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
 use dpp::state_transition::StateTransition;
+use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
 use dpp::version::PlatformVersion;
 use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
 use drive::drive::credit_pools::operations::update_unpaid_epoch_index_operation;
@@ -54,7 +55,7 @@ use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
 use std::sync::Arc;
 use tenderdash_abci::proto::abci::{
-    response_process_proposal::ProposalStatus, tx_record::TxAction, ExecTxResult,
+    response_process_proposal::ProposalStatus, tx_record::TxAction, ExecTxResult, RequestCheckTx,
     RequestPrepareProposal, RequestProcessProposal,
 };
 use tenderdash_abci::Application;
@@ -356,8 +357,45 @@ fn note_states(result: StateTransitionProofResult, contract: &DataContract) -> V
 }
 
 #[tokio::test]
+async fn should_remove_two_creates_without_charging_or_writing_at_the_one_item_cap() {
+    let version = PlatformVersion::latest();
+    let (mut owner, signer, _) = witness_blocks::create_for_version(12, version).await;
+    owner.set_balance(START_BALANCE);
+    let contract = contract(&owner, version);
+    let platform = setup(&owner, &contract, version);
+    let batch = signed_batch(&owner, &signer, &contract, ["first", "second"], 1, version).await;
+    let before = outcome(&platform, None, &owner, &contract, version);
+    assert_eq!(before.document_count, 0);
+    let root = committed_root(&platform, version);
+    let app = App::new(&platform.platform);
+    for r#type in [0, 1] {
+        let response = app
+            .check_tx(RequestCheckTx {
+                tx: batch.transaction.clone(),
+                witness: batch.witness.clone().unwrap(),
+                r#type,
+            })
+            .unwrap();
+        assert_eq!(response.code, 10412, "{response:?}");
+        assert_eq!(response.gas_wanted, 0);
+    }
+    assert_eq!(committed_root(&platform, version), root);
+
+    let request = witness_blocks::proposal_for_version(3, GENESIS_MS + 6000, vec![batch], version);
+    let prepared = app.prepare_proposal(prepare(&request)).unwrap();
+    assert_eq!(prepared.tx_records.len(), 1);
+    assert_eq!(prepared.tx_records[0].action(), TxAction::Removed);
+    assert!(prepared.tx_results.is_empty());
+    let tx = app.transaction.read().unwrap();
+    assert_eq!(
+        outcome(&platform, tx.as_ref(), &owner, &contract, version),
+        before
+    );
+}
+
+#[tokio::test]
 async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch_of_two_items() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = &TEST_PLATFORM_V11;
     let (mut owner, signer, _) = witness_blocks::create_for_version(12, platform_version).await;
     owner.set_balance(START_BALANCE);
     let contract = contract(&owner, platform_version);
@@ -493,7 +531,7 @@ async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch
 
 #[tokio::test]
 async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witnesses() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = &TEST_PLATFORM_V11;
     let (mut owner, signer, _) = witness_blocks::create_for_version(11, platform_version).await;
     owner.set_balance(START_BALANCE);
     let contract = contract(&owner, platform_version);

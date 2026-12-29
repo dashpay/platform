@@ -964,6 +964,7 @@ mod tests {
         DocumentCreateTransition, DocumentCreateTransitionV0,
     };
     use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
 
     const A: RegistrationLease = [1; 16];
     const B: RegistrationLease = [2; 16];
@@ -1029,12 +1030,13 @@ mod tests {
 
     #[test]
     fn should_capture_a_batch_of_several_items_where_the_version_proves_one() {
-        let several = PlatformVersion::latest();
-        let mut capped = several.clone();
-        capped.system_limits.max_transitions_in_documents_batch = 1;
+        let several = &TEST_PLATFORM_V11;
+        let capped = PlatformVersion::latest();
 
-        assert!(is_captured(&batch_of(1), &capped));
-        assert!(!is_captured(&batch_of(2), &capped));
+        assert!(is_captured(&batch_of(1), capped));
+        for count in [2, 10, 11] {
+            assert!(!is_captured(&batch_of(count), capped));
+        }
         assert!(is_captured(&batch_of(1), several));
         assert!(is_captured(&batch_of(2), several));
         assert!(is_captured(&batch_of(10), several));

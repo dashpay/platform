@@ -46,6 +46,7 @@ use dpp::tests::json_document::json_document_to_json_value;
 use dpp::system_data_contracts::dpns_contract;
 use dpp::validation::ConsensusValidationResult;
 use dpp::util::hash::hash_single;
+use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
 use dpp::version::DefaultForPlatformVersion;
 use drive::drive::identity::key::fetch::IdentityKeysRequest;
 use drive::drive::shielded::paths::{token_shielded_pool_path, SHIELDED_NOTES_KEY};
@@ -795,7 +796,7 @@ async fn should_reject_two_valid_spends_in_one_batch() {
     // The wire rule rejects the second bundle. Exercise
     // the independent state-level nullifier guard directly below.
     assert_matches!(
-        raw_batch.validate_base_structure(PlatformVersion::latest()).unwrap().errors.as_slice(),
+        raw_batch.validate_base_structure(&TEST_PLATFORM_V11).unwrap().errors.as_slice(),
         [ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))]
         if error.item_index() == 1
     );
@@ -941,6 +942,7 @@ async fn should_not_reserve_nullifiers_of_a_candidate_with_an_invalid_proof() {
 fn process_together(
     pool: &FundedPool,
     transitions: &[&StateTransition],
+    platform_version: &PlatformVersion,
 ) -> Vec<StateTransitionExecutionResult> {
     let state = pool.platform.state.load();
     let raw: Vec<_> = transitions
@@ -956,7 +958,7 @@ fn process_together(
             &state,
             &BlockInfo::default(),
             &transaction,
-            PlatformVersion::latest(),
+            platform_version,
             false,
             None,
         )
@@ -998,7 +1000,7 @@ async fn should_reject_a_signed_two_token_batch_before_any_state_or_fee_effect()
             &raw,
             CheckTxLevel::FirstTimeCheck,
             &platform_ref,
-            PlatformVersion::latest(),
+            &TEST_PLATFORM_V11,
         )
         .unwrap();
     assert_matches!(
@@ -1008,7 +1010,7 @@ async fn should_reject_a_signed_two_token_batch_before_any_state_or_fee_effect()
         )] if error.item_index() == 1
     );
     assert_matches!(
-        process_together(&pool, &[&batch]).as_slice(),
+        process_together(&pool, &[&batch], &TEST_PLATFORM_V11).as_slice(),
         [StateTransitionExecutionResult::UnpaidConsensusError(
             ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))
         )] if error.item_index() == 1
@@ -1033,7 +1035,7 @@ async fn should_see_the_first_real_spend_in_a_later_top_level_batch_of_the_same_
     let second = pool.transfer(second_bundle, 4).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
     assert_matches!(
-        process_together(&pool, &[&first, &second]).as_slice(),
+        process_together(&pool, &[&first, &second], PlatformVersion::latest()).as_slice(),
         [
             StateTransitionExecutionResult::SuccessfulExecution { .. },
             StateTransitionExecutionResult::PaidConsensusError {

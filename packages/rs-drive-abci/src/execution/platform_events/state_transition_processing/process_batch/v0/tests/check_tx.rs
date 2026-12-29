@@ -3,6 +3,7 @@ use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::check_tx::{CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::test::helpers::contract_groups::join_group;
 use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::contract_group::ContractGroupMember;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::ValidationResult;
@@ -243,6 +244,65 @@ async fn should_judge_an_items_key_level_and_bounds_with_that_item() {
 }
 
 #[tokio::test]
+async fn should_refuse_multi_item_batches_unpaid_before_any_writes_at_the_one_item_cap() {
+    let f = Fixture::new();
+    let v = PlatformVersion::latest();
+    let st = f.pair(f.transfer(1, 2).await, f.transfer(2, 3).await).await;
+    let legacy = st.serialize_to_bytes().unwrap();
+    let split = RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, v).unwrap();
+    let witnesses = [split.witness.unwrap()];
+    let snapshot = |tx: &Transaction| {
+        (
+            f.root(tx),
+            f.balance(tx),
+            f.nonce(f.contract, tx),
+            f.received(tx),
+        )
+    };
+    let before = snapshot(&f.platform.drive.grove.start_transaction());
+    for (raw, sidecars) in [
+        (&legacy, &[][..]),
+        (&split.transaction, witnesses.as_slice()),
+    ] {
+        for level in [FirstTimeCheck, Recheck] {
+            ITEM_HEIGHTS.take();
+            REWINDS.set(0);
+            let witness = sidecars.first().map(Vec::as_slice).unwrap_or_default();
+            let result = check(&f.platform, raw, witness, level, v).unwrap();
+            assert!(
+                matches!(result.errors.as_slice(), [error] if error.code() == 10412),
+                "{level:?}: {result:?}"
+            );
+            let data = result.data.unwrap();
+            assert_eq!(data.item_index, None);
+            assert_eq!(data.fee_result, None);
+            assert_eq!(data.gas_wanted, 0);
+            assert!(ITEM_HEIGHTS.take().is_empty());
+            assert_eq!(REWINDS.get(), 0);
+            assert_eq!(
+                snapshot(&f.platform.drive.grove.start_transaction()),
+                before
+            );
+        }
+        for phase in [
+            BatchPhase::PrepareProposal(sidecars),
+            BatchPhase::ProcessProposal(sidecars),
+            BatchPhase::ProcessProposalWithoutWitnesses,
+        ] {
+            let tx = f.platform.drive.grove.start_transaction();
+            let results = f.run(std::slice::from_ref(raw), &tx, phase, v).unwrap();
+            assert!(
+                matches!(results.as_slice(),
+                [Outcome::UnpaidConsensusError(error)] if error.code() == 10412),
+                "{results:?}"
+            );
+            assert_eq!(snapshot(&tx), before);
+            assert_eq!(REWINDS.get(), 0);
+        }
+    }
+}
+
+#[tokio::test]
 async fn should_admit_multi_item_batches_only_with_both_cap_and_executor() {
     let f = Fixture::new();
     let mut capped = version();
@@ -262,7 +322,7 @@ async fn should_admit_multi_item_batches_only_with_both_cap_and_executor() {
             (&raw, &[][..]),
             (&pair.transaction, pair.witness.as_deref().unwrap()),
         ] {
-            let result = check(&f.platform, tx, witness, level, PlatformVersion::latest()).unwrap();
+            let result = check(&f.platform, tx, witness, level, &version()).unwrap();
             assert!(result.is_valid(), "{level:?}: {result:?}");
         }
     }

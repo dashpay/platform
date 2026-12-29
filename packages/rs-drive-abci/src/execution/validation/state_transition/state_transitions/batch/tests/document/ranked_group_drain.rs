@@ -1,8 +1,8 @@
 //! What the network can actually do to a ranked index group, driven by real
 //! signed batch transitions through `process_raw_state_transitions`.
 //!
-//! Through protocol version 15 the count limit refuses a pair of deletes.
-//! From version 16 the second item sees the first delete, so the group is
+//! Through protocol version 16 the count limit refuses a pair of deletes.
+//! With atomic batches enabled the second item sees the first delete, so the group is
 //! removed even when both deletes are in the same signed batch. Drive's
 //! `batched_group_drain` exercises a different path that flattens the writes.
 
@@ -25,6 +25,7 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::document_delete_transition::DocumentDeleteTransition;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::StateTransition;
+use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
 
@@ -302,13 +303,14 @@ async fn create_visit<S: Signer<IdentityPublicKey>>(
 }
 
 #[tokio::test]
-async fn should_refuse_two_deletes_at_protocol_version_15() {
+async fn should_refuse_two_deletes_at_the_one_item_cap() {
     drain_in_one_batch(PlatformVersion::get(15).unwrap()).await;
+    drain_in_one_batch(PlatformVersion::latest()).await;
 }
 
 #[tokio::test]
 async fn should_remove_the_ranked_group_drained_in_one_atomic_batch() {
-    drain_in_one_batch(PlatformVersion::latest()).await;
+    drain_in_one_batch(&TEST_PLATFORM_V11).await;
 }
 
 async fn drain_in_one_batch(platform_version: &PlatformVersion) {
@@ -366,7 +368,11 @@ async fn drain_in_one_batch(platform_version: &PlatformVersion) {
 
     let results = process_block(&platform, &platform_state, vec![drain], platform_version);
 
-    if platform_version.protocol_version == 15 {
+    if platform_version
+        .system_limits
+        .max_transitions_in_documents_batch
+        == 1
+    {
         assert_matches!(
             results.as_slice(),
             [UnpaidConsensusError(ConsensusError::BasicError(

@@ -7,7 +7,7 @@ use crate::proof::state_before_block::{
     verify_state_before_block_for_query_version, verify_state_transition_result_around_block,
     StateBeforeBlockVerification,
 };
-use crate::{ContextProvider, ContextProviderError, Error, FromProof};
+use crate::{verify_wait_inclusion, ContextProvider, ContextProviderError, Error, FromProof};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v0::Result as V0Result,
     wait_for_state_transition_result_response_v1::{Result as V1Result, TransactionReceipt},
@@ -125,6 +125,19 @@ fn mint_item(
             public_note: None,
         },
     )))
+}
+
+// Keep the signed header at the real protocol number. The public reader rejects
+// reserved mock numbers before it ever checks whether a merged proof is active.
+fn enabled_version() -> PlatformVersion {
+    let mut version = PlatformVersion::latest().clone();
+    version.system_limits.max_transitions_in_documents_batch = 10;
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .process_batch = Some(0);
+    version
 }
 
 fn multi_item_batch(token_id: Identifier) -> StateTransition {
@@ -558,7 +571,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
 #[test]
 fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
     let (contract, token_id) = token_contract();
-    let version = PlatformVersion::latest().clone();
+    let version = enabled_version();
     let batch = multi_item_batch(token_id);
     let grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Revealed, &version);
 
@@ -932,7 +945,7 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
 #[test]
 fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let (contract, token_id) = token_contract();
-    let version = PlatformVersion::latest().clone();
+    let version = enabled_version();
     let batch = multi_item_batch(token_id);
     let grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Revealed, &version);
 
@@ -1138,7 +1151,7 @@ struct Pair {
 
 fn pair() -> Pair {
     let (contract, token_id) = token_contract();
-    let version = PlatformVersion::latest().clone();
+    let version = enabled_version();
     let batch = multi_item_batch(token_id);
     let before_bytes = build_grovedb_proof(token_id, SecondRecipient::Absent, &version);
     let after_bytes = build_grovedb_proof(token_id, SecondRecipient::Revealed, &version);
@@ -1270,8 +1283,7 @@ fn should_verify_the_state_before_and_after_the_block_of_a_multi_item_batch() {
         ]
     );
 
-    // The public entry point resolves the producer from signed metadata and also
-    // requires the receipt binding the two snapshots to this transaction.
+    // Check the receipt binding independently of the producer's item cap.
     let request = BroadcastStateTransitionRequest {
         witness: Vec::new(),
         state_transition: pair
@@ -1280,30 +1292,33 @@ fn should_verify_the_state_before_and_after_the_block_of_a_multi_item_batch() {
             .expect("serialize the batch"),
     };
     assert!(matches!(
-        verify_state_transition_result_around_block(
-            request.clone(),
-            without_receipt,
-            &pair.provider,
-            PlatformVersion::latest(),
-        ),
+        verify_wait_inclusion(&request.state_transition, &without_receipt, &pair.provider),
         Err(Error::InvalidBlockProof(
             BlockProofError::StateBeforeBlockWithoutReceipt
         ))
     ));
 
     response.transaction_receipt = Some(pair.receipt);
-    let verified = verify_state_transition_result_around_block(
+    let response = WaitForStateTransitionResultResponse::from(response);
+    let receipt = verify_wait_inclusion(&request.state_transition, &response, &pair.provider)
+        .unwrap()
+        .expect("the signed receipt binds both snapshots to the batch");
+    assert_eq!(receipt.height, metadata.height);
+    assert_eq!(receipt.code, 0);
+
+    // The public reader resolves the producer from signed metadata. Even a valid
+    // receipt and an enabled caller cannot activate merged proofs for a capped producer.
+    let result = verify_state_transition_result_around_block(
         request,
         response,
         &pair.provider,
-        PlatformVersion::latest(),
-    )
-    .unwrap();
-    assert_eq!(verified.outcome.result(), outcome.result());
-    let StateBeforeBlockVerification::Verified(prior) = verified.state_before_block else {
-        panic!("expected the prior state of both mints");
-    };
-    assert_eq!(prior.state, before.state);
+        &pair.version,
+    );
+    assert!(
+        matches!(result, Err(Error::DriveError { ref error })
+        if error.contains("merged batch proof is not active")),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -1370,10 +1385,8 @@ fn should_refuse_a_state_before_a_multi_item_batch_its_block_did_not_sign_or_of_
 fn should_not_read_the_state_before_a_multi_item_batch_from_a_node_that_proves_none() {
     let pair = pair();
     // Isolate a producer with a one-item cap from one without prior-state proofs.
-    let mut capped = pair.version.clone();
-    capped.system_limits.max_transitions_in_documents_batch = 1;
     for producer in [
-        &capped,
+        PlatformVersion::latest(),
         PlatformVersion::get(15).expect("protocol version 15 exists"),
     ] {
         let verification = verify_state_before_block_for_query_version(
@@ -1397,7 +1410,7 @@ fn should_not_read_the_state_before_a_multi_item_batch_from_a_node_that_proves_n
 #[test]
 fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     let (contract, token_id) = token_contract();
-    let active = PlatformVersion::latest().clone();
+    let active = enabled_version();
     let latest = PlatformVersion::latest();
     let (secret_key, pubkey) = test_quorum_key();
     let provider = TestProvider::new(contract, pubkey);

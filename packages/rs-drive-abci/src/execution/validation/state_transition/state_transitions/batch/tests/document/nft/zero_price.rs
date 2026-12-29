@@ -30,6 +30,7 @@ use dpp::prelude::{DataContract, IdentityNonce};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::tests::json_document::json_document_to_json_value;
+use dpp::version::mocks::v11_test::TEST_PROTOCOL_VERSION_11;
 use drive::drive::Drive;
 use serde_json::json;
 use simple_signer::signer::SimpleSigner;
@@ -591,7 +592,7 @@ async fn should_refuse_a_purchase_at_zero_of_a_document_that_is_not_listed() {
 /// The buyer creates a card and takes the free one in one batch.
 #[tokio::test]
 async fn should_sell_a_document_priced_at_zero_beside_another_item_of_a_batch() {
-    let mut market = Market::with_price(latest(), Some(0)).await;
+    let mut market = Market::with_price(TEST_PROTOCOL_VERSION_11, Some(0)).await;
     let (first_nonce, second_nonce) = (market.buyer.next_nonce(), market.buyer.next_nonce());
     let (created, creation) = create_transition(
         &market.contract,

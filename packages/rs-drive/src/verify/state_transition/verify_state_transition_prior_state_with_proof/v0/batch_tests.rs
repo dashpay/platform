@@ -602,11 +602,10 @@ fn should_read_a_batch_of_several_items_only_from_a_producer_that_proves_one() {
     assert!(Drive::state_transition_proof_has_fixed_keys(&several, &fixture.version).unwrap());
 
     // Isolate a producer's count limit from its merged prover generation.
-    let mut capped = fixture.version.clone();
-    capped.system_limits.max_transitions_in_documents_batch = 1;
-    assert!(Drive::state_transition_prior_state_is_readable(&several, &capped).unwrap());
-    assert!(!Drive::state_transition_proof_has_fixed_keys(&several, &capped).unwrap());
-    assert_not_read(&several, &capped, &fixture.version);
+    let capped = PlatformVersion::latest();
+    assert!(Drive::state_transition_prior_state_is_readable(&several, capped).unwrap());
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&several, capped).unwrap());
+    assert_not_read(&several, capped, &fixture.version);
 
     // Nor of one from a version without the merged prover
     let mut without_merged_prover = fixture.version.clone();
