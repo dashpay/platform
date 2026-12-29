@@ -254,7 +254,10 @@ that does not verify fails a success. Like the receipt, the pair does not change
 how the error is classified: inside `Error::StateTransitionResultUnconfirmed` it
 proves what those keys held around the block that refused these bytes, not
 that the kind's own flow has accounted for the refusal. A batch intent's
-`BatchRefusal` carries the receipt only.
+refusal (`BatchError::Refused` with its `BatchRefusal`, and
+`BatchError::MissingDetail`) carries the pair beside its receipt as
+`state_around_block`, taken from the same join, so the receipt and the pair of
+a refused batch are attached by the same rule as any other refusal's.
 
 ### The Wait Mechanism
 

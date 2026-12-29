@@ -23,7 +23,7 @@ use dpp::{dashcore_rpc, ProtocolError};
 use drive_proof_verifier::RefusalStateAroundBlock;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError, TenderdashErrorCode};
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::time::Duration;
 
 /// The advice that ends the [`Error::Config`] message of a request that ran out of attempts
@@ -727,20 +727,27 @@ pub(crate) struct WaitRefusal {
     pub state_around_block: Option<Box<RefusalStateAroundBlock>>,
 }
 
+impl WaitRefusal {
+    /// The refusal with the receipt the wait's answer carried, and the state around that
+    /// receipt's block, when that receipt proves it ([`StateTransitionBroadcastError::proved_by`]):
+    /// what every error type a wait's refusal becomes takes them from, the SDK's own
+    /// ([`Error`]) and a batch intent's (`BatchError`).
+    pub(crate) fn proved(self) -> StateTransitionBroadcastError {
+        self.error.proved_by(self.receipt, self.state_around_block)
+    }
+}
+
 /// The refusal with the receipt the wait's answer carried, and the state around that receipt's
-/// block, when that receipt proves it ([`StateTransitionBroadcastError::proved_by`]). The item
-/// index is a node hint and is not kept.
+/// block, when that receipt proves it ([`WaitRefusal::proved`]). The item index is a node hint
+/// and is not kept.
 impl From<WaitRefusal> for Error {
     fn from(refusal: WaitRefusal) -> Self {
-        refusal
-            .error
-            .proved_by(refusal.receipt, refusal.state_around_block)
-            .into()
+        refusal.proved().into()
     }
 }
 
 /// State transition broadcast error
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Clone, thiserror::Error)]
 #[error("state transition broadcast error: {message}")]
 pub struct StateTransitionBroadcastError {
     /// Error code
@@ -796,6 +803,36 @@ pub struct StateTransitionBroadcastError {
     /// these is an ordinary answer. A pair that was carried and did not verify fails the whole
     /// answer instead.
     pub state_around_block: Option<Box<RefusalStateAroundBlock>>,
+}
+
+/// As a derived `Debug` would write it, with the state around the block shortened to the heights
+/// of its two blocks (and left out when there is none): its two state proofs would make every
+/// logged or asserted refusal many kilobytes long.
+impl Debug for StateTransitionBroadcastError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("StateTransitionBroadcastError");
+        out.field("code", &self.code)
+            .field("message", &self.message)
+            .field("cause", &self.cause)
+            .field("receipt", &self.receipt);
+        if let Some(state) = &self.state_around_block {
+            out.field("state_around_block", &CompactStateAroundBlock(state));
+        }
+        out.finish()
+    }
+}
+
+/// The state around a refusal's block in a `Debug` form that names its two blocks and leaves
+/// out the states and proofs.
+pub(crate) struct CompactStateAroundBlock<'a>(pub &'a RefusalStateAroundBlock);
+
+impl Debug for CompactStateAroundBlock<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RefusalStateAroundBlock")
+            .field("before_height", &self.0.before.metadata.height)
+            .field("after_height", &self.0.after.metadata.height)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StateTransitionBroadcastError {
@@ -1272,6 +1309,13 @@ mod tests {
 
         let proved = Error::from(refusal(Some(receipt(40100)), Some(Box::new(pair()))));
         assert_eq!(proved.refusal_state_around_block(), Some(&pair()));
+        // Its `Debug` names the two blocks and leaves the states and proofs out
+        let written = format!("{proved:?}");
+        assert!(
+            written.contains("before_height: 6, after_height: 7"),
+            "{written}"
+        );
+        assert!(!written.contains("grovedb_proof"), "{written}");
         assert_eq!(proved.refusal_receipt(), Some(&receipt(40100)));
         assert!(!proved.is_state_transition_result_unconfirmed());
         let retried = Error::NoAvailableAddressesToRetry(Box::new(Error::from(refusal(

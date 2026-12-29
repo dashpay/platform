@@ -175,7 +175,7 @@ pub(super) fn validate(
         )?
         .errors;
     if let Some(error) = errors.into_iter().next() {
-        return Err(BatchError::refusal(error, None, None));
+        return Err(BatchError::refusal(error, None, None, None));
     }
     Ok(())
 }
