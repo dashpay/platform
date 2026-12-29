@@ -133,8 +133,7 @@ final class AddContactNotesTests: XCTestCase {
     /// As when a held contact is picked, and when the wallet answers for one.
     func testShouldBringWhatTheContactWaitsForIntoView() async throws {
         let page = Page(notes())
-        let window = UIWindow(windowScene: try XCTUnwrap(
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        let window = UIWindow(windowScene: try await HostAppScene.connected())
         window.rootViewController = UIHostingController(rootView: PageView(page: page))
         window.makeKeyAndVisible()
         self.window = window

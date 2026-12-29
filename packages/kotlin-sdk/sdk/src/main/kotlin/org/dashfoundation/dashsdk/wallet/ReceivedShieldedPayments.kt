@@ -103,6 +103,14 @@ data class ReceivedShieldedPayments(
      */
     val isAccountProved: Boolean,
     /**
+     * Whether the wallet can name the contact of every payment it found to an
+     * address given to one. While it cannot, a contact may have paid more than the
+     * payments listed as theirs: the others are listed as
+     * [PaidShieldedAddress.OfUnknownContact], and left out while the account is not
+     * proved. So do not say then that a contact paid nothing.
+     */
+    val isEveryContactKnown: Boolean,
+    /**
      * The fee, in credits, of a shielded transfer that spends one payment: what
      * [ReceivedShieldedPayment.needsOthersToSpend] compares with.
      */
@@ -139,6 +147,7 @@ internal fun decodeReceivedShieldedPayments(blob: ByteArray): ReceivedShieldedPa
     val reader = BlobReader(blob, "received shielded payments")
     val isEstablished = reader.flag()
     val isAccountProved = reader.flag()
+    val isEveryContactKnown = reader.flag()
     val loneTransferFee = reader.u64()
     val movableCredits = reader.u64()
     val unspentFromContacts = reader.u64()
@@ -147,6 +156,7 @@ internal fun decodeReceivedShieldedPayments(blob: ByteArray): ReceivedShieldedPa
     return ReceivedShieldedPayments(
         isEstablished,
         isAccountProved,
+        isEveryContactKnown,
         loneTransferFee,
         movableCredits,
         unspentFromContacts,

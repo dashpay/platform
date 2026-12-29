@@ -220,6 +220,19 @@ final class IdentityRegistrationController: ObservableObject {
     /// off the same shape.
     private var task: Task<Void, Never>?
 
+    /// The refusal this registration ended with because earlier registration
+    /// locks are unfinished, `nil` for any other phase. Nothing was built at
+    /// its slot, which Rust has freed: the failure is `.notSent`, so it holds
+    /// no slot here either.
+    var refusalBesideUnfinishedLocks: UnfinishedLockRefusal? {
+        guard case .failed(let failure) = phase, !failure.unfinishedLocks.isEmpty else { return nil }
+        return UnfinishedLockRefusal(
+            payment: .registration,
+            walletId: walletId,
+            outPoints: failure.unfinishedLocks
+        )
+    }
+
     init(
         walletId: Data,
         identityIndex: UInt32,

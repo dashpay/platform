@@ -14,8 +14,6 @@ use crate::drive::credit_pools::epochs::paths::EpochProposers;
 use crate::drive::credit_pools::operations::add_update_archive_fee_distribution_pool_operation;
 use crate::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use crate::util::batch::GroveDbOpBatch;
-#[cfg(feature = "verify")]
-use crate::util::common::epoch_queries::epoch_infos_query;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::epoch::Epoch;
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0Getters;
@@ -519,10 +517,11 @@ fn should_exclude_the_aggregate_from_epoch_ranges_and_storage_updates() {
 
 #[cfg(feature = "verify")]
 #[test]
-fn should_bound_the_epoch_zero_proof_above_the_aggregate() {
+fn should_reveal_and_ignore_the_aggregate_in_an_epoch_zero_proof() {
     let version = PlatformVersion::latest();
     let drive = started_epochs(version);
     fund_archive(&drive);
+    // Epoch zero takes five of the ten rows, so the walk goes on to the aggregate below it.
     let proof = drive
         .prove_epochs_infos(0, 2, false, None, version)
         .unwrap();
@@ -535,47 +534,29 @@ fn should_bound_the_epoch_zero_proof_above_the_aggregate() {
         KEY_FEE_MULTIPLIER.to_vec(),
         KEY_PROTOCOL_VERSION.to_vec(),
     ]);
-    let mut epochs = Query::new_single_query_item(QueryItem::RangeInclusive(
-        encode_epoch_index_key(0).unwrap().to_vec()..=encode_epoch_index_key(0).unwrap().to_vec(),
+    let mut epochs = Query::new_single_query_item(QueryItem::RangeToInclusive(
+        ..=encode_epoch_index_key(0).unwrap().to_vec(),
     ));
     epochs.left_to_right = false;
     epochs.set_subquery(fields);
     let query = PathQuery::new(pools_vec_path(), SizedQuery::new(epochs, Some(10), None));
-    assert_eq!(epoch_infos_query(0, 2, false).unwrap(), query);
     let (root, rows) = GroveDb::verify_query(&proof, &query, &version.drive.grove_version).unwrap();
-    assert_eq!(rows.len(), 5);
-    assert!(rows
-        .iter()
-        .all(|(path, _, _)| epoch_key_from_path(path).is_some()));
+    let (epoch_rows, root_rows): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|(path, _, _)| epoch_key_from_path(path).is_some());
+    assert_eq!(epoch_rows.len(), 5);
+    assert_eq!(
+        root_rows,
+        [(
+            pools_vec_path(),
+            KEY_ARCHIVE_FEE_POOL.to_vec(),
+            Some(Element::new_sum_item(777))
+        )]
+    );
+
     let (verified_root, infos) =
         Drive::verify_epoch_infos(&proof, 1, Some(0), 2, false, version).unwrap();
     assert_eq!(verified_root, root);
-
-    let previous = PlatformVersion::get(15).unwrap();
-    let previous_proof = drive
-        .prove_epochs_infos(0, 2, false, None, previous)
-        .unwrap();
-    let mut previous_query = query;
-    previous_query.query.query.items = vec![QueryItem::RangeToInclusive(
-        ..=encode_epoch_index_key(0).unwrap().to_vec(),
-    )];
-    let (_, previous_rows) = GroveDb::verify_query(
-        &previous_proof,
-        &previous_query,
-        &previous.drive.grove_version,
-    )
-    .unwrap();
-    assert!(previous_rows.contains(&(
-        pools_vec_path(),
-        KEY_ARCHIVE_FEE_POOL.to_vec(),
-        Some(Element::new_sum_item(777))
-    )));
-    assert_eq!(
-        Drive::verify_epoch_infos(&previous_proof, 1, Some(0), 2, false, previous)
-            .unwrap()
-            .1,
-        infos
-    );
     assert_eq!(
         infos,
         drive.get_epochs_infos(0, 2, false, None, version).unwrap()

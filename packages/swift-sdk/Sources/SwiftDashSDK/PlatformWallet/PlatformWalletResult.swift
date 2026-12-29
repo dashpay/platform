@@ -651,7 +651,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// asset locks of the wallet for the same purpose are unfinished. Refused
     /// before anything was built or sent. Not retryable as it is: resume one
     /// of the locks, or acknowledge them all and call again. The message is
-    /// JSON (`outPoints`); the typed case decodes it. No call returns it yet.
+    /// JSON (`outPoints`); the typed case decodes it.
     case errorUnfinishedAssetLocks = 132
 
     init(ffi: PlatformWalletFFIResultCode) {
@@ -1464,9 +1464,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// locks at `outPoints` (`"<txid>:<vout>"`, the txid in display order, as
     /// Rust sends it) were funded earlier for the same purpose and are
     /// unfinished (code 132). Paying with a new lock beside one that may still
-    /// execute can pay twice. Nothing was built or sent. `payment` names the
-    /// lock to resume (`.lockHeld`), or is `.notSent` when none of them is
-    /// known to be resumable. No call reports it yet.
+    /// execute can pay twice. Nothing was built or sent. Read what takes each
+    /// lock further from `ManagedPlatformWallet.unfinishedAssetLocks()`: resume
+    /// one, or warn the user, acknowledge every one of them
+    /// (`acknowledgeUnfinishedAssetLock`, which also says when not to pay) and
+    /// call again. `payment` is `.notSent` for a registration, whose slot is
+    /// free again; a refused top-up names the lock to resume (`.lockHeld`) when
+    /// there is one. So recognise the refusal by this case, not by its class.
     case unfinishedAssetLocks(outPoints: [String], payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
