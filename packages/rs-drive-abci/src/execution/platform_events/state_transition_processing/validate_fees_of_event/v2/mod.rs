@@ -401,7 +401,9 @@ where
     /// balance are both counted in the total of all credits, which stays below that maximum.
     /// A fee nobody holds may not fit, so the estimate that only names what a sponsor's
     /// balance would have to cover is made of writes the pots can take. The pot is read here
-    /// as the estimate reads it. A fee that fits is estimated exactly as it would be charged,
+    /// as the estimate reads it, and like every read of an estimate it is not billed: a refusal
+    /// is free, or in a batch charged for the nonce, the items before it and the rewind, never
+    /// from an estimate. A fee that fits is estimated exactly as it would be charged,
     /// so the amount named for it is the one an estimate of the fee itself gives.
     fn action_fee_operations_the_pots_can_take_v2(
         &self,

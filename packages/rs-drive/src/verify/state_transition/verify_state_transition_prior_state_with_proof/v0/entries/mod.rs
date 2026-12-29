@@ -130,7 +130,6 @@ impl Drive {
             known_contracts_provider_fn,
             carries_owner_balance,
             Self::proof_names_identity_keys(query_platform_version)?,
-            Self::proof_of_owner_pot_claim_covers_fee_shares(query_platform_version)?,
             query_platform_version,
         )?
         else {
@@ -193,7 +192,6 @@ impl Drive {
         known_contracts_provider_fn: &ContractLookupFn,
         carries_owner_balance: bool,
         names_identity_keys: bool,
-        owner_pot_claim_covers_fee_shares: bool,
         query_platform_version: &PlatformVersion,
     ) -> Result<Option<(PathQuery, Vec<Terminal>)>, Error> {
         let query = match Self::state_transition_execution_path_query(
@@ -201,7 +199,6 @@ impl Drive {
             known_contracts_provider_fn,
             carries_owner_balance,
             names_identity_keys,
-            owner_pot_claim_covers_fee_shares,
             query_platform_version,
         ) {
             Ok(Ok(query)) => query,

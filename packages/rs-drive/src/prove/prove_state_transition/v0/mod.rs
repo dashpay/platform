@@ -54,13 +54,9 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ProofCreationResult<Vec<u8>>, Error> {
-        // The last `false`: a claim of an owner fee pot is proved as it always was here, as
-        // the pot, its last claim and the recipients' balances. Only version 2 proves the
-        // one set of keys that covers fee shares.
         self.prove_state_transition_internal(
             state_transition,
             transaction,
-            false,
             false,
             false,
             platform_version,
@@ -72,16 +68,13 @@ impl Drive {
     /// proof of an owned, fee-paying transition also carries the owner's credit
     /// balance. With `names_identity_keys` (from version 2) the proof of a transition that
     /// creates, updates or tops up an identity names the keys the transition names, in place
-    /// of every key the identity holds. With `owner_pot_claim_covers_fee_shares` (from version
-    /// 2 too) the proof of a claim of a contract's owner fee pot is of one set of keys,
-    /// whatever the contract declares (`Drive::contract_owner_pot_claim_queries`).
+    /// of every key the identity holds.
     pub(in crate::prove::prove_state_transition) fn prove_state_transition_internal(
         &self,
         state_transition: &StateTransition,
         transaction: TransactionArg,
         carries_owner_balance: bool,
         names_identity_keys: bool,
-        owner_pot_claim_covers_fee_shares: bool,
         platform_version: &PlatformVersion,
     ) -> Result<ProofCreationResult<Vec<u8>>, Error> {
         // A multi-item batch is proved as the final state of every key its items name.
@@ -129,7 +122,6 @@ impl Drive {
             },
             carries_owner_balance,
             names_identity_keys,
-            owner_pot_claim_covers_fee_shares,
             platform_version,
         )? {
             Ok(path_query) => path_query,
