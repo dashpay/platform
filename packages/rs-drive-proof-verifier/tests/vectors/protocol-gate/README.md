@@ -32,9 +32,18 @@ through the normal proof and signature verifier:
 - `epoch-probe-pv13-epoch-2-ended.bin`, `current-epoch-pv13-epoch-2-ended.bin`: the same, with
   genesis ten epochs before the answers' block time, so epoch 2 has ended when they are
   signed.
+- `epoch-probe-pv14-before-pool-key.bin`: a protocol 14 node's answer to the genesis epoch query
+  in epoch 27,391, the last one stored before the root key `l` of the pools. Its metadata names
+  that epoch, and genesis is in 2096 as above.
+- `current-epoch-pv14-before-pool-key.bin`, `current-epoch-pv14-after-pool-key.bin`: the same
+  node's answers to
+  `GetEpochsInfoRequestV0 { start_epoch: Some(27_391), count: 3, ascending: true, prove: true }`,
+  the first while epoch 27,391 is current, the second once epoch 27,392 has started. The pool key
+  between the two epochs takes a row of the limit, so a request for two would not show the
+  second one.
 
 Every answer carries metadata at height 10, Core chain-locked height 1, epoch 0 (2 for the
-epoch-2 answers), time
+epoch-2 answers, 27,391 for those beside the pool key), time
 `1_700_000_000_000` and chain id `dash-testnet-51`. The fixed test signing key is
 `[1; 32]`; `quorum-key.bin` is its public key (quorum type 106, quorum hash `[2; 32]`).
 These are synthetic fixtures, never network trust anchors. The generator verifies every

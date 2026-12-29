@@ -944,7 +944,6 @@ async fn should_return_the_adopted_identity_from_a_resumed_registration_and_send
 
     let identity = tracking
         .wallet
-        .identity()
         .register_identity_with_funding(
             resume(),
             SLOT,
@@ -981,7 +980,8 @@ async fn should_refuse_to_resume_a_lock_proved_used_without_an_identity_of_this_
         let identity = tracking.wallet.identity();
 
         let error = if funding_type == IdentityRegistration {
-            identity
+            tracking
+                .wallet
                 .register_identity_with_funding(
                     resume(),
                     SLOT,
@@ -1025,7 +1025,6 @@ async fn refused_registration(
     .await;
     let error = tracking
         .wallet
-        .identity()
         .register_identity_with_funding(
             resume(),
             SLOT,
@@ -1288,9 +1287,10 @@ fn refused(pinned: bool, cause: Option<dash_sdk::Error>) -> dash_sdk::Error {
 }
 
 #[test]
-fn should_take_a_proved_state_with_the_height_that_proved_it() {
+fn should_take_a_proved_state_with_the_heights_that_proved_it() {
     let metadata = ResponseMetadata {
         height: 12,
+        core_chain_locked_height: 34,
         ..Default::default()
     };
     assert_eq!(
@@ -1300,7 +1300,8 @@ fn should_take_a_proved_state_with_the_height_that_proved_it() {
         ),
         OutpointRead::Proved {
             state: StoredAssetLockInfo::NotPresent,
-            height: 12
+            height: 12,
+            core_chain_locked_height: 34,
         }
     );
     assert_eq!(

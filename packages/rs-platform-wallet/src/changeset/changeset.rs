@@ -1411,21 +1411,49 @@ pub struct InvitationEntry {
     pub status: InvitationStatus,
 }
 
-/// Inviter-side invitation records emitted by `create_invitation` (and, later,
-/// reclaim + a status sync that flips `Created → Claimed`).
+/// Inviter-side invitation records. `create_invitation` emits a record in the
+/// changeset that stores its funding lock's `Built` row, before the broadcast,
+/// and removes it with that row when the lock provably never went out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvitationChangeSet {
-    /// Invitation records keyed by funding outpoint. Last write wins on merge.
+    /// Invitation records keyed by funding outpoint.
     pub invitations: BTreeMap<OutPoint, InvitationEntry>,
     /// Invitations removed from tracking.
     pub removed: BTreeSet<OutPoint>,
 }
 
+impl InvitationChangeSet {
+    /// Records `entry`.
+    pub fn record(entry: InvitationEntry) -> Self {
+        Self {
+            invitations: [(entry.out_point, entry)].into(),
+            removed: BTreeSet::new(),
+        }
+    }
+
+    /// Removes the invitation funded by `out_point`.
+    pub fn remove(out_point: OutPoint) -> Self {
+        Self {
+            invitations: BTreeMap::new(),
+            removed: [out_point].into(),
+        }
+    }
+}
+
 impl Merge for InvitationChangeSet {
+    /// The newer word for an outpoint wins, as in [`AssetLockChangeSet`]: a merged changeset never
+    /// carries both a record and a removal of one invitation. Backends apply records before
+    /// removals, so an invitation put back after its removal would otherwise be lost.
     fn merge(&mut self, other: Self) {
-        self.invitations.extend(other.invitations);
-        self.removed.extend(other.removed);
+        for (out_point, entry) in other.invitations {
+            self.removed.remove(&out_point);
+            self.invitations.insert(out_point, entry);
+        }
+        for out_point in other.removed {
+            self.invitations.remove(&out_point);
+            self.removed.insert(out_point);
+        }
     }
 
     fn is_empty(&self) -> bool {

@@ -65,17 +65,19 @@ impl FetchCurrent for ExtendedEpochInfo {
     ///
     /// 1. **Probe**: fetch the genesis epoch (explicit ascending start), and take
     ///    the current-epoch *hint* from the response metadata.
-    /// 2. **Confirm**: fetch two epochs ascending from the hint. Drive stores
-    ///    epoch `n + 1` as an empty tree until epoch `n + 1` starts, and an empty
-    ///    tree consumes query limit without contributing elements — so a
-    ///    single-epoch result is *proof* that the hint is the newest started
-    ///    epoch.
+    /// 2. **Confirm**: fetch the hinted epoch and the one above it, ascending
+    ///    from the hint. Drive stores epoch `n + 1` as an empty tree until epoch
+    ///    `n + 1` starts, and an empty tree consumes query limit without
+    ///    contributing elements — so a single-epoch result is *proof* that the
+    ///    epoch right above the hint has not started. The request is for two
+    ///    epochs, or for three where Drive can keep another key between them
+    ///    (see [`current_epoch_confirmation_query`]).
     ///
     /// # What is authenticated
     ///
     /// The metadata hint only shapes the second request; it is never trusted as
-    /// an answer. The returned epoch and the absence of any epoch above it both
-    /// come from the same quorum-signed GroveDB proof:
+    /// an answer. The returned epoch and the evidence that the epoch right above
+    /// it has not started both come from the same quorum-signed GroveDB proof:
     ///
     /// * A hint **above** the current epoch lands in the pre-created empty window
     ///   and provably matches nothing — [`Error::EpochNotFound`].
@@ -86,7 +88,7 @@ impl FetchCurrent for ExtendedEpochInfo {
     ///   [`StaleNodeError::Epoch`].
     ///
     /// The returned proof is the one from the confirming query, so it covers both
-    /// the epoch itself and the evidence that no later epoch has started.
+    /// the epoch itself and the evidence that the next epoch has not started.
     async fn fetch_current_with_metadata_and_proof(
         sdk: &Sdk,
     ) -> Result<(Self, ResponseMetadata, Proof), Error> {
@@ -94,8 +96,8 @@ impl FetchCurrent for ExtendedEpochInfo {
     }
 }
 
-/// Fetch the newest started epoch, proving that it is in fact the newest, with
-/// both queries under `settings` (the SDK's own when `None`).
+/// Fetch the current epoch, proving that the epoch right above it has not started,
+/// with both queries under `settings` (the SDK's own when `None`).
 ///
 /// See [`ExtendedEpochInfo::fetch_current_with_metadata_and_proof`] for the
 /// two-step protocol and its trust boundary.
@@ -128,9 +130,9 @@ pub(crate) async fn resolve_current_epoch(
             // Nothing at or above the candidate has started: the query landed in
             // Drive's pre-created empty epoch window.
             None => return Err(Error::EpochNotFound),
-            // The candidate is the newest epoch the proof shows as started, so
-            // the proof also covers the epoch above it and shows it as not
-            // started: the candidate is current.
+            // The candidate is the newest epoch the proof shows as started, and
+            // the query is wide enough to cover the epoch right above it, so the
+            // proof shows that one as not started: the candidate is current.
             Some(newest) if newest == candidate => {
                 let info = started.remove(&candidate).expect("key just observed");
                 return Ok((info, metadata, proof));
@@ -165,12 +167,20 @@ pub(crate) fn current_epoch_probe_query() -> LimitQuery<EpochQuery> {
 }
 
 /// Second step of [`ExtendedEpochInfo::fetch_current`]: fetch `candidate` and the
-/// epoch above it, so the proof shows whether `candidate` is the newest started
-/// epoch.
+/// epoch above it, so the proof shows whether the epoch right above `candidate`
+/// has started.
+///
+/// Drive stores an epoch under a two-byte key, its index plus
+/// [`EPOCH_KEY_OFFSET`](dpp::block::epoch::EPOCH_KEY_OFFSET), beside one-byte keys
+/// of the fee pools. A one-byte key can only sort between two epochs where the
+/// upper one begins a new leading byte, and there it takes a row of the proof's
+/// limit: a request for two would leave the upper epoch out although it has
+/// started. A third epoch in the limit makes room for both.
 pub(crate) fn current_epoch_confirmation_query(candidate: EpochIndex) -> LimitQuery<EpochQuery> {
+    let next_begins_a_leading_byte = candidate % 256 == 255;
     LimitQuery {
         query: EpochQuery::ascending_from(candidate),
-        limit: Some(2),
+        limit: Some(if next_begins_a_leading_byte { 3 } else { 2 }),
         start_info: None,
     }
 }
@@ -268,10 +278,11 @@ mod tests {
     /// starts that survive Drive's `+ EPOCH_KEY_OFFSET` key encoding without
     /// overflowing `u16`.
     ///
-    /// The confirmation query must also ask for *two* epochs: the second slot is
-    /// what turns "here is epoch n" into "epoch n is the newest started epoch",
-    /// because Drive's pre-created empty tree at `n + 1` consumes limit without
-    /// returning elements.
+    /// The confirmation query must also cover epoch `n + 1`: that is what turns
+    /// "here is epoch n" into "epoch n + 1 has not started", because Drive's
+    /// pre-created empty tree at `n + 1` consumes limit without returning
+    /// elements. Two epochs cover it, except before a new leading key byte, where
+    /// a pool key can take a row of the limit and three are needed.
     #[test]
     fn should_build_current_epoch_queries_verifiable_without_metadata() {
         let request_settings = RequestSettings::default();
@@ -286,8 +297,17 @@ mod tests {
         assert!(probe_v0.ascending);
         assert_eq!(probe_v0.count, 1);
 
-        // Step 2: the confirmation is ascending from the hint, two epochs wide.
-        for hint in [0u32, 42, u32::MAX] {
+        // Step 2: the confirmation is ascending from the hint, wide enough to
+        // cover the epoch above it.
+        for (hint, count) in [
+            (0u32, 2),
+            (42, 2),
+            (254, 2),
+            (255, 3),
+            (256, 2),
+            (27_391, 3),
+            (u32::MAX, 3),
+        ] {
             let metadata = dapi_grpc::platform::v0::ResponseMetadata {
                 epoch: hint,
                 ..Default::default()
@@ -303,10 +323,14 @@ mod tests {
             );
             assert!(v0.ascending);
             assert_eq!(
-                v0.count, 2,
-                "the confirmation query must cover the epoch above the hint"
+                v0.count, count,
+                "the confirmation query must cover the epoch above the hint {hint}"
             );
             assert_eq!(start_epoch, hint.min(MAX_EPOCH as u32));
+            assert!(
+                start_epoch + v0.count < u32::from(u16::MAX),
+                "a node refuses a query whose start and count reach u16::MAX"
+            );
             // Guard against overflow in Drive's prove/verify key encoding.
             u16::try_from(start_epoch)
                 .expect("start epoch fits u16")
@@ -339,10 +363,11 @@ mod mock_tests {
 
     /// Mock SDK where epochs `0..=newest_started` have started.
     ///
-    /// Each confirmation query is answered the way a real proof would answer it:
-    /// with the (at most two) started epochs at or above its start. Answering
-    /// with two is how the chain says "your start is stale"; answering with one
-    /// is how it says "your start is the newest".
+    /// Each confirmation query is answered the way a real proof would answer it
+    /// for these low epochs: with the (at most two) started epochs at or above
+    /// its start. Answering with two is how the chain says "your start is stale";
+    /// answering with one is how it says "the epoch above your start has not
+    /// started".
     async fn mock_sdk_with_started_epochs(newest_started: EpochIndex) -> Sdk {
         let mut sdk = SdkBuilder::new_mock().build().expect("build mock sdk");
 
@@ -439,6 +464,54 @@ mod mock_tests {
             1,
             "the epoch proven to be newer must win over the hinted one"
         );
+    }
+
+    /// The epoch turns over between the probe and the confirmation, across a pool
+    /// key. That key takes a row of the limit, so the proof of two epochs still
+    /// shows only the older one, and only a request for three shows the newer.
+    /// The requests are spelled out here, not built by the function under test.
+    #[tokio::test]
+    async fn should_advance_past_an_epoch_that_ends_at_a_pool_key() {
+        for ended in [27_391, 28_415, 29_183, 29_695] {
+            let newest = ended + 1;
+            let mut sdk = SdkBuilder::new_mock().build().expect("build mock sdk");
+            sdk.mock()
+                .expect_fetch::<ExtendedEpochInfo, _>(
+                    current_epoch_probe_query(),
+                    Some(epoch_at(GENESIS_EPOCH_INDEX)),
+                )
+                .await
+                .expect("register probe expectation");
+            for (start, count, started) in [
+                (GENESIS_EPOCH_INDEX, 2, vec![GENESIS_EPOCH_INDEX, ended]),
+                (ended, 2, vec![ended]),
+                (ended, 3, vec![ended, newest]),
+                (newest, 2, vec![newest]),
+            ] {
+                sdk.mock()
+                    .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+                        LimitQuery {
+                            query: EpochQuery::ascending_from(start),
+                            limit: Some(count),
+                            start_info: None,
+                        },
+                        Some(
+                            started
+                                .into_iter()
+                                .map(|index| (index, Some(epoch_at(index))))
+                                .collect(),
+                        ),
+                    )
+                    .await
+                    .expect("register confirmation expectation");
+            }
+
+            let epoch = ExtendedEpochInfo::fetch_current(&sdk)
+                .await
+                .expect("fetch current epoch");
+
+            assert_eq!(epoch.index(), newest);
+        }
     }
 
     /// A node that keeps hinting far below the tip cannot walk the SDK into

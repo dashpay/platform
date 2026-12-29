@@ -55,6 +55,8 @@ class StorageModel(
     val countFlow: (StorageCountsDao) -> Flow<Long>,
     val headline: (StorageRow) -> String,
     val subtitle: (StorageRow) -> String? = { null },
+    /** Columns holding a time in whole seconds, where Room's dates hold milliseconds. */
+    val secondsColumns: Set<String> = emptySet(),
 ) {
     /**
      * The columns the detail screen shows. Left out: the Core address
@@ -329,6 +331,18 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
             row.blob("outpoint")?.let { truncateMiddle(it.toHex(), 10, 8) } ?: "(input)"
         },
         subtitle = { row -> "input ${row.long("inputIndex") ?: 0}" },
+    ),
+    StorageModel(
+        name = "pendingOperations", displayName = "Pending Operations",
+        tableName = "pending_operations",
+        orderBy = "createdAt DESC", networkColumn = "networkRaw",
+        countFlow = { it.countPendingOperations() },
+        headline = { row -> row.blob("operationId")?.toHex() ?: "(operation)" },
+        // What the row means is Rust's to say (Wallet → Pending Operations);
+        // the body is not decoded here.
+        subtitle = { row -> if (row.bool("isOpen")) "open" else "closed" },
+        // Rust's times, kept as it gave them.
+        secondsColumns = setOf("createdAt", "closedAt"),
     ),
     StorageModel(
         name = "assetLocks", displayName = "Asset Locks", tableName = "asset_locks",

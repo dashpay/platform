@@ -1026,13 +1026,13 @@ async fn should_resume_from_the_rows_what_a_kill_at_each_stage_leaves() {
             .resolve(&Reads::in_block(77, 0), &fixture.wallet, id, None)
             .await
             .expect("resolved");
-        assert_eq!(*reached.lock().expect("stages"), Stage::ALL);
+        assert_eq!(*reached.lock().expect("stages"), Stage::OF_THE_ENGINE);
         assert_eq!(fixture.events.seen().len(), 1);
         assert!(fixture.manager.shutdown().await.all_clean());
         id
     };
 
-    for stage in Stage::ALL {
+    for stage in Stage::OF_THE_ENGINE {
         let copy = killed
             .lock()
             .expect("copies")
@@ -1050,6 +1050,9 @@ async fn should_resume_from_the_rows_what_a_kill_at_each_stage_leaves() {
         let listed = restarted.listed();
 
         match stage {
+            Stage::LockRowStored | Stage::LockBroadcast | Stage::LockProved => {
+                unreachable!("no asset lock pays for this operation")
+            }
             // Nothing left the wallet: the record is gone, and what it held
             // is free for the request to be made again.
             Stage::Reserved | Stage::BytesStored => {

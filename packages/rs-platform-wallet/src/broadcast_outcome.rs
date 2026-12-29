@@ -85,9 +85,8 @@ pub(crate) struct TrackedBroadcast {
     /// spends stays held.
     ///
     /// `None` after an earlier dispatch that may have been delivered: the later refusal can be
-    /// its effect (the nullifiers it spent), so the result is still to be waited for and the
-    /// refusal must not be shown as the reason.
-    #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+    /// its effect (the nullifiers it spent, the address nonce it used), so the result is still
+    /// to be waited for and the refusal must not be shown as the reason.
     pub(crate) refusal: Option<Box<ConsensusError>>,
 }
 
@@ -171,13 +170,27 @@ pub(crate) async fn broadcast_stored_checked<E>(
     check: impl FnMut() -> Result<(), E>,
     platform_version: &PlatformVersion,
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+    broadcast_stored_tracked(sdk, transition, raw, settings, check, platform_version)
+        .await
+        .map(|broadcast| broadcast.delivery)
+}
+
+/// [`broadcast_stored_checked`], with the refusal that ended the dispatches when it is their
+/// reason ([`TrackedBroadcast::refusal`]).
+pub(crate) async fn broadcast_stored_tracked<E>(
+    sdk: &dash_sdk::Sdk,
+    transition: &StateTransition,
+    raw: &RawStateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+    platform_version: &PlatformVersion,
+) -> Result<TrackedBroadcast, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(transition, dispatches, check, || {
         sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
     })
     .await
-    .map(|broadcast| broadcast.delivery)
 }
 
 /// Track the admitting node while checking the creation fee schedule before each attempt.
@@ -268,6 +281,22 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
 {
+    track_broadcast(state_transition, dispatches, dispatch)
+        .await
+        .delivery
+}
+
+/// [`track_delivery`], with the refusal that is the reason ([`TrackedBroadcast::refusal`]).
+#[cfg(test)]
+pub(crate) async fn track_broadcast<F, Fut>(
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatches: usize,
+    dispatch: F,
+) -> TrackedBroadcast
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
     track_delivery_checked(
         state_transition,
         dispatches,
@@ -275,10 +304,7 @@ where
         dispatch,
     )
     .await
-    .map_or_else(
-        |stopped| match stopped.error {},
-        |broadcast| broadcast.delivery,
-    )
+    .unwrap_or_else(|stopped| match stopped.error {})
 }
 
 async fn track_delivery_checked<E, C, F, Fut>(
@@ -405,13 +431,19 @@ fn is_address_nonce_ahead(
 
 #[cfg(test)]
 pub(crate) mod test_sdks {
+    use dash_sdk::dapi_grpc::tonic::{
+        metadata::{MetadataMap, MetadataValue},
+        Code, Status,
+    };
     use dash_sdk::dpp::dashcore::Network;
     use dash_sdk::dpp::prelude::CoreBlockHeight;
     use dash_sdk::error::ContextProviderError;
     use dash_sdk::platform::ContextProvider;
     use dash_sdk::sdk::AddressList;
+    use dpp::consensus::ConsensusError;
     use dpp::data_contract::{DataContract, TokenConfiguration};
     use dpp::prelude::Identifier;
+    use dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dpp::version::PlatformVersion;
     use std::str::FromStr;
     use std::sync::Arc;
@@ -422,13 +454,7 @@ pub(crate) mod test_sdks {
             ExecutionResponse, ExecutionResult,
         },
         dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse,
-        dash_sdk::dapi_grpc::tonic::{
-            metadata::{MetadataMap, MetadataValue},
-            Code, Status,
-        },
         dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition,
-        dpp::consensus::ConsensusError,
-        dpp::serialization::PlatformSerializableWithPlatformVersion,
         dpp::state_transition::StateTransition,
     };
 
@@ -500,13 +526,8 @@ pub(crate) mod test_sdks {
             .collect::<AddressList>())
     }
 
-    /// A mock SDK whose node refuses `transition` with `refusal` as it is sent, and answers
-    /// nothing else.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn sdk_refusing(
-        transition: &StateTransition,
-        refusal: &ConsensusError,
-    ) -> dash_sdk::Sdk {
+    /// What a node answers a broadcast it refuses with `refusal` as it arrives.
+    pub(crate) fn refusal_status(refusal: &ConsensusError) -> Status {
         let bytes = refusal
             .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
             .unwrap();
@@ -515,11 +536,20 @@ pub(crate) mod test_sdks {
             "dash-serialized-consensus-error-bin",
             MetadataValue::from_bytes(&bytes),
         );
-        let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
+        Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata)
+    }
+
+    /// A mock SDK whose node refuses `transition` with `refusal` as it is sent, and answers
+    /// nothing else.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn sdk_refusing(
+        transition: &StateTransition,
+        refusal: &ConsensusError,
+    ) -> dash_sdk::Sdk {
         sdk_answering(
             transition,
             Err(ExecutionError {
-                inner: DapiClientError::Transport(TransportError::Grpc(status)),
+                inner: DapiClientError::Transport(TransportError::Grpc(refusal_status(refusal))),
                 possibly_accepted: false,
                 retries: 0,
                 address: None,

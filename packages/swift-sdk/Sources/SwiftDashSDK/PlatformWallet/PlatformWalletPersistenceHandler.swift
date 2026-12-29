@@ -1128,11 +1128,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// keys via the same `encodeOutPoint` display form the upsert stores (the
     /// T1 seam), so an upsert and a later removal of the same outpoint match.
     /// Returns `true` iff every upsert/removal was applied. A `false` return
-    /// drives the callback to signal `store()` failure so the Rust caller
-    /// (`create_invitation`) surfaces a funded-but-unrecorded voucher instead of
-    /// reporting success — SwiftData is the sole UI source (no Rust→Swift
-    /// rehydrate), so a silently skipped upsert would make a funded invitation
-    /// vanish from the Sent list with no trace.
+    /// drives the callback to signal `store()` failure, and `create_invitation`
+    /// then does not send the funding transaction: it stores the invitation in
+    /// one round with its asset lock and address pool before the broadcast.
+    /// SwiftData is the sole UI source (no Rust→Swift rehydrate), so a silently
+    /// skipped upsert would fund an invitation missing from the Sent list.
     func persistInvitations(
         walletId: Data,
         upserts: [InvitationEntrySnapshot],
@@ -12135,10 +12135,9 @@ private func persistTokenBalancesCallback(
 /// reclaim its buffers the moment we return. Mirrors `persistAssetLocksCallback`.
 /// Returns 0 when every invitation mutation was staged successfully. Returns
 /// nonzero when any write was skipped, which fails the Rust persistence round
-/// and rolls back the changeset — safe here because the invitation round is
-/// invitation-only, so no unrelated writes are discarded — and lets
-/// `create_invitation` surface the failure instead of reporting a voucher that
-/// never reached SwiftData.
+/// and rolls back the changeset, the invitation's asset lock and address pool
+/// with it: all of them are stored or none, and `create_invitation` sends
+/// nothing it could not store.
 private func persistInvitationsCallback(
     context: UnsafeMutableRawPointer?,
     walletIdPtr: UnsafePointer<UInt8>?,
@@ -12188,8 +12187,7 @@ private func persistInvitationsCallback(
     }
 
     // Signal failure (nonzero) so the Rust `store()` returns Err and
-    // `create_invitation` surfaces a funded-but-unrecorded voucher instead of
-    // reporting success.
+    // `create_invitation` does not fund an invitation that is not stored.
     return handler.persistInvitations(walletId: walletId, upserts: upserts, removed: removed) ? 0 : 1
 }
 

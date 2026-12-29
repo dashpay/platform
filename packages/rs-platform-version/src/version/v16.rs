@@ -1051,9 +1051,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     their flat fee plus the archive fee as gas wanted.
 ///
 /// 33. **Epoch query bounds**. Storage pool updates match balances by two-byte epoch key.
-///     Epoch reads and proofs exclude pool root keys before applying row limits, including
-///     descending reads through epoch zero (`CREDIT_POOL_METHOD_VERSIONS_V2` and
-///     `DRIVE_VERIFY_METHOD_VERSIONS_V5`).
+///     Epoch reads and proofs of finalized epochs exclude pool root keys before applying row
+///     limits, including descending reads through epoch zero
+///     (`CREDIT_POOL_METHOD_VERSIONS_V2` and `DRIVE_VERIFY_METHOD_VERSIONS_V5`).
+///     `getEpochsInfo` proofs keep the query of every earlier version, which released clients
+///     verify them with. There a pool root key between two epochs takes a row of the limit, so
+///     a proved page across one can be an epoch short.
 ///
 /// 34. **Batch content rules and contract nonce validation 1**. Batch `revision` 1 checks
 ///     the item count before reading any identity contract nonce. Each item must fit the
@@ -1384,6 +1387,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     refused with `InvalidDocumentTransitionActionError` (10404) without reading a document:
 ///     such a type stores none (batch `transform_into_action` 3). Before this version the read
 ///     itself failed with an internal error, since Drive refuses to fetch such a document by id.
+///
+/// 60. **What is priced at 0 is free**. `remove_from_identity_balance` 1 (`DRIVE_VERSION_V11`)
+///     estimates a removal of 0 credits as one of 1 credit. An estimate starts from the largest
+///     balance there can be, so generation 0 failed to estimate a removal of 0, which it applies,
+///     and a purchase at 0 ended in an internal error.
+///     - A document whose `$price` is 0 is bought for 0 credits: the buyer pays only the fees.
+///       Before this version that worked only where the buyer itself owed a purchase action fee,
+///       which merges with the price into one removal. Documents already priced at 0 are free
+///       from the upgrade on. A document without a price stays not for sale
+///       (`DocumentNotForSaleError`, 40108), and a transfer to its owner removes the price.
+///     - So is a token priced at 0, by a direct purchase of an identity other than the contract
+///       owner, into its balance or into the shielded pool.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
@@ -1399,7 +1414,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         }),
         evidence: PLATFORM_V15.consensus.evidence,
     },
-    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword, and update_contract 4 and update_description 1 delete the search entries of what a contract no longer lists (note 51); create_key_tree_with_keys 1 lists a masternode identity by its owner and payout keys (note 53); the time_range_ttl methods are Some(0): the queue of time range windows, what a write adds to it and prepays, and the removal of expired windows (note 58)
+    drive: DRIVE_VERSION_V11, // changed: remove_from_identity_balance 1 estimates a removal of 0 credits (note 60), pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword, and update_contract 4 and update_description 1 delete the search entries of what a contract no longer lists (note 51); create_key_tree_with_keys 1 lists a masternode identity by its owner and payout keys (note 53); the time_range_ttl methods are Some(0): the queue of time range windows, what a write adds to it and prepays, and the removal of expired windows (note 58)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: process_batch: Some(0) executes multi-item V1 batches atomically (note 34), witness handling and consensus parameters (note 48), execute_event 3 pays storage refunds only to registered identities and validate_fees_of_event 2 reserves the balance reads (note 44). masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19); drain_expired_time_range_windows Some(0) removes expired time range windows after a block's state transitions (note 58)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action

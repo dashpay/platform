@@ -1,5 +1,8 @@
 use super::*;
-use crate::changeset::{CoreChangeSet, IdentityChangeSet, IdentityEntry, PersistenceErrorKind};
+use crate::changeset::{
+    CoreChangeSet, IdentityChangeSet, IdentityEntry, InvitationChangeSet, InvitationEntry,
+    InvitationStatus, PersistenceErrorKind,
+};
 use crate::test_support::prelude::*;
 use crate::test_support::{GatedPersister, RecordedWrite, RecordingPersister};
 use crate::wallet::identity::{ManagedIdentity, PaymentEntry, PaymentStatus};
@@ -73,6 +76,42 @@ fn should_write_what_it_owes_before_anything_later() {
     assert_eq!(heights(&backend, &WALLET), [1, 2, 3, 4]);
     on(&queue, WALLET).settle().unwrap();
     assert_eq!(heights(&backend, &WALLET), [1, 2, 3, 4], "nothing is owed");
+}
+
+/// An invitation recorded and then removed is gone however late the store takes either change.
+#[test]
+fn should_leave_no_invitation_when_its_removal_is_owed_behind_its_record() {
+    let out_point = OutPoint::new(dashcore::Txid::from_byte_array([7; 32]), 0);
+    let record = InvitationChangeSet::record(InvitationEntry {
+        out_point,
+        funding_index: 0,
+        amount_duffs: 1_000_000,
+        expiry_unix: 1,
+        created_at_secs: 1,
+        has_inviter: false,
+        status: InvitationStatus::Created,
+    });
+    let removal = InvitationChangeSet::remove(out_point);
+    let (backend, queue) = queue();
+    backend.refuse_stores(Some(PersistenceErrorKind::Transient));
+    for change in [&record, &removal] {
+        on(&queue, WALLET)
+            .commit_or_owe(PlatformWalletChangeSet {
+                invitations: Some(change.clone()),
+                ..Default::default()
+            })
+            .unwrap_err();
+    }
+
+    backend.refuse_stores(None);
+    on(&queue, WALLET).settle().unwrap();
+
+    let written: Vec<_> = backend
+        .committed(&WALLET)
+        .into_iter()
+        .filter_map(|changeset| changeset.invitations)
+        .collect();
+    assert_eq!(written, [record, removal], "the removal is the last write");
 }
 
 /// Nobody knows whether an unsettled change is on disk, so it is written again

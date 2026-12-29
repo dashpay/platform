@@ -207,10 +207,11 @@ class TrackedMasternodePersistenceTest {
     }
 
     /**
-     * A version 28 store, built from its exported schema, opens at version 29
-     * with an empty tracked-masternode table that takes a set. Room checks
-     * the migrated schema against version 29 when it opens.
-     * `DashDatabaseMigrationTest` covers the same step on a device.
+     * A version 28 store, built from its exported schema, opens at the
+     * current version with an empty tracked-masternode table that takes a set.
+     * Version 29 adds that table; the step after it only adds tables. Room
+     * checks the migrated schema against the current version when it opens.
+     * `DashDatabaseMigrationTest` covers the 28 to 29 step alone on a device.
      */
     @Test
     fun shouldOpenAVersion28StoreWithAnEmptyTrackedMasternodeTable() = runTest {
@@ -248,10 +249,10 @@ class TrackedMasternodePersistenceTest {
 
             val migrated = Room.databaseBuilder(context, DashDatabase::class.java, file.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(DashDatabase.MIGRATION_28_29)
+                .addMigrations(DashDatabase.MIGRATION_28_29, DashDatabase.MIGRATION_29_30)
                 .build()
             try {
-                assertEquals(29, migrated.openHelper.readableDatabase.version)
+                assertEquals(30, migrated.openHelper.readableDatabase.version)
                 // What the store held is still there.
                 assertEquals(1, migrated.platformP2pqkhAddressDao().byWallet(walletId).size)
                 // The new table is empty and takes a set.
