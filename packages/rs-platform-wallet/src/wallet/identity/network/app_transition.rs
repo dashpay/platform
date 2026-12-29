@@ -66,6 +66,7 @@ use super::update::{
     refuse_added_keys_the_network_refuses, refuse_keys_the_identity_already_holds,
 };
 use super::IdentityWallet;
+use crate::broadcast_outcome::wait_refusal_cause;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::refuse_deprecated_addresses;
 use crate::WalletResult;
@@ -906,13 +907,10 @@ fn refusal_outcome(error: &dash_sdk::Error) -> Option<AppTransitionOutcome> {
     }
 }
 
-/// The consensus error a node says the transition ended with in its block, unproved.
+/// The consensus error a node says the transition ended with in its block, unproved, settled or
+/// left unconfirmed by the SDK alike: only a proved code read on its own decides the outcome.
 fn result_refusal(error: &dash_sdk::Error) -> Option<&ConsensusError> {
-    match error {
-        dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.cause.as_ref(),
-        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => result_refusal(inner),
-        _ => None,
-    }
+    wait_refusal_cause(error)
 }
 
 fn consensus_outcome(error: &ConsensusError) -> AppTransitionOutcome {

@@ -58,9 +58,9 @@ impl ContractFeeClaimTransitionActionV0 {
             BTreeMap::from([(value.owner_id, owed)]),
             vec![],
         );
-        action.fee_share_settlement = Some(ContractFeeShareClaimSettlement {
-            holding_after_claim,
-        });
+        action.fee_share_settlement = Some(
+            ContractFeeShareClaimSettlement::of_holding_after_claim(holding_after_claim),
+        );
         action
     }
 }

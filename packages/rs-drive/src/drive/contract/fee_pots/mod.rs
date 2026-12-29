@@ -10,10 +10,10 @@
 //! [64] DataContractDocuments -> <contract id> -> [2] the contract's other tree
 //!     ├── [32] last claim of the owner pot       Item(epoch u16 BE | time u64 BE | claimant id)
 //!     ├── [80] fee shares, only for a contract that declares them (`config.feeShares`)
-//!     │   ├── [H] holdings -> <identity id> -> Item(shares u32 BE | settled index u64 BE |
-//!     │   │                                         unclaimed credits u64 BE)
+//!     │   ├── [H] holdings -> <identity id> -> Item(shares u32 BE | settled index u128 BE |
+//!     │   │                                         unclaimed credits u64 BE), 28 bytes
 //!     │   ├── [O] offers   (empty tree)
-//!     │   └── [P] paid out Item(credits u64 BE)
+//!     │   └── [P] paid out Item(credits u128 BE), 16 bytes
 //!     └── [96] last claim of the moderators pot  Item(epoch u16 BE | time u64 BE | claimant id)
 //! ```
 //!
@@ -37,6 +37,13 @@
 //! itself, whenever it is owed something. The arithmetic is dpp's
 //! (`data_contract::config::fee_shares::accounting`). No protocol version admits a contract
 //! that declares fee shares yet, and nothing moves a share.
+//!
+//! What was paid out and a holding's settled index are 128 bits wide, where every amount of
+//! credits is 64. They count what the pot took in over the contract's whole life, and the same
+//! credits come back into a pot as fees after they were claimed, so neither is bounded by the
+//! credits that exist: at 64 bits a pot that turned over about 184 million Dash would have
+//! stopped paying for good. What is unclaimed and what a holding is owed never exceed the pot
+//! and stay credits.
 
 #[cfg(feature = "server")]
 mod add_to_contract_fee_pot;

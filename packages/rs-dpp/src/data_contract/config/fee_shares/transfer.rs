@@ -6,14 +6,19 @@
 
 use crate::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
 use crate::data_contract::config::fee_shares::accounting::{
-    ContractFeeShareHolding, FeeSharesAccountingError,
+    ContractFeeShareHolding, FeeSharesAccountingError, FeeSharesIndex,
 };
 use crate::data_contract::config::fee_shares::ContractFeeShares;
 use crate::identity::TimestampMillis;
+#[cfg(feature = "json-conversion")]
+use crate::serialization::json_safe_fields;
 use platform_value::Identifier;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Why a transfer of fee shares cannot be computed.
+/// Why a transfer of fee shares cannot be computed. Every one of these is state that nothing
+/// writes, or a transfer whose sender's shares were not checked first: a caller on a block's
+/// path treats it as an internal error, never as a refusal of the transition.
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeeShareTransferError {
     /// A holding could not be settled at the index.
@@ -37,18 +42,6 @@ pub enum FeeShareTransferError {
         /// The shares the transfer moves.
         shares: u32,
     },
-}
-
-impl FeeShareTransferError {
-    /// Whether an amount of the accounting did not fit, as opposed to state that holds what
-    /// nothing writes or a transfer its sender cannot make.
-    pub fn is_overflow(&self) -> bool {
-        match self {
-            FeeShareTransferError::Accounting(error) => error.is_overflow(),
-            FeeShareTransferError::NotEnoughShares { .. }
-            | FeeShareTransferError::TooManyShares { .. } => false,
-        }
-    }
 }
 
 /// What a transfer leaves of the holding it took shares from.
@@ -80,6 +73,32 @@ pub struct FeeShareTransferSettlement {
     pub recipient: ContractFeeShareHolding,
 }
 
+/// The state the proof of a transfer of fee shares shows, at the block the proof is of: the
+/// holdings of the two identities the transfer names.
+///
+/// It is the affected state, not evidence that the transfer executed. A transfer leaves both
+/// holdings settled at one index, but so does any later transfer or claim of either, and a
+/// holding names neither the transfer's nonce nor how many shares it moved. Whether the
+/// transfer executed is what the receipt of its transaction says, and what the block moved is
+/// the difference between this state and the state before the block.
+#[cfg_attr(feature = "json-conversion", json_safe_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractFeeShareTransferState {
+    /// The contract whose fee shares the transfer names
+    pub contract_id: Identifier,
+    /// The identity that signed the transfer
+    pub sender_id: Identifier,
+    /// The sender's holding of the contract's fee shares, `None` when it holds none: a sender
+    /// the transfer left with no shares and nothing unclaimed is removed
+    pub sender_holding: Option<ContractFeeShareHolding>,
+    /// The identity the transfer names as its recipient
+    pub recipient_id: Identifier,
+    /// The recipient's holding of the contract's fee shares, `None` when it holds none, as
+    /// before the transfer reaches an identity that never held any
+    pub recipient_holding: Option<ContractFeeShareHolding>,
+}
+
 impl ContractFeeShareHolding {
     /// The transfer of `shares` of this holding's shares to `recipient`, the holding the
     /// recipient has (`None` for an identity without one), at `index`.
@@ -95,7 +114,7 @@ impl ContractFeeShareHolding {
         &self,
         shares: u32,
         recipient: Option<&ContractFeeShareHolding>,
-        index: u64,
+        index: FeeSharesIndex,
     ) -> Result<FeeShareTransferSettlement, FeeShareTransferError> {
         let settled_sender = self.settled_at(index)?;
         let sender_shares = settled_sender.shares.checked_sub(shares).ok_or(
@@ -170,7 +189,11 @@ mod tests {
         ContractFeeShareAllocation, FeeShareReleaseRule, GradualFeeShareRelease,
     };
 
-    fn holding(shares: u32, settled_index: u64, unclaimed: u64) -> ContractFeeShareHolding {
+    fn holding(
+        shares: u32,
+        settled_index: FeeSharesIndex,
+        unclaimed: u64,
+    ) -> ContractFeeShareHolding {
         ContractFeeShareHolding {
             shares,
             settled_index,
@@ -181,7 +204,7 @@ mod tests {
     fn owed_together(
         sender: Option<ContractFeeShareHolding>,
         recipient: Option<ContractFeeShareHolding>,
-        index: u64,
+        index: FeeSharesIndex,
     ) -> u64 {
         [sender, recipient]
             .into_iter()
@@ -269,56 +292,65 @@ mod tests {
 
     #[test]
     fn should_refuse_a_transfer_of_more_shares_than_the_sender_holds() {
-        let error = holding(5, 0, 0)
-            .transferred_at(6, None, 0)
-            .expect_err("the sender has 5");
         assert_eq!(
-            error,
-            FeeShareTransferError::NotEnoughShares { held: 5, shares: 6 }
+            holding(5, 0, 0).transferred_at(6, None, 0),
+            Err(FeeShareTransferError::NotEnoughShares { held: 5, shares: 6 })
         );
-        assert!(!error.is_overflow());
     }
 
     #[test]
     fn should_refuse_a_recipient_holding_more_shares_than_32_bits_count() {
-        let error = holding(5, 0, 0)
-            .transferred_at(5, Some(&holding(u32::MAX - 4, 0, 0)), 0)
-            .expect_err("the recipient cannot take 5 more");
         assert_eq!(
-            error,
-            FeeShareTransferError::TooManyShares {
+            holding(5, 0, 0).transferred_at(5, Some(&holding(u32::MAX - 4, 0, 0)), 0),
+            Err(FeeShareTransferError::TooManyShares {
                 held: u32::MAX - 4,
                 shares: 5
-            }
+            })
         );
-        assert!(!error.is_overflow());
         // The most that fits.
         assert!(holding(5, 0, 0)
             .transferred_at(4, Some(&holding(u32::MAX - 4, 0, 0)), 0)
             .is_ok());
     }
 
+    /// Whatever the values are, an amount that does not fit is an error and never a panic:
+    /// such state is what nothing writes.
     #[test]
-    fn should_report_an_amount_that_does_not_fit_as_an_overflow_and_never_panic() {
+    fn should_report_state_nothing_writes_as_an_error_and_never_panic() {
         // The sender's unclaimed credits do not fit.
-        let error = holding(2, 0, 0)
-            .transferred_at(1, None, u64::MAX)
-            .expect_err("owed does not fit");
         assert_eq!(
-            error,
-            FeeShareTransferError::Accounting(FeeSharesAccountingError::OwedOverflow)
+            holding(2, 0, 0).transferred_at(1, None, u128::from(u64::MAX)),
+            Err(FeeShareTransferError::Accounting(
+                FeeSharesAccountingError::OwedOverflow
+            ))
         );
-        assert!(error.is_overflow());
         // The recipient's do not.
-        let error = holding(1, u64::MAX, 0)
-            .transferred_at(1, Some(&holding(2, 0, 0)), u64::MAX)
-            .expect_err("owed does not fit");
-        assert!(error.is_overflow());
-        // A holding settled above the index is state nothing writes, not an overflow.
-        let error = holding(1, 8, 0)
-            .transferred_at(1, None, 7)
-            .expect_err("settled above the index");
-        assert!(!error.is_overflow());
+        assert_eq!(
+            holding(1, u128::MAX, 0).transferred_at(1, Some(&holding(2, 0, 0)), u128::MAX),
+            Err(FeeShareTransferError::Accounting(
+                FeeSharesAccountingError::OwedOverflow
+            ))
+        );
+        // A holding settled above the index.
+        assert_eq!(
+            holding(1, 8, 0).transferred_at(1, None, 7),
+            Err(FeeShareTransferError::Accounting(
+                FeeSharesAccountingError::SettledAboveIndex {
+                    settled_index: 8,
+                    index: 7
+                }
+            ))
+        );
+        // The index and the settled index are 128 bits wide: above 64 they settle as below.
+        let above = u128::from(u64::MAX) + 5;
+        let settlement = holding(10, above - 2, 0)
+            .transferred_at(4, None, above)
+            .expect("the transfer settles");
+        assert_eq!(
+            settlement.sender,
+            FeeShareHoldingAfterTransfer::Updated(holding(6, above, 20))
+        );
+        assert_eq!(settlement.recipient, holding(4, above, 0));
     }
 
     fn declaration() -> ContractFeeShares {

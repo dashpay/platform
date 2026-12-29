@@ -9,9 +9,8 @@ use crate::execution::validation::state_transition::state_transitions::batch::tr
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::contract_moderation::FeeShareTransferToOurselfError;
 use dpp::consensus::state::contract_moderation::{
-    ContractFeeSharesAmountOverflowError, ContractFeeSharesLockedError,
-    ContractFeeSharesNotDeclaredError, FeeShareHoldingInsufficientError,
-    FeeSharesNotReleasedError,
+    ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+    FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
 };
 use dpp::consensus::state::identity::RecipientIdentityDoesNotExistError;
 use dpp::consensus::ConsensusError;
@@ -41,17 +40,17 @@ pub(super) const FEE_SHARES_READS: usize = 4;
 /// fee shares of `contract` to the recipient.
 ///
 /// Read from the contract alone, in the mempool and in a block:
-/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41127);
+/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126);
 /// * the recipient is not the signer. The batch's pure-data rules refuse that without a fee
 ///   before any action is built; it is refused here too, so that no action ever writes one
 ///   holding twice.
 ///
 /// Then, only with `validate_against_state`, in this order, each read billed:
 /// * the block time has reached the contract's `lockedUntil`
-///   (`ContractFeeSharesLockedError`, 41129), before anything is read;
-/// * the signer holds at least `shares` shares (`FeeShareHoldingInsufficientError`, 41128):
+///   (`ContractFeeSharesLockedError`, 41128), before anything is read;
+/// * the signer holds at least `shares` shares (`FeeShareHoldingInsufficientError`, 41127):
 ///   its holding is read, and an identity without one holds none;
-/// * no more than its free shares move (`FeeSharesNotReleasedError`, 41130): what it holds
+/// * no more than its free shares move (`FeeSharesNotReleasedError`, 41129): what it holds
 ///   less what the release rule of its original allocation still locks at the block time, which
 ///   is nothing for an identity the declaration allocates nothing to. Shares that changed hands
 ///   are free, and an original holder may move the shares it received on top of what its rule
@@ -192,31 +191,21 @@ pub(super) fn transform_share_transfer_transition_v0(
     )?;
     execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
 
-    // A value that does not fit is the signer's to be told about, as a consensus error. State
-    // that holds what nothing writes (no shares, a holding settled above the index, a
-    // recipient holding more shares than exist) is not.
+    // The checks above leave nothing the accounting can refuse: the signer holds the shares,
+    // the holdings of a contract add up to its shares, and what a holding is owed is never
+    // more than the pot holds. An error here is state that nothing writes, an internal error,
+    // never a refusal of the transfer.
     let corrupted = |description: String| {
-        Err(Error::Execution(ExecutionError::CorruptedDriveResponse(
-            format!(
-                "the transfer of {} fee shares of contract {} from {} to {} cannot be accounted: {}",
-                shares, contract_id, owner_id, recipient_id, description
-            ),
+        Error::Execution(ExecutionError::CorruptedDriveResponse(format!(
+            "the transfer of {} fee shares of contract {} from {} to {} cannot be accounted: {}",
+            shares, contract_id, owner_id, recipient_id, description
         )))
     };
-    let index = match fee_shares_index(pot_credits, paid_out, fee_shares.total()) {
-        Ok(index) => index,
-        Err(error) if error.is_overflow() => {
-            return refuse(ContractFeeSharesAmountOverflowError::new(contract_id, owner_id).into())
-        }
-        Err(error) => return corrupted(error.to_string()),
-    };
-    let settlement = match holding.transferred_at(shares, recipient_holding.as_ref(), index) {
-        Ok(settlement) => settlement,
-        Err(error) if error.is_overflow() => {
-            return refuse(ContractFeeSharesAmountOverflowError::new(contract_id, owner_id).into())
-        }
-        Err(error) => return corrupted(error.to_string()),
-    };
+    let index = fee_shares_index(pot_credits, paid_out, fee_shares.total())
+        .map_err(|error| corrupted(error.to_string()))?;
+    let settlement = holding
+        .transferred_at(shares, recipient_holding.as_ref(), index)
+        .map_err(|error| corrupted(error.to_string()))?;
 
     Ok(ConsensusValidationResult::new_with_data(
         BatchedTransitionAction::ShareAction(ShareTransitionAction::TransferAction(

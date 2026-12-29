@@ -26,6 +26,7 @@ use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
 use super::policy::ResumePolicy;
 use super::record::{
     CannotLandReason, DispatchState, LandedBy, OperationId, OperationState, PendingOperation,
+    PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
@@ -447,7 +448,8 @@ impl Outbox {
                 Attribution::NotLanded
                 | Attribution::Unknown
                 | Attribution::InputConsumed { .. }
-                | Attribution::ReadBehind => {}
+                | Attribution::ReadBehind
+                | Attribution::FailedPaid { .. } => {}
             }
         }
 
@@ -480,8 +482,11 @@ impl Outbox {
         }
         Ok(match Self::judge(source, context, record, lookups).await? {
             // No attempt executed and none can: what is known of the
-            // operation is the failure it paid for.
-            Finding::Outcome(OperationState::CannotLand { .. }) => Finding::Outcome(failed_paid),
+            // operation is the failure it paid for, with the code its block
+            // gives.
+            Finding::Outcome(
+                OperationState::CannotLand { .. } | OperationState::FailedPaid { .. },
+            ) => Finding::Outcome(failed_paid),
             Finding::StillPossible => Finding::AttemptFailedPaid(failure),
             found @ (Finding::Outcome(_)
             | Finding::AttemptFailedPaid(_)
@@ -640,6 +645,7 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
+                    Attribution::FailedPaid { by_height } => failed_paid_by(by_height),
                     // The engine's own read already gave the height.
                     Attribution::Unknown | Attribution::InputConsumed { .. } => {
                         return Ok(consumed_unattributed(record, consumed_by_height, lookups))
@@ -662,6 +668,7 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
+                    Attribution::FailedPaid { by_height } => failed_paid_by(by_height),
                     // Nothing shows the input consumed, and a read that was
                     // behind shows as little as one that could not tell.
                     Attribution::Unknown | Attribution::ReadBehind => {
@@ -678,6 +685,15 @@ impl Outbox {
             Err(error) => return Err(ResolveError::Source(error)),
         };
         Ok(Finding::Outcome(outcome))
+    }
+}
+
+/// The outcome of an operation whose handler found, without the block, that it
+/// failed and paid for it by `height`.
+fn failed_paid_by(height: u64) -> OperationState {
+    OperationState::FailedPaid {
+        height,
+        code: PAID_FAILURE_CODE_NOT_KNOWN,
     }
 }
 

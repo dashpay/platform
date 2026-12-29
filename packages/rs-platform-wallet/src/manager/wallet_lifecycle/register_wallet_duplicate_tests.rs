@@ -307,3 +307,49 @@ async fn fences_do_not_leak_between_different_wallets() {
 
     assert_eq!(second.generation().in_broadcast_conflict(&tx), None);
 }
+
+/// The store still holds the blocks the fork replaced, and the fork is owed by the commits of the
+/// wallet that was removed. One created from the same seed has to wait, as a loaded one does.
+#[tokio::test]
+async fn should_not_create_a_removed_wallet_again_before_the_store_answered_its_fork() {
+    let manager = make_manager();
+    let create = async || {
+        manager
+            .create_wallet_from_mnemonic(
+                TEST_MNEMONIC,
+                "",
+                Network::Testnet,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+    };
+    let wallet_id = create().await.unwrap().wallet_id();
+    manager
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&wallet_id)
+        .rewind_barrier
+        .note_truncated();
+    manager.remove_wallet(&wallet_id).await.unwrap();
+
+    assert_matches!(
+        create().await.unwrap_err(),
+        PlatformWalletError::PersisterLoad(ref source) if source.is_transient()
+    );
+    assert!(manager
+        .wallet_manager
+        .read()
+        .await
+        .get_wallet(&wallet_id)
+        .is_none());
+
+    manager
+        .durable_cursors
+        .retired()
+        .get_mut(&wallet_id)
+        .unwrap()
+        .forks_in_flight = 0;
+    create().await.unwrap();
+}

@@ -6,13 +6,13 @@ use crate::drive::contract::paths::{
 };
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
-use crate::error::fee::FeeError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::fees::op::LowLevelDriveOperation::GroveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::grove_operations::DirectQueryType;
 use dpp::balances::credits::Credits;
+use dpp::data_contract::config::fee_shares::accounting::fee_shares_paid_out_after;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::batch::QualifiedGroveDbOp;
@@ -54,15 +54,18 @@ impl Drive {
             )))?;
         let previous = decode_fee_shares_paid_out(&previous).map_err(|description| {
             Error::Drive(DriveError::CorruptedDriveState(format!(
-                "credits paid out to the shareholders of contract {} are malformed: {}",
+                "what the shareholders of contract {} were paid out is malformed: {}",
                 contract_id, description
             )))
         })?;
-        let new_total = previous
-            .checked_add(amount)
-            .ok_or(Error::Fee(FeeError::Overflow(
-                "adding to the credits paid out to a contract's shareholders would overflow",
-            )))?;
+        // 128 bits: what was paid out grows for the contract's whole life, and no number of
+        // claims fills it. A sum that does not fit is therefore state nothing writes.
+        let new_total = fee_shares_paid_out_after(previous, amount).map_err(|error| {
+            Error::Drive(DriveError::CorruptedDriveState(format!(
+                "adding to what the shareholders of contract {} were paid out: {}",
+                contract_id, error
+            )))
+        })?;
         // No storage flags, as when the item was created: it has one size for good.
         let op = QualifiedGroveDbOp::replace_op(
             contract_fee_shares_path_vec(contract_id.as_slice()),

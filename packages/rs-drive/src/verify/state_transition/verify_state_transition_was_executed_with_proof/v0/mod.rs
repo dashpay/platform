@@ -45,6 +45,7 @@ use dpp::state_transition::data_contract_create_transition::accessors::DataContr
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::data_contract::config::fee_shares::ContractFeeShareTransferState;
 use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::share_base_transition::share_base_transition_accessors::ShareBaseTransitionAccessors;
@@ -56,6 +57,7 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::acc
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::config::moderation::ContractModerationList;
+use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use crate::drive::contract::moderation::types::{
     ContractDocumentRemovalsQuery, ContractDocumentRemovalsSelection,
@@ -89,7 +91,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
-use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractFeeShareClaim, VerifiedContractFeeShareTransfer, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
+use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractFeeShareTransfer, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dpp::voting::vote_polls::VotePoll;
@@ -231,7 +233,10 @@ impl Drive {
     /// carries the balance. With `names_identity_keys` (a producer at generation 2) the proof
     /// of a transition that creates, updates or tops up an identity holds the keys the
     /// transition names, with the identity's balance and revision where it changes them, in
-    /// place of every key the identity holds. `is_the_document_written`, the calling generation's own
+    /// place of every key the identity holds. With `owner_pot_claim_covers_fee_shares` (a
+    /// producer at generation 2 too) the proof of a claim of a contract's owner fee pot holds
+    /// the keys `Drive::contract_owner_pot_claim_queries` lists, whatever the contract
+    /// declares. `is_the_document_written`, the calling generation's own
     /// function, compares the document a create or a replace describes with the proved
     /// one.
     #[allow(clippy::too_many_arguments)]
@@ -242,6 +247,7 @@ impl Drive {
         known_contracts_provider_fn: &ContractLookupFn,
         carries_owner_balance: bool,
         names_identity_keys: bool,
+        owner_pot_claim_covers_fee_shares: bool,
         proof_document_history_layout: u16,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
@@ -1604,13 +1610,13 @@ impl Drive {
                         }
                         Ok((
                             root_hash,
-                            VerifiedContractFeeShareTransfer(
+                            VerifiedContractFeeShareTransfer(ContractFeeShareTransferState {
                                 contract_id,
-                                owner_id,
+                                sender_id: owner_id,
                                 sender_holding,
                                 recipient_id,
                                 recipient_holding,
-                            ),
+                            }),
                         ))
                     }
                 }
@@ -1953,48 +1959,19 @@ impl Drive {
                         contract_id
                     )),
                 ))?;
-                // The claim of a holding of a contract's fee shares pays the claimant alone
-                // and records no last claim: the proof holds the claimant's balance and its
-                // holding, or shows it holds none, each verified as a subset of it, and they
-                // must agree on the state they are read from. Every generation of this
-                // verifier runs this body, and before protocol version 16 no contract can
-                // declare fee shares (only a version 3 config holds them, which protocol
-                // version 16 introduces), so no earlier verification changes.
-                if pot.claims_fee_share_holding(&contract) {
-                    let claimant_id = transition.owner_id();
-                    let (root_hash, balances): (RootHash, BTreeMap<Identifier, Option<Credits>>) =
-                        Drive::verify_identity_balances_for_identity_ids(
-                            proof,
-                            true,
-                            &[claimant_id.to_buffer()],
-                            platform_version,
-                        )?;
-                    let (holding_root_hash, holding) = Drive::verify_contract_fee_share_holding(
+                // A producer that can hold a contract with fee shares proves the claim of an
+                // owner pot as one set of keys, which follow from the transition alone: the
+                // proof verifies with whichever revision of the contract the caller holds,
+                // and the contract and the proved state decide what it is read as. Every
+                // generation of this verifier runs this body, and a producer before protocol
+                // version 16 never proves that layout, so no earlier verification changes.
+                if owner_pot_claim_covers_fee_shares && pot == ContractFeePot::Owner {
+                    break 'claim Self::verify_owner_pot_claim_v0(
                         proof,
-                        contract_id,
-                        claimant_id,
-                        true,
+                        &contract,
+                        transition.owner_id(),
                         platform_version,
-                    )?;
-                    if holding_root_hash != root_hash {
-                        return Err(Error::Proof(ProofError::CorruptedProof(
-                            "the balance and the holding of a fee share claim proof are read from different states"
-                                .to_string(),
-                        )));
-                    }
-                    let balance = balances.get(&claimant_id).copied().flatten().ok_or(
-                        Error::Proof(ProofError::IncorrectProof(format!(
-                            "proof did not contain the balance of {}, the claimant of a fee share holding of contract {}",
-                            claimant_id, contract_id
-                        ))),
-                    )?;
-                    // A claim leaves the holding settled with nothing unclaimed, or removes
-                    // one with no shares left. A later settle of the same holding verifies
-                    // just the same, so this only authenticates the affected state.
-                    break 'claim Ok((
-                        root_hash,
-                        VerifiedContractFeeShareClaim(contract_id, claimant_id, balance, holding),
-                    ));
+                    );
                 }
 
                 // The prover's identities: the recipients the contract names when the claimant
@@ -4309,6 +4286,8 @@ fn proved_at_the_write_revision(
 fn expected_editor_id(signer_id: Identifier, owner_id: Identifier) -> Option<Identifier> {
     (signer_id != owner_id).then_some(signer_id)
 }
+
+mod owner_pot_claim;
 
 #[cfg(test)]
 mod group_burn_tests;

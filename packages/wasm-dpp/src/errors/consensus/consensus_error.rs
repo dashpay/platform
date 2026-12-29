@@ -137,9 +137,8 @@ use dpp::consensus::state::contract_moderation::{
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
     ContractModerationCounterpartyBarredError, ContractModerationTargetNotFoundError,
     ContractModeratorIdentityNotFoundError, ContractFeeShareIdentityNotFoundError,
-    ContractFeeSharesAmountOverflowError, ContractFeeSharesLockedError,
-    ContractFeeSharesNotDeclaredError, FeeShareHoldingInsufficientError,
-    FeeSharesNotReleasedError,
+    ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+    FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
     ContractSuspensionNotInFutureError,
     ContractUserAlreadyBannedError, ContractUserBannedError, ContractUserNotBannedError,
     ContractUserNotSuspendedError, ContractUserNotWarnedError, ContractUserSuspendedError,
@@ -724,9 +723,6 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::ContractFeeShareIdentityNotFoundError(e) => {
             generic_consensus_error!(ContractFeeShareIdentityNotFoundError, e).into()
-        }
-        StateError::ContractFeeSharesAmountOverflowError(e) => {
-            generic_consensus_error!(ContractFeeSharesAmountOverflowError, e).into()
         }
         StateError::ContractFeeSharesNotDeclaredError(e) => {
             generic_consensus_error!(ContractFeeSharesNotDeclaredError, e).into()

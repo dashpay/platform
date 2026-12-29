@@ -76,6 +76,23 @@ impl ResolvedGasSponsor {
     }
 }
 
+/// The action fee one document transition of a batch declares, before it is priced for the
+/// epoch: read off the transition and the contract the batch transformer fetched for it. The
+/// fields are named because two of them are identifiers and one decides who is waived the
+/// owner part: by position they could be exchanged without a compiler error.
+struct DeclaredDocumentActionFee {
+    /// The contract the document type belongs to, whose pots the fee goes to
+    contract_id: Identifier,
+    /// The owner of that contract
+    contract_owner_id: Identifier,
+    /// Whether the contract declares fee shares (`config.feeShares`)
+    contract_declares_fee_shares: bool,
+    /// How the fee is priced
+    pricing: ActionFeePricing,
+    /// The fee the transition agreed to, before the fee multiplier
+    fee: DocumentActionFee,
+}
+
 /// The action fee one document transition of a batch owes (protocol version 14): what its
 /// document type declares for the action, priced for the epoch the batch executes in.
 ///
@@ -426,50 +443,51 @@ impl BatchTransitionAction {
     pub fn declared_action_fees(
         &self,
     ) -> Vec<(Identifier, Identifier, ActionFeePricing, DocumentActionFee)> {
-        self.declared_action_fees_with_fee_shares()
-            .into_iter()
-            .map(|(contract_id, contract_owner_id, _, pricing, fee)| {
-                (contract_id, contract_owner_id, pricing, fee)
+        self.declared_document_action_fees()
+            .map(|declared| {
+                (
+                    declared.contract_id,
+                    declared.contract_owner_id,
+                    declared.pricing,
+                    declared.fee,
+                )
             })
             .collect()
     }
 
-    /// [`Self::declared_action_fees`], each with whether its contract declares fee shares
-    /// (third), which decides whether the contract owner owes the owner part.
+    /// What [`Self::declared_action_fees`] gives, each with whether its contract declares fee
+    /// shares, which decides whether the contract owner owes the owner part.
     ///
     /// Every protocol version resolves its action fees through here. Before protocol version
     /// 16 no contract can declare fee shares (only a version 3 config holds them, which
     /// protocol version 16 introduces), so the flag is `false` for every contract there and a
     /// fee is owed exactly as before.
-    fn declared_action_fees_with_fee_shares(
+    fn declared_document_action_fees(
         &self,
-    ) -> Vec<(
-        Identifier,
-        Identifier,
-        bool,
-        ActionFeePricing,
-        DocumentActionFee,
-    )> {
+    ) -> impl Iterator<Item = DeclaredDocumentActionFee> + '_ {
         match self {
-            BatchTransitionAction::V0(v0) => v0
-                .transitions
-                .iter()
-                .filter_map(|transition| match transition {
-                    BatchedTransitionAction::DocumentAction(document_action) => {
-                        let base = document_action.base();
-                        let declared = base.declared_action_fee_with_agreement()?;
-                        let contract = &base.data_contract_fetch_info_ref().contract;
-                        Some((
-                            contract.id(),
-                            contract.owner_id(),
-                            contract.config().fee_shares().is_some(),
-                            declared.pricing,
-                            declared.agreed_fee(),
-                        ))
-                    }
-                    _ => None,
-                })
-                .collect(),
+            BatchTransitionAction::V0(v0) => {
+                v0.transitions
+                    .iter()
+                    .filter_map(|transition| match transition {
+                        BatchedTransitionAction::DocumentAction(document_action) => {
+                            let base = document_action.base();
+                            let declared = base.declared_action_fee_with_agreement()?;
+                            let contract = &base.data_contract_fetch_info_ref().contract;
+                            Some(DeclaredDocumentActionFee {
+                                contract_id: contract.id(),
+                                contract_owner_id: contract.owner_id(),
+                                contract_declares_fee_shares: contract
+                                    .config()
+                                    .fee_shares()
+                                    .is_some(),
+                                pricing: declared.pricing,
+                                fee: declared.agreed_fee(),
+                            })
+                        }
+                        _ => None,
+                    })
+            }
         }
     }
 
@@ -572,12 +590,9 @@ impl BatchTransitionAction {
     /// transformer ran, and a bump declares nothing, so a fee is only ever owed for an action
     /// that executes.
     pub fn resolved_action_fees(&self) -> Result<Vec<ResolvedDocumentActionFee>, ProtocolError> {
-        self.declared_action_fees_with_fee_shares()
-            .into_iter()
+        self.declared_document_action_fees()
             .map(|declared| {
-                let (contract_id, contract_owner_id, contract_declares_fee_shares, pricing, fee) =
-                    declared;
-                let fee_multiplier_permille = match pricing {
+                let fee_multiplier_permille = match declared.pricing {
                     ActionFeePricing::Fixed => FEE_MULTIPLIER_PERMILLE_BASE,
                     ActionFeePricing::FeeMultiplier => self
                         .action_fee_multiplier_permille()
@@ -588,10 +603,12 @@ impl BatchTransitionAction {
                         ))?,
                 };
                 Ok(ResolvedDocumentActionFee {
-                    contract_id,
-                    contract_owner_id,
-                    contract_declares_fee_shares,
-                    fee: fee.charged(pricing, fee_multiplier_permille)?,
+                    contract_id: declared.contract_id,
+                    contract_owner_id: declared.contract_owner_id,
+                    contract_declares_fee_shares: declared.contract_declares_fee_shares,
+                    fee: declared
+                        .fee
+                        .charged(declared.pricing, fee_multiplier_permille)?,
                 })
             })
             .collect()

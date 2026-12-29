@@ -17,10 +17,14 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ProofCreationResult<Vec<u8>>, Error> {
+        // The last `false`: a claim of an owner fee pot is proved as it always was here, as
+        // the pot, its last claim and the recipients' balances. Only version 2 proves the
+        // one set of keys that covers fee shares.
         self.prove_state_transition_internal(
             state_transition,
             transaction,
             true,
+            false,
             false,
             platform_version,
         )

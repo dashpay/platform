@@ -23,7 +23,8 @@ use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Set
 use dpp::data_contract::config::fee_shares::accounting::fee_shares_index;
 use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
 use dpp::data_contract::config::fee_shares::{
-    ContractFeeShareAllocation, ContractFeeShares, FeeShareReleaseRule, GradualFeeShareRelease,
+    ContractFeeShareAllocation, ContractFeeShareTransferState, ContractFeeShares,
+    FeeShareReleaseRule, GradualFeeShareRelease,
 };
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::data_contract::DataContract;
@@ -71,10 +72,10 @@ const INVALID_FEE_SHARE_AMOUNT: u32 = 10907;
 const FEE_SHARE_TRANSFER_TO_OURSELF: u32 = 10908;
 const RECIPIENT_IDENTITY_DOES_NOT_EXIST: u32 = 40216;
 const CONTRACT_FEE_CLAIM_NOT_ALLOWED: u32 = 41113;
-const FEE_SHARES_NOT_DECLARED: u32 = 41127;
-const FEE_SHARE_HOLDING_INSUFFICIENT: u32 = 41128;
-const FEE_SHARES_LOCKED: u32 = 41129;
-const FEE_SHARES_NOT_RELEASED: u32 = 41130;
+const FEE_SHARES_NOT_DECLARED: u32 = 41126;
+const FEE_SHARE_HOLDING_INSUFFICIENT: u32 = 41127;
+const FEE_SHARES_LOCKED: u32 = 41128;
+const FEE_SHARES_NOT_RELEASED: u32 = 41129;
 
 /// The time of the blocks, unless a test is about time
 const NOW: TimestampMillis = 1_700_000_000_000;
@@ -113,11 +114,11 @@ struct Setup {
 #[derive(Debug, PartialEq)]
 struct Books {
     pot: Credits,
-    paid_out: Option<Credits>,
+    paid_out: Option<u128>,
     holdings: Vec<Option<ContractFeeShareHolding>>,
 }
 
-fn held(shares: u32, settled_index: u64, unclaimed: Credits) -> Option<ContractFeeShareHolding> {
+fn held(shares: u32, settled_index: u128, unclaimed: Credits) -> Option<ContractFeeShareHolding> {
     Some(ContractFeeShareHolding {
         shares,
         settled_index,
@@ -413,7 +414,7 @@ impl Setup {
             .expect("expected to fetch the pot")
     }
 
-    fn paid_out(&self, transaction: Option<&Transaction<'_>>) -> Option<Credits> {
+    fn paid_out(&self, transaction: Option<&Transaction<'_>>) -> Option<u128> {
         self.platform
             .drive
             .fetch_contract_fee_shares_paid_out(self.contract.id(), transaction, version())
@@ -563,8 +564,8 @@ impl Setup {
             pot - owed
         );
         assert_eq!(
-            pot + self.paid_out(transaction).unwrap_or_default(),
-            received
+            u128::from(pot) + self.paid_out(transaction).unwrap_or_default(),
+            u128::from(received)
         );
     }
 
@@ -866,7 +867,7 @@ async fn should_pay_each_holder_what_its_shares_earned_while_it_held_them() {
     assert_eq!(shares, [400_001, 0, 599_999, 0]);
     assert_eq!(paid.iter().sum::<u64>(), received);
     assert_eq!(setup.pot(tx), 0);
-    assert_eq!(setup.paid_out(tx), Some(received));
+    assert_eq!(setup.paid_out(tx), Some(u128::from(received)));
     assert_eq!(
         earned,
         [
@@ -1583,11 +1584,13 @@ async fn should_prove_both_holdings_of_a_transfer() {
         assert_eq!(
             outcome.into_result(),
             StateTransitionProofResult::VerifiedContractFeeShareTransfer(
-                setup.contract.id(),
-                setup.owner.id(),
-                held(500_000, 2, 1_200_000),
-                setup.stranger.id(),
-                held(100_000, 2, 0),
+                ContractFeeShareTransferState {
+                    contract_id: setup.contract.id(),
+                    sender_id: setup.owner.id(),
+                    sender_holding: held(500_000, 2, 1_200_000),
+                    recipient_id: setup.stranger.id(),
+                    recipient_holding: held(100_000, 2, 0),
+                }
             )
         );
     }
@@ -1658,11 +1661,13 @@ async fn should_prove_that_an_emptied_sender_holds_nothing() {
     assert_eq!(
         outcome.into_result(),
         StateTransitionProofResult::VerifiedContractFeeShareTransfer(
-            setup.contract.id(),
-            setup.partner_b.id(),
-            None,
-            setup.partner_a.id(),
-            held(400_000, 0, 0),
+            ContractFeeShareTransferState {
+                contract_id: setup.contract.id(),
+                sender_id: setup.partner_b.id(),
+                sender_holding: None,
+                recipient_id: setup.partner_a.id(),
+                recipient_holding: held(400_000, 0, 0),
+            }
         )
     );
 }
@@ -1798,11 +1803,13 @@ async fn should_prove_that_nobody_holds_shares_of_a_contract_without_fee_shares(
     assert_eq!(
         outcome.into_result(),
         StateTransitionProofResult::VerifiedContractFeeShareTransfer(
-            setup.contract.id(),
-            setup.owner.id(),
-            None,
-            setup.stranger.id(),
-            None,
+            ContractFeeShareTransferState {
+                contract_id: setup.contract.id(),
+                sender_id: setup.owner.id(),
+                sender_holding: None,
+                recipient_id: setup.stranger.id(),
+                recipient_holding: None,
+            }
         )
     );
 }

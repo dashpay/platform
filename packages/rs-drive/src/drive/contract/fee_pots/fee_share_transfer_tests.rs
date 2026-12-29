@@ -111,7 +111,7 @@ fn run(
     )
 }
 
-fn holding(shares: u32, settled_index: u64, unclaimed: u64) -> ContractFeeShareHolding {
+fn holding(shares: u32, settled_index: u128, unclaimed: u64) -> ContractFeeShareHolding {
     ContractFeeShareHolding {
         shares,
         settled_index,

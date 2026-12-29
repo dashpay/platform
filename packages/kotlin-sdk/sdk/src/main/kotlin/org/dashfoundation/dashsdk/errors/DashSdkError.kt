@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import kotlinx.serialization.json.Json
@@ -139,6 +140,25 @@ sealed class DashSdkError(
      */
     val heldAssetLock: AssetLockBuiltOutPoint?
         get() = native?.heldAssetLock
+
+    /**
+     * The verified receipt of the refusal this error reports, `null` when the
+     * native layer verified none: a quorum-signed block at
+     * [VerifiedTransactionReceipt.blockHeight] holds the exact transition the
+     * SDK sent, refused with the nonzero [VerifiedTransactionReceipt.code],
+     * and [VerifiedTransactionReceipt.gasUsed] is the fee in credits that
+     * block's result records for it: what Platform charged for the refusal.
+     * Read as rs-sdk-ffi wrote it (`DashSDKError.refusal_receipt`), never
+     * decided here.
+     *
+     * It settles nothing on its own. On a [StateTransitionResultUnconfirmed]
+     * the outcome is still unconfirmed, receipt or not: the kind's own flow
+     * accounts for the refusal, so reconcile the original operation before
+     * sending another. On any other error it comes with [consensusError],
+     * Platform's settled refusal. `null` for every platform-wallet result.
+     */
+    val refusalReceipt: VerifiedTransactionReceipt?
+        get() = native?.refusalReceipt
 
     class InvalidParameter(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)

@@ -3,6 +3,7 @@
 use crate::WalletResult;
 use std::cmp::Reverse;
 use std::fmt;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaRecSignature, EcdsaSecretKey, EcdsaSignature};
@@ -27,9 +28,9 @@ use dash_sdk::dapi_client::DapiRequestExecutor;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::proto::{
     get_status_request::GetStatusRequestV0, get_status_response, GetStatusRequest,
-    GetStatusResponse,
+    GetStatusResponse, ResponseMetadata,
 };
-use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::Fetch;
 use dash_sdk::RequestSettings;
@@ -50,8 +51,16 @@ use crate::wallet::identity::network::{
     check_withdrawal_destination, credit_signing_key, select_owner_withdrawal_key,
     select_transfer_withdrawal_key,
 };
+use crate::wallet::platform_wallet::identity_withdrawal::{is_stored_by, read_withdrawal_document};
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
+
+/// Most reads of the document an executed withdrawal stores, while the nodes that answer are
+/// behind the block the result wait's proof is of.
+const DOCUMENT_READS: u32 = 3;
+
+/// The wait between those reads.
+const DOCUMENT_REREAD_DELAY: Duration = Duration::from_secs(1);
 
 /// Which wallet-held key signs a masternode withdrawal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,6 +548,14 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     expected_payout: Option<&[u8]>,
     signer: &S,
 ) -> WalletResult<u64> {
+    // What an executed withdrawal pays. The signed bytes of an owner withdrawal do not name it,
+    // and signing refuses one whose payout is not the expected script.
+    let payout_script = destination
+        .as_ref()
+        .map(DashAddress::script_pubkey)
+        .or_else(|| expected_payout.map(|script| ScriptBuf::from(script.to_vec())))
+        .map(CoreScript::new)
+        .unwrap_or_default();
     // Nothing reached the network before the broadcast: every error of the
     // fetch, key selection, nonce read, build and signature is a refusal
     // before dispatch, keeping its diagnostic.
@@ -555,7 +572,14 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     )
     .await
     .map_err(PlatformWalletError::before_dispatch)?;
-    broadcast_masternode_withdrawal(sdk, &state_transition, identity_id, amount_credits).await
+    broadcast_masternode_withdrawal(
+        sdk,
+        &state_transition,
+        identity_id,
+        amount_credits,
+        &payout_script,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -702,23 +726,63 @@ async fn broadcast_masternode_withdrawal(
     state_transition: &StateTransition,
     identity_id: Identifier,
     amount_credits: u64,
+    payout_script: &CoreScript,
 ) -> WalletResult<u64> {
     let delivery = broadcast_tracking_delivery(sdk, state_transition, None).await;
-    settle_masternode_withdrawal(identity_id, amount_credits, delivery, || {
-        state_transition.wait_for_affected_state::<StateTransitionProofResult>(sdk, None)
-    })
+    settle_masternode_withdrawal(
+        identity_id,
+        amount_credits,
+        delivery,
+        || state_transition.wait_for_affected_state_with_wait_result(sdk, None),
+        async |waited_at| {
+            stored_its_document(sdk, state_transition, payout_script, waited_at).await
+        },
+    )
     .await
 }
 
+/// Whether a proved read shows the document that only the execution of the withdrawal
+/// `state_transition` stores, in a block no later than the one `waited_at` is of, so that a
+/// balance proved there is the one the withdrawal left. A node behind that block shows
+/// nothing, and is asked again a moment later.
+async fn stored_its_document(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &StateTransition,
+    payout_script: &CoreScript,
+    waited_at: ResponseMetadata,
+) -> WalletResult<bool> {
+    let StateTransition::IdentityCreditWithdrawal(signed) = state_transition else {
+        return Ok(false);
+    };
+    for attempt in 1.. {
+        let (stored, read_at) = read_withdrawal_document(sdk, signed, payout_script).await?;
+        if let Some(stored) = stored {
+            return Ok(is_stored_by(&stored, signed) && stored.created_at <= waited_at.time_ms);
+        }
+        if read_at.height >= waited_at.height || attempt >= DOCUMENT_READS {
+            break;
+        }
+        tokio::time::sleep(DOCUMENT_REREAD_DELAY).await;
+    }
+    Ok(false)
+}
+
+/// The identity's balance after the withdrawal, once a proof shows that it executed: the
+/// wait's own (a receipt, from protocol version 16), or else `stored_its_document`, given the
+/// block the wait's proof is of. The wait's state proof alone shows the balance at some block,
+/// which a node can prove whether or not the withdrawal executed.
 async fn settle_masternode_withdrawal<W, Fut>(
     identity_id: Identifier,
     amount_credits: u64,
     delivery: BroadcastDelivery,
     wait: W,
+    stored_its_document: impl AsyncFnOnce(ResponseMetadata) -> WalletResult<bool>,
 ) -> WalletResult<u64>
 where
     W: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<StateTransitionProofResult, dash_sdk::Error>>,
+    Fut: std::future::Future<
+        Output = Result<TypedWaitResult<StateTransitionProofResult>, dash_sdk::Error>,
+    >,
 {
     let broadcast_answer = match delivery {
         BroadcastDelivery::Admitted => None,
@@ -747,14 +811,30 @@ where
         },
     };
 
-    match wait().await {
-        Ok(StateTransitionProofResult::VerifiedPartialIdentity(partial)) => partial
-            .balance
-            .ok_or_else(|| unconfirmed("the result proof carried no identity balance".to_string())),
-        Ok(_) => Err(unconfirmed(
+    let waited = wait().await.map_err(|e| unconfirmed(e.to_string()))?;
+    let execution_proved = waited.is_execution_proved();
+    let StateTransitionProofResult::VerifiedPartialIdentity(partial) = waited.value else {
+        return Err(unconfirmed(
             "the result proof did not carry the identity's balance".to_string(),
+        ));
+    };
+    let balance = partial
+        .balance
+        .ok_or_else(|| unconfirmed("the result proof carried no identity balance".to_string()))?;
+    if execution_proved {
+        return Ok(balance);
+    }
+    match stored_its_document(waited.metadata).await {
+        Ok(true) => Ok(balance),
+        Ok(false) => Err(unconfirmed(
+            "a node answered with the identity's balance, and no proof shows that the \
+             withdrawal executed"
+                .to_string(),
         )),
-        Err(e) => Err(unconfirmed(e.to_string())),
+        Err(e) => Err(unconfirmed(format!(
+            "a node answered with the identity's balance, and whether the withdrawal executed \
+             could not be read: {e}"
+        ))),
     }
 }
 

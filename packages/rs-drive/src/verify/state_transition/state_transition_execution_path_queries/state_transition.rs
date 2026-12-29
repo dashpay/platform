@@ -27,6 +27,7 @@ use dpp::data_contract::config::moderation::ContractModerationList;
 use dpp::data_contract::config::v0::DataContractConfigGettersV0;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::data_contracts::withdrawals_contract;
 use dpp::data_contracts::withdrawals_contract::v1::document_types::withdrawal;
 use dpp::document::Document;
@@ -124,6 +125,12 @@ impl Drive {
     /// identity's balance and revision where it changes them, in place of every key the
     /// identity holds.
     ///
+    /// With `owner_pot_claim_covers_fee_shares` (generation 2 of `prove_state_transition`
+    /// too), the claim of a contract's owner fee pot is of the keys
+    /// [`Drive::contract_owner_pot_claim_queries`] lists, which follow from the transition
+    /// alone. Without it, it is of the pot, its last claim and the balances of the recipients
+    /// the contract names, as protocol versions 14 and 15 prove it.
+    ///
     /// A multi-item batch is not built here: its merged query has its own builder.
     ///
     /// The inner error is a refusal of the transition itself, which a prover reports to its
@@ -133,6 +140,7 @@ impl Drive {
         contract_lookup: &dyn Fn(&Identifier) -> Result<Option<C>, Error>,
         carries_owner_balance: bool,
         names_identity_keys: bool,
+        owner_pot_claim_covers_fee_shares: bool,
         platform_version: &PlatformVersion,
     ) -> Result<Result<PathQuery, ProofError>, Error> {
         let grove_version = &platform_version.drive.grove_version;
@@ -378,9 +386,9 @@ impl Drive {
             // The pot the claim paid out with its last claim (epoch, time, claimant), and the balance
             // of every identity the contract names as a recipient of that pot, or the claimant's
             // alone when the contract does not name it (a seated moderation team's member).
-            // For the claim of a holding of a contract's fee shares, the claimant's balance
-            // and the claimant's holding instead.
-            StateTransition::ContractFeeClaim(st) => 'claim: {
+            // From a producer that can hold a contract with fee shares, the claim of an owner
+            // pot is of one set of keys instead, whatever the contract declares.
+            StateTransition::ContractFeeClaim(st) => {
                 let contract_id = st.data_contract_id();
                 let Some(contract_fetch_info) = contract_lookup(&contract_id)? else {
                     return Err(Error::Proof(ProofError::UnknownContract(format!(
@@ -388,48 +396,39 @@ impl Drive {
                         contract_id
                     ))));
                 };
-                // The owner pot of a contract that declares fee shares pays the claimant alone,
-                // what its own holding is owed, and records no last claim: the proof shows
-                // the claimant's balance and its holding, or that it holds none once a
-                // holding with no shares left is removed. Every protocol version builds its
-                // query here, and before protocol version 16 no contract can declare fee
-                // shares (only a version 3 config holds them, which protocol version 16
-                // introduces), so no earlier proof changes.
-                if st
-                    .pot()
-                    .claims_fee_share_holding(contract_fetch_info.as_ref())
-                {
-                    let claimant_id = st.owner_id().to_buffer();
-                    let balance_query = Drive::balances_for_identity_ids_query(&[claimant_id]);
-                    let holding_query = Drive::contract_fee_share_holding_query(
+                if owner_pot_claim_covers_fee_shares && st.pot() == ContractFeePot::Owner {
+                    // The keys follow from the transition alone, so the prover and a reader
+                    // build the same query whichever revision of the contract each holds: an
+                    // update may add fee shares in the block that pays the owner pot out. The
+                    // contract is looked up above only so that a claim of a contract nobody
+                    // knows is not proved, as before.
+                    Drive::contract_owner_pot_claim_query(
                         contract_id.to_buffer(),
-                        claimant_id,
-                    );
-                    break 'claim PathQuery::merge(
-                        vec![&balance_query, &holding_query],
+                        st.owner_id().to_buffer(),
+                        grove_version,
+                    )?
+                } else {
+                    // A claimant the contract does not name as a recipient is on a seated
+                    // moderation team, which the contract does not name either: its balance
+                    // alone is proved. Only a contract fee claim takes this arm, a transition
+                    // protocol version 14 introduced, so no earlier proof changes.
+                    let recipients: Vec<[u8; 32]> = st
+                        .pot()
+                        .claim_proof_identities(contract_fetch_info.as_ref(), st.owner_id())
+                        .into_iter()
+                        .map(|recipient| recipient.to_buffer())
+                        .collect();
+                    let pot_query = Drive::contract_fee_pots_query(
+                        contract_id.to_buffer(),
+                        &[st.pot()],
                         &platform_version.drive.grove_version,
                     )?;
+                    let balances_query = Drive::balances_for_identity_ids_query(&recipients);
+                    PathQuery::merge(
+                        vec![&pot_query, &balances_query],
+                        &platform_version.drive.grove_version,
+                    )?
                 }
-                // A claimant the contract does not name as a recipient is on a seated
-                // moderation team, which the contract does not name either: its balance alone
-                // is proved. Only a contract fee claim takes this arm, a transition protocol
-                // version 14 introduced, so no earlier proof changes.
-                let recipients: Vec<[u8; 32]> = st
-                    .pot()
-                    .claim_proof_identities(contract_fetch_info.as_ref(), st.owner_id())
-                    .into_iter()
-                    .map(|recipient| recipient.to_buffer())
-                    .collect();
-                let pot_query = Drive::contract_fee_pots_query(
-                    contract_id.to_buffer(),
-                    &[st.pot()],
-                    &platform_version.drive.grove_version,
-                )?;
-                let balances_query = Drive::balances_for_identity_ids_query(&recipients);
-                PathQuery::merge(
-                    vec![&pot_query, &balances_query],
-                    &platform_version.drive.grove_version,
-                )?
             }
             // Only the rewritten key: the verifier compares that one key.
             StateTransition::IdentityKeyLimitsUpdate(st) => {

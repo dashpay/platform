@@ -419,6 +419,169 @@ async fn should_keep_uncovered_quorum_history_typed() {
     );
 }
 
+#[cfg(feature = "spv-context")]
+mod checked_quorum {
+    use std::cell::Cell;
+    use std::pin::pin;
+
+    use dash_spv::MasternodeListNotCurrentError::{
+        BehindTip, Disabled, NotRunning, Syncing, TipStale,
+    };
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(5);
+    const HASH: [u8; 32] = QUORUM_FIXTURE_PLATFORM_HASH;
+    const HEIGHT: u32 = QUORUM_FIXTURE_HEIGHT;
+
+    async fn queue_stop(runtime: &Arc<SpvRuntime>) -> JoinHandle<WalletResult<()>> {
+        let stopping = Arc::clone(runtime);
+        let stop = tokio::spawn(async move { stopping.stop().await });
+        // A queued writer blocks new readers while the check holds its guard.
+        wait_until("stop to queue", || runtime.client.try_read().is_err()).await;
+        assert!(!stop.is_finished());
+        stop
+    }
+
+    #[tokio::test]
+    async fn should_read_the_key_from_the_client_it_checked_while_a_stop_waits() {
+        let (runtime, _storage) = offline_runtime().await;
+        hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+        let mut stop = None;
+        let read = runtime.checked_quorum_public_key_with(6, HASH, HEIGHT, async |_| {
+            stop = Some(queue_stop(&runtime).await);
+            Ok(())
+        });
+        let answer = timeout(LIMIT, read).await.unwrap().unwrap();
+        assert_eq!(answer.key.unwrap(), [9; 48]);
+        stop.unwrap().await.unwrap().unwrap();
+        assert!(!runtime.is_started());
+        assert_matches!(
+            timeout(LIMIT, runtime.checked_quorum_public_key(6, HASH, HEIGHT))
+                .await
+                .unwrap(),
+            Err(NotRunning)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_hold_the_client_until_the_key_is_read() {
+        let (runtime, _storage) = offline_runtime().await;
+        hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+        let engine = {
+            let client = runtime.client.read().await;
+            dash_spv::test_utils::masternode_list_engine(client.as_ref().unwrap()).unwrap()
+        };
+        let writer = engine.write().await;
+        let checked = Cell::new(false);
+        let read = runtime.checked_quorum_public_key_with(6, HASH, HEIGHT, async |_| {
+            checked.set(true);
+            Ok(())
+        });
+        let mut read = pin!(timeout(LIMIT, read));
+        assert!(futures::poll!(&mut read).is_pending());
+        assert!(checked.get());
+        // A cloned client would still see the same engine after losing its guard.
+        assert!(runtime.client.try_write().is_err());
+        drop(writer);
+        assert_eq!(read.await.unwrap().unwrap().key.unwrap(), [9; 48]);
+    }
+
+    #[tokio::test]
+    async fn should_read_no_key_when_the_list_check_refuses() {
+        let (runtime, _storage) = offline_runtime().await;
+        hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+        let engine = {
+            let client = runtime.client.read().await;
+            dash_spv::test_utils::masternode_list_engine(client.as_ref().unwrap()).unwrap()
+        };
+        let writer = engine.write().await;
+        for reason in [
+            NotRunning,
+            Disabled,
+            Syncing,
+            BehindTip {
+                list_height: 1,
+                header_tip: 5,
+            },
+        ] {
+            let read =
+                runtime.checked_quorum_public_key_with(6, HASH, HEIGHT, async |_| Err(reason));
+            assert_eq!(timeout(LIMIT, read).await.unwrap().unwrap_err(), reason);
+        }
+        drop(writer);
+        for (check, stale) in [(Err(TipStale { tip_time: 1 }), true), (Ok(()), false)] {
+            let read = runtime.checked_quorum_public_key_with(6, HASH, HEIGHT, async |_| check);
+            let answer = timeout(LIMIT, read).await.unwrap().unwrap();
+            assert_eq!(answer.tip_is_stale, stale);
+            assert_eq!(answer.key.unwrap(), [9; 48]);
+        }
+    }
+
+    #[tokio::test]
+    async fn should_judge_a_miss_by_the_client_that_was_read() {
+        let (runtime, _storage) = offline_runtime().await;
+        hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+        let missing = [0xee; 32];
+        let read = runtime.checked_quorum_public_key_with(6, missing, HEIGHT, async |_| Ok(()));
+        let error = timeout(LIMIT, read)
+            .await
+            .unwrap()
+            .unwrap()
+            .key
+            .unwrap_err();
+        assert_matches!(
+            error,
+            PlatformWalletError::MasternodeListUnavailable(NotRunning)
+        );
+        assert_matches!(
+            error.quorum_lookup_context_error(),
+            ContextProviderError::QuorumSourceUnavailable(_)
+        );
+
+        run_offline(&runtime).await;
+        for queue in [false, true] {
+            let mut stop = None;
+            let read = runtime.checked_quorum_public_key_with(6, missing, HEIGHT, async |_| {
+                if queue {
+                    stop = Some(queue_stop(&runtime).await);
+                }
+                Ok(())
+            });
+            let answer = timeout(LIMIT, read).await.unwrap().unwrap();
+            assert_matches!(
+                answer.key,
+                Err(PlatformWalletError::QuorumHistoryNotCovered(HEIGHT))
+            );
+            if let Some(stop) = stop {
+                stop.await.unwrap().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_checked_read_without_a_synced_client() {
+        let runtime = unstarted_runtime();
+        assert_matches!(
+            timeout(LIMIT, runtime.checked_quorum_public_key(6, HASH, HEIGHT))
+                .await
+                .unwrap(),
+            Err(NotRunning)
+        );
+        let (runtime, _storage) = offline_runtime().await;
+        run_offline(&runtime).await;
+        assert_matches!(
+            timeout(LIMIT, runtime.checked_quorum_public_key(6, HASH, HEIGHT))
+                .await
+                .unwrap(),
+            Err(Syncing)
+        );
+        runtime.stop().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn should_reject_a_quorum_type_above_one_byte() {
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;

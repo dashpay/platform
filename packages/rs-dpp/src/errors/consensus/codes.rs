@@ -557,11 +557,10 @@ impl ErrorWithCode for StateError {
             Self::DocumentFieldNotChangeableByModeratorsError(_) => 41123,
             Self::DocumentModeratorFieldNotWritableError(_) => 41124,
             Self::ContractFeeShareIdentityNotFoundError(_) => 41125,
-            Self::ContractFeeSharesAmountOverflowError(_) => 41126,
-            Self::ContractFeeSharesNotDeclaredError(_) => 41127,
-            Self::FeeShareHoldingInsufficientError(_) => 41128,
-            Self::ContractFeeSharesLockedError(_) => 41129,
-            Self::FeeSharesNotReleasedError(_) => 41130,
+            Self::ContractFeeSharesNotDeclaredError(_) => 41126,
+            Self::FeeShareHoldingInsufficientError(_) => 41127,
+            Self::ContractFeeSharesLockedError(_) => 41128,
+            Self::FeeSharesNotReleasedError(_) => 41129,
 
             // Contract moderation team errors: 41200-41299
             Self::ContractModeratedDocumentTypeNotYetUsableError(_) => 41200,
