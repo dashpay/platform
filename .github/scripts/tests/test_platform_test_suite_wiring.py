@@ -32,6 +32,15 @@ def tier_values(expression):
 
 
 class PlatformTestSuiteWiringTest(unittest.TestCase):
+    def test_should_omit_debug_info_only_for_the_ci_test_runner_image(self):
+        image = (GITHUB / "workflows/tests-build-image.yml").read_text()
+        args = block(image, "build_args", 10)
+        self.assertIn("${{ inputs.build_args }}", args)
+        self.assertIn("inputs.target == 'platform-test-suite' && 'CARGO_PROFILE_DEV_DEBUG=0' || ''", args)
+        dockerfile = (GITHUB.parent / "Dockerfile").read_text()
+        builder = dockerfile.split("FROM deps AS build-platform-test-suite\n", 1)[1].split("\nFROM ", 1)[0]
+        self.assertIn("\nARG CARGO_PROFILE_DEV_DEBUG\n", builder.split("cargo chef cook", 1)[0])
+
     def test_should_remove_the_legacy_suite_matrix(self):
         self.assertNotIn("test-suites", WORKFLOW)
         self.assertNotIn("tests-test-suite.yml", WORKFLOW)

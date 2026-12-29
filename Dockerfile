@@ -906,6 +906,8 @@ ENTRYPOINT ["/platform/packages/dashmate/docker/entrypoint.sh"]
 #
 FROM deps AS build-platform-test-suite
 
+ARG CARGO_PROFILE_DEV_DEBUG
+
 SHELL ["/bin/bash", "-o", "pipefail", "-e", "-c"]
 
 WORKDIR /platform

@@ -55,7 +55,9 @@ jobs:
           target: ${{ inputs.target }}
           platform: linux/amd64
           push_tags: true
-          build_args: ${{ inputs.build_args }}
+          build_args: |
+            ${{ inputs.build_args }}
+            ${{ inputs.target == 'platform-test-suite' && 'CARGO_PROFILE_DEV_DEBUG=0' || '' }}
           cache_region: ${{ vars.CACHE_REGION }}
           cache_bucket: ${{ vars.CACHE_S3_BUCKET }}
           cache_endpoint: ${{ vars.CACHE_S3_ENDPOINT }}
