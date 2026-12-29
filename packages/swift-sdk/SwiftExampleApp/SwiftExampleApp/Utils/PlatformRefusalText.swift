@@ -252,9 +252,9 @@ enum PlatformRefusalText {
             return "The network no longer registers the classical DashPay keys with a new identity. "
                 + "Create the identity again without them."
         case .classicalKeyNotAllowed:
-            return "The network no longer accepts this key. Choose a post-quantum key type, an ECDSA "
-                + "secp256k1 key below MASTER, or an ECDSA P-384 key at MEDIUM, or above it with an "
-                + "expiry and a budget."
+            return "The network no longer accepts this key. Choose a post-quantum key type, or an ECDSA "
+                + "secp256k1 key below MASTER. An ECDSA P-384 key is taken for authentication only: at "
+                + "MEDIUM, or at HIGH or CRITICAL with an expiry and a budget."
         case .temporaryKeyOutOfBounds:
             return "The network does not accept this expiry or spending limit for a temporary key."
         case .platformAddressTypeRetired:
