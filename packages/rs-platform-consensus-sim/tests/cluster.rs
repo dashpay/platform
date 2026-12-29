@@ -64,7 +64,7 @@ fn should_go_on_after_signers_gave_no_answer() {
 fn should_go_on_when_only_some_judge_repeated_blocks_by_their_time() {
     for seed in 1..=12 {
         run(Settings {
-            older_nodes: 1 + seed as usize % 5,
+            older_nodes: [20, 50, 80][seed as usize % 3],
             silent_signers: seed % 2 == 0,
             ..settings(seed)
         });

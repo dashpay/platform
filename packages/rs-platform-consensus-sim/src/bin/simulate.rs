@@ -37,23 +37,21 @@ fn settings(arguments: &Arguments, seed: u64) -> Settings {
         7 => (seed / 5 % 3) as usize,
         _ => 0,
     };
-    // Four validators decide with two votes in the quorum type of that size, so take five.
-    let members = if validators == 4 { 5 } else { validators };
-    // Consensus version 0 has no proposer in a new quorum of one.
-    let others = if validators > 1 {
-        (seed / 7 % 3) as usize
-    } else {
-        0
-    };
     Settings {
         seed,
-        validators: members,
-        others,
+        // Four validators decide with two votes in the quorum type of that size, so take five.
+        validators: if validators == 4 { 5 } else { validators },
+        // Consensus version 0 has no proposer in a new quorum of one.
+        others: if validators > 1 {
+            (seed / 7 % 3) as usize
+        } else {
+            0
+        },
         byzantine,
         crashes: !seed.is_multiple_of(4),
         lost_logs: byzantine == 0 && validators > 1 && seed % 3 != 2,
         silent_signers: (seed / 3).is_multiple_of(2),
-        older_nodes: ((members + others) * usize::from(arguments.older_nodes)).div_ceil(100),
+        older_nodes: arguments.older_nodes.into(),
         partitions: !seed.is_multiple_of(3),
         quiet: seed.is_multiple_of(3),
         real_signatures: arguments.real_signatures,
