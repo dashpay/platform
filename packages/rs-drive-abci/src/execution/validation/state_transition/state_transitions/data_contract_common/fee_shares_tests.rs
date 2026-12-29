@@ -10,6 +10,8 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
 use crate::execution::validation::state_transition::state_transitions::tests::{
     process_state_transitions_with_results, setup_identity,
 };
+use crate::execution::check_tx::CheckTxLevel;
+use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -186,16 +188,90 @@ impl Setup {
             .expect("expected to store the contract");
     }
 
-    /// Updates the stored `contract` to its next version with the config `config`, through
-    /// `check_tx` and one block.
-    async fn update(&self, contract: &DataContract, config: DataContractConfig) -> Outcome {
+    /// One share for each of the most identities a declaration may name, all existing.
+    fn most_allocations(&self) -> ContractFeeShares {
+        let limit = self
+            .platform_version
+            .system_limits
+            .max_contract_fee_share_allocations;
+        let allocations = (0..u64::from(limit))
+            .map(|index| {
+                let identity =
+                    Identity::random_identity(1, Some(7000 + index), self.platform_version)
+                        .expect("expected an identity");
+                let identity_id = identity.id();
+                self.platform
+                    .drive
+                    .add_new_identity(
+                        identity,
+                        false,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        self.platform_version,
+                    )
+                    .expect("expected to add the identity");
+                ContractFeeShareAllocation {
+                    identity: identity_id,
+                    shares: 1,
+                    release: None,
+                }
+            })
+            .collect();
+        ContractFeeShares::V0(ContractFeeSharesV0 {
+            total: u32::from(limit),
+            locked_until: None,
+            allocations,
+        })
+    }
+
+    /// Gives the owner exactly `balance` credits.
+    fn set_owner_balance(&self, balance: u64) {
+        let owner_id = self.owner.id().to_buffer();
+        let drive = &self.platform.drive;
+        let held = drive
+            .fetch_identity_balance(owner_id, None, self.platform_version)
+            .expect("expected to fetch the owner's balance")
+            .expect("expected the owner to exist");
+        if balance > held {
+            drive
+                .add_to_identity_balance(
+                    owner_id,
+                    balance - held,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to add to the owner's balance");
+        } else if held > balance {
+            drive
+                .remove_from_identity_balance(
+                    owner_id,
+                    held - balance,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to take from the owner's balance");
+        }
+    }
+
+    /// The transition updating the stored `contract` to its next version with the config
+    /// `config`.
+    async fn update_transition(
+        &self,
+        contract: &DataContract,
+        config: DataContractConfig,
+    ) -> StateTransition {
         let mut updated = contract.clone();
         updated.set_version(contract.version() + 1);
         updated.set_config(config);
         // From protocol version 16 an update names the type each integer property is stored as
         let updated = written_for_protocol_version(updated, self.platform_version)
             .expect("expected the contract to name its integer types");
-        let transition = DataContractUpdateTransition::new_from_data_contract(
+        DataContractUpdateTransition::new_from_data_contract(
             updated,
             &self.owner.clone().into_partial_identity_info(),
             self.key.id(),
@@ -206,7 +282,13 @@ impl Setup {
             None,
         )
         .await
-        .expect("expected to create the contract update transition");
+        .expect("expected to create the contract update transition")
+    }
+
+    /// Updates the stored `contract` to its next version with the config `config`, through
+    /// `check_tx` and one block.
+    async fn update(&self, contract: &DataContract, config: DataContractConfig) -> Outcome {
+        let transition = self.update_transition(contract, config).await;
         let owner_id = self.owner.id();
         let contract_id = contract.id();
         check_and_process(
@@ -751,4 +833,87 @@ async fn should_create_and_update_an_ordinary_contract_as_before() {
         ));
     }
     assert_eq!(fees[0], fees[1]);
+}
+
+/// How many credits a block asks for beyond the least balance `check_tx` admits a contract
+/// create, or an update, with, when the contract declares as many fee shares holders as it may
+/// or none.
+async fn credits_short_in_the_block(updating: bool, declaring: bool) -> u64 {
+    let setup = Setup::new(fee_shares_version());
+    let platform_version = setup.platform_version;
+    let fee_shares = declaring.then(|| setup.most_allocations());
+    let transition = if updating {
+        let stored = setup.contract(None);
+        setup.store(&stored);
+        let config = stored.config().clone().with_fee_shares(fee_shares);
+        setup.update_transition(&stored, config).await
+    } else {
+        setup.create_transition(setup.contract(fee_shares)).await
+    };
+    let transition_bytes = transition
+        .serialize_to_bytes()
+        .expect("expected to serialize the transition");
+    let state = setup.platform.state.load();
+    let platform_ref = PlatformRef {
+        drive: &setup.platform.drive,
+        state: &state,
+        config: &setup.platform.config,
+        core_rpc: &setup.platform.core_rpc,
+    };
+    let admitted = |balance: u64| {
+        setup.set_owner_balance(balance);
+        setup
+            .platform
+            .check_tx(
+                &transition_bytes,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected check tx to judge the transition")
+            .errors
+            .is_empty()
+    };
+
+    let (mut refused, mut enough) = (0, dash_to_credits!(1.0));
+    assert!(admitted(enough));
+    while enough - refused > 1 {
+        let middle = refused + (enough - refused) / 2;
+        if admitted(middle) {
+            enough = middle;
+        } else {
+            refused = middle;
+        }
+    }
+
+    setup.set_owner_balance(enough);
+    let outcome = check_and_process(
+        &setup.platform,
+        setup.owner.id(),
+        transition_bytes,
+        |_| None,
+        platform_version,
+    );
+    match outcome.block {
+        StateTransitionExecutionResult::SuccessfulExecution { .. } => 0,
+        StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::StateError(
+            StateError::IdentityInsufficientBalanceError(error),
+        )) => error.required_balance() - enough,
+        other => panic!("expected the balance alone to be judged, got {other:?}"),
+    }
+}
+
+/// `check_tx` validates no state for a contract create or update, so it reserves the reads a
+/// block bills to judge the fee shares: an owner it admits is no shorter of credits in the
+/// block than with a contract declaring none, for as many holders as a declaration may name.
+#[tokio::test]
+async fn should_hold_an_owner_to_the_reads_of_the_fee_shares_before_admitting_the_contract() {
+    for updating in [false, true] {
+        let without = credits_short_in_the_block(updating, false).await;
+        let with = credits_short_in_the_block(updating, true).await;
+        assert!(
+            with <= without,
+            "updating {updating}: {with} credits short with fee shares, {without} without"
+        );
+    }
 }

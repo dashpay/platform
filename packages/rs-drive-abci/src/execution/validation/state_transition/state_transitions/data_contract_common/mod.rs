@@ -4,6 +4,9 @@ pub(in crate::execution) mod check_tx_schema_depth;
 /// The pattern bound `check_tx` holds a contract to before estimating its fee or parsing it.
 pub(in crate::execution) mod check_tx_schema_patterns;
 
+/// What `check_tx` reserves for the reads a block bills to judge a contract's fee shares.
+pub(in crate::execution::validation::state_transition) mod fee_shares_reservation;
+
 /// Validation of the reference declarations a contract's document types carry.
 pub mod data_contract_reference_validation;
 
