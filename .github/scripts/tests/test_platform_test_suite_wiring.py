@@ -62,22 +62,37 @@ class PlatformTestSuiteWiringTest(unittest.TestCase):
         self.assertIn("needs.changes.outputs.js-build-filter || ''", build_filter)
         images = job("build-images")
         self.assertIn(f"{TIER} != ''", block(images, "if", 4))
-        self.assertRegex(
-            block(images, "matrix", 6),
-            r"- name: Platform Test Suite\s+image_name: platform-test-suite\s+target: platform-test-suite\b",
-        )
+        self.assertNotIn("platform-test-suite", block(images, "matrix", 6))
 
-    def test_should_pass_the_tier_after_both_builds_and_report_nightly_failures(self):
+    def test_should_only_build_the_runner_image_for_the_platform_test_suite(self):
+        image = job("build-suite-image")
+        self.assertEqual(block(image, "needs", 4), block(job("build-images"), "needs", 4))
+        self.assertEqual(
+            " ".join(block(image, "if", 4).split()),
+            f">- needs.check-secrets.outputs.can_build_images == 'true' && {TIER} != ''",
+        )
+        self.assertEqual(block(image, "uses", 4), "./.github/workflows/tests-build-image.yml")
+        self.assertEqual(block(image, "image_name", 6), "platform-test-suite")
+        self.assertEqual(block(image, "target", 6), "platform-test-suite")
+        for name in ("dashmate-e2e-tests", "single-node-test-suite", "test-functional"):
+            needs = block(job(name), "needs", 4)
+            self.assertIn("build-images", needs)
+            self.assertNotIn("build-suite-image", needs)
+        for name in ("record-full-ci", "report-nightly-failure"):
+            self.assertIn("- build-suite-image", block(job(name), "needs", 4))
+
+    def test_should_pass_the_tier_after_all_builds_and_report_nightly_failures(self):
         runner = job("platform-test-suite")
         needs = block(runner, "needs", 4)
         self.assertEqual(
             set(re.findall(r"- ([\w-]+)", needs)),
-            {"changes", "build-js", "build-images", "check-secrets"},
+            {"changes", "build-js", "build-images", "build-suite-image", "check-secrets"},
         )
         condition = block(runner, "if", 4)
         self.assertIn("needs.check-secrets.outputs.can_build_images == 'true'", condition)
         self.assertIn("needs.build-js.result == 'success'", condition)
         self.assertIn("needs.build-images.result == 'success'", condition)
+        self.assertIn("needs.build-suite-image.result == 'success'", condition)
         self.assertIn(f"{TIER} != ''", condition)
         self.assertEqual(block(runner, "uses", 4), "./.github/workflows/tests-platform-test-suite.yml")
         self.assertEqual(block(runner, "tier", 6), "${{ needs.changes.outputs.platform-test-suite }}")

@@ -29,8 +29,7 @@ on:
     - cron: "0 23 * * *"
 
 # What a job gets unless its call below asks for more. The CI images on GHCR
-# belong to this repository, so no job may write packages except the one that
-# builds them.
+# belong to this repository, so only the image builds may write packages.
 permissions:
   contents: read
   actions: read
@@ -469,15 +468,30 @@ jobs:
           - name: Dashmate helper
             image_name: dashmate-helper
             target: dashmate-helper
-          - name: Platform Test Suite
-            image_name: platform-test-suite
-            target: platform-test-suite
     uses: ./.github/workflows/tests-build-image.yml
     with:
       name: ${{ matrix.name }}
       image_name: ${{ matrix.image_name }}
       target: ${{ matrix.target }}
       build_args: ${{ matrix.build_args }}
+
+  build-suite-image:
+    name: Build test runner
+    needs:
+      - check-secrets
+      - changes
+    if: >-
+      needs.check-secrets.outputs.can_build_images == 'true' &&
+      needs.changes.outputs.platform-test-suite != ''
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit
+    uses: ./.github/workflows/tests-build-image.yml
+    with:
+      name: Platform Test Suite
+      image_name: platform-test-suite
+      target: platform-test-suite
 
   rs-workspace-tests:
     name: Rust workspace tests
@@ -683,6 +697,7 @@ jobs:
       - changes
       - build-js
       - build-images
+      - build-suite-image
       - check-secrets
     secrets: inherit
     if: >-
@@ -690,6 +705,7 @@ jobs:
       needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
+      needs.build-suite-image.result == 'success' &&
       needs.changes.outputs.platform-test-suite != ''
     uses: ./.github/workflows/tests-platform-test-suite.yml
     with:
@@ -724,6 +740,7 @@ jobs:
       - dashmate-debian-installer
       - build-js
       - build-images
+      - build-suite-image
       - rs-workspace-tests
       - rs-arm64-image-tests
       - rs-wallet-tests
@@ -775,6 +792,7 @@ jobs:
       - dashmate-debian-installer
       - build-js
       - build-images
+      - build-suite-image
       - rs-workspace-tests
       - rs-arm64-image-tests
       - rs-wallet-tests
