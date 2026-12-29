@@ -310,8 +310,10 @@ export type DataContractConfigPatch = {
  * all handed out when they are declared. Declared when the contract is created or added once
  * by an update, and never changed or removed afterwards.
  *
- * `DataContract.config` gives identifiers as bytes and times as `bigint`, `toJSON()` as
- * base58 and numbers; `setConfig` takes either. A key a declaration does not know is refused.
+ * `DataContract.config` gives identifiers as bytes and times as `bigint`. `toJSON()` gives
+ * identifiers as base58 and times as numbers, or as decimal strings past
+ * `Number.MAX_SAFE_INTEGER`. `setConfig` takes either form. A key a declaration does not know
+ * is refused.
  */
 export interface ContractFeeShares {
     $formatVersion: "0";
