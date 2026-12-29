@@ -4,7 +4,11 @@ mod token_selling_tests {
     use std::collections::BTreeMap;
 
     use crate::execution::engine::order_rules::tests::order_and_run;
+    use crate::execution::validation::state_transition::processor::v1::tests::signed_with;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
+    use crate::test::helpers::state_mutation_guard::{
+        assert_check_tx_valid_at_all_levels, check_tx_at_all_levels,
+    };
     use crate::{rpc::core::MockCoreRPCLike, test::helpers::setup::TempPlatform};
 
     use super::*;
@@ -14,6 +18,7 @@ mod token_selling_tests {
     use dpp::serialization::PlatformSerializable;
     use dpp::{
         prelude::{DataContract, Identity, IdentityPublicKey},
+        state_transition::StateTransition,
         tokens::token_pricing_schedule::TokenPricingSchedule,
     };
     use drive::verify::RootHash;
@@ -1407,5 +1412,292 @@ mod token_selling_tests {
             processing_result.execution_results().to_vec(),
             buyer_balance_after < buyer_balance_before,
         )
+    }
+
+    /// A token its contract owner sells, and a buyer
+    struct FreeTokenSale {
+        platform: TempPlatform<MockCoreRPCLike>,
+        platform_version: &'static PlatformVersion,
+        contract: DataContract,
+        token_id: Identifier,
+        seller: Identity,
+        buyer: Identity,
+        buyer_signer: SimpleSigner,
+        buyer_key: IdentityPublicKey,
+    }
+
+    impl FreeTokenSale {
+        /// Tokens sold at `pricing`. A seller with a `seller_debt` holds no credits.
+        async fn new(
+            protocol_version: u32,
+            pricing: TokenPricingSchedule,
+            seller_debt: Credits,
+        ) -> Self {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a known protocol version");
+            let mut platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let mut rng = StdRng::seed_from_u64(12345);
+            let (seller, seller_signer, seller_key) =
+                setup_identity(&mut platform, rng.gen(), dash_to_credits!(1.0));
+            let (buyer, buyer_signer, buyer_key) =
+                setup_identity(&mut platform, rng.gen(), dash_to_credits!(1.0));
+            let (contract, token_id) = create_token_with_pricing(
+                platform_version,
+                &mut platform,
+                &seller,
+                &seller_signer,
+                &seller_key,
+                Some(pricing),
+                &mut 2,
+            )
+            .await;
+            let mut sale = Self {
+                platform,
+                platform_version,
+                contract,
+                token_id,
+                seller,
+                buyer,
+                buyer_signer,
+                buyer_key,
+            };
+            if seller_debt > 0 {
+                sale.put_the_seller_in_debt(seller_debt);
+            }
+            sale
+        }
+
+        /// Empties the seller's balance and records a debt of `debt`, as an unpaid part of a fee
+        /// leaves an identity
+        fn put_the_seller_in_debt(&mut self, debt: Credits) {
+            let seller_id = self.seller.id().to_buffer();
+            self.platform
+                .drive
+                .remove_from_identity_balance(
+                    seller_id,
+                    self.balance(&self.seller),
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to empty the balance");
+            let debt_operation = self
+                .platform
+                .drive
+                .update_identity_negative_credit_operation(seller_id, debt, self.platform_version)
+                .expect("expected a debt operation");
+            self.platform
+                .drive
+                .apply_batch_low_level_drive_operations(
+                    None,
+                    None,
+                    vec![debt_operation],
+                    &mut vec![],
+                    &self.platform_version.drive,
+                )
+                .expect("expected to store the debt");
+        }
+
+        fn balance(&self, identity: &Identity) -> Credits {
+            self.platform
+                .drive
+                .fetch_identity_balance(identity.id().to_buffer(), None, self.platform_version)
+                .expect("expected to fetch the balance")
+                .expect("expected a balance")
+        }
+
+        /// The seller's balance less its debt
+        fn sellers_net_balance(&self) -> Option<i64> {
+            self.platform
+                .drive
+                .fetch_identity_balance_include_debt(
+                    self.seller.id().to_buffer(),
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to fetch the balance and the debt")
+        }
+
+        fn tokens(&self, identity: &Identity) -> Option<u64> {
+            self.platform
+                .drive
+                .fetch_identity_token_balance(
+                    self.token_id.to_buffer(),
+                    identity.id().to_buffer(),
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to fetch the token balance")
+        }
+
+        fn credits_in_trees(&self) -> Credits {
+            self.platform
+                .drive
+                .calculate_total_credits_balance(None, &self.platform_version.drive)
+                .expect("expected to sum the credits")
+                .total_in_trees()
+                .expect("expected the credits to add up")
+        }
+
+        /// The buyer's purchase of 3 tokens for at most `agreed_price`
+        async fn purchase(&self, agreed_price: Credits) -> StateTransition {
+            BatchTransition::new_token_direct_purchase_transition(
+                self.token_id,
+                self.buyer.id(),
+                self.contract.id(),
+                0,
+                3,
+                agreed_price,
+                &self.buyer_key,
+                2,
+                0,
+                &self.buyer_signer,
+                self.platform_version,
+                None,
+            )
+            .await
+            .expect("expected the purchase")
+        }
+
+        fn process(&mut self, transition: StateTransition) -> StateTransitionExecutionResult {
+            let platform_state = self.platform.state.load_full();
+            process_test_state_transition(
+                &mut self.platform,
+                transition,
+                &platform_state,
+                self.platform_version,
+            )
+            .into_execution_results()
+            .remove(0)
+        }
+    }
+
+    /// A token priced at 0 is free. Its buyer pays the fees alone, whatever more it agreed to,
+    /// and nothing reaches the seller, whose debt a sale at a price would reduce.
+    #[tokio::test]
+    async fn should_sell_a_token_priced_at_zero_from_protocol_version_16() {
+        let free_from_three = TokenPricingSchedule::SetPrices([(1, 1_000), (3, 0)].into());
+        for (pricing, agreed_price, seller_debt) in [
+            (TokenPricingSchedule::SinglePrice(0), 0, 0),
+            (TokenPricingSchedule::SinglePrice(0), 500, 0),
+            (free_from_three.clone(), 0, 0),
+            (free_from_three, 500, 0),
+            (TokenPricingSchedule::SinglePrice(0), 0, 700),
+        ] {
+            let case = format!("{pricing:?}, agreed {agreed_price}, debt {seller_debt}");
+            let mut sale = FreeTokenSale::new(
+                PlatformVersion::latest().protocol_version,
+                pricing,
+                seller_debt,
+            )
+            .await;
+            let buyer_before = sale.balance(&sale.buyer);
+            let seller_before = sale.sellers_net_balance();
+            let credits_before = sale.credits_in_trees();
+            let purchase = sale.purchase(agreed_price).await;
+            assert_check_tx_valid_at_all_levels(
+                &sale.platform,
+                &purchase
+                    .serialize_to_bytes()
+                    .expect("expected to serialize"),
+                &case,
+            );
+
+            let result = sale.process(purchase);
+
+            let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } = result
+            else {
+                panic!("{case}: expected the purchase to execute, got {result:?}");
+            };
+            let gas = fee_result.total_base_fee();
+            assert_eq!(sale.tokens(&sale.buyer), Some(3), "{case}");
+            assert_eq!(sale.balance(&sale.buyer), buyer_before - gas, "{case}");
+            assert_eq!(sale.sellers_net_balance(), seller_before, "{case}");
+            assert_eq!(sale.credits_in_trees(), credits_before - gas, "{case}");
+        }
+    }
+
+    /// In a batch, the free purchase is applied before the item after it, which passes one of
+    /// the tokens on. No price moves.
+    #[tokio::test]
+    async fn should_sell_a_token_priced_at_zero_beside_another_item_of_a_batch() {
+        let mut sale = FreeTokenSale::new(
+            PlatformVersion::latest().protocol_version,
+            TokenPricingSchedule::SinglePrice(0),
+            0,
+        )
+        .await;
+        let sellers_tokens = sale.tokens(&sale.seller).expect("the seller holds tokens");
+        let transfer = BatchTransition::new_token_transfer_transition(
+            sale.token_id,
+            sale.buyer.id(),
+            sale.contract.id(),
+            0,
+            1,
+            sale.seller.id(),
+            None,
+            None,
+            None,
+            &sale.buyer_key,
+            3,
+            0,
+            &sale.buyer_signer,
+            sale.platform_version,
+            None,
+        )
+        .await
+        .expect("expected the transfer");
+        let mut batch = sale.purchase(0).await;
+        let (
+            StateTransition::Batch(BatchTransition::V1(items)),
+            StateTransition::Batch(BatchTransition::V1(transfer)),
+        ) = (&mut batch, transfer)
+        else {
+            panic!("expected V1 batches");
+        };
+        items.transitions.extend(transfer.transitions);
+        let batch = signed_with(batch, &sale.buyer_signer, &sale.buyer_key).await;
+        let buyer_before = sale.balance(&sale.buyer);
+        let seller_before = sale.balance(&sale.seller);
+
+        let result = sale.process(batch);
+
+        let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } = result else {
+            panic!("expected the batch to execute, got {result:?}");
+        };
+        assert_eq!(sale.tokens(&sale.buyer), Some(2));
+        assert_eq!(sale.tokens(&sale.seller), Some(sellers_tokens + 1));
+        assert_eq!(
+            sale.balance(&sale.buyer),
+            buyer_before - fee_result.total_base_fee()
+        );
+        assert_eq!(sale.balance(&sale.seller), seller_before);
+    }
+
+    /// Before protocol version 16 Drive fails to estimate the removal of 0 credits from the
+    /// buyer: an internal error, with which no block is accepted.
+    #[tokio::test]
+    async fn should_not_execute_a_purchase_of_a_token_priced_at_zero_at_protocol_version_15() {
+        let mut sale = FreeTokenSale::new(15, TokenPricingSchedule::SinglePrice(0), 0).await;
+        let purchase = sale.purchase(0).await;
+        for (level, result) in check_tx_at_all_levels(
+            &sale.platform,
+            &purchase
+                .serialize_to_bytes()
+                .expect("expected to serialize"),
+        ) {
+            assert!(result.is_err(), "expected check tx {level:?} to fail");
+        }
+
+        assert_matches!(
+            sale.process(purchase),
+            StateTransitionExecutionResult::InternalError(message)
+                if message.contains("critical balance overflow")
+        );
+        assert_eq!(sale.tokens(&sale.buyer), None);
     }
 }

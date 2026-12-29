@@ -21,9 +21,8 @@ use crate::version::system_limits::SystemLimits;
 /// * Post-quantum platform addresses: a `P2pqsh` address is the hash of a set of at most 16
 ///   keys (`max_p2pqsh_keys`, `None` before). A witness that spends from one lists every key
 ///   of its set, and one listing more is refused as a witness that does not verify.
-/// * Temporary classical keys: an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only
-///   because it has an expiry lasts at most 14 days from the block that adds it or moves its
-///   expiry later (`max_temporary_classical_key_lifetime_ms`, `None` before), and carries a
+/// * Temporary classical keys: an ECDSA_P384 key that may be added only because it has an
+///   expiry lasts at most 14 days from the block that adds it or moves its expiry later (`max_temporary_classical_key_lifetime_ms`, `None` before), and carries a
 ///   total budget of at most 10 Dash (`max_temporary_classical_key_budget`, `None` before).
 ///   Before protocol version 16 any expiry after the block time is accepted and a budget is
 ///   optional.

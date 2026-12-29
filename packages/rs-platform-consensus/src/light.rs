@@ -153,7 +153,8 @@ impl LightBlock {
 
     /// The state after this block, given the next one and the parameters that hold for it. No
     /// hash covers all of the parameters. Both sets of validators have the threshold that these
-    /// name, as in Tenderdash.
+    /// name, as in Tenderdash. Only a set that is too small to reach it keeps its quorum type's,
+    /// as it decided by a lower one, and the state could not be loaded again.
     pub fn state(
         &self,
         next: &Self,
@@ -172,6 +173,8 @@ impl LightBlock {
             voting_power_threshold: threshold,
             ..validators.clone()
         };
+        let can_reach_it =
+            i64::try_from(threshold).is_ok_and(|it| it <= self.validators.total_power());
         Ok(ChainState {
             chain_id: header.chain_id.clone(),
             initial_height,
@@ -179,7 +182,10 @@ impl LightBlock {
             last_block_id: self.id.clone(),
             last_block_time: header.time.unwrap_or(GO_ZERO_TIME),
             last_core_chain_locked_height: header.core_chain_locked_height,
-            last_validators: with_threshold(&self.validators),
+            last_validators: match can_reach_it {
+                true => with_threshold(&self.validators),
+                false => self.validators.clone(),
+            },
             validators: with_threshold(&next.validators),
             params,
             last_app_version: header.version.unwrap_or_default().app,

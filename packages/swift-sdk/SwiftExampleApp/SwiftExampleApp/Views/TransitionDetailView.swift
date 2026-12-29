@@ -32,6 +32,9 @@ struct TransitionDetailView: View {
   /// selected, and a stray lock landing on the wrong (self-owned) identity
   /// is not undoable — so this flow requires an explicit confirm.
   @State private var showResumeConfirm = false
+  /// The top-up Rust refused beside an unfinished one, shown as a warning in
+  /// place of an error.
+  @State private var refusedTopUp: RefusedTopUp?
 
   // Dynamic form inputs
   @State private var formInputs: [String: String] = [:]
@@ -122,6 +125,19 @@ struct TransitionDetailView: View {
           executeButton
             .padding(.horizontal)
             .padding(.top)
+        }
+
+        if let refusedTopUp, !isExecuting {
+          UnfinishedLockWarningView(
+            refusal: refusedTopUp.refusal,
+            manager: walletManager,
+            identityLabel: identityLabel,
+            actions: warningActions(for: refusedTopUp)
+          )
+          .padding()
+          .background(Color.orange.opacity(0.1))
+          .cornerRadius(10)
+          .padding(.horizontal)
         }
 
         // Result Display
@@ -527,17 +543,29 @@ struct TransitionDetailView: View {
 
   @MainActor
   private func performTransition() async {
+    await perform { try await executeStateTransition() }
+  }
+
+  /// Runs `transition` and shows its result, its error, or the warning of a
+  /// top-up refused beside an unfinished one.
+  @MainActor
+  private func perform(_ transition: @MainActor () async throws -> Any) async {
     isExecuting = true
     defer { isExecuting = false }
+    refusedTopUp = nil
 
     do {
-      let result = try await executeStateTransition()
+      let result = try await transition()
 
       // Format the result as JSON
       let data = try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted)
       resultText = String(data: data, encoding: .utf8) ?? "Success"
       isError = false
       showResult = true
+    } catch let refused as RefusedTopUp {
+      refusedTopUp = refused
+      isError = true
+      showResult = false
     } catch {
       resultText = PlatformRefusalText.ownDescription(of: error)
       isError = true
@@ -693,9 +721,6 @@ struct TransitionDetailView: View {
   /// `executeIdentityCreditTransfer`'s local balance update.
   @MainActor
   private func executeIdentityTopUp(sdk: SDK) async throws -> Any {
-    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
-      throw SDKError.invalidState(refusal)
-    }
     guard !selectedIdentityId.isEmpty,
           let ownerIdentity = identities.first(where: { $0.identityIdBase58 == selectedIdentityId }) else {
       throw SDKError.invalidParameter("No identity selected")
@@ -718,31 +743,117 @@ struct TransitionDetailView: View {
     let accountIndex = UInt32(
       formInputs["accountIndex"]?.trimmingCharacters(in: .whitespaces) ?? "0"
     ) ?? 0
-
-    // Listed as running, so the Identities tab does not offer to resume the
-    // lock this builds meanwhile.
-    let newBalance = try await walletManager.identityTopUpCoordinator.run(
-      .newLock(walletId: walletId, identityId: ownerIdentity.identityId)
-    ) {
-      try await wallet.topUpIdentityWithFunding(
+    return try await topUp(
+      TopUpRequest(
+        wallet: wallet,
         identityId: ownerIdentity.identityId,
         amountDuffs: amountDuffs,
         accountIndex: accountIndex
       )
+    )
+  }
+
+  /// A top-up as the form asked for it. "Pay anyway" repeats this one, even
+  /// when the form was changed since.
+  private struct TopUpRequest {
+    let wallet: ManagedPlatformWallet
+    let identityId: Data
+    let amountDuffs: UInt64
+    let accountIndex: UInt32
+  }
+
+  private struct RefusedTopUp: Error {
+    let request: TopUpRequest
+    let refusal: UnfinishedLockRefusal
+  }
+
+  @MainActor
+  private func topUp(_ request: TopUpRequest) async throws -> Any {
+    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
+      throw SDKError.invalidState(refusal)
+    }
+    let walletId = request.wallet.walletId
+    let newBalance: UInt64
+    do {
+      // Listed as running, so the Identities tab does not offer to resume the
+      // lock this builds meanwhile.
+      newBalance = try await walletManager.identityTopUpCoordinator.run(
+        .newLock(walletId: walletId, identityId: request.identityId)
+      ) {
+        try await request.wallet.topUpIdentityWithFunding(
+          identityId: request.identityId,
+          amountDuffs: request.amountDuffs,
+          accountIndex: request.accountIndex
+        )
+      }
+    } catch PlatformWalletError.unfinishedAssetLocks(let outPoints, _) {
+      throw RefusedTopUp(
+        request: request,
+        refusal: UnfinishedLockRefusal(payment: .topUp, walletId: walletId, outPoints: outPoints)
+      )
     }
 
     PersistentIdentity.updateBalance(
-      in: modelContext, identityId: ownerIdentity.identityId, balance: newBalance
+      in: modelContext, identityId: request.identityId, balance: newBalance
     )
     try? modelContext.save()
 
     return [
-      "identityId": ownerIdentity.identityIdBase58,
+      "identityId": request.identityId.toBase58String(),
       "newBalance": newBalance,
-      "fundedDuffs": amountDuffs,
-      "accountIndex": accountIndex,
+      "fundedDuffs": request.amountDuffs,
+      "accountIndex": request.accountIndex,
       "message": "Identity topped up successfully",
     ]
+  }
+
+  /// What the user can do when Rust refused a top-up beside an unfinished one
+  /// of the same identity.
+  private func warningActions(for refused: RefusedTopUp) -> UnfinishedLockWarningView.Actions {
+    .init(
+      resume: { row in
+        Task {
+          await perform { try await resumeUnfinishedTopUp(row, of: refused.request.wallet) }
+          // Paying anyway stays possible after a resume that failed.
+          if isError { refusedTopUp = refused }
+        }
+      },
+      payAnyway: { shownAsFinished in
+        try await UnfinishedLockRefusal.acknowledge(
+          refused.refusal.outPoints,
+          shownAsFinished: shownAsFinished,
+          with: refused.request.wallet.acknowledgeUnfinishedAssetLock(outPoint:)
+        )
+        await perform { try await topUp(refused.request) }
+      }
+    )
+  }
+
+  /// Resumes an unfinished top-up to the identity its lock records, as the
+  /// Identities tab does.
+  @MainActor
+  private func resumeUnfinishedTopUp(
+    _ row: UnfinishedAssetLocksModel.Row,
+    of wallet: ManagedPlatformWallet
+  ) async throws -> Any {
+    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
+      throw SDKError.invalidState(refusal)
+    }
+    let result = try await walletManager.identityTopUpCoordinator.run(.resume(row.id)) {
+      try await wallet.resumeTopUpToRecordedRecipient(
+        outPointTxid: row.lock.outPoint.txid,
+        outPointVout: row.lock.outPoint.vout
+      )
+    }
+    return [
+      "identityId": result.identityId.toBase58String(),
+      "newBalance": result.newBalance,
+      "message": "Unfinished top-up finished successfully",
+    ]
+  }
+
+  private func identityLabel(for identityId: Data) -> String {
+    identities.first { $0.identityId == identityId }?.displayName ?? shortIdentityId(identityId)
   }
 
   /// Recover a stuck top-up by consuming an already-tracked Core asset lock

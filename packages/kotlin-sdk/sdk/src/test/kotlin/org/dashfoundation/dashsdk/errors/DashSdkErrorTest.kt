@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -17,8 +18,37 @@ class DashSdkErrorTest {
         val text = String::class.java
         val boolean = Boolean::class.javaPrimitiveType!!
         val exception = DashSDKException::class.java
-        exception.getConstructor(int, text, int, int, text)
+        exception.getConstructor(int, text, int, int, text, text)
         exception.getConstructor(int, text, int, int, int, boolean, ByteArray::class.java, boolean, text)
+    }
+
+    /**
+     * The receipt JSON rs-sdk-ffi writes beside a refusal reaches [DashSdkError.refusalReceipt]
+     * as it was written, on a settled refusal with its consensus code and on an unconfirmed one
+     * without; the class Rust gave the error is kept either way. A receipt that does not decode
+     * is dropped, never the error.
+     */
+    @Test
+    fun shouldReadTheRefusalReceiptRustWroteBesideTheError() {
+        val json = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        val receipt = VerifiedTransactionReceipt(42u, 41107u, 4321L)
+
+        val settled = DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, json))
+        assertEquals(receipt, settled.refusalReceipt)
+        assertEquals(41107, settled.consensusError?.code)
+        assertFalse(settled is DashSdkError.StateTransitionResultUnconfirmed)
+
+        val unconfirmed = DashSdkError.fromNative(DashSDKException(11, "unconfirmed", 0, 0, null, json))
+        assertEquals(receipt, unconfirmed.refusalReceipt)
+        assertNull(unconfirmed.consensusError)
+        assertTrue(unconfirmed is DashSdkError.StateTransitionResultUnconfirmed)
+
+        for (unreadable in listOf(null, "", "{", "[]", "{\"block_height\":42}")) {
+            val error = DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, unreadable))
+            assertNull(unreadable, error.refusalReceipt)
+            assertEquals(41107, error.consensusError?.code)
+        }
+        assertNull(DashSdkError.fromNative(DashSDKException(5, "refused")).refusalReceipt)
     }
 
     @Test

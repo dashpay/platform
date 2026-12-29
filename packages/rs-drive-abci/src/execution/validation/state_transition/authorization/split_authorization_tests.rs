@@ -1024,6 +1024,12 @@ async fn should_store_the_signed_part_tag_on_a_paid_identity_create_and_refuse_i
             value.used_tags_ref(),
             &[Bytes32::new(hash_double(&complete.signed_part))]
         );
+        // What a client computes from the bytes it sent.
+        let sent = RawStateTransition::split(&st, None, VERSION).unwrap();
+        assert_eq!(
+            value.used_tags_ref(),
+            &[sent.asset_lock_usage_tag(VERSION).unwrap().unwrap()]
+        );
         assert_matches!(
             assert_unpaid(p, &complete),
             ConsensusError::BasicError(BasicError::IdentityAssetLockStateTransitionReplayError(_))

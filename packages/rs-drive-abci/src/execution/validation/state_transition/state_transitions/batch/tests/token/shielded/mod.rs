@@ -3689,6 +3689,145 @@ mod token_pool_mint_burn_claim_purchase_tests {
         assert_eq!(pool_balance(&platform, token_id), 3);
         assert_tokens_conserved(&platform);
     }
+
+    /// The purchase, into the pool, of 3 tokens priced at 0 by a buyer other than the contract
+    /// owner, and the platform it is for
+    async fn free_purchase_to_pool(
+        platform_version: &'static PlatformVersion,
+    ) -> (
+        TempPlatform<MockCoreRPCLike>,
+        StateTransition,
+        Identifier,
+        [Identifier; 2],
+    ) {
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(platform_version.protocol_version)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let mut rng = StdRng::seed_from_u64(9107);
+        let (seller, seller_signer, seller_key) =
+            setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+        let (buyer, signer, key) = setup_identity(&mut platform, rng.gen(), dash_to_credits!(1.0));
+        let (contract, token_id) = create_token_contract_with_owner_identity(
+            &mut platform,
+            seller.id(),
+            Some(|configuration: &mut TokenConfiguration| {
+                configuration.set_has_shielded_pool(true);
+                configuration
+                    .distribution_rules_mut()
+                    .set_change_direct_purchase_pricing_rules(ChangeControlRules::V0(
+                        ChangeControlRulesV0 {
+                            authorized_to_make_change: AuthorizedActionTakers::ContractOwner,
+                            admin_action_takers: AuthorizedActionTakers::NoOne,
+                            changing_authorized_action_takers_to_no_one_allowed: false,
+                            changing_admin_action_takers_to_no_one_allowed: false,
+                            self_changing_admin_action_takers_allowed: false,
+                        },
+                    ));
+            }),
+            None,
+            None,
+            None,
+            platform_version,
+        );
+        let set_price = BatchTransition::new_token_change_direct_purchase_price_transition(
+            token_id,
+            seller.id(),
+            contract.id(),
+            0,
+            Some(TokenPricingSchedule::SinglePrice(0)),
+            None,
+            None,
+            &seller_key,
+            2,
+            0,
+            &seller_signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("set price transition");
+        assert_matches!(
+            process(&platform, &set_price)
+                .execution_results()
+                .as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+        );
+
+        let purchase = BatchTransition::new_token_direct_purchase_to_pool_transition(
+            token_id,
+            buyer.id(),
+            contract.id(),
+            0,
+            3,
+            0,
+            build_shield_bundle(
+                3,
+                27,
+                TokenTransitionActionType::DirectPurchaseToPool,
+                token_id,
+                buyer.id(),
+            ),
+            &key,
+            2,
+            0,
+            &signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("token direct purchase to pool transition");
+        (platform, purchase, token_id, [seller.id(), buyer.id()])
+    }
+
+    #[tokio::test]
+    async fn should_sell_a_token_priced_at_zero_into_the_pool_from_protocol_version_16() {
+        let platform_version = PlatformVersion::latest();
+        let (platform, purchase, token_id, traders) = free_purchase_to_pool(platform_version).await;
+        let balances = || {
+            traders.map(|id| {
+                platform
+                    .drive
+                    .fetch_identity_balance(id.to_buffer(), None, platform_version)
+                    .expect("balance")
+                    .expect("the identity exists")
+            })
+        };
+        let [seller_before, buyer_before] = balances();
+        assert_check_tx_accepts(&platform, &purchase);
+
+        let result = process(&platform, &purchase);
+
+        let [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] =
+            result.execution_results().as_slice()
+        else {
+            panic!("expected the purchase to execute, got {result:?}");
+        };
+        assert_eq!(pool_balance(&platform, token_id), 3);
+        assert_eq!(
+            balances(),
+            [seller_before, buyer_before - fee_result.total_base_fee()],
+            "the buyer pays the fees alone"
+        );
+        assert_tokens_conserved(&platform);
+    }
+
+    /// Before protocol version 16 Drive fails to estimate the removal of 0 credits from the
+    /// buyer: an internal error, with which no block is accepted.
+    #[tokio::test]
+    async fn should_not_sell_a_token_priced_at_zero_into_the_pool_at_protocol_version_15() {
+        let (platform, purchase, token_id, _) =
+            free_purchase_to_pool(PlatformVersion::get(15).expect("protocol version 15")).await;
+
+        let result = process(&platform, &purchase);
+
+        assert_matches!(
+            result.execution_results().as_slice(),
+            [StateTransitionExecutionResult::InternalError(message)]
+                if message.contains("critical balance overflow")
+        );
+        assert_eq!(pool_balance(&platform, token_id), 0);
+    }
 }
 
 /// Documents whose token cost is paid out of the token's shielded pool (`TokenPaymentInfo::V1`).

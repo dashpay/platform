@@ -9,8 +9,8 @@ use platform_serialization_derive::{
 };
 use thiserror::Error;
 
-/// A temporary classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only
-/// because it has an expiry, added without a total budget or with one above the most such a
+/// A temporary classical key, a key of a classical type that may be added only because it has
+/// an expiry (an ECDSA_P384 key above MEDIUM), added without a total budget or with one above the most such a
 /// key may carry (protocol version 16). The budget bounds what whoever breaks the key can take
 /// from its identity.
 #[derive(

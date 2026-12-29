@@ -55,7 +55,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for LogCapture {
     fn enabled(&self, meta: &Metadata<'_>, _: Context<'_, S>) -> bool {
         static LEVELS: LazyLock<Targets> = LazyLock::new(|| {
             Targets::new()
-                .with_target("platform_e2e", Level::TRACE)
+                .with_target("platform_test_suite", Level::TRACE)
                 .with_target("dash_sdk", Level::DEBUG)
                 .with_target("rs_dapi_client", Level::DEBUG)
                 .with_default(Level::WARN)

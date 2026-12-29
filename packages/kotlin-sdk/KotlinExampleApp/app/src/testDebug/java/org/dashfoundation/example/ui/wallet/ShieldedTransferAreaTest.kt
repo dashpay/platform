@@ -52,7 +52,7 @@ class ShieldedTransferAreaTest {
     /** What the device keeps past the app's process. */
     private val device = InMemoryPreferences()
     private var coordinator by mutableStateOf(newCoordinator())
-    private val toBob = Transfer("bob", "tdash1z", amount = 150_000_000_000, startedAtMillis = 1_798_000_000_000)
+    private val toBob = Transfer("bob", "tdash1z", amount = 150_000_000_001, startedAtMillis = 1_798_000_000_000)
     private var isOpen by mutableStateOf(true)
     private var payments = 0
     private lateinit var colors: ColorScheme
@@ -101,7 +101,7 @@ class ShieldedTransferAreaTest {
     private fun assertHeld() {
         compose.onNodeWithTag("send.shieldedTransfer.hold")
             .assertIsDisplayed()
-            .assertTextContains("1.5 DASH to bob", substring = true)
+            .assertTextContains("1.50000000001 DASH to bob", substring = true)
         compose.onNodeWithTag("send.submitButton").assertIsNotEnabled()
     }
 

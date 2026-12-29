@@ -17,7 +17,7 @@ use crate::wallet::asset_lock::registration_slot::{registration_slot, slot_to_re
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet};
 use crate::wallet::identity::state::manager::IdentityManager;
-use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::WalletResult;
 
 /// How many locks a refresh asks about at once: enough that a Platform that does not answer costs
@@ -44,11 +44,13 @@ pub struct UnfinishedLock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnfinishedLockAction {
     /// Resume the registration at this slot
-    /// ([`IdentityWallet::register_identity_with_funding`]). When the lock already registered its
+    /// ([`PlatformWallet::register_identity_with_funding`]). When the lock already registered its
     /// identity, held by the wallet or not, the resume returns that one and sends nothing.
     ///
     /// For a lock rebuilt from the chain, whose slot is not known, it is the lowest slot the wallet
     /// has free. Several such locks name the same one: read the list again after each resume.
+    ///
+    /// [`PlatformWallet::register_identity_with_funding`]: crate::PlatformWallet::register_identity_with_funding
     RegisterIdentity { identity_index: u32 },
     /// Nothing: another identity is at the slot the lock registers. Platform refuses a second
     /// identity with the keys of that slot and charges the lock for the attempt.
@@ -145,7 +147,15 @@ impl IdentityWallet {
     /// paying with is among them.
     pub async fn unfinished_locks(&self) -> WalletResult<Vec<UnfinishedLock>> {
         let info = self.core.ledger().read().await?;
-        let free_slot = self.lowest_free_slot(&info)?;
+        self.unfinished_locks_of(&info)
+    }
+
+    /// [`Self::unfinished_locks`] of this wallet's `info`.
+    pub(super) fn unfinished_locks_of(
+        &self,
+        info: &PlatformWalletInfo,
+    ) -> WalletResult<Vec<UnfinishedLock>> {
+        let free_slot = self.lowest_free_slot(info)?;
         let acknowledged = self.acknowledged_locks();
         Ok(info
             .tracked_asset_locks
