@@ -824,7 +824,7 @@ final class ErrorHandlingTests: XCTestCase {
         let valid = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
 
         for (error, expectedMessage) in decodedByBoth(valid) {
-            guard case .stateTransitionResultUnconfirmed(let message, let carried) = error else {
+            guard case .stateTransitionResultUnconfirmed(let message, let carried, _) = error else {
                 return XCTFail("expected stateTransitionResultUnconfirmed, got \(error)")
             }
             XCTAssertEqual(message, expectedMessage)
@@ -837,7 +837,7 @@ final class ErrorHandlingTests: XCTestCase {
         for unreadable in [nil, "", "{", "[]", "{\"block_height\":42}"] as [String?] {
             let label = String(describing: unreadable)
             for (error, expectedMessage) in decodedByBoth(unreadable) {
-                guard case .stateTransitionResultUnconfirmed(let message, let carried) = error else {
+                guard case .stateTransitionResultUnconfirmed(let message, let carried, _) = error else {
                     return XCTFail("expected stateTransitionResultUnconfirmed for \(label), got \(error)")
                 }
                 XCTAssertEqual(message, expectedMessage, label)
@@ -916,7 +916,7 @@ final class ErrorHandlingTests: XCTestCase {
                     height: height, coreChainLockedHeight: 7, epoch: 3, timeMs: 1,
                     protocolVersion: 16, chainId: "c"))
         }
-        func decoded(_ text: String?) -> SDKError {
+        func decoded(_ text: String?, unconfirmed: Bool = false) -> SDKError {
             let receipt = strdup(#"{"block_height":42,"code":41107,"gas_used":4321}"#)
             let json = text.map { strdup($0) } ?? nil
             defer {
@@ -924,10 +924,10 @@ final class ErrorHandlingTests: XCTestCase {
                 free(json)
             }
             return SDKError.fromDashSDKError(DashSDKError(
-                code: DashSDKErrorCode(rawValue: 5),
+                code: unconfirmed ? StateTransitionResultUnconfirmed : DashSDKErrorCode(rawValue: 5),
                 message: nil,
-                consensus_code: 41107,
-                consensus_kind: ConsensusErrorKindState,
+                consensus_code: unconfirmed ? 0 : 41107,
+                consensus_kind: unconfirmed ? ConsensusErrorKindNone : ConsensusErrorKindState,
                 consensus_detail: nil,
                 refusal_receipt: receipt,
                 refusal_state_around_block: json
@@ -935,12 +935,25 @@ final class ErrorHandlingTests: XCTestCase {
         }
         let valid = #"{"before": "# + side(41, 10_000) + #", "after": "# + side(42, 5_679) + "}"
 
+        let pair = RefusalStateAroundBlock(before: verified(41, 10_000), after: verified(42, 5_679))
         let consensus = decoded(valid).consensusError
-        XCTAssertEqual(
-            consensus?.stateAroundBlock,
-            RefusalStateAroundBlock(before: verified(41, 10_000), after: verified(42, 5_679)))
+        XCTAssertEqual(consensus?.stateAroundBlock, pair)
+        XCTAssertEqual(decoded(valid).refusalStateAroundBlock, pair)
         XCTAssertEqual(consensus?.receipt?.blockHeight, 42)
         XCTAssertEqual(consensus?.code, 41107)
+
+        // Beside an unconfirmed outcome the pair comes with its receipt, and the outcome stays
+        // unconfirmed
+        let unconfirmed = decoded(valid, unconfirmed: true)
+        guard case .stateTransitionResultUnconfirmed(_, let receipt, let carried) = unconfirmed else {
+            return XCTFail("expected stateTransitionResultUnconfirmed, got \(unconfirmed)")
+        }
+        XCTAssertEqual(carried, pair)
+        XCTAssertEqual(unconfirmed.refusalStateAroundBlock, pair)
+        XCTAssertEqual(receipt?.blockHeight, 42)
+        XCTAssertNil(unconfirmed.consensusError)
+        XCTAssertNil(SDKError.stateTransitionResultUnconfirmed("maybe").refusalStateAroundBlock)
+        XCTAssertNil(SDKError.timeout("x").refusalStateAroundBlock)
 
         let oneSide = #"{"before": "# + side(41, 1) + "}"
         for unreadable in [nil, "", "{", "[]", oneSide] as [String?] {
