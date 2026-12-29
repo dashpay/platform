@@ -821,6 +821,37 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         Ok(confirmed)
     }
+
+    /// Store the payment history the wallet holds of `identity_id` again, for a host whose rows of
+    /// it are missing or behind.
+    ///
+    /// The wallet is held from the read to the end of the write. A fork is followed in memory with
+    /// it held for writing, and until then the commit queue takes back the confirmations the fork
+    /// dropped, so a payment read before a fork is never stored as confirmed after it.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::IdentityNotFound`] when the wallet does not manage the identity, and
+    /// [`PlatformWalletError::PersisterStore`] when the store refused the write.
+    pub async fn store_payments_again(&self, identity_id: &Identifier) -> WalletResult<()> {
+        let info = self.core.ledger().read().await?;
+        let payments = info
+            .identity_manager
+            .managed_identity(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
+            .dashpay()
+            .payments
+            .clone();
+        if payments.is_empty() {
+            return Ok(());
+        }
+        self.persister
+            .store(PlatformWalletChangeSet {
+                dashpay_payments_overlay: Some([(*identity_id, payments)].into()),
+                ..Default::default()
+            })
+            .map_err(PlatformWalletError::from_store_failure)
+    }
 }
 
 pub(crate) async fn record_incoming_dashpay_payments(

@@ -1,4 +1,3 @@
-use dashcore::hashes::Hash;
 use dashcore::TxIn;
 
 use super::*;

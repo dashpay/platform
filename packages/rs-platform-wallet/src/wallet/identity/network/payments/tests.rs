@@ -2,7 +2,7 @@
 
 use crate::{
     test_support::{
-        prelude::*, NoopTestEventHandler as NoopEventHandler,
+        prelude::*, GatedPersister, NoopTestEventHandler as NoopEventHandler,
         RecordingPersister as SharedRecordingPersister, WalletSigner,
     },
     wallet::identity::{
@@ -35,13 +35,14 @@ use crate::{
     broadcaster::{SpvBroadcaster, TransactionBroadcaster},
     changeset::{
         core_bridge::sent_payment_verdicts, traits::ListedCoreTxid, AccountAddressPoolEntry,
-        DurableCursor,
+        ChainTruncation, CommitQueue, DurableCursor, WalletCommits,
     },
     manager::restore_account_address_pools,
     wallet::identity::{
         network::{DashPayView, SeedCryptoProvider},
         ContactRequest, EstablishedContact, IdentityWallet,
     },
+    wallet::persister::WalletPersister,
     CoreWallet, PaymentDelivery, PreparedDashPayPayment,
 };
 use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
@@ -11103,4 +11104,140 @@ async fn should_pay_inside_the_contacts_window_when_only_a_high_row_was_restored
     assert_eq!(sender.used_indices().await, (0..=10).collect::<Vec<_>>());
 
     assert_eq!(sender.next_indices().await, vec![0, 0, 0]);
+}
+
+/// A wallet whose memory still holds a sent payment as confirmed, writing through commits of its
+/// own to a store that takes `txid` out with a fork.
+async fn confirmed_payment_before_a_fork(
+    txid: dashcore::Txid,
+) -> (
+    IdentityWallet,
+    Identifier,
+    Arc<WalletCommits>,
+    Arc<GatedPersister<SharedRecordingPersister>>,
+) {
+    let (manager, _, wallet_id, owner, contact) = payment_pair().await;
+    let store = Arc::new(GatedPersister::new(
+        SharedRecordingPersister::new().following_forks(vec![txid]),
+    ));
+    let queue = CommitQueue::new(Arc::clone(&store) as Arc<dyn PlatformWalletPersistence>);
+    let commits = queue.register(wallet_id);
+    let mut identity = manager
+        .registered_wallet(&wallet_id)
+        .await
+        .identity()
+        .clone();
+    identity.persister = WalletPersister::on(Arc::clone(&commits));
+    {
+        let mut wm = identity.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(owner, wallet_id, &fixtures::writer(wallet_id, &store));
+        let mut payment = PaymentEntry::new_sent(contact, 1, Some("rent".into()));
+        payment.status = PaymentStatus::Confirmed;
+        info.managed_mut(&owner)
+            .dashpay_payments_mut()
+            .insert(txid.to_string(), payment);
+    }
+    store.inner().clear_stored();
+    (identity, owner, commits, store)
+}
+
+/// The status each stored round gave the payment `txid`.
+fn stored_statuses(
+    store: &GatedPersister<SharedRecordingPersister>,
+    txid: dashcore::Txid,
+) -> Vec<PaymentStatus> {
+    store
+        .inner()
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|round| round.dashpay_payments_overlay)
+        .flat_map(BTreeMap::into_values)
+        .map(|payments| payments[&txid.to_string()].status)
+        .collect()
+}
+
+#[tokio::test]
+async fn should_store_the_payment_history_again_as_the_wallet_holds_it() {
+    let txid = dashcore::Txid::from_byte_array([7; 32]);
+    let (identity, owner, _, store) = confirmed_payment_before_a_fork(txid).await;
+
+    identity
+        .dashpay()
+        .store_payments_again(&owner)
+        .await
+        .unwrap();
+
+    let rounds = store.inner().stored_changesets();
+    let [round] = &rounds[..] else {
+        panic!("one round, got {}", rounds.len());
+    };
+    let payment = &round.dashpay_payments_overlay.as_ref().unwrap()[&owner][&txid.to_string()];
+    assert_eq!(payment.status, PaymentStatus::Confirmed);
+    assert_eq!(payment.memo.as_deref(), Some("rent"));
+
+    assert_matches!(
+        identity
+            .dashpay()
+            .store_payments_again(&identifier(0xEE))
+            .await,
+        Err(PlatformWalletError::IdentityNotFound(_))
+    );
+}
+
+/// The store has followed the fork and the wallet has not yet, so the wallet still reads the
+/// payment as confirmed.
+#[tokio::test]
+async fn should_not_store_a_confirmation_again_that_a_fork_took_from_the_store() {
+    let txid = dashcore::Txid::from_byte_array([7; 32]);
+    let (identity, owner, commits, store) = confirmed_payment_before_a_fork(txid).await;
+    commits
+        .commit_or_owe_truncation(ChainTruncation::default())
+        .unwrap();
+
+    identity
+        .dashpay()
+        .store_payments_again(&owner)
+        .await
+        .unwrap();
+
+    assert_eq!(stored_statuses(&store, txid), [PaymentStatus::Pending]);
+}
+
+/// The payments are read while the store is taking the fork, and written after it. The wallet
+/// cannot follow the fork in between, which would end the commit queue's watch over them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_let_a_fork_come_between_reading_the_payments_and_storing_them() {
+    let txid = dashcore::Txid::from_byte_array([7; 32]);
+    let (identity, owner, commits, store) = confirmed_payment_before_a_fork(txid).await;
+    let gate = store.gate();
+    gate.close();
+    let fork = tokio::task::spawn_blocking(move || {
+        commits
+            .commit_or_owe_truncation(ChainTruncation::default())
+            .unwrap()
+    });
+    let held = gate.clone();
+    tokio::task::spawn_blocking(move || held.wait_for_held(1))
+        .await
+        .unwrap();
+
+    let manager = Arc::clone(&identity.core.wallet_manager);
+    let refresh =
+        tokio::spawn(async move { identity.dashpay().store_payments_again(&owner).await });
+    let wallet_is_held = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while manager.try_write().is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Still held once the read is long done.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        manager.try_write().is_err()
+    })
+    .await;
+    gate.open();
+
+    assert_eq!(wallet_is_held, Ok(true), "the wallet can follow in between");
+    fork.await.unwrap();
+    refresh.await.unwrap().unwrap();
+    assert_eq!(stored_statuses(&store, txid), [PaymentStatus::Pending]);
 }
