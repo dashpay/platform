@@ -147,11 +147,12 @@ public struct ShieldedSpendPlan: Sendable, Equatable {
     /// 32 bytes naming the selection; opaque to the host.
     public let digest: Data
     /// The nullifiers of the selected notes, 32 bytes each, sorted and without
-    /// repeats. The History row recorded as this plan's spend runs lists the
-    /// same set. Other rows are not told apart by it: a later spend can select
-    /// some or all of these notes again after a failed send, and a row rebuilt
-    /// by a sync can list some, all or none of them, with those of another
-    /// spend.
+    /// repeats. A spend run with this plan that records a History row records it
+    /// with this set, in any order. The set does not identify that row: a spend
+    /// refused before its transition is built records none, any other spend can
+    /// select the same notes, and a row a sync derives from the chain lists only
+    /// the inputs it can link, together with those of other spends in its batch,
+    /// and can be a spend made elsewhere with the same seed.
     public let nullifiers: [Data]
 }
 
