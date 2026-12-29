@@ -317,8 +317,11 @@ same pull request, and only while `DashReleasedSchemaTests` and
 `DashModelMigrationTests` still find each version equal to its fixture in
 checksum, entity hashes, SQLite indexes and archived model. The generator
 refuses a model it cannot reduce safely (a `@Transient` property, a property
-observer, a nested type, a conformance, an initializer in an extension). Extend
-the generator for such a model; never edit a generated file.
+observer, a nested type, a conformance, an initializer in an extension). It
+keeps a helper an initializer reaches through `Self.`, `self.`, the model's
+name or a call. A helper an initializer reads only by its bare name is left
+out, and the snapshot then fails to compile. In both cases extend the
+generator; never edit a generated file.
 
 A released snapshot has its own namespace, for example `DashSchemaSnapshotV3`.
 It is not automatically registered alongside identical current models. When

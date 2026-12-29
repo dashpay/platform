@@ -19,7 +19,7 @@ import Foundation
 ///
 /// The contract JSON already persists the answer. A process-wide memo
 /// avoids adding a redundant column to the model graph or changing any
-/// released schema. Stored values also let frozen model copies use this cache.
+/// released schema.
 ///
 /// Thread-safe: SwiftData rows are read from whichever actor owns their
 /// context, so the map is guarded by a lock rather than pinned to the main
