@@ -376,6 +376,23 @@ mod action_fee_tests {
         owner_credits: Credits,
         user_credits: Credits,
     ) -> Sponsorship {
+        game_charging_at_the_fee_shares_version(
+            offered,
+            fee_shares,
+            owner_credits,
+            user_credits,
+            card_action_fees("fixed"),
+        )
+    }
+
+    /// [`game_at_the_fee_shares_version`] whose card creation charges `action_fees`.
+    fn game_charging_at_the_fee_shares_version(
+        offered: GasFeesPaidBy,
+        fee_shares: bool,
+        owner_credits: Credits,
+        user_credits: Credits,
+        action_fees: Value,
+    ) -> Sponsorship {
         Sponsorship::build_customized(
             fee_shares_version(),
             offered,
@@ -408,7 +425,7 @@ mod action_fee_tests {
                 declare_action_fees(
                     contract,
                     "card",
-                    card_action_fees("fixed"),
+                    action_fees.clone(),
                     true,
                     fee_shares_version(),
                 )
@@ -566,6 +583,220 @@ mod action_fee_tests {
             }
             assert_eq!(setup.credits(&setup.user, &tx), dash_to_credits!(0.1));
         }
+    }
+
+    /// The most credits a fee can be declared at, which is more than a balance or a pot can
+    /// hold, as one part of a card creation's fee.
+    fn largest_action_fees(part: &str) -> Value {
+        let (owner, moderators) = match part {
+            "owner" => (MAX_CREDITS, 0),
+            _ => (0, MAX_CREDITS),
+        };
+        platform_value!({
+            "pricing": "fixed",
+            "create": {"owner": owner, "moderators": moderators},
+        })
+    }
+
+    /// Runs a card creation that asks `requested` of a sponsor owing a part of the largest
+    /// fee, which nobody holds and no pot takes. Whether the sponsor holds the action fees is
+    /// settled before the writes that would charge them are estimated, so the answer is the
+    /// consensus refusal `code`, unpaid, from check tx, first and on recheck, and from a
+    /// block, with nothing written: before, it was an internal error out of Drive's estimate
+    /// of the pot write. Returns what the refusal says the payer's balance has to cover.
+    async fn refused_for_the_largest_fee(
+        setup: Sponsorship,
+        requested: GasFeesPaidBy,
+        code: u32,
+    ) -> Credits {
+        let transition = setup.card_creation(requested).await;
+        assert_eq!(setup.check_tx(&transition), vec![code]);
+        assert_eq!(setup.check_tx_at(&transition, Recheck), vec![code]);
+        let tx = setup.platform.drive.grove.start_transaction();
+        let root_before = root_hash(&setup, &tx);
+        let owner_before = setup.credits(&setup.contract_owner, &tx);
+        let user_before = setup.credits(&setup.user, &tx);
+
+        let result = setup.process(&transition, &tx);
+
+        assert_eq!(unpaid_codes(&result), vec![code]);
+        assert_eq!(root_hash(&setup, &tx), root_before, "nothing is written");
+        assert_eq!(pots(&setup, &tx), (0, 0));
+        assert_eq!(setup.credits(&setup.contract_owner, &tx), owner_before);
+        assert_eq!(setup.credits(&setup.user, &tx), user_before);
+        match result {
+            UnpaidConsensusError(ConsensusError::StateError(
+                StateError::GasSponsorInsufficientBalanceError(error),
+            )) => {
+                assert_eq!(error.balance(), owner_before);
+                error.required_balance()
+            }
+            UnpaidConsensusError(ConsensusError::StateError(
+                StateError::IdentityInsufficientBalanceError(error),
+            )) => {
+                assert_eq!(error.balance(), user_before);
+                error.required_balance()
+            }
+            other => panic!("expected a balance refusal, got {other:?}"),
+        }
+    }
+
+    /// On a contract with fee shares the sponsor owes the owner part. Declared at the most
+    /// credits there are, an insisted sponsor is refused for its balance, and is told the fee
+    /// and the gas of the batch, as it is for any fee it does not hold.
+    #[tokio::test]
+    async fn should_refuse_an_insisted_sponsor_that_owes_the_largest_owner_part() {
+        for (owner_credits, user_credits) in [
+            (dash_to_credits!(0.1), dash_to_credits!(0.1)),
+            // Neither holds anything: the fee writes are then estimated moving nothing.
+            (0, 0),
+        ] {
+            let setup = game_charging_at_the_fee_shares_version(
+                GasFeesPaidBy::ContractOwner,
+                true,
+                owner_credits,
+                user_credits,
+                largest_action_fees("owner"),
+            );
+            let required = refused_for_the_largest_fee(
+                setup,
+                GasFeesPaidBy::ContractOwner,
+                GAS_SPONSOR_INSUFFICIENT_BALANCE,
+            )
+            .await;
+            assert!(
+                required > MAX_CREDITS,
+                "the sponsor is told the fee and the gas: {required}"
+            );
+        }
+    }
+
+    /// A preferred sponsor that does not hold the largest owner part is passed over, without
+    /// an estimate of what it would pay, and the signer, who owes the same part, is refused
+    /// for its own balance.
+    #[tokio::test]
+    async fn should_pass_over_a_preferred_sponsor_that_owes_the_largest_owner_part() {
+        let setup = game_charging_at_the_fee_shares_version(
+            GasFeesPaidBy::PreferContractOwner,
+            true,
+            dash_to_credits!(0.1),
+            dash_to_credits!(0.1),
+            largest_action_fees("owner"),
+        );
+        let required = refused_for_the_largest_fee(
+            setup,
+            GasFeesPaidBy::PreferContractOwner,
+            IDENTITY_INSUFFICIENT_BALANCE,
+        )
+        .await;
+        assert_eq!(required, MAX_CREDITS, "the signer is told the fee it owes");
+    }
+
+    /// Without fee shares the contract owner owes no owner part, so the same card creation is
+    /// sponsored, under the same version: the largest owner part is waived, as before.
+    #[tokio::test]
+    async fn should_sponsor_a_creation_whose_largest_owner_part_is_waived_without_fee_shares() {
+        for requested in [
+            GasFeesPaidBy::ContractOwner,
+            GasFeesPaidBy::PreferContractOwner,
+        ] {
+            let setup = game_charging_at_the_fee_shares_version(
+                requested,
+                false,
+                dash_to_credits!(0.1),
+                0,
+                largest_action_fees("owner"),
+            );
+            let transition = setup.card_creation(requested).await;
+            assert_eq!(setup.check_tx(&transition), Vec::<u32>::new());
+            let tx = setup.platform.drive.grove.start_transaction();
+
+            let result = setup.process(&transition, &tx);
+
+            assert_matches!(result, SuccessfulExecution { .. });
+            assert_eq!(pots(&setup, &tx), (0, 0));
+            assert_eq!(
+                setup.credits(&setup.contract_owner, &tx),
+                dash_to_credits!(0.1) - total_fee(&result)
+            );
+        }
+    }
+
+    /// The moderators part is owed by a sponsor on every contract, so the largest one reached
+    /// the same internal error before fee shares. At protocol version 16 it is a refusal for
+    /// the sponsor's balance when the sponsor is insisted on, and for the signer's when it is
+    /// only preferred.
+    #[tokio::test]
+    async fn should_refuse_for_a_balance_when_a_sponsor_owes_the_largest_moderators_part() {
+        for (requested, code) in [
+            (
+                GasFeesPaidBy::ContractOwner,
+                GAS_SPONSOR_INSUFFICIENT_BALANCE,
+            ),
+            (
+                GasFeesPaidBy::PreferContractOwner,
+                IDENTITY_INSUFFICIENT_BALANCE,
+            ),
+        ] {
+            let setup = Sponsorship::build_customized(
+                PlatformVersion::latest(),
+                requested,
+                false,
+                dash_to_credits!(0.1),
+                dash_to_credits!(0.1),
+                15,
+                None,
+                move |contract| {
+                    declare_action_fees(
+                        contract,
+                        "card",
+                        largest_action_fees("moderators"),
+                        true,
+                        PlatformVersion::latest(),
+                    )
+                },
+            );
+            let required = refused_for_the_largest_fee(setup, requested, code).await;
+            assert!(required >= MAX_CREDITS, "{required}");
+        }
+    }
+
+    /// A sponsor that holds the action fees it owes is judged as before, on the gas and the
+    /// fees together, and one that holds less than the fees is told the same amount, to the
+    /// credit: the fee writes are estimated as they are while an identity of the batch holds
+    /// what they move.
+    #[tokio::test]
+    async fn should_tell_a_sponsor_the_same_amount_whether_or_not_it_holds_the_fees() {
+        let mut told = vec![];
+        for owner_credits in [0, MODERATORS_PART - 1, MODERATORS_PART, MODERATORS_PART + 1] {
+            let setup = game(
+                GasFeesPaidBy::ContractOwner,
+                "fixed",
+                owner_credits,
+                dash_to_credits!(0.1),
+                None,
+            );
+            let transition = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
+            let tx = setup.platform.drive.grove.start_transaction();
+            let UnpaidConsensusError(ConsensusError::StateError(
+                StateError::GasSponsorInsufficientBalanceError(error),
+            )) = setup.process(&transition, &tx)
+            else {
+                panic!("expected the sponsor to be refused");
+            };
+            assert_eq!(error.balance(), owner_credits);
+            told.push(error.required_balance());
+        }
+        // Below the fee, at it and above it: what is told moves with the size of the number
+        // the sponsor's balance would be left at, by a few credits and no more.
+        let (least, most) = (
+            *told.iter().min().expect("four answers"),
+            *told.iter().max().expect("four answers"),
+        );
+        assert!(least > MODERATORS_PART, "{told:?}");
+        assert!(most - least < 1_000, "{told:?}");
+        // A balance just short of the fee and one just above it are told the same.
+        assert_eq!(told[1], told[3], "{told:?}");
     }
 
     /// What the contract owner paid into the pot is the holders': the owner claims back its

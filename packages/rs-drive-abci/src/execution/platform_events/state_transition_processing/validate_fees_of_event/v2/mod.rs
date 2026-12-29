@@ -29,6 +29,7 @@ use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::{
     action_fee_operations, action_fees_total, ResolvedDocumentActionFee, ResolvedGasSponsor,
 };
+use drive::util::batch::drive_op_batch::{ContractFeePotOperationType, IdentityOperationType};
 use drive::util::batch::DriveOperation;
 
 /// Reserve the byte charge first. Storage comes out of the remaining flat fee.
@@ -99,6 +100,50 @@ fn required_from_gas_sponsor(
     action_fees: &[ResolvedDocumentActionFee],
 ) -> Result<Credits, ProtocolError> {
     Ok(required_gas.saturating_add(action_fees_total(&gas_sponsor.identity_id, action_fees)?))
+}
+
+/// The operations that charge `action_fees` to `payer_id`, for an estimate of what they cost
+/// when the payer cannot pay them: the same writes as [`action_fee_operations`], moving no more
+/// than `largest_balance` credits between them.
+///
+/// A pot takes a fee only while it stays below the most credits a balance holds, and Drive
+/// refuses a write that would take it there, also when the write is only estimated, since the
+/// estimate reads the pot. A fee the payer holds can always be written: the pot and the
+/// payer's balance are both counted in the total of all credits, which stays below that
+/// maximum. A fee nobody holds may be one no pot can take, so it is never estimated as it
+/// is. The gas of a write does not depend on the amount it moves beyond the size of the
+/// number, so the writes are estimated moving what some identity of the batch does hold.
+/// Fees that fit in `largest_balance` are estimated exactly as they are charged.
+fn action_fee_operations_moving_at_most(
+    payer_id: Identifier,
+    action_fees: &[ResolvedDocumentActionFee],
+    largest_balance: Credits,
+) -> Result<Vec<DriveOperation<'static>>, ProtocolError> {
+    let mut operations = action_fee_operations(payer_id, action_fees)?;
+    let mut left = largest_balance;
+    for operation in &mut operations {
+        if let DriveOperation::ContractFeePotOperation(ContractFeePotOperationType::AddToPot {
+            amount,
+            ..
+        }) = operation
+        {
+            *amount = (*amount).min(left);
+            left -= *amount;
+        }
+    }
+    // What leaves the payer is what reaches the pots.
+    let moved = largest_balance - left;
+    for operation in &mut operations {
+        if let DriveOperation::IdentityOperation(
+            IdentityOperationType::RemoveFromIdentityBalance {
+                balance_to_remove, ..
+            },
+        ) = operation
+        {
+            *balance_to_remove = moved;
+        }
+    }
+    Ok(operations)
 }
 
 /// What fee validation settled on for an event: the gas estimated for the payer, and the gas
@@ -201,12 +246,13 @@ where
         let principal = removed_balance.unwrap_or_default();
         let identity_action_fees = action_fees_total(&identity.id, action_fees)?;
 
-        // What the batch is estimated to cost when `payer_id` pays its gas, and so its action
-        // fees, charged by the operations execution appends and merged with the batch's own as
-        // execution applies them; and the part of the processing fee the user fee increase adds.
-        let estimate_paid_by = |payer_id: Identifier| -> Result<(FeeResult, Credits), Error> {
+        // What the batch is estimated to cost with `action_fee_operations` charging its action
+        // fees, merged with the batch's own operations as execution applies them; and the part
+        // of the processing fee the user fee increase adds.
+        let estimate_charging = |action_fee_operations: Vec<DriveOperation<'static>>|
+         -> Result<(FeeResult, Credits), Error> {
             let mut operations = operations.clone();
-            operations.extend(action_fee_operations(payer_id, action_fees)?);
+            operations.extend(action_fee_operations);
             let mut estimated_fee_result = self.estimate_drive_writes_v2(
                 operations,
                 block_info,
@@ -229,6 +275,11 @@ where
                 .processing_fee
                 .saturating_add(additional_fixed_fee_cost.unwrap_or_default());
             Ok((estimated_fee_result, user_fee_increase_amount))
+        };
+        // What the batch is estimated to cost when `payer_id` pays its gas, and so its action
+        // fees, charged by the operations execution appends.
+        let estimate_paid_by = |payer_id: Identifier| -> Result<(FeeResult, Credits), Error> {
+            estimate_charging(action_fee_operations(payer_id, action_fees)?)
         };
         let insufficient_balance = |estimated_fee_result: FeeResult, required: Credits| {
             refused(
@@ -269,52 +320,80 @@ where
         // shares (`ResolvedDocumentActionFee::owed_by` decides, here and at execution).
         // The user fee increase is the signer's choice, so the signer pays it and the sponsor
         // pays the gas as if none was chosen.
+        //
+        // The action fees are known without an estimate, so whether the sponsor holds them is
+        // settled first, as it is for the identity below: a sponsor that does not hold them
+        // does not pay, and the writes that would charge them are never estimated as they are.
+        // A fee nobody holds may be one a pot cannot take (a moderators part or, on a contract
+        // with fee shares, an owner part declared at the most credits there are), and Drive
+        // refuses that write, estimated or applied, with an internal error.
         if let Some(gas_sponsor) = gas_sponsor {
-            let (estimated_fee_result, user_fee_increase_amount) =
-                estimate_paid_by(gas_sponsor.identity_id)?;
-            let required_balance = estimated_fee_result
-                .processing_fee
-                .saturating_sub(user_fee_increase_amount)
-                .saturating_add(estimated_fee_result.storage_fee)
-                .saturating_add(estimated_fee_result.archive_fee);
-            if gas_sponsor_pays(gas_sponsor, required_balance, action_fees)? {
-                // The identity funds the principal and the fee increase, and its key's budget
-                // has to cover both.
-                let required_from_identity = principal.saturating_add(user_fee_increase_amount);
-                if balance < required_from_identity {
-                    return Ok(insufficient_balance(
+            let sponsor_action_fees = action_fees_total(&gas_sponsor.identity_id, action_fees)?;
+            let holds_the_action_fees = gas_sponsor.covers(sponsor_action_fees);
+            // A sponsor that does not hold the fees and is not insisted on is passed over
+            // without an estimate: the identity pays.
+            if holds_the_action_fees || gas_sponsor.strict {
+                let (estimated_fee_result, user_fee_increase_amount) = if holds_the_action_fees {
+                    estimate_paid_by(gas_sponsor.identity_id)?
+                } else {
+                    // Only to name what the sponsor's balance would have to cover: the gas of
+                    // the same writes, moving no more than an identity of the batch holds.
+                    estimate_charging(action_fee_operations_moving_at_most(
+                        gas_sponsor.identity_id,
+                        action_fees,
+                        gas_sponsor.balance.max(balance),
+                    )?)?
+                };
+                let required_balance = estimated_fee_result
+                    .processing_fee
+                    .saturating_sub(user_fee_increase_amount)
+                    .saturating_add(estimated_fee_result.storage_fee)
+                    .saturating_add(estimated_fee_result.archive_fee);
+                if holds_the_action_fees
+                    && gas_sponsor_pays(gas_sponsor, required_balance, action_fees)?
+                {
+                    // The identity funds the principal and the fee increase, and its key's
+                    // budget has to cover both.
+                    let required_from_identity = principal.saturating_add(user_fee_increase_amount);
+                    if balance < required_from_identity {
+                        return Ok(insufficient_balance(
+                            estimated_fee_result,
+                            required_from_identity,
+                        ));
+                    }
+                    return Ok(
+                        match key_budget_exceeded(required_from_key_budget(
+                            Some(principal),
+                            0,
+                            0,
+                            None,
+                            user_fee_increase_amount,
+                        )) {
+                            Some(error) => refused(estimated_fee_result, error),
+                            None => ConsensusValidationResult::new_with_data(SettledFees {
+                                estimated_fee_result,
+                                paying_sponsor: Some(*gas_sponsor),
+                            }),
+                        },
+                    );
+                }
+                if gas_sponsor.strict {
+                    return Ok(refused(
                         estimated_fee_result,
-                        required_from_identity,
+                        StateError::GasSponsorInsufficientBalanceError(
+                            GasSponsorInsufficientBalanceError::new(
+                                gas_sponsor.identity_id,
+                                gas_sponsor.balance,
+                                required_from_gas_sponsor(
+                                    gas_sponsor,
+                                    required_balance,
+                                    action_fees,
+                                )?,
+                            ),
+                        )
+                        .into(),
                     ));
                 }
-                return Ok(
-                    match key_budget_exceeded(required_from_key_budget(
-                        Some(principal),
-                        0,
-                        0,
-                        None,
-                        user_fee_increase_amount,
-                    )) {
-                        Some(error) => refused(estimated_fee_result, error),
-                        None => ConsensusValidationResult::new_with_data(SettledFees {
-                            estimated_fee_result,
-                            paying_sponsor: Some(*gas_sponsor),
-                        }),
-                    },
-                );
-            }
-            if gas_sponsor.strict {
-                return Ok(refused(
-                    estimated_fee_result,
-                    StateError::GasSponsorInsufficientBalanceError(
-                        GasSponsorInsufficientBalanceError::new(
-                            gas_sponsor.identity_id,
-                            gas_sponsor.balance,
-                            required_from_gas_sponsor(gas_sponsor, required_balance, action_fees)?,
-                        ),
-                    )
-                    .into(),
-                ));
             }
         }
 
