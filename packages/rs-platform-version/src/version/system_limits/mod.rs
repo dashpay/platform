@@ -858,6 +858,15 @@ pub struct SystemLimits {
     /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
     /// protocol version 16; `None` in the earlier tables, which select neither.
     pub max_referenced_contracts_per_document: Option<u16>,
+    /// Most shares of its owner fee pot a contract may declare (`config.feeShares.total`): a
+    /// declaration's `total` is from 1 to this. Read by `validate_fee_shares` 0, which no
+    /// protocol version selects yet; every table holds the same value.
+    pub max_contract_fee_shares: u32,
+    /// Most allocations a contract's fee shares declaration may hand its shares out in
+    /// (`config.feeShares.allocations`), each to a different identity. Read by
+    /// `validate_fee_shares` 0, which no protocol version selects yet; every table holds the
+    /// same value.
+    pub max_contract_fee_share_allocations: u16,
 }
 
 #[cfg(test)]
