@@ -762,9 +762,11 @@ impl IdentityPublicKey {
     }
 
     /// A random authentication key at `security_level` that a transition may add at
-    /// `platform_version`, and its private key: an ECDSA_SECP256K1 key where that version lets one
-    /// be added. Where it does not, an ML_DSA_65_ECDSA_P384 key at MASTER, whose private key is 80
-    /// bytes, and an ML_DSA_65 key at every other level, whose private key is its 32 byte seed.
+    /// `platform_version`, and its private key: an ECDSA_SECP256K1 key before the version holds
+    /// new classical keys to exceptions ([`Self::new_classical_keys_are_refused`]). From it, a
+    /// post-quantum key, as a wallet registers: an ML_DSA_65_ECDSA_P384 key at MASTER, whose
+    /// private key is 80 bytes, and an ML_DSA_65 key at every other level, whose private key is
+    /// its 32 byte seed.
     pub fn random_addable_authentication_key_with_rng(
         id: KeyID,
         rng: &mut StdRng,

@@ -523,6 +523,15 @@ mod tests {
         })
     }
 
+    /// [`authentication_key`] as an ECDSA_P384 key: above MEDIUM, with an expiry, a temporary
+    /// classical key from protocol version 16. An ECDSA_SECP256K1 key may be added without an
+    /// expiry and is none.
+    fn p384_authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPublicKey {
+        let mut key = authentication_key(id, security_level, None);
+        key.set_key_type(KeyType::ECDSA_P384);
+        key
+    }
+
     /// MASTER key 0, a contract-bound CRITICAL key 1, an unbound CRITICAL key 2, and a CRITICAL
     /// key 3 with a budget.
     fn identity() -> Identity {
@@ -602,7 +611,7 @@ mod tests {
         ] {
             let mut identity = identity();
             let key =
-                authentication_key(3, SecurityLevel::HIGH, None).with_limits(budget, Some(expiry));
+                p384_authentication_key(3, SecurityLevel::HIGH).with_limits(budget, Some(expiry));
             identity.public_keys_mut().insert(3, key);
             let error = identity
                 .update_key_limits(
@@ -655,6 +664,13 @@ mod tests {
             ),
             (
                 version.protocol_version,
+                KeyType::ECDSA_SECP256K1,
+                SecurityLevel::HIGH,
+                most + 1,
+                latest + 1,
+            ),
+            (
+                version.protocol_version,
                 KeyType::ML_DSA_65,
                 SecurityLevel::HIGH,
                 most + 1,
@@ -697,6 +713,7 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
     #[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+    #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "secp256k1 high")]
     #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
     #[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
     #[tokio::test]
@@ -731,7 +748,7 @@ mod tests {
             .unwrap();
         sdk.mock_verified_block_time(100).unwrap();
         let identity = identity();
-        let key = authentication_key(7, SecurityLevel::HIGH, None).with_limits(None, Some(100));
+        let key = p384_authentication_key(7, SecurityLevel::HIGH).with_limits(None, Some(100));
         sdk.mock()
             .expect_fetch_many::<KeyID, IdentityPublicKey, _, IdentityPublicKeys>(
                 IdentityKeysQuery::new(identity.id(), vec![7]),

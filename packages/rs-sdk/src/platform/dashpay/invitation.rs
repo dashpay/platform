@@ -4873,7 +4873,7 @@ mod tests {
         }
 
         /// From protocol version 16 a new identity cannot register a
-        /// secp256k1 key without an expiry, so a claim carrying such keys is
+        /// secp256k1 MASTER key, so a claim whose keys are all secp256k1 is
         /// refused before anything is signed, by the same structure check
         /// Platform runs.
         #[tokio::test]
