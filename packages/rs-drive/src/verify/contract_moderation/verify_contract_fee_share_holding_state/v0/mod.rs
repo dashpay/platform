@@ -8,6 +8,7 @@ use crate::drive::contract::paths::{
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
+use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::RootHash;
 use dpp::balances::credits::Credits;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
@@ -22,6 +23,9 @@ impl Drive {
         identity_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, ContractFeeShareHoldingState), Error> {
+        // A quorum signature on the root does not make a V0 envelope's item values
+        // trustworthy, and a caller of this verifier may not have checked the envelope
+        require_supported_grovedb_proof_envelope(proof, "fee share holding state proof")?;
         let corrupted = |description: String| {
             Error::Proof(ProofError::CorruptedProof(format!(
                 "contract fee share holding proof is malformed: {description}"
@@ -39,7 +43,12 @@ impl Drive {
         let fee_shares_path = contract_fee_shares_path_vec(contract_id.as_slice());
         let owner_pots_path = contract_fee_pots_path_vec(ContractFeePot::Owner);
 
-        let mut state = ContractFeeShareHoldingState::default();
+        let mut state = ContractFeeShareHoldingState {
+            contract_id,
+            holding: None,
+            pot_credits: 0,
+            paid_out: None,
+        };
         for (path, key, element) in proved_key_values {
             let Some(element) = element else {
                 continue;

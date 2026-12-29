@@ -12,6 +12,7 @@ use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::prelude::TimestampMillis;
 use grovedb::Element;
+use thiserror::Error;
 
 /// What Drive holds about one of a contract's fee pots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,15 +63,38 @@ impl ContractFeePots {
 /// its holding, the credits in the contract's owner fee pot and what the shareholders were paid
 /// out of that pot. Only the contract's number of shares is missing, which the contract itself
 /// holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContractFeeShareHoldingState {
+    /// The contract the state was read for
+    pub contract_id: Identifier,
     /// The identity's holding, `None` when it holds no fee shares of the contract
     pub holding: Option<ContractFeeShareHolding>,
     /// The credits in the contract's owner fee pot, on a contract without fee shares too
     pub pot_credits: Credits,
     /// What the shareholders were ever paid out of the pot, `None` when the contract declares no
     /// fee shares: a contract that declares them holds it from then on, 0 at first
-    pub paid_out: Option<Credits>,
+    pub paid_out: Option<FeeSharesPaidOut>,
+}
+
+/// Why what an identity is owed for its fee shares cannot be told from a
+/// [`ContractFeeShareHoldingState`] and a contract.
+#[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractFeeShareOwedError {
+    /// The contract is not the one the state was read for.
+    #[error("the fee share holding is of contract {holding_of}, not of contract {given}")]
+    AnotherContract {
+        /// The contract the state was read for
+        holding_of: Identifier,
+        /// The contract given
+        given: Identifier,
+    },
+    /// There is a holding, and the contract declares no fee shares: it is a version from before
+    /// the declaration, which does not say how many shares there are.
+    #[error("the version given of contract {0} is from before it declared its fee shares")]
+    NotDeclared(Identifier),
+    /// The state holds what nothing writes.
+    #[error(transparent)]
+    Accounting(#[from] FeeSharesAccountingError),
 }
 
 impl ContractFeeShareHoldingState {
@@ -93,20 +117,29 @@ impl ContractFeeShareHoldingState {
     /// # Returns
     ///
     /// * `Ok(Credits)` with the credits owed.
-    /// * `Err(FeeSharesAccountingError)` when an amount does not fit, when there is a holding and
-    ///   `contract` declares no fee shares (a version from before it declared them), or when the
-    ///   state holds what nothing writes.
-    pub fn owed(&self, contract: &DataContract) -> Result<Credits, FeeSharesAccountingError> {
+    /// * `Err(ContractFeeShareOwedError)` when `contract` is another contract, whether there is a
+    ///   holding or not, when there is a holding and `contract` declares no fee shares, or when
+    ///   the state holds what nothing writes, such as a holding without what was paid out.
+    pub fn owed(&self, contract: &DataContract) -> Result<Credits, ContractFeeShareOwedError> {
+        if contract.id() != self.contract_id {
+            return Err(ContractFeeShareOwedError::AnotherContract {
+                holding_of: self.contract_id,
+                given: contract.id(),
+            });
+        }
         let Some(holding) = self.holding else {
             return Ok(0);
         };
         let total_shares = contract
             .config()
             .fee_shares()
-            .ok_or(FeeSharesAccountingError::NoShares)?
+            .ok_or(ContractFeeShareOwedError::NotDeclared(self.contract_id))?
             .total();
-        let paid_out = self.paid_out.unwrap_or_default();
-        holding.owed_at(fee_shares_index(self.pot_credits, paid_out, total_shares)?)
+        let paid_out = self
+            .paid_out
+            .ok_or(FeeSharesAccountingError::PaidOutMissing)?;
+        let index = fee_shares_index(self.pot_credits, paid_out, total_shares)?;
+        Ok(holding.owed_at(index)?)
     }
 }
 

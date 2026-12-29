@@ -68,7 +68,7 @@ pub(super) fn fee_share_holding_to_response(
 ) -> ContractFeeShareHoldingProto {
     ContractFeeShareHoldingProto {
         shares: holding.shares,
-        settled_index: u128_to_response(u128::from(holding.settled_index)),
+        settled_index: u128_to_response(holding.settled_index),
         unclaimed: holding.unclaimed,
     }
 }

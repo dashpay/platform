@@ -39,7 +39,7 @@ use dpp::voting::emergency_switch::{
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dpp::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStoredInfo;
 use drive_proof_verifier::types::contract_fee_shares::{
-    ContractFeeShareHolding, ContractFeeShareHoldingState,
+    ContractFeeShareHolding, ContractFeeShareHoldingState, FeeSharesIndex, FeeSharesPaidOut,
 };
 use drive_proof_verifier::types::contract_moderation::{
     ContractDocumentRemoval, ContractDocumentRemovalEntry, ContractDocumentRemovals,
@@ -775,7 +775,7 @@ impl MockResponse for ContractFeePots {
 
 /// A fee share holding as a fixture holds it: the shares, the settled index and the unclaimed
 /// credits.
-type EncodedContractFeeShareHolding = (u32, u64, u64);
+type EncodedContractFeeShareHolding = (u32, FeeSharesIndex, u64);
 
 fn encoded_fee_share_holding(holding: &ContractFeeShareHolding) -> EncodedContractFeeShareHolding {
     (holding.shares, holding.settled_index, holding.unclaimed)
@@ -810,6 +810,7 @@ impl MockResponse for ContractFeeShareHolding {
 impl MockResponse for ContractFeeShareHoldingState {
     fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
         let state = (
+            self.contract_id,
             self.holding.as_ref().map(encoded_fee_share_holding),
             self.pot_credits,
             self.paid_out,
@@ -821,12 +822,18 @@ impl MockResponse for ContractFeeShareHoldingState {
     where
         Self: Sized,
     {
-        let ((holding, pot_credits, paid_out), _): (
-            (Option<EncodedContractFeeShareHolding>, u64, Option<u64>),
+        let ((contract_id, holding, pot_credits, paid_out), _): (
+            (
+                Identifier,
+                Option<EncodedContractFeeShareHolding>,
+                u64,
+                Option<FeeSharesPaidOut>,
+            ),
             usize,
         ) = bincode::decode_from_slice(buf, BINCODE_CONFIG)
             .expect("decode ContractFeeShareHoldingState");
         ContractFeeShareHoldingState {
+            contract_id,
             holding: holding.map(decoded_fee_share_holding),
             pot_credits,
             paid_out,

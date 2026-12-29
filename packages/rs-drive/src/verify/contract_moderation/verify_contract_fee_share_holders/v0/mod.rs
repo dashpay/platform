@@ -5,6 +5,7 @@ use crate::drive::contract::paths::contract_fee_share_holdings_path_vec;
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
+use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::RootHash;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
@@ -17,6 +18,9 @@ impl Drive {
         query: &ContractFeeShareHoldersQuery,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, Vec<ContractFeeShareHolder>), Error> {
+        // A quorum signature on the root does not make a V0 envelope's item values
+        // trustworthy, and a caller of this verifier may not have checked the envelope
+        require_supported_grovedb_proof_envelope(proof, "fee share holders proof")?;
         Self::check_contract_fee_share_holders_query(query, platform_version)?;
         let path_query = Self::contract_fee_share_holders_query(contract_id.to_buffer(), query);
         let (root_hash, proved_key_values) =

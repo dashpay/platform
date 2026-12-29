@@ -423,7 +423,8 @@ export class ContractsFacade {
    * What one identity holds of a contract's fee shares (the config's `feeShares`), with the
    * credits in the contract's owner fee pot and what the shareholders were paid out of it
    * (protocol version 16). `state.owed(contract)` is what a claim of the `owner` pot would pay
-   * the identity, `contract` being the contract as `fetch` returns it. `holding` is undefined
+   * the identity, `contract` being the contract as `fetch` returns it: any contract but the one
+   * the holding was read for, `state.contractId`, is refused. `holding` is undefined
    * for an identity that holds none, and so is `paidOut` for a contract that declares no fee
    * shares, as every contract on a network today.
    */

@@ -10,7 +10,7 @@
 //! * [`ContractFeeShareHoldingState::fetch`] with a [`ContractFeeShareHoldingQuery`] returns the
 //!   identity's holding, the credits in the pot and what the shareholders were paid out of it,
 //!   proved together. [`ContractFeeShareHoldingState::owed`] computes what the holding is owed
-//!   from them and the contract the caller holds.
+//!   from them and the contract the caller holds, and refuses any other contract.
 //! * [`ContractFeeShareHolding::fetch_many`] with a [`ContractFeeShareHoldersPageQuery`] returns
 //!   one page of the holders in identity id order; the query's
 //!   [`after`](ContractFeeShareHoldersPageQuery::after) is the query of the next page.
@@ -73,7 +73,7 @@ use dpp::version::PlatformVersion;
 pub use drive_proof_verifier::types::contract_fee_shares::{
     default_contract_fee_share_holders_limit, ContractFeeShareHolders,
     ContractFeeShareHoldersQuery, ContractFeeShareHolding, ContractFeeShareHoldingState,
-    FeeSharesAccountingError,
+    ContractFeeShareOwedError, FeeSharesAccountingError, FeeSharesIndex, FeeSharesPaidOut,
 };
 
 /// Query for one identity's holding of a contract's fee shares.

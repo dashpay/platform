@@ -8,7 +8,8 @@ use crate::types::contract_groups::{
     ContractGroupMembershipsForContract,
 };
 use crate::types::contract_moderation::{
-    entries_from_response, fee_pots_from_response, list_from_request, lists_from_request,
+    entries_from_response, fee_pots_from_response, identifier_from_request, list_from_request,
+    lists_from_request,
     moderation_action_counts_from_response, reason_from_response, removals_from_response,
     removals_query_from_request, team_action_signers_from_response,
     team_action_status_from_request, team_actions_from_response, team_actions_query_from_request,
@@ -1395,7 +1396,7 @@ impl FromUnproved<platform::GetContractFeeShareHoldingRequest> for ContractFeeSh
     type Response = platform::GetContractFeeShareHoldingResponse;
 
     fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
-        _request: I,
+        request: I,
         response: O,
         _network: Network,
         _platform_version: &PlatformVersion,
@@ -1405,14 +1406,22 @@ impl FromUnproved<platform::GetContractFeeShareHoldingRequest> for ContractFeeSh
     {
         use platform::get_contract_fee_share_holding_response::get_contract_fee_share_holding_response_v0::Result as V0Result;
 
+        let request: Self::Request = request.into();
         let response: Self::Response = response.into();
+
+        // The response does not say which contract it is of: the request does.
+        let platform::get_contract_fee_share_holding_request::Version::V0(request_v0) =
+            request.version.ok_or(Error::EmptyVersion)?;
+        let contract_id = identifier_from_request(&request_v0.contract_id, "contract_id")?;
 
         let platform::get_contract_fee_share_holding_response::Version::V0(v0) =
             response.version.ok_or(Error::EmptyVersion)?;
         let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
 
         let state = match v0.result {
-            Some(V0Result::HoldingState(state)) => Some(holding_state_from_response(state)?),
+            Some(V0Result::HoldingState(state)) => {
+                Some(holding_state_from_response(contract_id, state)?)
+            }
             Some(V0Result::Proof(_)) => {
                 return Err(Error::ResponseDecodeError {
                     error: "expected an unproved contract fee share holding, got a proof"

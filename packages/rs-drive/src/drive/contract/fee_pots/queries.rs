@@ -117,6 +117,9 @@ impl Drive {
     /// is owed, merged into one proof: the holding, the contract's owner fee pot and what the
     /// shareholders were paid out of it. Each is proved present or absent, and on a contract
     /// that declares no fee shares the tree the holding and what was paid out live in is.
+    ///
+    /// It is of three of the five keys of [`Self::contract_owner_pot_claim_queries`]: a balance
+    /// and a last claim say nothing about what a holding is owed.
     pub fn contract_fee_share_holding_state_query(
         contract_id: [u8; 32],
         identity_id: [u8; 32],

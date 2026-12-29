@@ -212,12 +212,14 @@ async fn should_fetch_mocked_contract_fee_share_holdings() {
 
     let mut sdk = Sdk::new_mock();
 
+    let contract_id = Identifier::from([7u8; 32]);
     let query = |seed: u8| ContractFeeShareHoldingQuery {
-        contract_id: Identifier::from([7u8; 32]),
+        contract_id,
         identity_id: Identifier::from([seed; 32]),
     };
     let answers = [
         ContractFeeShareHoldingState {
+            contract_id,
             holding: Some(ContractFeeShareHolding {
                 shares: 600_000,
                 settled_index: 12,
@@ -227,19 +229,33 @@ async fn should_fetch_mocked_contract_fee_share_holdings() {
             paid_out: Some(7_200_000),
         },
         ContractFeeShareHoldingState {
+            contract_id,
             holding: Some(ContractFeeShareHolding::new_allocated(1)),
             pot_credits: 0,
             paid_out: Some(0),
         },
         ContractFeeShareHoldingState {
+            contract_id,
             holding: None,
             pot_credits: 700,
             paid_out: Some(0),
         },
         ContractFeeShareHoldingState {
+            contract_id,
             holding: None,
             pot_credits: 700,
             paid_out: None,
+        },
+        // A pot that took in more over its life than 64 bits hold.
+        ContractFeeShareHoldingState {
+            contract_id,
+            holding: Some(ContractFeeShareHolding {
+                shares: 1,
+                settled_index: u128::from(u64::MAX) + 1,
+                unclaimed: 0,
+            }),
+            pot_credits: 3,
+            paid_out: Some(u128::MAX),
         },
     ];
     for (seed, answer) in (1u8..).zip(answers) {

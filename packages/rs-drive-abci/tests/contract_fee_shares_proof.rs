@@ -103,6 +103,18 @@ fn state() -> State {
 }
 
 impl State {
+    fn apply(&self, operation: ContractFeePotOperationType) {
+        self.drive
+            .apply_drive_operations(
+                vec![DriveOperation::ContractFeePotOperation(operation)],
+                true,
+                &BlockInfo::default(),
+                None,
+                version(),
+            )
+            .expect("expected to write the fee shares");
+    }
+
     /// `bytes` as the test quorum signs them over this state.
     fn signed(&self, bytes: Vec<u8>) -> (Proof, ResponseMetadata) {
         let root = self
@@ -246,6 +258,7 @@ fn should_verify_what_a_holding_is_owed() {
     assert_eq!(
         answer,
         ContractFeeShareHoldingState {
+            contract_id,
             holding: Some(ContractFeeShareHolding::new_allocated(7)),
             pot_credits: 550,
             paid_out: Some(0),
@@ -267,6 +280,7 @@ fn should_verify_that_there_is_no_holding_and_that_there_are_no_fee_shares() {
         assert_eq!(
             answer,
             ContractFeeShareHoldingState {
+                contract_id: contract.id(),
                 holding: None,
                 pot_credits: 550,
                 paid_out,
@@ -318,6 +332,53 @@ fn should_verify_every_holder_once_over_several_pages() {
     )
     .expect("expected the page to verify");
     assert_eq!(page.len(), 10);
+}
+
+/// Both wide values above 64 bits reach the SDK's types whole, through a signed proof.
+#[test]
+fn should_verify_a_holding_of_a_pot_that_took_in_more_than_64_bits() {
+    let state = state();
+    let contract_id = state.sharing.id();
+    // One share earned 2^64 credits and 9 more, the holding is settled 9 below that.
+    let settled_index = u128::from(u64::MAX) + 1;
+    let paid_out = 55 * (settled_index + 9);
+    let holding = ContractFeeShareHolding {
+        shares: 7,
+        settled_index,
+        unclaimed: 5,
+    };
+    // One write adds credits, so what was paid out grows to a wide total over many.
+    let mut left = paid_out;
+    while left > 0 {
+        let amount = u64::try_from(left).unwrap_or(u64::MAX);
+        left -= u128::from(amount);
+        state.apply(ContractFeePotOperationType::AddToFeeSharesPaidOut {
+            contract_id,
+            amount,
+        });
+    }
+    state.apply(ContractFeePotOperationType::SetFeeShareHolding {
+        contract_id,
+        identity_id: id(7),
+        holding,
+    });
+
+    let answer = verify_holding(
+        holding_request(contract_id, id(7)),
+        state.holding(contract_id, id(7)),
+    )
+    .expect("expected the answer to verify");
+    assert_eq!(answer.holding, Some(holding));
+    assert_eq!(answer.paid_out, Some(paid_out));
+    // The 550 credits in the pot are 10 more a share.
+    assert_eq!(answer.owed(&state.sharing), Ok(5 + 7 * (9 + 10)));
+
+    let page = verify_holders(
+        holders_request(contract_id, Some(id(6)), Some(1)),
+        state.holders(contract_id, Some(id(6)), 1),
+    )
+    .expect("expected the page to verify");
+    assert_eq!(page.get(&id(7)), Some(&Some(holding)));
 }
 
 /// A node cannot answer with the proof of something else: another identity, another contract, or

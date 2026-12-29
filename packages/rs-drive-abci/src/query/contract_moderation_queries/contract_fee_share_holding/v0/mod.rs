@@ -88,7 +88,7 @@ impl<C> Platform<C> {
                 ContractFeeShareHoldingStateProto {
                     holding: holding.map(fee_share_holding_to_response),
                     pot_credits,
-                    paid_out: paid_out.map(|credits| u128_to_response(u128::from(credits))),
+                    paid_out: paid_out.map(u128_to_response),
                 },
             )
         };
@@ -184,9 +184,7 @@ mod tests {
             ContractFeeShareHoldingStateProto {
                 holding: proved.holding.map(fee_share_holding_to_response),
                 pot_credits: proved.pot_credits,
-                paid_out: proved
-                    .paid_out
-                    .map(|credits| u128_to_response(u128::from(credits))),
+                paid_out: proved.paid_out.map(u128_to_response),
             }
         );
         proved
@@ -286,6 +284,7 @@ mod tests {
         assert_eq!(
             held,
             ContractFeeShareHoldingState {
+                contract_id: contract.id(),
                 holding: Some(ContractFeeShareHolding {
                     shares: 600_000,
                     settled_index: 10,
@@ -309,6 +308,7 @@ mod tests {
         assert_eq!(
             state,
             ContractFeeShareHoldingState {
+                contract_id: contract.id(),
                 holding: None,
                 pot_credits: 0,
                 paid_out: Some(0),
@@ -337,6 +337,7 @@ mod tests {
         assert_eq!(
             state,
             ContractFeeShareHoldingState {
+                contract_id: contract.id(),
                 holding: None,
                 pot_credits: 700,
                 paid_out: None,

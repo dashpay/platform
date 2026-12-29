@@ -13,7 +13,8 @@ use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 pub use drive::drive::contract::fee_pots::types::{
     ContractFeeShareHolder, ContractFeeShareHoldersQuery, ContractFeeShareHolding,
-    ContractFeeShareHoldingState, FeeSharesAccountingError,
+    ContractFeeShareHoldingState, ContractFeeShareOwedError, FeeSharesAccountingError,
+    FeeSharesIndex, FeeSharesPaidOut,
 };
 use drive::drive::Drive;
 
@@ -74,26 +75,19 @@ fn holding_from_response(
 ) -> Result<ContractFeeShareHolding, Error> {
     Ok(ContractFeeShareHolding {
         shares: holding.shares,
-        settled_index: stored_width(u128_from_response(
+        settled_index: u128_from_response(
             &holding.settled_index,
             "fee share holding settled index",
-        )?)?,
+        )?,
         unclaimed: holding.unclaimed,
-    })
-}
-
-/// The width the state holds the amount with today, narrower than the wire's: one that does not
-/// fit is refused, never cut.
-fn stored_width(value: u128) -> Result<u64, Error> {
-    u64::try_from(value).map_err(|_| Error::ResponseDecodeError {
-        error: format!("fee share amount {value} does not fit in 64 bits"),
     })
 }
 
 /// The holding, the pot and what was paid out of an unproved response. A contract with a holding
 /// always holds what was paid out, so a response with the first alone is refused, as its proof
-/// would be.
+/// would be. The response does not name the contract: `contract_id` is the one the request does.
 pub fn holding_state_from_response(
+    contract_id: Identifier,
     state: ContractFeeShareHoldingStateProto,
 ) -> Result<ContractFeeShareHoldingState, Error> {
     if state.holding.is_some() && state.paid_out.is_none() {
@@ -104,11 +98,12 @@ pub fn holding_state_from_response(
         });
     }
     Ok(ContractFeeShareHoldingState {
+        contract_id,
         holding: state.holding.map(holding_from_response).transpose()?,
         pot_credits: state.pot_credits,
         paid_out: state
             .paid_out
-            .map(|bytes| stored_width(u128_from_response(&bytes, "credits paid out")?))
+            .map(|bytes| u128_from_response(&bytes, "credits paid out"))
             .transpose()?,
     })
 }
@@ -183,19 +178,26 @@ mod tests {
     #[test]
     fn should_read_the_state_of_a_holding_of_an_unproved_response() {
         for (holding, paid_out) in [
-            (Some(holding_proto(5)), Some(0u64)),
+            (Some(holding_proto(5)), Some(0)),
             (None, Some(7)),
+            (None, Some(u128::from(u64::MAX))),
+            (Some(holding_proto(5)), Some(u128::from(u64::MAX) + 1)),
+            (Some(holding_proto(5)), Some(u128::MAX)),
             (None, None),
         ] {
-            let state = holding_state_from_response(ContractFeeShareHoldingStateProto {
-                holding: holding.clone(),
-                pot_credits: 11,
-                paid_out: paid_out.map(|credits| wide(u128::from(credits))),
-            })
+            let state = holding_state_from_response(
+                id(7),
+                ContractFeeShareHoldingStateProto {
+                    holding: holding.clone(),
+                    pot_credits: 11,
+                    paid_out: paid_out.map(wide),
+                },
+            )
             .expect("expected the state to be read");
             assert_eq!(
                 state,
                 ContractFeeShareHoldingState {
+                    contract_id: id(7),
                     holding: holding.map(|_| ContractFeeShareHolding {
                         shares: 5,
                         settled_index: 2,
@@ -207,11 +209,14 @@ mod tests {
             );
         }
 
-        let error = holding_state_from_response(ContractFeeShareHoldingStateProto {
-            holding: Some(holding_proto(5)),
-            pot_credits: 11,
-            paid_out: None,
-        })
+        let error = holding_state_from_response(
+            id(7),
+            ContractFeeShareHoldingStateProto {
+                holding: Some(holding_proto(5)),
+                pot_credits: 11,
+                paid_out: None,
+            },
+        )
         .expect_err("expected a holding without what was paid out to be refused");
         assert!(matches!(error, Error::ResponseDecodeError { .. }));
 
@@ -222,14 +227,53 @@ mod tests {
                 ..holding_proto(5)
             };
             for (holding, paid_out) in [(None, bytes), (Some(short_index), wide(0))] {
-                let error = holding_state_from_response(ContractFeeShareHoldingStateProto {
-                    holding,
-                    pot_credits: 11,
-                    paid_out: Some(paid_out),
-                })
+                let error = holding_state_from_response(
+                    id(7),
+                    ContractFeeShareHoldingStateProto {
+                        holding,
+                        pot_credits: 11,
+                        paid_out: Some(paid_out),
+                    },
+                )
                 .expect_err("expected the value to be refused");
                 assert!(error.to_string().contains("must be 16 bytes"), "{error}");
             }
+        }
+    }
+
+    /// The settled index is 128 bits wide on the wire and here: nothing narrows it on the way.
+    #[test]
+    fn should_read_a_settled_index_above_64_bits_whole() {
+        let old_limit = u128::from(u64::MAX);
+        for index in [old_limit - 1, old_limit, old_limit + 1, u128::MAX] {
+            let holding = ContractFeeShareHoldingProto {
+                settled_index: wide(index),
+                ..holding_proto(5)
+            };
+            let state = holding_state_from_response(
+                id(7),
+                ContractFeeShareHoldingStateProto {
+                    holding: Some(holding.clone()),
+                    pot_credits: 11,
+                    paid_out: Some(wide(index)),
+                },
+            )
+            .expect("expected the state to be read");
+            assert_eq!(state.holding.map(|held| held.settled_index), Some(index));
+            assert_eq!(state.paid_out, Some(index));
+
+            let page = holders_from_response(
+                vec![ContractFeeShareHolderProto {
+                    identity_id: vec![4; 32],
+                    holding: Some(holding),
+                }],
+                &ContractFeeShareHoldersQuery {
+                    start_after: None,
+                    limit: 1,
+                },
+            )
+            .expect("expected the page to be read");
+            assert_eq!(page[&id(4)].map(|held| held.settled_index), Some(index));
         }
     }
 

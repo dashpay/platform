@@ -4,10 +4,11 @@
 
 use crate::drive::contract::fee_pots::types::{
     ContractFeeShareHolder, ContractFeeShareHoldersQuery, ContractFeeShareHolding,
-    ContractFeeShareHoldingState, FeeSharesAccountingError,
+    ContractFeeShareHoldingState, ContractFeeShareOwedError, FeeSharesAccountingError,
 };
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
+use crate::error::proof::ProofError;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
 use crate::util::batch::drive_op_batch::ContractFeePotOperationType;
@@ -21,6 +22,7 @@ use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, Contrac
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
+use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
@@ -141,6 +143,7 @@ fn state_of(
     assert_eq!(
         state,
         ContractFeeShareHoldingState {
+            contract_id,
             holding: drive
                 .fetch_contract_fee_share_holding(contract_id, identity_id, None, platform_version)
                 .expect("expected to read the holding"),
@@ -199,6 +202,7 @@ fn should_prove_a_holding_with_the_pot_and_what_was_paid_out_of_it() {
     assert_eq!(
         state,
         ContractFeeShareHoldingState {
+            contract_id: contract.id(),
             holding: Some(ContractFeeShareHolding::new_allocated(600_000)),
             pot_credits: 0,
             paid_out: Some(0),
@@ -246,6 +250,7 @@ fn should_prove_a_holding_with_the_pot_and_what_was_paid_out_of_it() {
     assert_eq!(
         state,
         ContractFeeShareHoldingState {
+            contract_id: contract.id(),
             holding: Some(ContractFeeShareHolding {
                 shares: 600_000,
                 settled_index: 12,
@@ -275,6 +280,7 @@ fn should_prove_that_an_identity_holds_none_of_a_contract_with_fee_shares() {
         assert_eq!(
             state,
             ContractFeeShareHoldingState {
+                contract_id: contract.id(),
                 holding: None,
                 pot_credits: 700,
                 paid_out: Some(0),
@@ -301,6 +307,7 @@ fn should_prove_that_a_contract_declares_no_fee_shares() {
     assert_eq!(
         state,
         ContractFeeShareHoldingState {
+            contract_id: plain.id(),
             holding: None,
             pot_credits: 700,
             paid_out: None,
@@ -324,7 +331,15 @@ fn should_read_a_contract_that_does_not_exist_as_one_without_fee_shares() {
     let drive = drive_with(&[&contract], version);
 
     let state = state_of(&drive, id(0x99), id(0x41), version);
-    assert_eq!(state, ContractFeeShareHoldingState::default());
+    assert_eq!(
+        state,
+        ContractFeeShareHoldingState {
+            contract_id: id(0x99),
+            holding: None,
+            pot_credits: 0,
+            paid_out: None,
+        }
+    );
 }
 
 #[test]
@@ -549,33 +564,160 @@ fn should_report_why_what_a_holding_is_owed_cannot_be_computed() {
     let version = fee_shares_version();
     let sharing = contract(0x40, &[(0x41, 2)], version);
     let plain = contract(0x40, &[], version);
+    assert_eq!(sharing.id(), plain.id());
     let state = |settled_index, pot_credits, paid_out| ContractFeeShareHoldingState {
+        contract_id: sharing.id(),
         holding: Some(ContractFeeShareHolding {
             shares: 2,
             settled_index,
             unclaimed: 1,
         }),
         pot_credits,
-        paid_out: Some(paid_out),
+        paid_out,
     };
 
-    assert_eq!(state(0, 10, 4).owed(&sharing), Ok(1 + 2 * 7));
+    assert_eq!(state(0, 10, Some(4)).owed(&sharing), Ok(1 + 2 * 7));
     // A version of the contract from before it declared its shares.
     assert_eq!(
-        state(0, 10, 4).owed(&plain),
-        Err(FeeSharesAccountingError::NoShares)
+        state(0, 10, Some(4)).owed(&plain),
+        Err(ContractFeeShareOwedError::NotDeclared(plain.id()))
     );
-    assert_eq!(
-        state(8, 10, 4).owed(&sharing),
-        Err(FeeSharesAccountingError::SettledAboveIndex {
-            settled_index: 8,
-            index: 7
-        })
-    );
-    assert_eq!(
-        state(0, u64::MAX, u64::MAX).owed(&sharing),
-        Err(FeeSharesAccountingError::OwedOverflow)
-    );
+    for (state, error) in [
+        // Nothing writes a holding without what was paid out: it is not read as 0.
+        (state(0, 10, None), FeeSharesAccountingError::PaidOutMissing),
+        (
+            state(8, 10, Some(4)),
+            FeeSharesAccountingError::SettledAboveIndex {
+                settled_index: 8,
+                index: 7,
+            },
+        ),
+        (
+            state(0, u64::MAX, Some(u128::from(u64::MAX))),
+            FeeSharesAccountingError::OwedOverflow,
+        ),
+        (
+            state(0, 1, Some(u128::MAX)),
+            FeeSharesAccountingError::ReceivedOverflow,
+        ),
+    ] {
+        assert_eq!(state.owed(&sharing), Err(error.into()));
+    }
+}
+
+/// The number of shares of another contract would give an amount that looks right and is not.
+#[test]
+fn should_refuse_to_tell_what_is_owed_from_another_contract() {
+    let version = fee_shares_version();
+    let sharing = contract(0x40, &[(0x41, 2)], version);
+    let other = contract(0x50, &[(0x41, 1)], version);
+    for holding in [Some(ContractFeeShareHolding::new_allocated(2)), None] {
+        let state = ContractFeeShareHoldingState {
+            contract_id: sharing.id(),
+            holding,
+            pot_credits: 10,
+            paid_out: Some(0),
+        };
+        assert!(state.owed(&sharing).is_ok());
+        assert_eq!(
+            state.owed(&other),
+            Err(ContractFeeShareOwedError::AnotherContract {
+                holding_of: sharing.id(),
+                given: other.id(),
+            })
+        );
+    }
+}
+
+/// What was paid out and the settled index at the last 64 bit value, one above it, and far
+/// above it: stored, read, proved and accounted for whole.
+#[test]
+fn should_prove_wide_values_whole() {
+    let version = fee_shares_version();
+    let contract = contract(0x40, &[(0x41, 1)], version);
+    let old_limit = u128::from(u64::MAX);
+    let drive = drive_with(&[&contract], version);
+    run(&drive, vec![add_to_pot(&contract, 3)], version);
+
+    let mut paid_out = 0u128;
+    for (payout, expected) in [
+        (u64::MAX, old_limit),
+        (1, old_limit + 1),
+        (u64::MAX, 2 * old_limit + 1),
+    ] {
+        paid_out += u128::from(payout);
+        assert_eq!(paid_out, expected);
+        // One share, so the index is everything the pot took in; settled 3 below it.
+        let holding = ContractFeeShareHolding {
+            shares: 1,
+            settled_index: paid_out,
+            unclaimed: 4,
+        };
+        run(
+            &drive,
+            vec![
+                ContractFeePotOperationType::AddToFeeSharesPaidOut {
+                    contract_id: contract.id(),
+                    amount: payout,
+                },
+                ContractFeePotOperationType::SetFeeShareHolding {
+                    contract_id: contract.id(),
+                    identity_id: id(0x41),
+                    holding,
+                },
+            ],
+            version,
+        );
+        let state = state_of(&drive, contract.id(), id(0x41), version);
+        assert_eq!(state.holding, Some(holding));
+        assert_eq!(state.paid_out, Some(paid_out));
+        assert_eq!(state.owed(&contract), Ok(4 + 3));
+        assert_eq!(
+            holders_of(&drive, contract.id(), &page(None, 100), version),
+            vec![ContractFeeShareHolder {
+                identity_id: id(0x41),
+                holding,
+            }]
+        );
+    }
+}
+
+/// Both verifiers refuse a V0 proof envelope themselves: a caller that reaches them without the
+/// SDK's own check is still protected.
+#[test]
+fn should_refuse_a_v0_proof_envelope() {
+    let version = fee_shares_version();
+    let v0_envelope =
+        bincode::encode_to_vec(0u32, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    let verify = |proof: &[u8]| {
+        [
+            Drive::verify_contract_fee_share_holding_state(proof, id(1), id(2), version)
+                .map(|_| ()),
+            Drive::verify_contract_fee_share_holders(proof, id(1), &page(None, 1), version)
+                .map(|_| ()),
+        ]
+    };
+    for result in verify(&v0_envelope) {
+        assert!(
+            matches!(
+                result,
+                Err(Error::Proof(
+                    ProofError::UnsupportedGroveDBProofEnvelopeVersion { version: 0, .. }
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+    // Bytes that are no envelope at all are refused as such, before GroveDB reads them.
+    for result in verify(&[]) {
+        assert!(
+            matches!(
+                result,
+                Err(Error::Proof(ProofError::InvalidGroveDBProofEnvelope { .. }))
+            ),
+            "{result:?}"
+        );
+    }
 }
 
 #[test]
