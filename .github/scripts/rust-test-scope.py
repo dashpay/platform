@@ -9,7 +9,7 @@ prints it as step outputs for tests-rs-workspace.yml:
 - `full`: true when the change could affect anything, so nothing is skipped.
 - `crates`: the affected workspace crates, as `|name|name|` for `contains()`.
 - `filter`: the same set as a nextest filterset, `all()` for a full run.
-- `shielded`: whether to run the slow shielded test phase.
+- `shielded-crates`: the packages to run in the shielded phase, or empty.
 
 It fails safe: a changed manifest, and a file it cannot place (Cargo.lock, the
 toolchain, a workflow, a new top-level directory), make the run a full one. The nightly run
@@ -183,7 +183,8 @@ def main():
     parser.add_argument("--output", default=os.environ.get("GITHUB_OUTPUT"))
     args = parser.parse_args()
 
-    crates, reason, shielded = None, "no commit to compare with", True
+    crates, reason = None, "no commit to compare with"
+    shielded = SHIELDED_CRATES
     if args.base:
         metadata = json.loads(
             subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"])
@@ -191,15 +192,15 @@ def main():
         workspace, changed = Workspace(metadata), changed_files(args.base)
         crates, reason = scope(workspace, changed)
         if crates is not None:
-            shielded = bool(crates & SHIELDED_CRATES)
-            if shielded and args.shielded_if_mentioned:
-                shielded = mentions_shielded(workspace, args.base, changed)
-    values = {**outputs(crates), "shielded": "true" if shielded else "false"}
+            shielded = crates & SHIELDED_CRATES
+            if shielded and args.shielded_if_mentioned and not mentions_shielded(workspace, args.base, changed):
+                shielded = set()
+    values = {**outputs(crates), "shielded-crates": " ".join(sorted(shielded))}
     if args.output:
         with open(args.output, "a", encoding="utf-8") as handle:
             handle.writelines(f"{key}={value}\n" for key, value in values.items())
     print(f"Testing every crate: {reason}" if crates is None else f"Testing {len(crates)} crates: {sorted(crates)}")
-    print(f"Shielded test phase: {values['shielded']}")
+    print(f"Shielded test packages: {values['shielded-crates'] or 'none'}")
     return 0
 
 

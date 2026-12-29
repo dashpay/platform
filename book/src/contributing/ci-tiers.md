@@ -8,7 +8,7 @@ run tests everything.
 | --- | --- | --- | --- |
 | Rust: format, clippy, dependency checks | whole workspace | whole workspace | whole workspace |
 | Rust tests and chain simulations | crates the change can affect; all for a dependency change | crates changed since the last green run, and what is built on them | all; coverage on the default branch, or by hand if asked for |
-| Rust shielded tests | if an affected crate has them and the change is about shielded code | if an affected crate has them | all |
+| Rust shielded tests | affected crates only, for a change about shielded code | affected crates only | all |
 | Rust on wasm32 | wasm crates and the browser transport; for other crates with wasm32 code, only that it compiles | – | all |
 | Swift SDK | Swift sources and the FFI crates | the same | all |
 | Kotlin SDK | Kotlin sources and the JNI crate | – | all |
