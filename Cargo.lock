@@ -7016,6 +7016,7 @@ name = "rs-unified-sdk-jni"
 version = "5.2.0-dev.2"
 dependencies = [
  "android_logger",
+ "dash-sdk",
  "dashcore",
  "dashpay-contract",
  "dpp",
