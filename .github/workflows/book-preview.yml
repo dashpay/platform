@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout PR
         uses: actions/checkout@v4
+        with:
+          sparse-checkout: book
 
       - name: Install mdBook
         run: |
