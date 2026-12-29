@@ -289,7 +289,7 @@ struct ShieldedActivityListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $selected) { ShieldedActivityDetailView(entry: $0, originText: originText(of: $0)) }
         .task(id: OriginInputs(
-            isWalletLoaded: walletManager.wallet(for: walletId) != nil, names: walletIdentities.map(\.displayName),
+            isBound: walletManager.isShieldedBound(walletId: walletId), names: walletIdentities.map(\.displayName),
             rows: entries.count, reads: originReads,
             requests: walletIdentities.map { requestReads.state(of: $0.persistentModelID) })
         ) {
@@ -330,7 +330,8 @@ struct ShieldedActivityListView: View {
     }
 
     private struct OriginInputs: Equatable {
-        let isWalletLoaded: Bool
+        /// Before the wallet is bound there is nothing to read yet.
+        let isBound: Bool
         let names: [String]
         let rows: Int
         let reads: Int
@@ -345,7 +346,9 @@ struct ShieldedActivityListView: View {
     /// one row for an identity, which the wallets of two networks can both write.
     private func loadOrigins() async {
         let (manager, walletId) = (walletManager, walletId)
-        guard let wallet = manager.wallet(for: walletId), let held = try? wallet.inMemoryIdentityIds() else {
+        guard manager.isShieldedBound(walletId: walletId), let wallet = manager.wallet(for: walletId),
+              let held = try? wallet.inMemoryIdentityIds()
+        else {
             origins = [:]
             return
         }

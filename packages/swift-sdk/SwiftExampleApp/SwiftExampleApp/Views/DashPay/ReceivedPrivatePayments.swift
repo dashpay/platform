@@ -23,6 +23,9 @@ struct ReceivedPaymentsRead: Equatable {
         }
     }
 
+    /// Said with the last answer while the wallet is busy: it can be out of date.
+    var busyText: String? { isBusy && received != nil ? ShieldedTipBalanceState.busyNote : nil }
+
     /// Whether a payment can be missing from the page of a contact because the
     /// wallet cannot name whose address it was paid to. The contact requests tell.
     var missesAContact: Bool { received.map { $0.isEstablished && !$0.isEveryContactKnown } ?? false }

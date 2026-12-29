@@ -71,8 +71,10 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         read.apply(.failure(PlatformWalletError.shieldedBalanceBusy("busy")))
         XCTAssertTrue(read.isBusy)
         XCTAssertEqual(read.received, known)
+        XCTAssertEqual(read.busyText, "The shielded store is busy. Reading again shortly.")
         read.apply(.failure(PlatformWalletError.walletOperation("no store")))
         XCTAssertFalse(read.isBusy)
+        XCTAssertNil(read.busyText)
         XCTAssertNil(read.received)
         XCTAssertEqual(read.note?.hasPrefix("Private payments could not be read: "), true)
         read.apply(.success(received(isEstablished: false)))
@@ -172,7 +174,11 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         let busy = PlatformWalletError.shieldedBalanceBusy("busy")
         XCTAssertEqual(Offer(balance: some, received: read(.success(received(movable: 1)))), .move(isCurrent: true))
         XCTAssertEqual(Offer(balance: some, received: read(.success(received()))), .belowFee(150_000_000))
-        XCTAssertTrue(Offer.belowFeeText(150_000_000).contains("at least 0.0015 DASH"))
+        // Many small payments cost more than the least fee, and can come to more than it
+        XCTAssertEqual(
+            Offer.belowFeeText(150_000_000),
+            "This cannot be moved now: the fee would take all of it. A private payment costs at least "
+                + "0.0015 DASH, and more when it is made of many small ones.")
         XCTAssertEqual(Offer(balance: some, received: read()), .nothing)
         XCTAssertEqual(
             Offer(balance: some, received: read(.success(received(isAccountProved: false)))), .nothing,

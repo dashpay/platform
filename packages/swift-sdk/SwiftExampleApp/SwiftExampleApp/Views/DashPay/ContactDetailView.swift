@@ -444,6 +444,12 @@ struct ContactDetailView: View {
                 }
             }
 
+            if let busyText = receivedPrivately.busyText {
+                Text(busyText)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.privatePayments.busy")
+            }
             if let note = receivedPrivately.note {
                 Text(note)
                     .font(.caption)

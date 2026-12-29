@@ -134,8 +134,8 @@ struct PrivateBalanceSection: View {
         }
 
         static func belowFeeText(_ fee: UInt64) -> String {
-            "This cannot be moved: a private payment costs at least \(formatCreditsAsDash(fee)), which "
-                + "takes all of it. It can be moved once more has arrived."
+            "This cannot be moved now: the fee would take all of it. A private payment costs at least "
+                + "\(formatCreditsAsDash(fee)), and more when it is made of many small ones."
         }
     }
 

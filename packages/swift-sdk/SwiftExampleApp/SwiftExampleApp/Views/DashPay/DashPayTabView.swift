@@ -836,6 +836,12 @@ struct DashPayTabView: View {
                         .fontWeight(.medium)
                 }
                 .accessibilityIdentifier("dashpay.receivedPrivately")
+                if let busyText = receivedPrivately.busyText {
+                    Text(busyText)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("dashpay.receivedPrivately.busy")
+                }
                 if received.leavesPaymentsOut {
                     Text(PrivatePaymentTexts.unknownContact)
                         .font(.caption2)
