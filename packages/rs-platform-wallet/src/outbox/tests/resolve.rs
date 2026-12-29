@@ -25,6 +25,7 @@ use crate::changeset::PersistenceErrorKind;
 use crate::outbox::kind::{ApplyError, Attribution, OperationKind};
 use crate::outbox::record::{
     Attempt, CannotLandReason, DispatchState, LandedBy, NewOperation, OperationId, OperationState,
+    PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{
     OutcomeSource, Resolution, ResolveError, WaitProof, ATTRIBUTION_WINDOW,
@@ -603,6 +604,30 @@ async fn should_ask_the_handler_alone_when_no_generic_read_judges_the_transition
         .expect("resolved");
     assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
     assert!(fixture.is_closed_as(id, landed));
+}
+
+#[tokio::test]
+async fn should_close_as_failed_paid_without_a_code_when_only_the_handler_shows_it() {
+    let refused = || Err(dash_sdk::Error::InvalidRequest("an asset lock".to_string()));
+    let failed = OperationState::FailedPaid {
+        height: 80,
+        code: PAID_FAILURE_CODE_NOT_KNOWN,
+    };
+    for source in [
+        ScriptedSource::inputs(refused),
+        ScriptedSource::inputs(consumed),
+    ] {
+        let fixture = Fixture::new().await;
+        let id = fixture.dispatched(probe(Attribution::FailedPaid { by_height: 80 }));
+
+        let resolution = fixture.resolve(&source, id).await.expect("resolved");
+
+        assert!(
+            matches!(resolution, Resolution::Closed(outcome) if outcome == failed),
+            "{resolution:?}"
+        );
+        assert!(fixture.is_closed_as(id, failed));
+    }
 }
 
 #[tokio::test]
@@ -1478,6 +1503,8 @@ async fn should_ask_the_handler_when_an_attempt_failed_paid_and_another_has_no_r
     for (attribution, outcome) in [
         (Attribution::Landed { height: 50 }, landed),
         (Attribution::NotLanded, FAILED_PAID),
+        // The block gives the code of the error, which the handler does not.
+        (Attribution::FailedPaid { by_height: 50 }, FAILED_PAID),
     ] {
         let fixture = Fixture::new().await;
         let (id, [earlier, _]) = fixture.dispatched_with_two_attempts(attribution);

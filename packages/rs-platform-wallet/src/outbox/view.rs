@@ -90,11 +90,11 @@ pub enum PendingOperationStatus {
         /// The height it is known to have executed by.
         height: u64,
     },
-    /// A block holds it with an error it paid for.
+    /// It failed in a block with an error it paid for.
     FailedPaid {
-        /// The height of the block.
+        /// The height it is known to have failed by.
         height: u64,
-        /// The code of the error.
+        /// The code of the error, 0 when it is not known.
         code: u32,
     },
     /// It did not execute and never will.

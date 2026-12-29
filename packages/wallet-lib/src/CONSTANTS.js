@@ -34,7 +34,8 @@ const CONSTANTS = {
     DUST_RELAY_TX_FEE: 1000,
     ZERO: 0,
     ECONOMIC: 500,
-    NORMAL: 1000,
+    // Dash Core's default minimum relay fee from v24.1 on, in duffs per kB
+    NORMAL: 100000,
     PRIORITY: 10000,
     // Fee for IS are 0.0001 * INPUTS
     INSTANT_FEE_PER_INPUTS: 10000,
@@ -105,8 +106,10 @@ const CONSTANTS = {
     autosaveIntervalTime: 10 * 1000,
     REORG_SAFE_BLOCKS_COUNT: 6,
   },
-  TXIN_OUTPOINT_TXID_BYTES: 36,
+  TXIN_OUTPOINT_TXID_BYTES: 32,
   TXIN_OUTPOINT_INDEX_BYTES: 4,
+  // A signature push (73) and a compressed public key push (34)
+  TXIN_P2PKH_SCRIPT_SIG_BYTES: 107,
   TXIN_SEQUENCE_BYTES: 4,
   TXOUT_DUFFS_VALUE_BYTES: 8,
   VERSION_BYTES: 4,

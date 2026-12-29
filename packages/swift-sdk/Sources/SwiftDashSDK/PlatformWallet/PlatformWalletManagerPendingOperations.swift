@@ -82,7 +82,8 @@ public enum PendingOperationStatus: Sendable, Equatable {
     case dispatched
     /// It executed, by `height`.
     case landed(height: UInt64)
-    /// The block at `height` holds it with an error it paid for.
+    /// It failed in a block, by `height`, with an error it paid for. With a `code` of 0 the error is
+    /// not known, and `height` can be that of a later block.
     case failedPaid(height: UInt64, code: UInt32)
     /// It did not execute and never will.
     case cannotLand

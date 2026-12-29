@@ -493,7 +493,7 @@ public struct TransitionDefinitions {
                     type: "number",
                     label: "New Price (credits)",
                     required: true,
-                    help: "The new price for the document in credits (0 to remove price)"
+                    help: "The new price in credits. 0 lists the document for free purchase (PV16+); transfer the document to its current owner to remove the price."
                 )
             ]
         ),

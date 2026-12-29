@@ -294,7 +294,7 @@ mod tests {
     };
     use dash_context_provider::{
         AdaptiveContextProvider, ContextProviderError, ContextProviderMode, QuorumKeyFuture,
-        QuorumKeySource, SpvReadiness,
+        QuorumKeySource, SpvQuorumRead, SpvQuorumReader, SpvReadiness,
     };
     use dpp::block::extended_epoch_info::ExtendedEpochInfo;
     use dpp::dashcore::Network;
@@ -1175,16 +1175,17 @@ mod tests {
             Network::Regtest,
         )
         .expect("a trusted provider of the same network");
-        let spv_client = Arc::new(SpvWithoutTheQuorum::default());
+        let spv_client = Arc::new(SpvWithoutTheQuorum::new(
+            SpvReadiness::Ready,
+            SpvReadiness::Ready,
+            false,
+        ));
         let spv = adaptive
             .spv_source_slot()
             .expect("an SPV slot")
             .claim()
             .expect("an empty slot");
-        spv.publish(
-            Arc::clone(&spv_client) as Arc<dyn ContextProvider>,
-            Arc::new(|| Ok(SpvReadiness::Ready)),
-        );
+        spv.publish(spv_client.clone());
         assert_eq!(
             adaptive.quorum_source(),
             Some(QuorumKeySource::Spv),
@@ -1218,13 +1219,49 @@ mod tests {
         );
     }
 
-    /// A synced SPV client that does not hold the quorum a proof names: it
-    /// answers every lookup with the error platform-wallet's SPV source
-    /// reports for a missing quorum, and counts them.
-    #[derive(Default)]
+    /// A route can see a synced client and a lookup can see its replacement.
     struct SpvWithoutTheQuorum {
+        readiness: SpvReadiness,
+        at_read: SpvReadiness,
         uncovered: bool,
         lookups: AtomicUsize,
+    }
+
+    impl SpvWithoutTheQuorum {
+        fn new(readiness: SpvReadiness, at_read: SpvReadiness, uncovered: bool) -> Self {
+            Self {
+                readiness,
+                at_read,
+                uncovered,
+                lookups: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SpvQuorumReader for SpvWithoutTheQuorum {
+        fn network(&self) -> Option<Network> {
+            None
+        }
+
+        fn readiness(&self) -> Result<SpvReadiness, ContextProviderError> {
+            Ok(self.readiness)
+        }
+
+        fn read_quorum_key(
+            &self,
+            quorum_type: u32,
+            quorum_hash: [u8; 32],
+            height: u32,
+        ) -> Result<SpvQuorumRead, ContextProviderError> {
+            if self.at_read == SpvReadiness::NotReady {
+                self.lookups.fetch_add(1, Ordering::SeqCst);
+                return Ok(SpvQuorumRead::NotReady);
+            }
+            Ok(SpvQuorumRead::Answered {
+                tip_is_stale: self.at_read == SpvReadiness::TipStale,
+                key: self.get_quorum_public_key(quorum_type, quorum_hash, height),
+            })
+        }
     }
 
     impl ContextProvider for SpvWithoutTheQuorum {
@@ -1360,11 +1397,8 @@ mod tests {
         .unwrap();
         adaptive.set_quorum_mode(mode).unwrap();
         let lease = adaptive.spv_source_slot().unwrap().claim().unwrap();
-        let spv = Arc::new(SpvWithoutTheQuorum {
-            uncovered: true,
-            ..Default::default()
-        });
-        lease.publish(spv.clone(), Arc::new(move || Ok(readiness)));
+        let spv = Arc::new(SpvWithoutTheQuorum::new(readiness, readiness, true));
+        lease.publish(spv.clone());
         let sdk = network_sdk(Counting::new(adaptive));
         let (request, response) = recorded_epoch_fetch();
         let (nodes, addresses) = responder_and_alternative();
@@ -1429,6 +1463,61 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn should_not_ban_a_node_when_spv_restarts_during_a_lookup() {
+        let trusted = Counting::new(TrustedMiss {
+            fetch: true,
+            unreachable: false,
+        });
+        let adaptive = AdaptiveContextProvider::new(
+            trusted.clone(),
+            Arc::new(LocalContextResolver::new()),
+            Network::Regtest,
+        )
+        .unwrap();
+        adaptive.set_quorum_mode(ContextProviderMode::Spv).unwrap();
+        let lease = adaptive.spv_source_slot().unwrap().claim().unwrap();
+        let spv = Arc::new(SpvWithoutTheQuorum::new(
+            SpvReadiness::Ready,
+            SpvReadiness::NotReady,
+            true,
+        ));
+        lease.publish(spv.clone());
+        let sdk = network_sdk(Counting::new(adaptive));
+        let (request, response) = recorded_epoch_fetch();
+        let ([address, _], addresses) = responder_and_alternative();
+        let settings = RequestSettings {
+            retries: Some(0),
+            ban_failed_address: Some(true),
+            ..Default::default()
+        };
+        let error = retry(&addresses, settings, |_| {
+            let (sdk, response, address) = (&sdk, response.clone(), address.clone());
+            async move {
+                Err::<ExecutionResponse<()>, _>(ExecutionError {
+                    inner: verify(sdk, request, response).await.unwrap_err(),
+                    address: Some(address),
+                    retries: 0,
+                    possibly_accepted: false,
+                })
+            }
+        })
+        .await
+        .unwrap_err()
+        .inner;
+        assert_eq!(spv.lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(trusted.lookups.load(Ordering::SeqCst), 0);
+        assert_eq!(trusted.fetches.load(Ordering::SeqCst), 0);
+        assert!(
+            matches!(
+                error,
+                Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(_))
+            ),
+            "{error:?}"
+        );
+        assert_penalty(&addresses, &address, false);
     }
 
     #[tokio::test]
@@ -2428,10 +2517,11 @@ mod tests {
         if indexed {
             sdk.set_context_provider(provider).unwrap();
         } else {
-            sdk.set_context_provider(SpvWithoutTheQuorum {
-                uncovered: true,
-                ..Default::default()
-            })
+            sdk.set_context_provider(SpvWithoutTheQuorum::new(
+                SpvReadiness::Ready,
+                SpvReadiness::Ready,
+                true,
+            ))
             .unwrap();
         }
         let settings = PutSettings {

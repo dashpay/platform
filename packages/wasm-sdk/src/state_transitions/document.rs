@@ -1289,9 +1289,9 @@ export interface DocumentSetPriceOptions {
   /**
    * The price in credits.
    * A price of 0 does not take the document off sale: it stays listed, and
-   * anyone may buy it for 0 credits. To take it off sale, transfer it to its
-   * current owner with `documentTransfer`, which clears the price, if its
-   * type is transferable.
+   * from protocol version 16 anyone may buy it for 0 credits. To take it off
+   * sale, transfer it to its current owner with `documentTransfer`, which
+   * clears the price, if its type is transferable.
    */
   price: bigint;
 

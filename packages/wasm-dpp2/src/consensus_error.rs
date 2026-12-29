@@ -552,6 +552,20 @@ pub enum TokenClaimToPoolErrorCodeWasm {
     AmountMismatch = 40727,
 }
 
+/// Consensus error codes of a contract's fee shares declaration
+/// (`config.feeShares`), which no protocol version selects yet.
+///
+/// Branch on an error's `code` against this instead of matching its message.
+#[wasm_bindgen(js_name = "ContractFeeSharesErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ContractFeeSharesErrorCodeWasm {
+    /// The declaration breaks one of its rules: its total, the number of its
+    /// allocations, an identity named twice, an allocation without a share,
+    /// allocations that do not add up to the total, or a release rule whose
+    /// times are out of order. The message says which.
+    InvalidFeeShares = 10906,
+}
+
 #[wasm_bindgen(js_name = "ConsensusError")]
 pub struct ConsensusErrorWasm(ConsensusError);
 
@@ -662,6 +676,14 @@ impl ConsensusErrorWasm {
     pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
         let mismatch = TokenClaimToPoolErrorCodeWasm::AmountMismatch;
         (self.0.code() == mismatch as u32).then_some(mismatch)
+    }
+
+    /// The fee shares error this is, or `undefined` when it is not code
+    /// 10906.
+    #[wasm_bindgen(getter = "contractFeeSharesErrorCode")]
+    pub fn contract_fee_shares_error_code(&self) -> Option<ContractFeeSharesErrorCodeWasm> {
+        let invalid = ContractFeeSharesErrorCodeWasm::InvalidFeeShares;
+        (self.0.code() == invalid as u32).then_some(invalid)
     }
 
     /// The permissions error this is, or `undefined` when it is not code
