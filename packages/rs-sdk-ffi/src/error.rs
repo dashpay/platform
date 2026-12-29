@@ -1164,6 +1164,48 @@ mod tests {
         assert_eq!(classify(error), DashSDKErrorCode::ProtocolError);
     }
 
+    /// A failed CheckTx is one node's word: the host keeps the code that tells it not to
+    /// submit the operation again, with Drive's text in the message.
+    #[test]
+    fn should_report_a_failed_check_tx_as_unconfirmed_with_drives_text() {
+        use dash_sdk::dapi_grpc::tonic::metadata::MetadataValue;
+        use dash_sdk::dapi_grpc::tonic::Status;
+        use dash_sdk::dpp::platform_value::string_encoding::{encode, Encoding};
+        use dash_sdk::dpp::platform_value::{platform_value, Value};
+
+        let cbor = |value: Value| value.to_cbor_buffer().expect("encode CBOR");
+        let info = encode(
+            &cbor(platform_value!({ "message": "storage: identity: drive failed" })),
+            Encoding::Base64,
+        );
+        let mut status = Status::internal("drive failed");
+        status
+            .metadata_mut()
+            .insert("code", "13".parse().expect("header value"));
+        status.metadata_mut().insert_bin(
+            "drive-error-data-bin",
+            MetadataValue::from_bytes(&cbor(platform_value!({ "code": 13, "message": info }))),
+        );
+
+        let error = dash_sdk::Error::from(DapiClientError::Transport(TransportError::Grpc(status)));
+        let dash_sdk_error: DashSDKError = FFIError::SDKError(error).into();
+        let message = unsafe {
+            let m = std::ffi::CStr::from_ptr(dash_sdk_error.message)
+                .to_string_lossy()
+                .into_owned();
+            let _ = CString::from_raw(dash_sdk_error.message);
+            m
+        };
+        assert_eq!(
+            dash_sdk_error.code,
+            DashSDKErrorCode::StateTransitionResultUnconfirmed
+        );
+        assert!(
+            message.ends_with("Drive internal error: storage: identity: drive failed"),
+            "{message}"
+        );
+    }
+
     #[test]
     fn drive_internal_error_with_not_found_substring_maps_to_drive_internal_error() {
         // Drive emits messages like "data contract not found"; the Display form is

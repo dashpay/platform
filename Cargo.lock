@@ -6869,7 +6869,9 @@ name = "rs-dapi-client"
 version = "5.2.0-dev.3"
 dependencies = [
  "backon",
+ "base64 0.22.1",
  "chrono",
+ "ciborium",
  "dapi-grpc",
  "futures",
  "getrandom 0.2.17",

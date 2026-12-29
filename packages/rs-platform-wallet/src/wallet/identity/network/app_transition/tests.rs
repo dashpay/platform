@@ -6,6 +6,7 @@ use crate::test_support::test_platform_wallet_manager;
 use crate::wallet::identity::network::StateTransitionSummaryKind;
 use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::error::{ContextProviderError, StateTransitionBroadcastError};
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dpp::address_funds::AddressWitness;
 use dpp::consensus::basic::document::NonceOutOfBoundsError;
 use dpp::consensus::fee::balance_is_not_enough_error::BalanceIsNotEnoughError;
@@ -1087,6 +1088,26 @@ async fn should_look_up_a_refusal_when_a_copy_may_have_been_sent() {
             );
         }
     }
+}
+
+/// A failed CheckTx is one node's word, so the app transition is looked up, never reported as
+/// not sent.
+#[tokio::test]
+async fn should_look_up_an_app_transition_after_a_failed_check_tx() {
+    use AppTransitionOutcome::{Confirmed, Pending};
+
+    let transition = credit_transfer();
+    let sdk = test_sdks::sdk_failing_check_tx(&transition, false);
+    let broadcast = transition.broadcast(&sdk, None).await;
+    assert_eq!(
+        settled(broadcast, false, Ok(true), Some(0)).await,
+        (Confirmed, 1)
+    );
+    let broadcast = transition.broadcast(&sdk, None).await;
+    assert_eq!(
+        settled(broadcast, false, Err(no_answer()), None).await,
+        (Pending, 2)
+    );
 }
 
 #[tokio::test]

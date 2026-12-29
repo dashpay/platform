@@ -2593,6 +2593,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         | dash_sdk::Error::NonceOverflow(_)
         | dash_sdk::Error::IdentityNonceNotFound(_)
         | dash_sdk::Error::DriveInternalError(_)
+        | dash_sdk::Error::DriveCheckTxFailed(_)
         | dash_sdk::Error::Generic(_)
         | dash_sdk::Error::ContextProviderError(_)
         | dash_sdk::Error::Cancelled(_)
