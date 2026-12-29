@@ -434,6 +434,28 @@ describe('DataContract', () => {
       expect(dataContract.config.feeShares).to.equal(undefined);
     });
 
+    it('should keep a fee shares time past the safe integers exact through JSON', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const lockedUntil = BigInt(Number.MAX_SAFE_INTEGER) + BigInt(1);
+      dataContract.setConfig({
+        feeShares: {
+          $formatVersion: '0',
+          total: 1,
+          lockedUntil,
+          allocations: [{ identity: ownerId, shares: 1 }],
+        },
+      }, platformVersion);
+
+      const { config } = dataContract.toJSON(platformVersion) as {
+        config: { feeShares: wasm.ContractFeeShares },
+      };
+      expect(config.feeShares.lockedUntil).to.equal('9007199254740992');
+
+      dataContract.setConfig({ feeShares: config.feeShares }, platformVersion);
+      expect(dataContract.config.feeShares!.lockedUntil).to.equal(lockedUntil);
+    });
+
     it('should refuse a misspelled key of fee shares rather than drop it', () => {
       const platformVersion = PlatformVersion.latest();
       const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);

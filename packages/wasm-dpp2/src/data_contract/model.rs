@@ -311,15 +311,14 @@ export type DataContractConfigPatch = {
  * by an update, and never changed or removed afterwards.
  *
  * `DataContract.config` gives identifiers as bytes and times as `bigint`, `toJSON()` as
- * base58 and numbers; `setConfig` takes either. Times are block times in milliseconds. A key
- * a declaration does not know is refused.
+ * base58 and numbers; `setConfig` takes either. A key a declaration does not know is refused.
  */
 export interface ContractFeeShares {
     $formatVersion: "0";
     /** The number of shares, 1 to 1,000,000: what the allocations add up to. */
     total: number;
     /** The time before which no share of the contract moves. */
-    lockedUntil?: number | bigint;
+    lockedUntil?: FeeShareTime;
     /** Who gets the shares: 1 to 64 allocations, each to a different identity. */
     allocations: ContractFeeShareAllocation[];
 }
@@ -341,10 +340,16 @@ export interface ContractFeeShareAllocation {
  */
 export type FeeShareReleaseRule = {
     type: "gradual";
-    start: number | bigint;
-    firstRelease: number | bigint;
-    end: number | bigint;
+    start: FeeShareTime;
+    firstRelease: FeeShareTime;
+    end: FeeShareTime;
 };
+
+/**
+ * A block time in milliseconds: a `bigint` in `DataContract.config`, and in JSON a number, or
+ * a decimal string past `Number.MAX_SAFE_INTEGER`.
+ */
+export type FeeShareTime = number | bigint | string;
 
 /**
  * One leaf of a shared role: the acting identity holds the role when a document of
