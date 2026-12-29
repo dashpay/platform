@@ -844,6 +844,14 @@ struct DashPayTabView: View {
                     ReadRequestsButton(
                         identity: identity, identifier: "dashpay.receivedPrivately.readRequests")
                 }
+            } else if receivedPrivately.failure != nil, let note = receivedPrivately.note,
+                      walletManager.isShieldedBound(walletId: identity.wallet?.walletId) {
+                // Before the wallet is bound there is nothing to read yet, which is
+                // no failure
+                Text(note)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("dashpay.receivedPrivately.notRead")
             }
         }
         .padding(.horizontal)

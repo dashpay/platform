@@ -11,6 +11,19 @@ final class ShieldedTransfersTests: XCTestCase {
     private let otherWallet = Data(repeating: 2, count: 32)
     private let network = Network.testnet
     private let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: true)
+    private let record = ShieldedTransferRecord(
+        credits: 200_000_000, recipient: "bob", address: "tdash1x",
+        startedAt: Date(timeIntervalSince1970: 1_800_000_000))
+    private var directory: URL!
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appending(path: "ShieldedTransfersTests-\(UUID())")
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
+
+    /// The app as it is after a start: it knows what is in the files alone.
+    private func started() -> ShieldedTransfers { ShieldedTransfers(directory: directory) }
 
     private func error(_ payment: PlatformPaymentClass?) -> Error {
         PlatformWalletError.walletOperation("x", payment: payment)
@@ -18,7 +31,7 @@ final class ShieldedTransfersTests: XCTestCase {
 
     /// Runs a transfer as the form does. It throws `error`, or goes through.
     private func send(_ transfers: ShieldedTransfers, throwing error: Error? = nil) async {
-        _ = try? await transfers.run("1 DASH to bob", from: walletId) { if let error { throw error } }
+        _ = try? await transfers.run(record, from: walletId) { if let error { throw error } }
     }
 
     /// A Send form opened now for `walletId`, filled in for a shielded recipient.
@@ -41,17 +54,17 @@ final class ShieldedTransfersTests: XCTestCase {
             XCTAssertEqual(reopened.detectedFlow, .shieldedToShielded)
             XCTAssertFalse(reopened.canSend)
             XCTAssertEqual(transfers.failure(of: walletId)?.releasableAfterReconciliation, true)
-            XCTAssertEqual(transfers.heldPayment(of: walletId), "1 DASH to bob", "the one to check before a release")
+            XCTAssertEqual(transfers.heldTransfer(of: walletId)?.title, record.title, "the one to check before a release")
             XCTAssertTrue(openForm(transfers, of: otherWallet).canSend, "only the wallet that paid")
 
             var ran = false
-            let started = try? await transfers.run("1 DASH to bob", from: walletId) { ran = true }
+            let started = try? await transfers.run(record, from: walletId) { ran = true }
             XCTAssertEqual(started, false)
             XCTAssertFalse(ran, "also where a tap gets past the button")
 
             transfers.release(walletId)
             XCTAssertTrue(reopened.canSend, "only the user's release ends it")
-            XCTAssertNil(transfers.heldPayment(of: walletId))
+            XCTAssertNil(transfers.heldTransfer(of: walletId))
         }
     }
 
@@ -68,10 +81,10 @@ final class ShieldedTransfersTests: XCTestCase {
 
     func testShouldRunOneTransferOfAWalletAtATime() async {
         let transfers = ShieldedTransfers()
-        let started = try? await transfers.run("1 DASH to bob", from: walletId) {
+        let started = try? await transfers.run(record, from: walletId) {
             XCTAssertTrue(transfers.isRunning(walletId))
             XCTAssertFalse(openForm(transfers, of: walletId).canSend, "on a form opened meanwhile")
-            let second = try? await transfers.run("1 DASH to bob", from: walletId) { XCTFail("a second one ran") }
+            let second = try? await transfers.run(record, from: walletId) { XCTFail("a second one ran") }
             XCTAssertEqual(second, false)
         }
         XCTAssertEqual(started, true)
@@ -86,5 +99,83 @@ final class ShieldedTransfersTests: XCTestCase {
             XCTAssertNil(transfers.failure(of: walletId))
             XCTAssertTrue(openForm(transfers, of: walletId).canSend)
         }
+    }
+
+    // MARK: - After a restart
+
+    /// It may be paid already, and the wallet would pay it again. Only the user's
+    /// confirmed release ends the hold, and it removes the record.
+    func testShouldHoldAnUncertainTransferAfterARestart() async throws {
+        let refused = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        for payment in [PlatformPaymentClass.maybeSent, refused, nil] {
+            let before = started()
+            await send(before, throwing: error(payment))
+            for _ in 1...2 {
+                let after = started()
+                let form = openForm(after, of: walletId)
+                XCTAssertTrue(form.isShieldedTransferHeld)
+                XCTAssertFalse(form.canSend)
+                XCTAssertEqual(after.failure(of: walletId), before.failure(of: walletId), "it says the same")
+                XCTAssertEqual(after.failure(of: walletId)?.releasableAfterReconciliation, true)
+                XCTAssertEqual(after.heldTransfer(of: walletId), before.heldTransfer(of: walletId))
+                XCTAssertEqual(after.heldTransfer(of: walletId)?.title, record.title)
+                XCTAssertTrue(openForm(after, of: otherWallet).canSend, "only the wallet that paid")
+                let isStarted = try await after.run(record, from: walletId) { XCTFail("a second one ran") }
+                XCTAssertFalse(isStarted)
+            }
+
+            let after = started()
+            after.release(walletId)
+            XCTAssertTrue(openForm(after, of: walletId).canSend)
+            XCTAssertTrue(openForm(started(), of: walletId).canSend, "also after another restart")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+        }
+    }
+
+    /// The app can be ended while the transfer runs, before anybody knows how it ends.
+    func testShouldHoldATransferThatTheAppWasEndedIn() async throws {
+        let isSent = try await started().run(record, from: walletId) {
+            let after = started()
+            XCTAssertFalse(openForm(after, of: walletId).canSend)
+            XCTAssertEqual(after.failure(of: walletId)?.title, "Not confirmed")
+            XCTAssertEqual(after.failure(of: walletId)?.releasableAfterReconciliation, true)
+            XCTAssertEqual(after.heldTransfer(of: walletId), record)
+        }
+        XCTAssertTrue(isSent)
+        XCTAssertTrue(openForm(started(), of: walletId).canSend, "it went through")
+        await send(started(), throwing: error(notSent))
+        XCTAssertTrue(openForm(started(), of: walletId).canSend, "nothing was sent")
+    }
+
+    func testShouldSendNothingThatItCannotKeep() async throws {
+        // A file where the folder should be
+        try Data().write(to: directory)
+        let transfers = started()
+        do {
+            _ = try await transfers.run(record, from: walletId) { XCTFail("it ran") }
+            XCTFail("it says why nothing was sent")
+        } catch {
+            XCTAssertNil(PaymentFailure.ofPayment(error))
+            XCTAssertEqual(
+                error.localizedDescription,
+                "This transfer could not be recorded on this device, so nothing was sent. Try again.")
+        }
+        XCTAssertTrue(transfers.permitsTransfer(from: walletId))
+    }
+
+    /// The file was written for a transfer, whatever it holds now.
+    func testShouldHoldOnARecordThatCannotBeRead() async throws {
+        let running = started()
+        await send(running, throwing: error(.maybeSent))
+        let file = try XCTUnwrap(running.recordURL(of: walletId))
+        try Data("{".utf8).write(to: file)
+
+        let after = started()
+        XCTAssertFalse(openForm(after, of: walletId).canSend)
+        XCTAssertNil(after.heldTransfer(of: walletId))
+        XCTAssertEqual(after.failure(of: walletId)?.releasableAfterReconciliation, true)
+        after.release(walletId)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(openForm(started(), of: walletId).canSend)
     }
 }

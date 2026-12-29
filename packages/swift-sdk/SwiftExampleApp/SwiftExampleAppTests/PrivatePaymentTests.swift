@@ -216,7 +216,8 @@ final class PrivatePaymentTests: XCTestCase {
     func testShouldSayOnAFormOpenedAgainThatAPaymentMayHaveGoneThrough() async throws {
         said = .success(address)
         let transfers = ShieldedTransfers()
-        _ = try? await transfers.run("x", from: walletId) {
+        let record = ShieldedTransferRecord(credits: 1, recipient: "x", address: "x", startedAt: Date())
+        _ = try? await transfers.run(record, from: walletId) {
             throw PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
         }
         let recipient = FixedShieldedRecipient(
@@ -238,9 +239,11 @@ final class PrivatePaymentTests: XCTestCase {
     func testShouldNameAPaymentByItsAmountAndRecipient() throws {
         said = .success(address)
         let amount = formatCreditsAsDash(200_000_000)
-        XCTAssertEqual(try openForm().nameOfShieldedTransfer(of: 200_000_000, to: "tdash1x"), "\(amount) to bob")
+        let toBob = try openForm().recordOfShieldedTransfer(of: 200_000_000, to: "tdash1x")
+        XCTAssertEqual(toBob.title, "\(amount) to bob")
+        XCTAssertTrue(toBob.details.hasSuffix(" Address: tdash1x"), "the history knows no name")
         let typed = SendViewModel(network: network, walletId: walletId, shieldedTransfers: ShieldedTransfers())
-        XCTAssertEqual(typed.nameOfShieldedTransfer(of: 200_000_000, to: "tdash1x"), "\(amount) to tdash1x")
+        XCTAssertEqual(typed.recordOfShieldedTransfer(of: 200_000_000, to: "tdash1x").title, "\(amount) to tdash1x")
     }
 
     /// Spending what arrives costs the contact the same fee. It is a hint: the

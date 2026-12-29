@@ -139,7 +139,8 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             origins.origin(kindTag: kind, noteCmxs: notes.reduce(Data()) { $0 + note($1) })?.text
         }
         XCTAssertEqual(text(2, 11), "At the private address alice gave Bob")
-        XCTAssertEqual(text(2, 99, 11), "At the private address alice gave Bob", "a row of several receipts")
+        XCTAssertEqual(text(2, 99, 11, 12), "At the private address alice gave Bob", "a row of several receipts")
+        XCTAssertNil(text(2, 11, 14), "a row of receipts at two addresses names neither")
         XCTAssertEqual(
             text(2, 13),
             "At a private address alice gave a contact. The contact requests read so far do not say which.")
@@ -161,13 +162,30 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
     func testShouldOfferToMoveOnlyWhatAPrivatePaymentCanMove() {
         typealias Offer = PrivateBalanceSection.Offer
         let some = ShieldedIdentityBalance.available(account: 0x4000_0002, credits: 123_000_000)
-        XCTAssertEqual(Offer(balance: some, received: received(movable: 1)), .move)
-        XCTAssertEqual(Offer(balance: some, received: received()), .belowFee(150_000_000))
+        func read(_ results: Result<ReceivedShieldedPayments, Error>...) -> ReceivedPaymentsRead {
+            var read = ReceivedPaymentsRead()
+            results.forEach { read.apply($0) }
+            return read
+        }
+        let busy = PlatformWalletError.shieldedBalanceBusy("busy")
+        XCTAssertEqual(Offer(balance: some, received: read(.success(received(movable: 1)))), .move)
+        XCTAssertEqual(Offer(balance: some, received: read(.success(received()))), .belowFee(150_000_000))
         XCTAssertTrue(Offer.belowFeeText(150_000_000).contains("at least 0.0015 DASH"))
-        XCTAssertEqual(Offer(balance: some, received: nil), .nothing)
+        XCTAssertEqual(Offer(balance: some, received: read()), .nothing)
+        XCTAssertEqual(
+            Offer(balance: some, received: read(.success(received(isAccountProved: false)))), .nothing,
+            "an answer from before the proof has nothing to move, whatever arrived")
+        XCTAssertEqual(
+            Offer(balance: some, received: read(.success(received()), .failure(busy))), .nothing,
+            "an older answer does not speak for what arrived since")
+        XCTAssertEqual(
+            Offer(balance: some, received: read(.success(received(movable: 1)), .failure(busy))), .move)
+        XCTAssertEqual(
+            Offer(balance: some, received: read(.failure(PlatformWalletError.walletOperation("no store")))),
+            .notRead(PlatformWalletError.walletOperation("no store").localizedDescription))
         for unknown in [nil, .unverified, .unavailable(account: 1), .available(account: 1, credits: 0)]
             as [ShieldedIdentityBalance?] {
-            XCTAssertEqual(Offer(balance: unknown, received: received(movable: 1)), .nothing)
+            XCTAssertEqual(Offer(balance: unknown, received: read(.success(received(movable: 1)))), .nothing)
         }
     }
 
@@ -175,7 +193,7 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
 
     private func planned(balance: UInt64 = 1_000_000_007) throws -> PrivateBalanceMove.Planned {
         PrivateBalanceMove.Planned(
-            account: 0x4000_0002, ownAddress: Data(repeating: 4, count: 43),
+            account: 0x4000_0002, ownAddress: Data(repeating: 4, count: 43), ownAddressText: "own address",
             plan: ShieldedSpendPlan(
                 kind: .transfer, coreFeePerByte: 0, amount: 850_000_000, recipientAmount: 850_000_000,
                 fee: 150_000_000, totalInput: 1_000_000_000, totalDebited: 1_000_000_000, noteCount: 1,
@@ -220,9 +238,11 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             await second.confirm(next)
             XCTAssertEqual(ran, !isHeld, "a second move goes only where the first sent nothing")
             if isHeld { XCTAssertEqual(second.phase, .failed(PrivateBalanceMove.notStarted)) }
+            let held = transfers.heldTransfer(of: walletId)
             XCTAssertEqual(
-                transfers.heldPayment(of: walletId),
+                held?.title,
                 isHeld ? "\(formatCreditsAsDash(planned.plan.amount)) to this wallet's own shielded balance" : nil)
+            XCTAssertEqual(held?.address, isHeld ? "own address" : nil)
         }
     }
 }

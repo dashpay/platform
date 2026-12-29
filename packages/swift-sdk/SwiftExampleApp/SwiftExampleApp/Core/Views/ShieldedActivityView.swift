@@ -186,6 +186,7 @@ struct ShieldedActivityListView: View {
     /// hold it: the wallet tells it from the contact requests it knows now.
     @State private var origins: [Data: PrivatePaymentOrigin] = [:]
     @State private var originReads = 0
+    @ObservedObject private var requestReads = ContactRequestReads.shared
     @State private var checkStatus: ShieldedCheckNowStatus = .idle
 
     init(walletId: Data) {
@@ -289,7 +290,8 @@ struct ShieldedActivityListView: View {
         .sheet(item: $selected) { ShieldedActivityDetailView(entry: $0, originText: originText(of: $0)) }
         .task(id: OriginInputs(
             isWalletLoaded: walletManager.wallet(for: walletId) != nil, names: walletIdentities.map(\.displayName),
-            rows: entries.count, reads: originReads)
+            rows: entries.count, reads: originReads,
+            requests: walletIdentities.map { requestReads.state(of: $0.persistentModelID) })
         ) {
             await loadOrigins()
         }
@@ -332,6 +334,8 @@ struct ShieldedActivityListView: View {
         let names: [String]
         let rows: Int
         let reads: Int
+        /// The contact requests tell whose address a payment was paid to.
+        let requests: [ContactRequestReads.State]
     }
 
     /// Reads the origins, and again after a pause while the wallet is busy.

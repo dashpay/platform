@@ -11,14 +11,21 @@ final class PrivateBalanceMove: ObservableObject {
     struct Planned: Equatable {
         let account: UInt32
         let ownAddress: Data
+        /// `ownAddress` as text, by which the user finds the transfer if it is held.
+        let ownAddressText: String
         let plan: ShieldedSpendPlan
         /// What stays: payments that would cost more to move than they hold, or
         /// more than one transfer takes.
         let left: UInt64
 
-        init(account: UInt32, ownAddress: Data, plan: ShieldedSpendPlan, balance: UInt64) {
+        static let recipient = "this wallet's own shielded balance"
+
+        init(
+            account: UInt32, ownAddress: Data, ownAddressText: String?, plan: ShieldedSpendPlan, balance: UInt64
+        ) {
             self.account = account
             self.ownAddress = ownAddress
+            self.ownAddressText = ownAddressText ?? Self.recipient
             self.plan = plan
             left = balance > plan.totalInput ? balance - plan.totalInput : 0
         }
@@ -63,8 +70,10 @@ final class PrivateBalanceMove: ObservableObject {
         guard case .confirming(let planned) = phase else { return }
         phase = .moving
         do {
-            let payment = "\(formatCreditsAsDash(planned.plan.amount)) to this wallet's own shielded balance"
-            let isSent = try await transfers.run(payment, from: walletId) { try await actions.send(planned) }
+            let record = ShieldedTransferRecord(
+                credits: planned.plan.amount, recipient: Planned.recipient, address: planned.ownAddressText,
+                startedAt: Date())
+            let isSent = try await transfers.run(record, from: walletId) { try await actions.send(planned) }
             phase = isSent ? .moved(planned.plan.amount) : .failed(Self.notStarted)
         } catch {
             let failure = PaymentFailure.ofPayment(error)
@@ -83,6 +92,7 @@ struct PrivateBalanceSection: View {
     let identity: PersistentIdentity
     let walletId: Data
 
+    @EnvironmentObject private var walletManager: PlatformWalletManager
     @ObservedObject private var transfers = ShieldedTransfers.shared
     @State private var balance: ShieldedIdentityBalance?
     @State private var received = ReceivedPaymentsRead()
@@ -95,13 +105,31 @@ struct PrivateBalanceSection: View {
         case move
         /// A private payment would take all of it; its least fee.
         case belowFee(UInt64)
+        /// Why the wallet could not say.
+        case notRead(String)
 
-        init(balance: ShieldedIdentityBalance?, received: ReceivedShieldedPayments?) {
-            guard case .available(_, let credits)? = balance, credits > 0, let received else {
+        init(balance: ShieldedIdentityBalance?, received: ReceivedPaymentsRead) {
+            guard case .available(_, let credits)? = balance, credits > 0 else {
                 self = .nothing
                 return
             }
-            self = received.movableCredits > 0 ? .move : .belowFee(received.loneTransferFee)
+            if let failure = received.failure {
+                self = .notRead(failure)
+                return
+            }
+            // An answer from before the account was proved has nothing to move,
+            // whatever arrived
+            guard let payments = received.received, payments.isAccountProved else {
+                self = .nothing
+                return
+            }
+            if payments.movableCredits > 0 {
+                self = .move
+            } else {
+                // Nor does an older answer that a busy wallet left standing speak
+                // for what arrived since
+                self = received.isBusy ? .nothing : .belowFee(payments.loneTransferFee)
+            }
         }
 
         static func belowFeeText(_ fee: UInt64) -> String {
@@ -127,6 +155,14 @@ struct PrivateBalanceSection: View {
                 .sheet(isPresented: $isMoveShown) {
                     MovePrivateBalanceSheet(identity: identity, walletId: walletId)
                 }
+            // The balance leaves it out, as after a move that may have been sent
+            if held > 0 {
+                LabeledContent("Private, held by an unsettled payment", value: formatCreditsAsDash(held))
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("identity.privateBalance.held")
+            }
             Text("What this identity was paid privately, as a tip or by a contact. It is not part of the "
                 + "wallet's shielded balance.")
                 .font(.caption)
@@ -136,12 +172,22 @@ struct PrivateBalanceSection: View {
         }
     }
 
+    /// What payments that are not settled yet hold of the identity's account.
+    private var held: UInt64 {
+        switch balance {
+        case .available(let account, _), .unavailable(let account):
+            return walletManager.heldShieldedCredits(walletId: walletId, account: account)
+        case .unverified, nil:
+            return 0
+        }
+    }
+
     @ViewBuilder
     private var offer: some View {
         if !transfers.permitsTransfer(from: walletId) {
             ShieldedTransferHoldRows(walletId: walletId)
         } else {
-            switch Offer(balance: balance, received: received.received) {
+            switch Offer(balance: balance, received: received) {
             case .nothing:
                 EmptyView()
             case .move:
@@ -156,6 +202,11 @@ struct PrivateBalanceSection: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("identity.privateBalance.belowFee")
+            case .notRead(let failure):
+                Text("Whether this can be moved could not be read: \(failure)")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("identity.privateBalance.notRead")
             }
         }
     }
@@ -178,6 +229,7 @@ struct MovePrivateBalanceSheet: View {
 
     private var actions: PrivateBalanceMove.Actions {
         let (manager, walletId, identityId) = (walletManager, walletId, identity.identityId)
+        let network = identity.network
         return PrivateBalanceMove.Actions(
             plan: {
                 let balance = try await manager.shieldedIdentityBalance(walletId: walletId, identityId: identityId)
@@ -188,7 +240,11 @@ struct MovePrivateBalanceSheet: View {
                 }
                 let plan = try await manager.shieldedPlanSpend(
                     walletId: walletId, account: account, kind: .transfer, amount: .sweepAll)
-                return .init(account: account, ownAddress: ownAddress, plan: plan, balance: credits)
+                return .init(
+                    account: account, ownAddress: ownAddress,
+                    ownAddressText: DashPayProfile.paymentAddressString(
+                        kind: .shielded, bytes: ownAddress, network: network),
+                    plan: plan, balance: credits)
             },
             send: { planned in
                 try await manager.shieldedTransfer(

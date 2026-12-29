@@ -59,6 +59,8 @@ private struct ReceivedPaymentsReader: ViewModifier {
         let walletId: Data?
         let identityId: Data
         let requests: ContactRequestReads.State
+        /// Before the wallet is bound there is nothing to read yet.
+        let isBound: Bool
         let reload: Int
         let syncs: Int
     }
@@ -68,7 +70,8 @@ private struct ReceivedPaymentsReader: ViewModifier {
     private var inputs: Inputs {
         Inputs(
             walletId: walletId, identityId: identity.identityId,
-            requests: requests.state(of: identity.persistentModelID), reload: reload, syncs: syncs)
+            requests: requests.state(of: identity.persistentModelID),
+            isBound: walletManager.isShieldedBound(walletId: walletId), reload: reload, syncs: syncs)
     }
 
     func body(content: Content) -> some View {
@@ -247,13 +250,15 @@ func privatePaymentOrigins(
 
 extension [Data: PrivatePaymentOrigin] {
     /// The origin of the payment that a Shielded Activity row stands for, by its
-    /// kind and its concatenated note commitments; nil for any other row.
+    /// kind and its concatenated note commitments; nil for any other row. One that
+    /// an older version made of several payments has an origin only where they all
+    /// have the same.
     func origin(kindTag: Int, noteCmxs: Data) -> PrivatePaymentOrigin? {
         guard kindTag == 2 else { return nil }
         let bytes = Data(noteCmxs)
-        return stride(from: 0, to: bytes.count, by: 32).lazy
+        let origins = stride(from: 0, to: bytes.count, by: 32)
             .compactMap { self[bytes.subdata(in: $0..<Swift.min($0 + 32, bytes.count))] }
-            .first
+        return origins.allSatisfy { $0 == origins.first } ? origins.first : nil
     }
 }
 
@@ -285,9 +290,13 @@ struct PrivatePaymentRow: View {
                 Text(formatCreditsAsDash(payment.credits))
                     .font(.subheadline.monospacedDigit())
                     .fontWeight(.semibold)
-                Text(payment.isSpent ? "Spent" : "Not spent")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                // Not said of the others that they are not: a payment that is not
+                // settled may be spending one
+                if payment.isSpent {
+                    Text("Spent")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
             }
         }
         .padding(.vertical, 2)
