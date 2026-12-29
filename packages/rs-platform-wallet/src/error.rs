@@ -1699,6 +1699,7 @@ pub enum PlatformWalletError {
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
+    /// proof of the identity's balance alone, which does not show that the withdrawal executed, a
     /// result-proof fetch/verify failure or a timeout). The claim may already have executed, or may
     /// still execute, and the SDK's identity-nonce cache was bumped for it, so re-submitting could
     /// execute a SECOND withdrawal with the next nonce. Callers must NOT retry until they have

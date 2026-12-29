@@ -126,8 +126,9 @@ export class StateTransitionsFacade {
   }
 
   /**
-   * Looks up a transition's status by hash. This method does not authenticate
-   * a returned proof; use a full-transition wait for verified results.
+   * Waits for a transition by its hash and reports its status, for a batch of several
+   * items too. The status is the node's word: no proof is asked for, so use a
+   * full-transition wait for verified results.
    */
   async waitForStateTransitionResult(stateTransitionHash: string): Promise<wasm.StateTransitionResult> {
     const w = await this.sdk.getWasmSdkConnected();
