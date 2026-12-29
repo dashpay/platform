@@ -120,6 +120,7 @@ impl Request<'_> {
                 assert_eq!(debit as u64, actual_fees.processing_fee + archive);
                 let fee = if fail > 0 { a.fee } else { 0 };
                 assert_eq!(t.surcharges[j], fee);
+                assert!(actual_fees.processing_fee >= fee);
                 debits += debit as u64;
                 charged += fee;
                 paid += u16::from(fail > 0);
@@ -227,6 +228,8 @@ impl Request<'_> {
             assert_eq!(s.proc, b.proc);
         }
         let t = &s.trace;
+        // A post-nonce fault computes a surcharge but rolls it back before payment.
+        let charged = &t.surcharges[..usize::from(t.paid)];
         let target = self.targets[0];
         let work_hash = |work: &[Work]| {
             blake3::hash(&serde_json::to_vec(work).unwrap())
@@ -241,6 +244,7 @@ impl Request<'_> {
                 "negative":negative.iter().map(compact).collect::<Vec<_>>(),
                 "target_bytes":target.raw.transaction.len(),"declared":target.declared(v),
                 "admission_gas_reserve":admissions,"check_tx_first":first,"check_tx_recheck":again,
+                "surcharges":charged,"debit_paid":debit+charged.iter().sum::<u64>(),
                 "proc":s.proc,"debit_base":debit,"start":hex::encode(s.start),"end":hex::encode(s.end),
                 "work":work_hash(&t.work),"divergence":0,"paid":t.paid,"local":t.local,
                 "unpaid":s.results.iter().filter(|o|matches!(o,Outcome::NotExecuted(Reason::PaidRewindLimitReached))).count(),

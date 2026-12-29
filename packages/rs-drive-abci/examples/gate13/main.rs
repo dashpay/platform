@@ -60,10 +60,13 @@ struct Args {
     trials: usize,
     #[arg(long, default_value_t = 0)]
     prior: usize,
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, alias = "rewind-fee", default_value_t = 0)]
     fee: u64,
     #[arg(long)]
     prefix: Option<usize>,
+    /// Reserve this many filler transactions before fitting replay groups.
+    #[arg(long, conflicts_with = "prefix")]
+    filler_count: Option<usize>,
 }
 
 struct Group {
@@ -121,7 +124,9 @@ impl Cost {
         }
     }
     fn exceeded(&self, a: &Args) -> Option<&'static str> {
-        if self.count > a.prefix.unwrap_or(usize::MAX) {
+        if self.count > a.filler_count.unwrap_or(usize::MAX) {
+            Some("fixed")
+        } else if self.count > a.prefix.unwrap_or(usize::MAX) {
             Some("prefix")
         } else if a.f == 1 && self.count > 100 {
             Some("count")
@@ -162,7 +167,12 @@ impl<'a> Request<'a> {
         let requested = targets.len();
         let mut clipped = None;
         let mut reserved = Cost::default();
-        for g in f.prior.iter().chain(&f.filler[..1]) {
+        let minimum = a.filler_count.unwrap_or(1);
+        assert!(
+            minimum > 0 && minimum < f.filler.len(),
+            "{role}: requested filler count {minimum} cannot fit the filler budget"
+        );
+        for g in f.prior.iter().chain(&f.filler[..minimum]) {
             reserved.add(g);
         }
         if success {
@@ -178,7 +188,7 @@ impl<'a> Request<'a> {
             }
         }
         if let Some((_, _, j)) = clipped {
-            assert!(j > 0);
+            assert!(j > 0, "{role}: requested filler count {minimum} cannot fit even one target with its required suffix: {clipped:?}");
             targets.truncate(j);
         }
         let mut after: Vec<_> = f.prior.iter().chain(targets.iter().copied()).collect();
@@ -208,6 +218,12 @@ impl<'a> Request<'a> {
             prefix = next_prefix;
         }
         assert!(prefix.count > 0, "no admissible filler {excluded:?}");
+        if let Some(fixed) = a.filler_count {
+            assert_eq!(
+                prefix.count, fixed,
+                "{role}: exact filler count unavailable: {excluded:?}"
+            );
+        }
         let groups: Vec<_> = f.filler[..prefix.count].iter().chain(after).collect();
         let txs = groups.iter().map(|g| g.raw.transaction.clone()).collect();
         let witnesses = if a.split {
@@ -226,7 +242,7 @@ impl<'a> Request<'a> {
                 hasher.update(bytes);
             }
         }
-        let fit = json!({"input_hash":hasher.finalize().to_hex().to_string(),"requested":requested,"observed":targets.len(),"clipped":clipped,"total":total,"filler":prefix,"next":next,"reason":reason,"max_tx_bytes":TX_BYTES});
+        let fit = json!({"fixed_count":a.filler_count, "input_hash":hasher.finalize().to_hex().to_string(),"requested":requested,"observed":targets.len(),"clipped":clipped,"total":total,"filler":prefix,"next":next,"reason":reason,"max_tx_bytes":TX_BYTES});
         Self {
             info: block(),
             role,

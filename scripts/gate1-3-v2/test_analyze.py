@@ -39,8 +39,19 @@ class AnalysisTest(unittest.TestCase):
 
     def test_isolation_and_control_rate(self):
         rows = [
-            dict(policy="4/5", fee=0, role="R", case="a", filler=1000, proc=200, positions=[1, 20]),
-            dict(policy="4/5", fee=0, role="bare", case="a", filler=50, proc=201, positions=[]),
+            dict(
+                policy="4/5",
+                fee=0,
+                role="R",
+                case="a",
+                filler=1000,
+                proc=200,
+                request_wall_p95=1000,
+                positions=[1, 20],
+            ),
+            dict(
+                policy="4/5", fee=0, role="R.control.1", case="a", filler=50, proc=201, positions=[]
+            ),
         ]
         result = derive(rows)
         self.assertEqual(result["price"], 81)
@@ -96,6 +107,7 @@ class AnalysisTest(unittest.TestCase):
                 case="a",
                 filler=1_000_000,
                 proc=1_000_000,
+                request_wall_p95=2_000_000,
                 positions=[10_000],
             ),
             dict(
@@ -105,17 +117,256 @@ class AnalysisTest(unittest.TestCase):
                 case="b",
                 filler=100_000,
                 proc=190_000_000,
+                request_wall_p95=200_000,
                 positions=[2_000],
             ),
         ]
         result = derive(rows)
         self.assertEqual(result["T"], 10_000)
-        self.assertEqual(result["s"], Fraction(1, 50))
-        self.assertEqual(result["price"], 19_000_000)
+        self.assertEqual(result["s"], Fraction(1, 100))
+        self.assertEqual(result["legacy_price"], 19_000_000)
+        self.assertEqual(result["price"], 3_800_000)
         self.assertTrue(result["funded"])
-        rows[1]["proc"] += 1
+        rows[1]["proc"] = 950_000_001
         self.assertFalse(derive(rows)["ceiling"])
         self.assertFalse(derive(rows)["funded"])
+
+    def test_same_block_erase_and_growth(self):
+        from analyze import growth_steps
+
+        row = dict(
+            policy="7/8",
+            fee=19_000_000,
+            role="R",
+            case="F5-a",
+            f=5,
+            filler=100_000,
+            proc=200_000,
+            request_wall_p95=90_000_000,
+            positions=[30_000, 100_000, 210_000, 35_000],
+        )
+        erase = dict(row, f=6, case="F6-b", proc=20_000_000, positions=[900_000])
+        other = dict(row, role="full", positions=[100], proc=900_000)
+        result = derive([row, erase, other])
+        self.assertEqual(result["price"], 420_000)
+        self.assertEqual(result["legacy_price"], 180_000_000)
+        self.assertEqual(result["s"], Fraction(1, 100))
+        self.assertTrue(result["budget"])
+        self.assertFalse(derive([dict(row, policy="7/7")])["budget"])
+        self.assertEqual(growth_steps(row), [3])
+        self.assertEqual(growth_steps(dict(row, positions=[101, 100, 300])), [])
+        self.assertEqual(growth_steps(dict(row, positions=[100, 100, 301])), [3])
+        self.assertEqual(growth_steps(dict(row, positions=[180000, 180000, 200001])), [3])
+
+    def test_untreated_exact_limits_and_repeat(self):
+        from analyze import unresolved, untreated
+
+        for value in (9800, 10000, 10200):
+            self.assertTrue(untreated(value, 10000))
+        for value in (9799, 10201):
+            self.assertFalse(untreated(value, 10000))
+        base = dict(case="x", role="A", invalid_noise=True)
+        repeat = dict(base, case="y", repeat_of="x", invalid_noise=False)
+        self.assertEqual(unresolved([base]), 1)
+        self.assertEqual(unresolved([base, dict(repeat, invalid_noise=True)]), 1)
+        self.assertEqual(unresolved([base, repeat]), 0)
+        self.assertEqual(unresolved([dict(base, role="B"), repeat]), 1)
+
+    def test_confirm_decision(self):
+        from analyze import verdict
+
+        m = dict(status="complete", preset="confirm", trials=200, contaminated=False)
+        good = dict(ceiling=True, budget=True, funded=True)
+        self.assertEqual(verdict(m, good, 0, 0, 0, True), "PASS")
+        self.assertEqual(verdict(m, good, 1, 0, 0, True), "MISS")
+        self.assertEqual(verdict(m, good, 0, 0, 0, True, invalid=1), "INVALID_NOISE")
+        self.assertEqual(verdict(m, dict(good, funded=False), 0, 0, 0, True), "MISS")
+        for change in [dict(trials=2), dict(status="failed"), dict(contaminated=True)]:
+            self.assertEqual(verdict(dict(m, **change), good, 0, 0, 0, True), "INCOMPLETE")
+        self.assertEqual(verdict(m, good, 0, 0, 0, False), "INCOMPLETE")
+
+    def test_confirm_matrix(self):
+        from runner import matrix
+
+        cases = list(matrix("confirm"))
+        self.assertEqual(len(set(cases)), 13)
+        self.assertEqual([c[-1] for c in cases if c[0] == 5], [20, 21, 22])
+        self.assertEqual([c[-1] for c in cases if c[0] == 4 and c[1] == "tiny"], [5, 6, 7, None])
+        self.assertIn((3, "tiny", 10, True, 9, 0, None), cases)
+        self.assertIn((4, "price_upd", 3, True, 2, 0, None), cases)
+
+    @staticmethod
+    def sample(role="A", filler=100, items=100, suffix=100):
+        def duration(n):
+            return dict(wall=n, cpu=n)
+
+        trace = dict(
+            items=duration(items),
+            scopes=duration(0),
+            rewinds=[],
+            grove=[],
+            settlement=duration(0),
+            suffix=duration(suffix),
+            request=duration(500),
+            filler=duration(filler),
+            outer=[],
+            usage={"rss": 1},
+        )
+        control = dict(trace, items=duration(100), filler=duration(100), suffix=duration(100))
+        return dict(
+            role=role,
+            trial=5,
+            start="start",
+            end="end",
+            work="work",
+            paid=0,
+            local=0,
+            unpaid=0,
+            cap=False,
+            debit_base=0,
+            proc=100,
+            divergence=0,
+            declared=0,
+            target_bytes=1,
+            surcharges=[],
+            debit_paid=0,
+            reverse=False,
+            admission_gas_reserve=[],
+            check_tx_first=duration(1),
+            check_tx_recheck=duration(1),
+            fit=dict(
+                clipped=None,
+                filler=dict(count=5),
+                total=dict(gas=1, reserve=2),
+                requested=1,
+                observed=1,
+            ),
+            trace=trace,
+            control=[control],
+            negative=[],
+        )
+
+    def test_success_validity_precedes_ratios(self):
+        from analyze import summarize
+
+        case = dict(
+            name="fixed",
+            seed=1,
+            n=10,
+            f=4,
+            workload="tiny",
+            split=False,
+            filler_count=5,
+            confirm=True,
+        )
+        for role in ("A", "B"):
+            for filler, items, suffix, gate in [
+                (98, 105, 102, "pass"),
+                (102, 106, 102, "MISS"),
+                (100, 104, 103, "MISS"),
+                (97, 120, 100, "INVALID_NOISE"),
+                (103, 100, 100, "INVALID_NOISE"),
+            ]:
+                sample = self.sample(role, filler, items, suffix)
+                row = summarize(case, "7/8", 19_000_000, role, [sample])[0]
+                self.assertEqual(row["gate"], gate)
+                self.assertEqual(row["untreated_filler"], filler / 100)
+                if gate == "INVALID_NOISE":
+                    self.assertIsNone(row["pass"])
+
+    def test_short_replay_preserves_direct_gate(self):
+        from analyze import summarize
+
+        case = dict(
+            name="fixed",
+            seed=1,
+            n=10,
+            f=4,
+            workload="tiny",
+            split=False,
+            filler_count=5,
+            confirm=True,
+        )
+        for role, limit in [("R", 10), ("ordinary", 25), ("full", 25)]:
+            for extra in [limit, limit + 1]:
+                sample = self.sample(role, items=100 + extra)
+                sample["negative"] = sample["control"]
+                sample["fit"]["clipped"] = ["gas", {}, 4]
+                row = summarize(case, "7/8", 19_000_000, role, [sample])[0]
+                self.assertEqual(row["pass"], extra == limit)
+
+    def test_failed_case_keeps_reports_and_limits_repeats(self):
+        import json
+        from argparse import Namespace
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        import runner
+        from analyze import publish, summarize
+
+        def read_case(path, case, policy, fee):
+            sample = self.sample(filler=103)
+            sample["fit"]["filler"]["count"] = case["filler_count"]
+            return summarize(case, policy, fee, "A", [sample]), []
+
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            args = Namespace(
+                out_dir=out,
+                rewind_fee=19_000_000,
+                policy="7/8",
+                trials=2,
+                seed=2,
+                preset="confirm",
+                timeout_hours=6,
+                pin_cpu=1,
+            )
+            cells = [(4, "tiny", 10, False, 9, 0, i) for i in [5, 6]]
+            statuses = []
+
+            def refresh(m, lines, rows):
+                publish(out, [(lines, rows)])
+                statuses.append((m["status"], len(m["cases"])))
+
+            with (
+                patch.object(runner, "matrix", return_value=cells),
+                patch.object(runner, "snapshot", return_value={}),
+                patch.object(runner, "read_case", side_effect=read_case),
+                patch.object(
+                    runner.subprocess, "run", side_effect=[None, None, RuntimeError("lost case")]
+                ),
+                patch("builtins.print"),
+            ):
+                ok = runner.run_policy(
+                    args, args.policy, dict(source_status=""), float("inf"), refresh
+                )
+            self.assertFalse(ok)
+            self.assertIn(("running", 1), statuses)
+            self.assertEqual(statuses[-1], ("failed", 2))
+            m = json.loads((out / "7-8-fee19000000" / "manifest.json").read_text())
+            first, second = m["cases"]
+            self.assertNotEqual(first["seed"], second["seed"])
+            self.assertEqual(second["repeat_of"], first["name"])
+            self.assertNotEqual(m["active"]["filler_count"], first["filler_count"])
+            self.assertIn("lost case", m["error"])
+            self.assertIn("lost case", (out / "GATE13_V2_SUMMARY.md").read_text())
+            self.assertIn(first["name"], (out / "GATE13_V2_SERIES.csv").read_text())
+
+    def test_archive_without_top_level_index(self):
+        import json
+        from tempfile import TemporaryDirectory
+
+        from analyze import regenerate
+
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            child = out / "7-8-fee19000000"
+            child.mkdir()
+            (child / "manifest.json").write_text(
+                json.dumps(dict(policy="7/8", fee=19_000_000, cases=[], status="failed"))
+            )
+            regenerate(out)
+            self.assertIn("INCOMPLETE", (out / "GATE13_V2_SUMMARY.md").read_text())
 
     def test_paired_signed_extra(self):
         self.assertEqual(paired([100, 10], [98, 20]), [2, -10])

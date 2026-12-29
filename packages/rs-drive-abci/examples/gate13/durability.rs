@@ -157,12 +157,12 @@ pub(super) fn run(a: &Args, f: &Fixture, v: &PlatformVersion) {
     );
     // Also drain a sequence without a flush or reopen between commits. Partition
     // the valid prefix in order so each signature and nonce is used exactly once.
-    let success = Request::new(a, f, "A");
+    let success = a.success.then(|| Request::new(a, f, "A"));
     let parts = reference.filler.min(8);
     for i in 0..a.durability + usize::from(parts > 1) {
         let sequence = i == a.durability;
-        let r = if !sequence && a.success && i % 2 == 1 {
-            &success
+        let r = if !sequence && i % 2 == 1 {
+            success.as_ref().unwrap_or(&reference)
         } else {
             &reference
         };

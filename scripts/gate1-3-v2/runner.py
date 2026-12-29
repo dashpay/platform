@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from analyze import derive, read_case, report, save_csv
+from analyze import derive, publish, read_case, report, unresolved
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX = sys.platform == "linux"
@@ -195,6 +195,19 @@ def matrix(preset):
     if preset == "smoke":
         yield 4, "tiny", 10, False, 9, 0, None
         yield 1, "tok", 2, True, 1, 0, None
+    elif preset == "confirm":
+        for count in (20, 21, 22):
+            yield 5, "hist", 5, False, 4, 0, count
+        for count in (5, 6, 7, None):
+            yield 4, "tiny", 10, False, 9, 0, count
+        yield from [
+            (4, "tok", 10, True, 9, 0, None),
+            (6, "tiny", 10, False, 9, 0, None),
+            (6, "tok", 2, True, 1, 0, None),
+            (1, "tiny", 10, True, 9, 0, None),
+            (3, "tiny", 10, True, 9, 0, None),
+            (4, "price_upd", 3, True, 2, 0, None),
+        ]
     elif preset == "pilot":
         yield from [
             (4, "tiny", 10, False, 9, 0, None),
@@ -224,19 +237,23 @@ def matrix(preset):
                 yield f, k, 10, split, 9, 0, prefix
 
 
-def case_for(cell, trials, seed, durability, run):
+def case_for(cell, trials, seed, durability, run, confirm=False):
     f, k, n, split, fail, prior, prefix = cell
     name = f"F{f}-{k}{n}-{'split' if split else 'legacy'}-i{fail}-p{prior}-x{prefix}-{run}"
+    # The 100-create suffix alone exceeds the gas remaining after 22 F5 fillers.
+    replay_only = confirm and f == 5 and prefix == 22
     return dict(
         name=name,
+        confirm=confirm,
+        filler_count=prefix if confirm else None,
         f=f,
         workload=k,
         n=n,
         split=split,
         fail=fail,
         prior=prior,
-        prefix=prefix,
-        success=fail is None or fail == n - 1,
+        prefix=None if confirm else prefix,
+        success=not replay_only and (fail is None or fail == n - 1),
         durability=durability,
         trials=trials,
         seed=seed,
@@ -250,6 +267,8 @@ def command(binary, cpu, case, policy, fee):
     for key in ("n", "f", "workload", "trials", "seed", "durability", "prior", "fail", "prefix"):
         if case[key] is not None:
             cmd += ["--" + key, str(case[key])]
+    if case.get("filler_count") is not None:
+        cmd += ["--filler-count", str(case["filler_count"])]
     return cmd + ["--" + flag for flag in ("split", "success") if case[flag]]
 
 
@@ -266,7 +285,7 @@ def critical(cell, rows):
         return True
     return any(
         not x["pass"]
-        or x["s"] >= 0.02
+        or x["s_whole"] >= 0.02
         or x.get("replay_ratio", 0) >= 0.09
         or x.get("all_ratio", 0) >= 1.04
         or x.get("items_ratio", 0) >= 1.04
@@ -276,13 +295,14 @@ def critical(cell, rows):
     )
 
 
-def run_policy(args, policy, base, deadline):
+def run_policy(args, policy, base, deadline, refresh):
     out = args.out_dir / (policy.replace("/", "-") + f"-fee{args.rewind_fee}")
     out.mkdir()
-    trials = args.trials or dict(smoke=5, pilot=30, full=50)[args.preset]
+    trials = args.trials or dict(smoke=5, pilot=30, full=50, confirm=200)[args.preset]
     rng = random.Random(args.seed)
     cells = list(matrix(args.preset))
     rng.shuffle(cells)
+    confirm = args.preset == "confirm"
     queue = [(cell, "base", trials) for cell in cells]
     manifest = dict(
         **base,
@@ -293,32 +313,43 @@ def run_policy(args, policy, base, deadline):
         trials=trials,
         seed=args.seed,
         planned=len(cells),
+        timeout_hours=args.timeout_hours,
+        expected=[case_for(cell, trials, 0, 0, "base", confirm)["name"] for cell in cells],
         cases=[],
         status="running",
         contaminated=False,
         full_trials=len(list(matrix("full"))) * (50 + WARMUPS),
     )
     rows, commits = [], []
+
+    def checkpoint():
+        write(out / "manifest.json", manifest)
+        lines = report(out, manifest, rows, commits)
+        refresh(manifest, lines, rows)
+
     previous_misses = set()
-    write(out / "manifest.json", manifest)
+    checkpoint()
     for i, (cell, run, count) in enumerate(queue):
         if time.monotonic() >= deadline:
-            manifest["status"] = "pilot deadline"
+            manifest["status"] = "deadline"
             break
         durability = 0
-        if cell[4] == cell[2] - 1 and run == "base" and cell[-1] is None and cell[5] == 0:
+        if confirm and run == "base":
+            durability = 5
+        elif cell[4] == cell[2] - 1 and run == "base" and cell[-1] is None and cell[5] == 0:
             durability = {"smoke": 2, "pilot": 5, "full": 20}[args.preset]
-        case = case_for(cell, count, rng.getrandbits(63), durability, run)
+        case = case_for(cell, count, rng.getrandbits(63), durability, run, confirm)
+        if run == "noise":
+            case["repeat_of"] = case_for(cell, count, 0, 0, "base", confirm)["name"]
         print(f"{policy} {i + 1}/{len(queue)}", case["name"], flush=True)
         raw = out / (case["name"] + ".jsonl")
         cmd = command(args.out_dir / "gate13", args.pin_cpu, case, policy, args.rewind_fee)
-        case.update(
-            command=cmd, before=snapshot(args.pin_cpu, raw.with_suffix(".before.diskstats"))
-        )
+        case["command"] = cmd
         manifest["active"] = case
-        write(out / "active.json", case)
         start = time.monotonic()
         try:
+            case["before"] = snapshot(args.pin_cpu, raw.with_suffix(".before.diskstats"))
+            write(out / "active.json", case)
             with raw.open("x") as output, raw.with_suffix(".log").open("x") as log:
                 subprocess.run(
                     cmd,
@@ -337,15 +368,21 @@ def run_policy(args, policy, base, deadline):
             manifest["contaminated"] |= case["contaminated"]
             data, durable = read_case(raw, case, policy, args.rewind_fee)
         except subprocess.TimeoutExpired:
-            manifest["status"] = "pilot deadline"
+            manifest["status"] = "deadline"
             break
-        except Exception:
+        except Exception as error:
             manifest["status"] = "failed"
-            write(out / "manifest.json", manifest)
-            raise
+            manifest["error"] = f"{case['name']}: {error}"
+            log_path = raw.with_suffix(".log")
+            if log_path.is_file():
+                manifest["error"] += "\n" + log_path.read_text(errors="replace")[-2000:]
+            print(manifest["error"], file=sys.stderr)
+            break
         manifest["cases"].append(manifest.pop("active"))
         rows.extend(data)
         commits.extend(durable)
+        if confirm and run == "base" and unresolved(data):
+            queue.insert(i + 1, (cell, "noise", count))
         # A single tail event cannot terminate a pilot. Repeat an isolated
         # duration or price failure under a fresh seed before stopping this policy.
         if (
@@ -365,37 +402,44 @@ def run_policy(args, policy, base, deadline):
                 break
         if args.preset == "full" and run == "base" and critical(cell, data):
             queue.extend([(cell, "repeat1", 100), (cell, "repeat2", 100)])
-        if args.preset != "full" or i % 25 == 0:
-            write(out / "manifest.json", manifest)
+        checkpoint()
     else:
         manifest["status"] = "complete"
-    write(out / "manifest.json", manifest)
+    checkpoint()
     if "active" not in manifest:
         (out / "active.json").unlink(missing_ok=True)
-    if not rows:
-        return [f"## {policy} incomplete, no finished cases", ""], []
-    return report(out, manifest, rows, commits), rows
+    return manifest["status"] not in ("failed", "deadline")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preset", choices=("smoke", "pilot", "full"), default="smoke")
+    parser.add_argument("--preset", choices=("smoke", "pilot", "full", "confirm"), default="smoke")
     parser.add_argument("--out-dir", required=True, type=Path)
-    parser.add_argument("--policies", "--policy", default="4/8,4/5,7/8")
-    parser.add_argument("--rewind-fee", type=int, default=0)
+    parser.add_argument("--policies", "--policy")
+    parser.add_argument("--rewind-fee", type=int)
+    parser.add_argument("--timeout-hours", type=float)
     parser.add_argument("--seed", type=int, default=1302)
     parser.add_argument("--trials", type=int)
     parser.add_argument("--pin-cpu", type=int)
     parser.add_argument("--check-host", action="store_true")
     parser.add_argument("--fio", action="store_true")
     args = parser.parse_args()
+    confirm = args.preset == "confirm"
+    if args.policies is None:
+        args.policies = "7/8" if confirm else "4/8,4/5,7/8"
+    if args.rewind_fee is None:
+        args.rewind_fee = 19_000_000 if confirm else 0
+    if args.timeout_hours is None:
+        args.timeout_hours = {"confirm": 6.0, "pilot": 4.0}.get(args.preset)
+    elif not math.isfinite(args.timeout_hours) or args.timeout_hours <= 0:
+        parser.error("timeout must be positive and finite")
     if LINUX:
         allowed = os.sched_getaffinity(0)
         if args.pin_cpu is None:
             args.pin_cpu = min(allowed)
         if args.pin_cpu not in allowed:
             parser.error("CPU outside allowed affinity")
-    elif args.preset != "smoke":
+    elif args.preset not in ("smoke", "confirm"):
         parser.error("pilot and full require Linux")
     if (args.trials is not None and args.trials < 1) or args.rewind_fee < 0:
         parser.error("invalid trials or fee")
@@ -414,33 +458,35 @@ def main():
     telemetry(out, args.pin_cpu, args.fio or args.check_host)
     if args.check_host:
         return
-    deadline = START + 4 * 3600 - 30 if args.preset == "pilot" else math.inf
-    base = build(out, deadline - time.monotonic() if args.preset == "pilot" else None)
-    summary = [
-        "# PV16 executor calibration",
-        "",
-        "Only isolated per-policy, per-fee results follow. Smoke and pilot are diagnostic.",
-        f"{len(list(matrix('pilot')))} pilot cases and {len(list(matrix('full')))} full base cases per policy.",
-        "",
-    ]
-    all_rows = []
+    deadline = START + args.timeout_hours * 3600 if args.timeout_hours else math.inf
+    base = build(out, max(1, deadline - time.monotonic()) if deadline != math.inf else None)
+    index = dict(
+        **base,
+        policies=policies,
+        preset=args.preset,
+        fee=args.rewind_fee,
+        timeout_hours=args.timeout_hours,
+        manifests=[],
+        statuses={},
+    )
+    results = {}
+
+    def refresh(manifest, lines, rows):
+        policy = manifest["policy"]
+        results[policy] = lines, rows
+        index["statuses"][policy] = manifest["status"]
+        index["manifests"] = [
+            f"{key.replace('/', '-')}-fee{args.rewind_fee}/manifest.json" for key in results
+        ]
+        write(out / "manifest.json", index)
+        publish(out, results.values())
+
+    ok = True
     for policy in policies:
-        lines, rows = run_policy(args, policy, base, deadline)
-        summary.extend(lines)
-        all_rows.extend(rows)
-        (out / "GATE13_V2_SUMMARY.md").write_text("\n".join(summary))
-        save_csv(out / "GATE13_V2_SERIES.csv", all_rows)
-        write(
-            out / "manifest.json",
-            dict(
-                **base,
-                policies=policies,
-                preset=args.preset,
-                fee=args.rewind_fee,
-                manifests=sorted(str(p.relative_to(out)) for p in out.glob("*/manifest.json")),
-            ),
-        )
+        ok = run_policy(args, policy, base, deadline, refresh) and ok
     print(out / "GATE13_V2_SUMMARY.md")
+    if not ok:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
