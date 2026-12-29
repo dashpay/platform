@@ -5885,7 +5885,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "platform-e2e"
+name = "platform-encryption"
+version = "5.2.0-dev.2"
+dependencies = [
+ "aes 0.8.4",
+ "cbc",
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "secp256k1 0.33.1",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "platform-serialization"
+version = "5.2.0-dev.2"
+dependencies = [
+ "grovedb-bincode",
+ "platform-version",
+]
+
+[[package]]
+name = "platform-serialization-derive"
+version = "5.2.0-dev.2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "virtue 0.0.19",
+]
+
+[[package]]
+name = "platform-test-suite"
 version = "5.2.0-dev.2"
 dependencies = [
  "anyhow",
@@ -5917,38 +5949,6 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "webpki-root-certs",
-]
-
-[[package]]
-name = "platform-encryption"
-version = "5.2.0-dev.2"
-dependencies = [
- "aes 0.8.4",
- "cbc",
- "chacha20poly1305",
- "hmac 0.12.1",
- "secp256k1 0.33.1",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "platform-serialization"
-version = "5.2.0-dev.2"
-dependencies = [
- "grovedb-bincode",
- "platform-version",
-]
-
-[[package]]
-name = "platform-serialization-derive"
-version = "5.2.0-dev.2"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "virtue 0.0.19",
 ]
 
 [[package]]

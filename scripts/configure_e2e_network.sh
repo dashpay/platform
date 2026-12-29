@@ -53,6 +53,8 @@
   [[ $home == /* ]] || fail "Expected an absolute config directory"
   mkdir -p "$home"
   home=$(realpath "$home")
+  # Operators keep their network env files here, so the directory keeps this
+  # name although the crate is called platform-test-suite.
   dir="$home/platform-e2e"
   [[ $dir != "$root" && $dir != "$root/"* && ! -L $dir ]] || fail "Unsafe config directory"
   mkdir -p "$dir"
