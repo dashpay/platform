@@ -66,7 +66,7 @@ class AnalysisTest(unittest.TestCase):
     def test_verdict(self):
         from analyze import verdict
 
-        good = dict(ceiling=True, budget=True, funded=True)
+        good = dict(T=1, price=1, ceiling=True, budget=True, funded=True)
         m = dict(status="complete", preset="full", contaminated=False, trials=50)
         self.assertEqual(verdict(m, good, 0, 0, 0, True), "PASS")
         for key in ("budget", "ceiling"):
@@ -176,7 +176,7 @@ class AnalysisTest(unittest.TestCase):
         from analyze import verdict
 
         m = dict(status="complete", preset="confirm", trials=200, contaminated=False)
-        good = dict(ceiling=True, budget=True, funded=True)
+        good = dict(T=1, price=1, ceiling=True, budget=True, funded=True)
         self.assertEqual(verdict(m, good, 0, 0, 0, True), "PASS")
         self.assertEqual(verdict(m, good, 1, 0, 0, True), "MISS")
         self.assertEqual(verdict(m, good, 0, 0, 0, True, invalid=1), "INVALID_NOISE")
@@ -184,6 +184,32 @@ class AnalysisTest(unittest.TestCase):
         for change in [dict(trials=2), dict(status="failed"), dict(contaminated=True)]:
             self.assertEqual(verdict(dict(m, **change), good, 0, 0, 0, True), "INCOMPLETE")
         self.assertEqual(verdict(m, good, 0, 0, 0, False), "INCOMPLETE")
+
+    def test_partial_verdict_preserves_observed_misses(self):
+        from analyze import verdict
+
+        row = dict(
+            policy="7/8",
+            fee=19_000_000,
+            role="R",
+            case="first",
+            f=4,
+            filler=100,
+            proc=100,
+            request_wall_p95=1000,
+            positions=[1],
+        )
+        for status in ("running", "deadline", "failed"):
+            m = dict(status=status, preset="confirm", trials=200, contaminated=False)
+            empty = derive([dict(row, positions=[])])
+            self.assertEqual(verdict(m, empty, 0, 0, 0, False), "INCOMPLETE")
+            self.assertEqual(verdict(m, empty, 1, 0, 0, False), "MISS")
+            self.assertEqual(verdict(m, derive([row]), 0, 0, 0, False), "INCOMPLETE")
+            for change in (dict(positions=[20]), dict(proc=2_000_000_000), dict(fee=0)):
+                result = derive([dict(row, **change)])
+                self.assertEqual(verdict(m, result, 0, 0, 0, False), "MISS")
+            erase = derive([dict(row, f=6)])
+            self.assertEqual(verdict(m, erase, 0, 0, 0, False), "INCOMPLETE")
 
     def test_confirm_matrix(self):
         from runner import matrix
@@ -306,7 +332,7 @@ class AnalysisTest(unittest.TestCase):
 
         def read_case(path, case, policy, fee):
             sample = self.sample(filler=103)
-            sample["fit"]["filler"]["count"] = case["filler_count"]
+            sample["fit"]["filler"]["count"] = case["filler_count"] or 8
             return summarize(case, policy, fee, "A", [sample]), []
 
         with TemporaryDirectory() as folder:
@@ -321,7 +347,7 @@ class AnalysisTest(unittest.TestCase):
                 timeout_hours=6,
                 pin_cpu=1,
             )
-            cells = [(4, "tiny", 10, False, 9, 0, i) for i in [5, 6]]
+            cells = list(runner.matrix("confirm"))
             statuses = []
 
             def refresh(m, lines, rows):
@@ -329,11 +355,12 @@ class AnalysisTest(unittest.TestCase):
                 statuses.append((m["status"], len(m["cases"])))
 
             with (
-                patch.object(runner, "matrix", return_value=cells),
                 patch.object(runner, "snapshot", return_value={}),
                 patch.object(runner, "read_case", side_effect=read_case),
                 patch.object(
-                    runner.subprocess, "run", side_effect=[None, None, RuntimeError("lost case")]
+                    runner.subprocess,
+                    "run",
+                    side_effect=[None] * len(cells) + [RuntimeError("lost case")],
                 ),
                 patch("builtins.print"),
             ):
@@ -342,12 +369,13 @@ class AnalysisTest(unittest.TestCase):
                 )
             self.assertFalse(ok)
             self.assertIn(("running", 1), statuses)
-            self.assertEqual(statuses[-1], ("failed", 2))
+            self.assertEqual(statuses[-1], ("failed", len(cells)))
             m = json.loads((out / "7-8-fee19000000" / "manifest.json").read_text())
-            first, second = m["cases"]
-            self.assertNotEqual(first["seed"], second["seed"])
-            self.assertEqual(second["repeat_of"], first["name"])
-            self.assertNotEqual(m["active"]["filler_count"], first["filler_count"])
+            first = m["cases"][0]
+            self.assertTrue(first["name"].startswith("F4-price_upd3-split-"))
+            self.assertEqual([c["name"] for c in m["cases"]], m["expected"])
+            self.assertEqual(m["active"]["repeat_of"], first["name"])
+            self.assertNotEqual(m["active"]["seed"], first["seed"])
             self.assertIn("lost case", m["error"])
             self.assertIn("lost case", (out / "GATE13_V2_SUMMARY.md").read_text())
             self.assertIn(first["name"], (out / "GATE13_V2_SERIES.csv").read_text())

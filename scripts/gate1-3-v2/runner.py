@@ -303,6 +303,9 @@ def run_policy(args, policy, base, deadline, refresh):
     cells = list(matrix(args.preset))
     rng.shuffle(cells)
     confirm = args.preset == "confirm"
+    if confirm:
+        # Surface the price-update result first, preserving the shuffle for all other cells.
+        cells.sort(key=lambda cell: cell[1] != "price_upd")
     queue = [(cell, "base", trials) for cell in cells]
     manifest = dict(
         **base,
@@ -382,7 +385,7 @@ def run_policy(args, policy, base, deadline, refresh):
         rows.extend(data)
         commits.extend(durable)
         if confirm and run == "base" and unresolved(data):
-            queue.insert(i + 1, (cell, "noise", count))
+            queue.append((cell, "noise", count))
         # A single tail event cannot terminate a pilot. Repeat an isolated
         # duration or price failure under a fresh seed before stopping this policy.
         if (

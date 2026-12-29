@@ -60,13 +60,17 @@ uses five discarded warm-ups and 200 retained pairs per case.
 
 ```sh
 env CARGO_TARGET_DIR="$HOME/gate/gate13-v2-target" scripts/gate1-3-v2/run_linux_gate13_v2.sh --preset confirm --policies 7/8 --rewind-fee 19000000 --trials 1 --pin-cpu 2 --timeout-hours 6 --out-dir "$HOME/gate/gate13-v2-confirm-rehearsal"
-env CARGO_TARGET_DIR="$HOME/gate/gate13-v2-target" scripts/gate1-3-v2/run_linux_gate13_v2.sh --preset confirm --policies 7/8 --rewind-fee 19000000 --trials 200 --pin-cpu 2 --timeout-hours 6 --out-dir "$HOME/gate/gate13-v2-confirm"
+env CARGO_TARGET_DIR="$HOME/gate/gate13-v2-target" scripts/gate1-3-v2/run_linux_gate13_v2.sh --preset confirm --policies 7/8 --rewind-fee 19000000 --trials 200 --pin-cpu 2 --timeout-hours 8 --out-dir "$HOME/gate/gate13-v2-confirm"
 ```
 
-The second command spells out the confirmation defaults. Allow 3.5–4.5 hours
-for the base run. The six-hour deadline includes compilation and repeats.
-If many cells need repeats, the run may finish with incomplete coverage. Pilot defaults to four hours. Use
-`--timeout-hours` to change either. A short macOS confirmation is diagnostic.
+Allow 3.5–4.5 hours for the base run. For 200 trials on ubuntu-server-2,
+use `--timeout-hours 8` to include compilation and noise repeats. The default
+remains six hours for confirmation and four hours for the pilot. A short
+macOS confirmation is diagnostic.
+
+Confirmation runs F4 price_upd3 split first, then the other 12 base cases in
+random order, then any noise repeats. A valid miss appears in the next
+checkpoint and remains a **MISS** even if the run later fails or times out.
 
 | Filler | Target | Wire | Zero-based failure | Exact filler transactions |
 |---|---|---|---:|---|

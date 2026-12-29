@@ -363,15 +363,16 @@ def save_summary(directory, lines):
 
 def verdict(manifest, result, misses, noisy, clipped, durable, invalid=0):
     confirm = manifest["preset"] == "confirm"
-    if manifest["status"] in ("running", "failed", "deadline"):
-        return "INCOMPLETE"
+    # An unfinished run may have only success rows or only unpriced erase rewinds.
     if (
-        not result["budget"]
+        misses
+        or (result["T"] and not result["budget"])
         or not result["ceiling"]
-        or misses
-        or (confirm and not result["funded"])
+        or (confirm and result["price"] and not result["funded"])
     ):
         return "MISS"
+    if manifest["status"] in ("running", "failed", "deadline"):
+        return "INCOMPLETE"
     if invalid:
         return "INVALID_NOISE"
     if (
