@@ -1083,6 +1083,7 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
                 code: 40203,
                 message: cause.to_string(),
                 cause: Some(cause),
+                receipt: None,
             },
         ),
         _ => dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(cause))),
