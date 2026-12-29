@@ -1,3 +1,4 @@
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
 use crate::execution::types::execution_operation::{RetrieveIdentityInfo, ValidationOperation};
@@ -20,11 +21,14 @@ use drive::state_transition_action::StateTransitionAction;
 ///   declares no fee shares. Both are bounds: check tx does not know which update it is, and
 ///   the fetch is estimated for a contract of the largest size.
 ///
-/// Every other action, and a contract declaring no fee shares, reserves nothing.
+/// Every other action, and a contract declaring no fee shares, reserves nothing. It follows the
+/// generation of the state validation that makes the reads: one before fee shares reserves
+/// nothing, and one this does not know is an error rather than a reservation of other reads.
 ///
 /// # Parameters
 /// * `epoch`: The epoch whose fee schedule prices the fetch.
-/// * `platform_version`: Selects the estimate of the fetch.
+/// * `platform_version`: Selects the generations of the state validations and the estimate of the
+///   fetch.
 pub(in crate::execution::validation::state_transition) fn fee_shares_reservation(
     action: &StateTransitionAction,
     drive: &Drive,
@@ -32,11 +36,37 @@ pub(in crate::execution::validation::state_transition) fn fee_shares_reservation
     platform_version: &PlatformVersion,
 ) -> Result<CheckTxReservation, Error> {
     let mut reserved = CheckTxReservation::default();
+    let state_transitions = &platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions;
     match action {
         StateTransitionAction::DataContractCreateAction(create) => {
+            match state_transitions.contract_create_state_transition.state {
+                0..=2 => return Ok(reserved),
+                3 => {}
+                version => {
+                    return Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                        method: "fee_shares_reservation (contract create state)".to_string(),
+                        known_versions: vec![0, 1, 2, 3],
+                        received: version,
+                    }))
+                }
+            }
             reserved.billed = identity_lookups(create.data_contract_ref()).unwrap_or_default();
         }
         StateTransitionAction::DataContractUpdateAction(update) => {
+            match state_transitions.contract_update_state_transition.state {
+                0..=1 => return Ok(reserved),
+                2 => {}
+                version => {
+                    return Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                        method: "fee_shares_reservation (contract update state)".to_string(),
+                        known_versions: vec![0, 1, 2],
+                        received: version,
+                    }))
+                }
+            }
             if let Some(lookups) = identity_lookups(update.data_contract_ref()) {
                 reserved.bounds = lookups;
                 reserved

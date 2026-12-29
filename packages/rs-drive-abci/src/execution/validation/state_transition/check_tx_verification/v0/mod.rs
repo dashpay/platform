@@ -1423,6 +1423,8 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
         platform.state.last_block_info(),
         platform_version,
     )?);
+    // Reserves nothing at a protocol version whose contract state validation reads no fee shares,
+    // which is every one before 16
     reserved.extend(fee_shares_reservation(
         action,
         platform.drive,
