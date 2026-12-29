@@ -329,6 +329,49 @@ describe('Verified state transition waits', () => {
     });
   }
 
+  // The timer a wait sets runs in a task of its own, detached from the future that awaits it, so
+  // it outlives the wait: an answer that arrives first used to leave the `setTimeout` armed for
+  // the rest of `waitTimeoutMs`. Node holds its event loop open for an armed timer, so a script
+  // that already had its answer still sat out the whole limit before it could exit. Clearing the
+  // timer is what dropping it does, so the fix is visible as a `clearTimeout` for the one the
+  // wait armed.
+  it('should clear the wait timer when the answer arrives first', async () => {
+    const waitTimeoutMs = 30_000;
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const outstanding = new Set<unknown>();
+    let armed = 0;
+
+    globalThis.setTimeout = ((...args: Parameters<typeof globalThis.setTimeout>) => {
+      const id = realSetTimeout(...args);
+      // The wait is the only caller asking for exactly its own limit.
+      if (args[1] === waitTimeoutMs) {
+        armed += 1;
+        outstanding.add(id);
+      }
+      return id;
+    }) as typeof globalThis.setTimeout;
+    globalThis.clearTimeout = ((id?: Parameters<typeof globalThis.clearTimeout>[0]) => {
+      outstanding.delete(id);
+      return realClearTimeout(id);
+    }) as typeof globalThis.clearTimeout;
+
+    try {
+      await withFixture(async (client, transition) => {
+        const wait = await client.waitForAffectedState(transition, { waitTimeoutMs });
+        expect(wait.guarantee).to.equal('AffectedState');
+        wait.free();
+      });
+      // The task holding the timer still has to be polled to drop it; a macrotask turn runs it.
+      await new Promise((resolve) => { realSetTimeout(resolve, 0); });
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+
+    expect(armed, 'the wait armed no timer of its own, so this test proves nothing').to.equal(1);
+    expect(outstanding.size, 'the wait left its timer armed').to.equal(0);
+  });
   it('should authenticate and return an affected-state result through the public JS API', async () => {
     await withFixture(async (client, transition, counts) => {
       const wait = await client.broadcastAndWaitForAffectedState(transition);
