@@ -253,9 +253,10 @@ impl From<SdkError> for WasmSdkError {
         // of the SDK's node-health retryability, even after retry exhaustion.
         let retriable = err.can_retry() || err.is_quorum_source_unavailable();
         let witnesses_forbidden = err.is_witnesses_forbidden();
-        // A bare refusal carries its receipt through `From<StateTransitionBroadcastError>`; the
-        // unconfirmed and retry-exhaustion envelopes around one are not converted through it, so
-        // the receipt is read through them here, with the SDK's own accessor
+        // A bare refusal carries its receipt and the state around its block through
+        // `From<StateTransitionBroadcastError>`; the unconfirmed and retry-exhaustion envelopes
+        // around one are not converted through it, so both are read through them here, with the
+        // SDK's own accessors
         let refusal_receipt = err.refusal_receipt().copied().map(Into::into);
         let refusal_state_around_block = err.refusal_state_around_block().cloned().map(Box::new);
         let result_unconfirmed = err.is_state_transition_result_unconfirmed();
@@ -505,10 +506,12 @@ impl From<ProtocolError> for WasmSdkError {
     }
 }
 
-/// The refusal as JavaScript sees it, with its receipt when the SDK verified one
-/// (`StateTransitionBroadcastError::receipt`).
+/// The refusal as JavaScript sees it, with its receipt and the state around the receipt's block
+/// when the SDK verified them (`StateTransitionBroadcastError::receipt`,
+/// `StateTransitionBroadcastError::state_around_block`).
 impl From<StateTransitionBroadcastError> for WasmSdkError {
     fn from(err: StateTransitionBroadcastError) -> Self {
+        let message = err.to_string();
         Self {
             document_action_not_permitted: err
                 .cause
@@ -516,9 +519,10 @@ impl From<StateTransitionBroadcastError> for WasmSdkError {
                 .and_then(DocumentActionNotPermittedWasm::of)
                 .map(Box::new),
             refusal_receipt: err.receipt.map(Into::into),
+            refusal_state_around_block: err.state_around_block,
             ..Self::new(
                 WasmSdkErrorKind::StateTransitionBroadcastError,
-                err.to_string(),
+                message,
                 Some(err.code as i32),
                 false,
             )
@@ -1415,6 +1419,10 @@ mod tests {
             || SdkError::StateTransitionResultUnconfirmed(Box::new(proved_refusal_with_pair()));
         for (error, unconfirmed) in [
             (WasmSdkError::from(proved_refusal_with_pair()), false),
+            (
+                WasmSdkError::from(proved_broadcast_error_with_pair()),
+                false,
+            ),
             (
                 WasmSdkError::with_context("Failed to put", proved_refusal_with_pair()),
                 false,
