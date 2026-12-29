@@ -160,7 +160,7 @@ fn should_judge_a_replaced_spender_by_what_becomes_of_it() {
         let mut planner = ChainForkPlanner::new(&truncation, [replaced]);
         planner.add_spender(&spender(
             7,
-            Some(FORK),
+            Some(FORK + 1),
             UNKNOWN,
             SpenderTransaction::Decoded(&transaction),
         ));
