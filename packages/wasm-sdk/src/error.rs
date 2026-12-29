@@ -105,9 +105,44 @@ pub struct WasmSdkError {
 
 // wasm-bindgen getters defined below in the second impl block
 
+/// Who sent the transition whose result a wait reports, which decides only the message its
+/// failure carries ([`WasmSdkError::wait_failed`]).
+#[derive(Clone, Copy)]
+enum SentBy {
+    /// The call broadcast the transition and waited for it.
+    ThisCall,
+    /// An earlier call broadcast it; this one only waits.
+    EarlierCall,
+}
+
 impl WasmSdkError {
-    /// Preserve the typed cause while identifying the phase of a combined call.
+    /// The error a call that broadcasts a transition and waits for its result ends with
+    /// ([`Self::wait_failed`]).
     pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
+        Self::wait_failed(error, SentBy::ThisCall)
+    }
+
+    /// The error a wait for a transition broadcast in an earlier call ends with: the same as a
+    /// call that broadcasts and waits gives for the same answer, but for its message
+    /// ([`Self::wait_failed`]), so a JavaScript caller gets one error whichever way it sent.
+    pub(crate) fn wait_after_send(error: SdkError) -> Self {
+        Self::wait_failed(error, SentBy::EarlierCall)
+    }
+
+    /// The one conversion of a wait's failure, whoever sent the transition. A refusal, settled or
+    /// left unconfirmed by the SDK, keeps the refusal's own kind and code with the typed cause, and
+    /// says whether the outcome is unconfirmed (`isResultUnconfirmed`); the receipt, the state
+    /// around the block, the document-action detail and the witnesses flag are read before the
+    /// cause is unwrapped. It is never retriable: a refusal is not undone by sending again, and an
+    /// unconfirmed outcome is to be reconciled first, whether this call sent the transition or an
+    /// earlier one did.
+    ///
+    /// Only the message differs. A call that broadcasts and waits names the phase that failed.
+    /// A wait after a separate send did not broadcast, so it keeps the message `?` gives the
+    /// error: a settled refusal's own text, or the SDK's own words on an unconfirmed outcome,
+    /// which say that a node may hold the transition; its failures that are no refusal keep the
+    /// whole conversion `?` gives them.
+    fn wait_failed(error: SdkError, sent_by: SentBy) -> Self {
         let witnesses_forbidden = error.is_witnesses_forbidden();
         // Read before the cause is unwrapped, like the verdict below: the cause alone no longer
         // says that the outcome is unconfirmed
@@ -121,18 +156,41 @@ impl WasmSdkError {
             .consensus_error()
             .and_then(DocumentActionNotPermittedWasm::of)
             .map(Box::new);
+        // The message `?` gives a refusal or the unconfirmed envelope around one, read before
+        // the cause is unwrapped
+        let message_of_wait = match (sent_by, &error) {
+            (SentBy::ThisCall, _) => None,
+            (SentBy::EarlierCall, SdkError::StateTransitionBroadcastError(refusal)) => {
+                Some(refusal.to_string())
+            }
+            (SentBy::EarlierCall, error) => Some(error.to_string()),
+        };
         let cause = match error {
             SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
             error @ SdkError::StateTransitionBroadcastError(_) => error,
-            error => return Self::with_context("Failed to broadcast", error),
+            error => {
+                return match sent_by {
+                    SentBy::ThisCall => Self::with_context("Failed to broadcast", error),
+                    SentBy::EarlierCall => Self::from(error),
+                }
+            }
         };
-        // No node is known to hold a transition whose CheckTx failed, so nothing was waited for
-        let context = if matches!(cause, SdkError::DriveCheckTxFailed(_)) {
-            "Drive failed to check the state transition, which may still execute: reconcile it before submitting another"
-        } else {
-            "Failed to wait for state transition result: broadcast accepted or possibly delivered"
+        let mut error = match message_of_wait {
+            Some(message) => Self {
+                message,
+                ..cause.into()
+            },
+            None => {
+                // No node is known to hold a transition whose CheckTx failed, so nothing was
+                // waited for
+                let context = if matches!(cause, SdkError::DriveCheckTxFailed(_)) {
+                    "Drive failed to check the state transition, which may still execute: reconcile it before submitting another"
+                } else {
+                    "Failed to wait for state transition result: broadcast accepted or possibly delivered"
+                };
+                Self::with_context(context, cause)
+            }
         };
-        let mut error = Self::with_context(context, cause);
         error.is_retriable = false;
         error.witnesses_forbidden = witnesses_forbidden;
         error.document_action_not_permitted = document_action_not_permitted;
@@ -1479,6 +1537,74 @@ mod tests {
             assert!(error.refusal_state_around_block.is_none());
             assert!(error.refusal_state_around_block().unwrap().is_none());
         }
+    }
+
+    /// A wait after a separate send gives the error the call that broadcasts and waits gives for
+    /// the same answer: the refusal's own kind and code, whether the outcome is unconfirmed, its
+    /// receipt and the state around its block, never retriable. Only the message differs: it
+    /// keeps the one `?` gives, as it did not broadcast; any other failure keeps the whole
+    /// conversion `?` gives it.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_give_a_wait_after_a_separate_send_the_error_of_a_combined_call() {
+        let unconfirmed =
+            || SdkError::StateTransitionResultUnconfirmed(Box::new(proved_refusal_with_pair()));
+        // A refusal no proof came with
+        let bare_unconfirmed = || {
+            SdkError::StateTransitionResultUnconfirmed(Box::new(SdkError::from(
+                StateTransitionBroadcastError {
+                    receipt: None,
+                    ..proved_broadcast_error()
+                },
+            )))
+        };
+        for (answer, unconfirmed) in [
+            (proved_refusal_with_pair as fn() -> SdkError, false),
+            (unconfirmed, true),
+            (bare_unconfirmed, true),
+        ] {
+            let combined = WasmSdkError::broadcast_and_wait(answer());
+            let standalone = WasmSdkError::wait_after_send(answer());
+
+            assert_eq!(
+                standalone.kind(),
+                WasmSdkErrorKind::StateTransitionBroadcastError
+            );
+            assert_eq!(standalone.kind(), combined.kind());
+            assert_eq!(standalone.code(), 41107);
+            assert_eq!(standalone.code(), combined.code());
+            assert_eq!(standalone.is_result_unconfirmed(), unconfirmed);
+            assert_eq!(combined.is_result_unconfirmed(), unconfirmed);
+            assert!(!standalone.is_retriable() && !combined.is_retriable());
+            assert_eq!(standalone.refusal_receipt(), combined.refusal_receipt());
+            assert_eq!(
+                standalone.refusal_state_around_block.as_deref(),
+                combined.refusal_state_around_block.as_deref()
+            );
+            assert!(combined.message().contains("broadcast accepted"));
+            assert_eq!(standalone.message(), WasmSdkError::from(answer()).message());
+            assert!(!standalone.message().contains("broadcast accepted"));
+            assert_eq!(
+                standalone.message().contains("outcome is unconfirmed"),
+                unconfirmed,
+                "{}",
+                standalone.message()
+            );
+        }
+
+        // A failure that is no refusal keeps the conversion `?` gives it, and is not called a
+        // broadcast's
+        let timeout =
+            || SdkError::TimeoutReached(std::time::Duration::from_secs(1), "no answer".to_string());
+        let standalone = WasmSdkError::wait_after_send(timeout());
+        let plain = WasmSdkError::from(timeout());
+        assert_eq!(standalone.kind(), plain.kind());
+        assert_eq!(standalone.message(), plain.message());
+        assert_eq!(standalone.is_retriable(), plain.is_retriable());
+        assert!(!standalone.is_result_unconfirmed());
+        assert!(WasmSdkError::broadcast_and_wait(timeout())
+            .message()
+            .starts_with("Failed to broadcast: "));
     }
 
     /// Read from JavaScript, the state around a refusal's block has both sides in the shape of

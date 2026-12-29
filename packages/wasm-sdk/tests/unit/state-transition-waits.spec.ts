@@ -369,11 +369,20 @@ describe('Verified state transition waits', () => {
           throw new Error('Expected a V0 refusal');
         }
         try {
+          // A wait after a separate send gives the error of the call that sends and waits: the
+          // refusal's own kind and code, unconfirmed (no proof settles a V0 refusal), never
+          // retriable. Only the message differs, as it did not broadcast.
           expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
           expect(error.code).to.equal(10431);
+          expect(error.isResultUnconfirmed).to.equal(true);
+          expect(error.isRetriable).to.equal(false);
+          expect(error.refusalReceipt).to.equal(undefined);
+          expect(error.refusalStateAroundBlock).to.equal(undefined);
           if (method.startsWith('broadcast')) {
             expect(error.message).to.include('Failed to wait for state transition result: broadcast accepted');
-            expect(error.isRetriable).to.equal(false);
+          } else {
+            expect(error.message).to.match(/^state transition outcome is unconfirmed: /);
+            expect(error.message).not.to.include('broadcast accepted');
           }
           expect(counts).to.deep.equal({ broadcasts: Number(method.startsWith('broadcast')), waits: 1 });
         } finally {

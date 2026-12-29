@@ -237,7 +237,10 @@ one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
 `waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
 a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
 kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
-`true`).
+`true`). They give the same error too: the refusal's own `kind` and `code`,
+`isResultUnconfirmed`, `refusalReceipt`, `refusalStateAroundBlock` and
+`isRetriable` (`false`) are those `broadcastAndWait` gives for the same answer.
+Only `message` differs: it names no broadcast, as the wait did not send.
 
 When the SDK also verified the state of the refused transition's keys around
 the block that refused it, the error carries it as `refusalStateAroundBlock`

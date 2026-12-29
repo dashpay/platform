@@ -27,7 +27,8 @@ impl WasmSdk {
 
     /// Verify the outcome for a previously broadcast pair. Defaults to execution proof. A
     /// refusal is settled as `broadcastRawStateTransitionAndWait` settles it (see
-    /// `WasmSdkError.isResultUnconfirmed`).
+    /// `WasmSdkError.isResultUnconfirmed`), and reaches JavaScript as the same error, with the
+    /// refusal's own kind and code; only the message differs, as this call did not broadcast.
     #[wasm_bindgen(js_name = waitForRawStateTransition)]
     pub async fn wait_for_raw_state_transition(
         &self,
@@ -45,7 +46,8 @@ impl WasmSdk {
         let transition = decode_submission(raw, version)?;
         self.prepare_state_transition_context(&transition).await?;
         sdk.wait_for_raw_outcome_in_version(raw, guarantee, settings, version)
-            .await?
+            .await
+            .map_err(WasmSdkError::wait_after_send)?
             .try_into()
     }
 
