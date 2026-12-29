@@ -20,7 +20,7 @@ impl Drive {
     ///   and a window made before protocol version 16 gets one once a write adds to it;
     /// - for every tree they create, and every queue entry, the processing its removal will
     ///   cost is prepaid (`FeeTimeRangeTtlVersion`: a cost per tree, one per tree on the
-    ///   path to it, and one more when it is created in a ranked tree), as one fee result
+    ///   path to it, and per ranking its removal rewrites), as one fee result
     ///   among `batch_operations`.
     ///
     /// A write into windows and trees that already exist adds nothing. An estimate, whose

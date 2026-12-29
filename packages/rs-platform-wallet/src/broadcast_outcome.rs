@@ -12,6 +12,20 @@ pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
     err.is_definite_consensus_refusal()
 }
 
+/// The consensus error a result wait's refusal carries, as the node reported it: settled as
+/// Platform's, or inside the `StateTransitionResultUnconfirmed` the SDK wraps a refusal in when
+/// nothing proves it or when the kind's own flow settles it (a wait after a separate broadcast
+/// settles a refusal as a combined broadcast and wait does). Unproved either way: it never shows
+/// that the transition did not execute.
+pub(crate) fn wait_refusal_cause(err: &dash_sdk::Error) -> Option<&ConsensusError> {
+    match err {
+        dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.cause.as_ref(),
+        dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        | dash_sdk::Error::NoAvailableAddressesToRetry(inner) => wait_refusal_cause(inner),
+        _ => None,
+    }
+}
+
 /// A final consensus or server refusal, failed connection or lack of addresses can explain a
 /// failed call, not establish non-delivery. Responses are unauthenticated; a reset can follow
 /// delivery and the client retains only the last attempt. Timeouts, cancellation and ambiguous

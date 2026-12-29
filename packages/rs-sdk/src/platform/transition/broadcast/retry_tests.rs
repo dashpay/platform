@@ -847,6 +847,7 @@ async fn should_keep_unsigned_wait_errors_unconfirmed_without_double_wrapping() 
                     code: 20000,
                     message: "owner missing".into(),
                     cause: Some(IdentityNotFoundError::new(Identifier::from([1; 32])).into()),
+                    receipt: None,
                 },
             ))
         })

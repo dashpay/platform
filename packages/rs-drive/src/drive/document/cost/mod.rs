@@ -497,7 +497,7 @@ fn time_window_queue_entry_bytes(
 /// What the insert prepays for the removal of the trees it creates under time windows with
 /// a `ttl` once they expire, and of the queue entry of each window it creates (protocol
 /// version 16, `Drive::add_time_range_ttl_write_operations`): the fee schedule's cost per
-/// tree, per tree on the path to it and per tree created in a ranked tree. Nothing before
+/// tree, per tree on the path to it and per ranking its removal rewrites. Nothing before
 /// protocol version 16, where nobody pays for the removal, nothing for a tree an earlier
 /// document created, and nothing under the entry of documents without the timestamp, which
 /// never expires. The bytes of the queue entries are priced with the windows' other elements
@@ -518,6 +518,20 @@ fn time_window_cleanup(
             .saturating_mul(levels)
             .saturating_add(schedule.cleanup_processing_cost_per_tree)
     };
+    // How many rankings hold a row for a group, by the type its tree is under and its path.
+    let mut rankings_of_groups: BTreeMap<&Option<String>, BTreeMap<Vec<Vec<u8>>, u64>> =
+        BTreeMap::new();
+    for write in writes {
+        if let Some(row) = &write.ranking {
+            let mut group = row.entry_path.clone();
+            group.push(row.entry_key.clone());
+            *rankings_of_groups
+                .entry(&write.referring_type)
+                .or_default()
+                .entry(group)
+                .or_default() += 1;
+        }
+    }
     for (write, known) in writes.iter().zip(known.iter().copied()) {
         if !write.ephemeral
             || !matches!(write.element, PricedElement::Tree { .. })
@@ -526,10 +540,21 @@ fn time_window_cleanup(
             continue;
         }
         let mut credits = removal(DOCUMENT_TYPE_PATH_LEVELS + write.path.len() as u64);
-        // A group of a ranked index: its tree is created in the ranked tree.
-        if write.parent.is_indexed_primary() {
-            credits = credits.saturating_add(schedule.cleanup_processing_cost_per_ranked_tree);
-        }
+        // Every ranking that holds a row for the group the tree is or is under.
+        let rankings = rankings_of_groups
+            .get(&write.referring_type)
+            .map_or(0, |groups| {
+                let mut tree = write.path.clone();
+                tree.push(write.key.clone());
+                (1..=tree.len())
+                    .filter_map(|levels| groups.get(&tree[..levels]))
+                    .sum()
+            });
+        credits = credits.saturating_add(
+            schedule
+                .cleanup_processing_cost_per_ranking
+                .saturating_mul(rankings),
+        );
         // A tree right under the level of the index is a window, and joins the queue.
         if write.path.len() == 1 {
             credits = credits.saturating_add(removal(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS));

@@ -624,6 +624,25 @@ export interface HeldAssetLock {
   outPointHex: string;
 }
 
+/**
+ * The verified receipt of a refusal Platform charged for, as the SDK error
+ * carries it: a quorum-signed block at `blockHeight` holds the exact
+ * transition the SDK sent, refused with the nonzero `code`, and `gasUsed` is
+ * the fee in credits that block's result records for it (storage, processing
+ * and archive fee, before storage refunds; any part of the processing fee the
+ * payer's balance could not cover is left out). iOS `SDKError.refusalReceipt`
+ * (or a batch error's receipt), Android `DashSdkError.refusalReceipt` (or a
+ * batch error's receipt).
+ */
+export interface RefusalReceipt {
+  /** The height of the block that holds the refused transition. */
+  blockHeight: UInt64String;
+  /** The consensus error code Platform refused it with (never 0). */
+  code: number;
+  /** The fee in credits the block charged for it, as a decimal string. */
+  gasUsed: string;
+}
+
 export type DocumentActionRefusal = 'FieldsNotGranted' | 'NotPermitted';
 
 /** The document permission refusal behind consensus code 40156. Both ids are lowercase hex. */
@@ -700,6 +719,19 @@ export interface DashSdkErrorInfo {
    * `DashSdkError.platformRefusal` is never missing.
    */
   platformRefusal?: boolean;
+  /**
+   * The verified receipt of the refusal, forwarded unchanged from the SDK
+   * error, `null` when it carries none. It settles nothing on its own: on a
+   * settled refusal it comes with `consensusCode`, and on an unconfirmed
+   * outcome (`sdk` code 11) the outcome stays unconfirmed, receipt or not, and
+   * the original operation has to be reconciled. `sdk` errors of calls the
+   * Rust SDK sends itself carry one, and so does a refused batch (a `wallet`
+   * error with `batchIntent`, from the batch's own receipt); other wallet
+   * calls do not yet. Optional here only so that an error object built
+   * without it still type-checks: read a missing value as `null`.
+   * `DashSdkError.refusalReceipt` is never missing.
+   */
+  refusalReceipt?: RefusalReceipt | null;
   message: string;
   /**
    * The signed batch a failed batch call names (`executeBatch`,
