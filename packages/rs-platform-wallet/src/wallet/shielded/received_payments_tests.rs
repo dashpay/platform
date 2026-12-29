@@ -30,6 +30,7 @@ use super::{
     ReceivedShieldedPayments, ShieldedNote, ShieldedStore, SubwalletId,
 };
 use crate::{
+    changeset::ShieldedSubwalletStartState,
     wallet::identity::{
         network::{
             master_key_lookup_test_support::{bip32_identity, expect_index_lookups},
@@ -777,6 +778,63 @@ async fn should_move_an_identity_s_private_balance_to_the_ordinary_account() {
     let received = restored.received().await;
     assert_eq!(received.payments.len(), 2);
     assert!(received.payments.iter().all(|payment| payment.is_spent));
+}
+
+/// As when the app is ended after a move whose answer never came. What the host stored of the scan
+/// knows nothing of the move, and an app may have forgotten it: the saved spend alone keeps a second
+/// move from paying with the same notes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_offer_nothing_to_move_after_a_restart_while_a_move_may_have_been_sent() {
+    let (_, sender, moved) = spent_from_identity(ShieldedSpendKind::Transfer).await;
+    assert!(moved > 0, "there was something to move");
+    let id = SubwalletId::new(sender.wallet.wallet_id(), account_of(SLOT));
+    let path = sender.coordinator.db_path().to_path_buf();
+    let notes = {
+        let store = sender.coordinator.store().read().await;
+        store.get_all_notes(id).unwrap()
+    };
+    drop(sender);
+
+    let (wallet, seed, owner, persistence) = unbound_fixture(16).await;
+    let scanned = ShieldedSubwalletStartState {
+        last_synced_index: notes.len() as u64,
+        has_sync_state: true,
+        notes,
+        ..Default::default()
+    };
+    persistence.serve_subwallets(BTreeMap::from([(id, scanned)]));
+    let store = fixtures::open_store(&path);
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
+        Arc::new(mock_testnet()),
+        Network::Testnet,
+        path,
+        store,
+    ));
+    wallet
+        .bind_shielded(&seed[..], &[0], &coordinator)
+        .await
+        .unwrap();
+    let restarted = Receiver {
+        wallet,
+        seed,
+        id: owner,
+        coordinator,
+        _persistence: persistence,
+    };
+    restarted.prepare(&owner).await;
+
+    let received = restarted.received().await;
+    assert!(received.is_established && received.is_account_proved);
+    assert_eq!(received.payments.len(), 2);
+    assert!(received.payments.iter().all(|payment| !payment.is_spent));
+    assert_eq!(received.movable_credits, 0);
+    let store = restarted.coordinator.store().read().await;
+    assert_eq!(store.spendable_balance(id).unwrap(), 0);
+    assert_eq!(
+        store.reserved_balance(id).unwrap(),
+        LARGE + LARGE / 2,
+        "what a page shows beside the balance"
+    );
 }
 
 /// The same for the two spends that leave the pool: each is built from the identity's own account,
