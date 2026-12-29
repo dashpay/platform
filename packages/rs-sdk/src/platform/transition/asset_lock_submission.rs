@@ -666,6 +666,7 @@ mod asset_lock_already_consumed_tests {
             code: 10504,
             message: "asset lock already consumed".to_string(),
             cause: Some(consensus_error()),
+            receipt: None,
         });
 
         assert!(is_asset_lock_already_consumed(&error, &out_point()));
@@ -700,6 +701,7 @@ mod asset_lock_already_consumed_tests {
                 // depend on the structured cause, never this display text.
                 message: "asset lock output already completely used".to_string(),
                 cause: Some(unrelated_consensus_error()),
+                receipt: None,
             });
         assert!(!is_asset_lock_already_consumed(
             &unrelated_broadcast,

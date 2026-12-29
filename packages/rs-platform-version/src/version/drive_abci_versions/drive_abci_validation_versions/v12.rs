@@ -120,8 +120,8 @@ use super::{
 ///   recipient of new tokens, or of whether a minter may choose one, leaves the token a
 ///   possible recipient.
 /// - `validate_identity_public_keys_limits`, `Some(1)` rather than `Some(0)`: a temporary
-///   classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only because it has
-///   an expiry, is refused when that expiry is more than
+///   classical key, an ECDSA_P384 key that may be added only because it has an expiry, is
+///   refused when that expiry is more than
 ///   `max_temporary_classical_key_lifetime_ms` after the time of the block that adds it.
 /// - the identity key limits update state validation and transformation, 1 rather than 0: a
 ///   temporary classical key, as it will be stored after the update, must have a total budget

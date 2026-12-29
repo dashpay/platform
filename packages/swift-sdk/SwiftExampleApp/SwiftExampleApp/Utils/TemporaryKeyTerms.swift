@@ -6,9 +6,11 @@ import SwiftDashSDK
 /// turns the lifetime bound into the latest date a picker offers. Rust
 /// reports the bounds and judges the key; nothing is decided here.
 enum TemporaryKeyBoundsText {
-    /// "This network holds a temporary classical key to at most 14 days and
-    /// 10 DASH." with whichever bounds the network has; `nil` when it has
-    /// none (before protocol version 16).
+    /// "This network holds a temporary key (ECDSA P-384 above MEDIUM, with an
+    /// expiry) to at most 14 days and 10 DASH." with whichever bounds the
+    /// network has; `nil` when it has none (before protocol version 16).
+    /// The sentence names the key type because the bounds hold no other: an
+    /// ECDSA secp256k1 key with an expiry is not held to them.
     static func sentence(maxLifetimeMilliseconds: UInt64?, maxTotalBudget: UInt64?) -> String? {
         var parts: [String] = []
         if let maxLifetimeMilliseconds {
@@ -18,7 +20,8 @@ enum TemporaryKeyBoundsText {
             parts.append(KeyLimitsFormatting.dash(maxTotalBudget))
         }
         guard !parts.isEmpty else { return nil }
-        return "This network holds a temporary classical key to at most \(parts.joined(separator: " and "))."
+        return "This network holds a temporary key (ECDSA P-384 above MEDIUM, with an expiry) "
+            + "to at most \(parts.joined(separator: " and "))."
     }
 
     static func sentence(_ bounds: ManagedPlatformWallet.TemporaryClassicalKeyBounds) -> String? {
@@ -54,7 +57,9 @@ enum TemporaryKeyBoundsText {
 
 /// The lifetimes and spend limits `ShareLoginKeyView` offers for a browser's
 /// login key: those of its fixed options that are within the bounds the
-/// network reports. A `nil` bound leaves every option of that kind.
+/// network sets for a temporary key. The login key is an ECDSA secp256k1 key,
+/// which the network holds to neither bound: keeping it within them is the
+/// app's own choice. A `nil` bound leaves every option of that kind.
 struct LoginKeyTermOptions: Equatable {
     let lifetimes: [ShareLoginKeyView.Lifetime]
     let budgets: [ShareLoginKeyView.Budget]

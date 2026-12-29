@@ -20,6 +20,7 @@ use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
     CannotLandReason, DispatchState, IntentKey, LandedBy, NewOperation, OperationId,
+    PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
@@ -119,9 +120,16 @@ fn attempt(out_point: OutPoint) -> Attempt {
     }
 }
 
-fn partially_consumed() -> StoredAssetLockInfo {
+/// The lock with a rest, after it was charged for the failures of `failed`.
+fn charged_for<'a>(failed: impl IntoIterator<Item = &'a Attempt>) -> StoredAssetLockInfo {
+    let version = PlatformVersion::latest();
+    let tags = failed
+        .into_iter()
+        .map(|attempt| attempt.raw().asset_lock_usage_tag(version))
+        .map(|tag| tag.unwrap().unwrap())
+        .collect();
     StoredAssetLockInfo::PartiallyConsumed(
-        AssetLockValue::new(100, Vec::new(), 40, Vec::new(), PlatformVersion::latest()).unwrap(),
+        AssetLockValue::new(100, Vec::new(), 40, tags, version).unwrap(),
     )
 }
 
@@ -676,7 +684,9 @@ async fn should_close_as_not_executed_only_when_the_identity_is_absent_once_the_
 async fn should_stay_dispatched_while_the_lock_can_still_pay_or_cannot_be_read() {
     for state in [
         Some(StoredAssetLockInfo::NotPresent),
-        Some(partially_consumed()),
+        Some(charged_for(&[])),
+        // By another registration: one signed over another lock is one.
+        Some(charged_for(&[attempt(out_point(2))])),
         None,
     ] {
         let mut sent = Sent::registration()
@@ -709,7 +719,12 @@ async fn should_go_by_the_identity_alone_when_the_network_does_not_serve_the_sta
 
         let attribution = sent
             .wallet
-            .attribute_from_lock(&create(Registration), &signed, OutpointRead::NotServed)
+            .attribute_from_lock(
+                &create(Registration),
+                &sent.record(),
+                &signed,
+                OutpointRead::NotServed,
+            )
             .await;
 
         assert_eq!(attribution, expected);
@@ -783,6 +798,61 @@ async fn should_leave_the_lock_resumable_after_a_proved_paid_failure() {
     );
     assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
     assert!(sent.committed().is_empty());
+}
+
+/// Platform keeps the tag of a registration it charged a lock for, so the failure shows long after
+/// no block with it can be found.
+#[tokio::test]
+async fn should_close_as_failed_paid_and_leave_the_lock_resumable_when_the_lock_records_it() {
+    for origin in [Registration, InvitationReclaim, InvitationClaim] {
+        let sent = Sent::from(origin)
+            .await
+            .proving_lock(charged_for(&[attempt(out_point(2)), attempt(out_point(1))]))
+            .await;
+        let failed = OperationState::FailedPaid {
+            height: USED_AT,
+            code: PAID_FAILURE_CODE_NOT_KNOWN,
+        };
+
+        assert_matches!(sent.resolve().await, Resolution::Closed(state) if state == failed);
+
+        assert!(!sent.record().is_open());
+        assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
+        assert!(sent.committed().is_empty());
+        // The same registration can be sent again, over the same lock.
+        let again = sent.operations.insert(NewOperation {
+            wallet_id: sent.wallet.wallet_id(),
+            kind: OperationKind::IdentityCreateFromAssetLock(create(origin)),
+            intent_key: IntentKey::new("identity-create"),
+            gates: vec![Gate::AssetLockOutPoint(out_point(1))],
+            created_at: now(),
+        });
+        assert_matches!(again, Ok(InsertOutcome::Inserted(_)));
+    }
+}
+
+#[tokio::test]
+async fn should_take_a_paid_failure_for_the_outcome_only_when_every_sent_attempt_failed() {
+    let mut record = Sent::registration().await.record();
+    let failed = record.attempts[0].clone();
+    let other = |dispatch| Attempt {
+        dispatch,
+        ..attempt(out_point(2))
+    };
+    let lock = charged_for([&failed]);
+
+    assert!(every_sent_attempt_failed(&record, &lock));
+    record.attempts = vec![failed.clone(), other(DispatchState::NotYet)];
+    assert!(every_sent_attempt_failed(&record, &lock));
+    for dispatch in [DispatchState::MaybeSent, DispatchState::Admitted] {
+        record.attempts = vec![failed.clone(), other(dispatch)];
+        assert!(!every_sent_attempt_failed(&record, &lock));
+    }
+    record.attempts = vec![Attempt {
+        dispatch: DispatchState::NotYet,
+        ..failed
+    }];
+    assert!(!every_sent_attempt_failed(&record, &lock));
 }
 
 #[tokio::test]

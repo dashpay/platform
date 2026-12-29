@@ -10,11 +10,28 @@ pub use dpp::state_transition::proof_result::{
 };
 use dpp::ProtocolError;
 
-/// Only these fields of the execution result are evidence for the batch.
+/// What a quorum-signed block proves of one state transition: the block holds its exact bytes,
+/// with this result. The block's signature covers the transaction's path to the header and the
+/// path of its result (`code` and `gas_used`) to the results root, so all three fields are
+/// Platform's, not a node's. A block holds a transition only when it executed or when
+/// Platform charged for its refusal: Drive ABCI leaves an unpaid refusal out of the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifiedTransactionReceipt {
+    /// The height of the block that holds the transition.
     pub block_height: u64,
+    /// 0 when the transition executed; otherwise the code of the consensus error Platform
+    /// refused it with, a refusal it charged for.
     pub code: u32,
+    /// The fee in credits the block charged for this transition, as Drive ABCI records it in
+    /// the block's result (`ExecTxResult.gas_used`): the storage fee, the processing fee and
+    /// the archive fee of the fee its payer paid (`FeeResult::total_base_fee` of the fee the
+    /// execution returns), for an executed transition and for a paid refusal alike. The
+    /// processing fee includes the user fee increase the signer chose. Storage refunds owed back
+    /// to the payer are not subtracted, and when the payer's balance could not cover the whole
+    /// processing fee, the part left owing as the identity's debt is not in it. For a document
+    /// batch a gas sponsor pays for, it is what the sponsor paid plus the signer's fee
+    /// increase. Document action fees paid into a contract's fee pots are not in it. Drive
+    /// writes the unsigned fee as a signed number.
     pub gas_used: i64,
 }
 

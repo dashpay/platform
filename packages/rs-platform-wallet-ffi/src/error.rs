@@ -4562,6 +4562,51 @@ mod tests {
         assert_eq!(msg, rendered, "Display payload must survive verbatim");
     }
 
+    /// A failed CheckTx is one node's word: a signed write keeps the SDK error instead of
+    /// folding it into text, so the host gets code 20 and must not submit again.
+    #[test]
+    fn should_report_a_failed_check_tx_as_unconfirmed_through_wallet_ffi() {
+        use dash_sdk::dapi_client::transport::TransportError;
+        use dash_sdk::dapi_client::DapiClientError;
+        use dash_sdk::dapi_grpc::tonic::metadata::MetadataValue;
+        use dash_sdk::dapi_grpc::tonic::Status;
+        use dpp::platform_value::string_encoding::{encode, Encoding};
+        use dpp::platform_value::{platform_value, Value};
+
+        let cbor = |value: Value| value.to_cbor_buffer().expect("encode CBOR");
+        let info = encode(
+            &cbor(platform_value!({ "message": "storage: identity: drive failed" })),
+            Encoding::Base64,
+        );
+        let mut status = Status::internal("drive failed");
+        status
+            .metadata_mut()
+            .insert("code", "13".parse().expect("header value"));
+        status.metadata_mut().insert_bin(
+            "drive-error-data-bin",
+            MetadataValue::from_bytes(&cbor(platform_value!({ "code": 13, "message": info }))),
+        );
+        let source = SdkError::from(DapiClientError::Transport(TransportError::Grpc(status)));
+
+        let error = platform_wallet::error::preserve_signer_key_unavailable_or(source, |e| {
+            PlatformWalletError::InvalidIdentityData(format!("Failed to transfer credits: {e}"))
+        });
+        let mut result = PlatformWalletFFIResult::from(error);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+        assert!(
+            message_of(&result).ends_with("Drive internal error: storage: identity: drive failed")
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
     #[test]
     fn should_preserve_unconfirmed_sdk_submission_through_wallet_ffi() {
         for token_wrapper in [false, true] {
@@ -4625,6 +4670,7 @@ mod tests {
                 code: 40706,
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             })
         };
         for error in [
@@ -4677,6 +4723,7 @@ mod tests {
                 code: 40706,
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             })
         };
         let cases = [
@@ -6029,6 +6076,7 @@ mod tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 
