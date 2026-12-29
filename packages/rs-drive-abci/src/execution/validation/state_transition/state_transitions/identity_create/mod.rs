@@ -3097,6 +3097,7 @@ mod tests {
         use dpp::state_transition::public_key_in_creation::accessors::{
             IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
         };
+        use dpp::state_transition::split_form::RawStateTransition;
         use dpp::tests::fixtures::{
             instant_asset_lock_is_lock_fixture,
             instant_asset_lock_proof_transaction_fixture_with_inputs,
@@ -5050,6 +5051,19 @@ mod tests {
                 asset_lock_value.remaining_credit_value(),
                 asset_lock_value.initial_credit_value() - charged_credits
             );
+            // What a client computes from the bytes it sent.
+            let sent = RawStateTransition {
+                transaction: registration
+                    .transition
+                    .serialize_to_bytes()
+                    .expect("expected to serialize the transition"),
+                witness: None,
+            };
+            let tag = sent
+                .asset_lock_usage_tag(platform_version)
+                .expect("expected to compute the tag")
+                .expect("expected an identity create to have a tag");
+            assert_eq!(asset_lock_value.used_tags_ref(), &[tag]);
 
             let replayed = process_block(platform, &[&registration.transition]);
             assert_matches!(
