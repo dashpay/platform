@@ -585,7 +585,7 @@ Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`
 | Cross | 39 |
 | Shielded | 44 |
 
-`SYS-05` (the on-device storage, Keychain and wallet-memory explorers) reads only local state, so it has no layer and is not in the by-layer totals: 306 reachable rows = 3 Manual + 302 by layer + `SYS-05`.
+`SYS-05` (the on-device storage, Keychain and wallet-memory explorers) reads only local state, so it has no layer and is not in the by-layer totals: 307 reachable rows = 3 Manual + 303 by layer + `SYS-05`.
 
 **Headline intersection — `Essential ∩ Platform` (the most common QA request):** `ID-02`, `ID-03`, `ID-04`, `ADDR-07`, `DPNS-01`, `DPNS-02`, `DPNS-03`, `DPNS-04`. Essential Core lives in §4.1 (`CORE-01..07`); Essential cross-layer identity creation is `ID-01`; Essential shielded is `SH-01..06`.
 

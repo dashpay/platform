@@ -122,5 +122,6 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V1: DriveDocumentMethodVersions =
             add_time_range_ttl_write_operations: None,
             drain_due_time_range_windows: None,
             clean_up_dropped_trees: 0,
+            share_operations_between_updated_indexes: None,
         },
     };

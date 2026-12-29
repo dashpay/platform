@@ -1,5 +1,6 @@
 use crate::abci::AbciError;
 use crate::error::Error;
+use crate::metrics::random_draw_failed;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::version::PlatformVersion;
@@ -29,20 +30,32 @@ where
         };
 
         let requesting_platform_version = PlatformVersion::get(requests.protocol_version)?;
-        let drawn_documents = self.drive.draw_random_document_properties(
+        let draws = self.drive.draw_random_document_properties(
             seed,
             &requests.documents,
             &requests.block_info,
             Some(transaction),
             requesting_platform_version,
         )?;
+        for (request, error) in &draws.undrawn {
+            tracing::error!(
+                contract_id = %request.contract_id,
+                document_type = request.document_type_name,
+                document_id = %request.document_id,
+                requested_at_height = requests.block_info.height,
+                %error,
+                "could not write the random values of a document, which stays without them",
+            );
+            random_draw_failed();
+        }
         self.drive
             .delete_pending_random_requests(Some(transaction), last_committed_platform_version)?;
 
         tracing::debug!(
             requested_at_height = requests.block_info.height,
             requested_documents = requests.documents.len(),
-            drawn_documents,
+            drawn_documents = draws.drawn,
+            undrawn_documents = draws.undrawn.len(),
             "drew the random values the last block asked for",
         );
 

@@ -12,6 +12,7 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::epoch::Epoch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use dpp::data_contract::document_type::{DecodedValueBudget, DocumentPropertyType};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0, DocumentV0Setters};
 use dpp::platform_value::{platform_value, Value};
@@ -62,10 +63,29 @@ fn text_list(items: &[&str]) -> Value {
     )
 }
 
+/// An object that may have no member.
+fn object_schema(position: u32) -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": { "note": { "type": "string", "maxLength": 8, "position": 0 } },
+        "additionalProperties": false,
+        "position": position
+    })
+}
+
+/// An object of [`object_schema`], without a member more often than not.
+fn random_object(rng: &mut StdRng) -> Value {
+    if rng.gen_bool(0.3) {
+        platform_value!({ "note": "a note" })
+    } else {
+        platform_value!({})
+    }
+}
+
 /// A type with three drawn properties. Not every one is a valid type.
 fn random_schema(rng: &mut StdRng) -> Value {
     let mut required = vec!["stats", "$createdAt", "$updatedAt"];
-    for property in ["name", "kind", "setId"] {
+    for property in ["name", "kind", "setId", "meta"] {
         if rng.gen_bool(0.6) {
             required.push(property);
         }
@@ -80,7 +100,8 @@ fn random_schema(rng: &mut StdRng) -> Value {
             "kind": { "type": "u8", "minimum": 0, "maximum": 3, "position": 1 },
             "stats": {
                 "type": "object",
-                "properties": { "luck": drawn_property(rng, 0) },
+                "properties": { "luck": drawn_property(rng, 0), "extra": object_schema(1) },
+                "required": text_list(if rng.gen_bool(0.5) { &["extra"] } else { &[] }),
                 "additionalProperties": false,
                 "position": 2
             },
@@ -95,7 +116,8 @@ fn random_schema(rng: &mut StdRng) -> Value {
                 "type": "identifier",
                 "refersTo": { "type": "permanentDocument", "documentType": "set" },
                 "position": 6
-            }
+            },
+            "meta": object_schema(7)
         },
         "required": text_list(&required),
         "additionalProperties": false
@@ -143,13 +165,59 @@ fn random_schema(rng: &mut StdRng) -> Value {
         for (keyword, value) in keywords {
             set(&mut index, keyword, value);
         }
+        skip_while_waiting(rng, &properties, &mut index);
         indices.push((properties, index));
+    }
+    // An index that sums may not hold a drawn property; the draw refreshes what it carries
+    if rng.gen_bool(0.4) {
+        let properties = [vec!["name"], vec!["$ownerId"], vec!["name", "$ownerId"]]
+            .choose(rng)
+            .expect("there are choices")
+            .clone();
+        if !indices.iter().any(|(known, _)| *known == properties) {
+            let listed: Vec<Value> = properties
+                .iter()
+                .map(|property| platform_value!({ *property: "asc" }))
+                .collect();
+            let mut index = platform_value!({ "name": "sums", "properties": listed });
+            if rng.gen_bool(0.5) {
+                set(&mut index, "averageable", Value::Text("kind".to_string()));
+                if rng.gen_bool(0.5) {
+                    set(&mut index, "rangeAverageable", Value::Bool(true));
+                }
+            } else {
+                set(&mut index, "summable", Value::Text("kind".to_string()));
+                if rng.gen_bool(0.5) {
+                    set(&mut index, "rangeSummable", Value::Bool(true));
+                }
+            }
+            if rng.gen_bool(0.4) {
+                set(&mut index, "skipIfAbsent", Value::Bool(true));
+            }
+            indices.push((properties, index));
+        }
     }
     if !indices.is_empty() {
         let indices = indices.into_iter().map(|(_, index)| index).collect();
         set(&mut schema, "indices", Value::Array(indices));
     }
     schema
+}
+
+/// Has an index holding drawn properties leave out a document that waits for them, as it must:
+/// it skips on one of them, or on both.
+fn skip_while_waiting(rng: &mut StdRng, properties: &[&str], index: &mut Value) {
+    let mut drawn: Vec<&str> = ["rarity", "power"]
+        .into_iter()
+        .filter(|name| properties.contains(name))
+        .collect();
+    if drawn.is_empty() || index.get("skipIfAbsent").expect("a map") == Some(&Value::Bool(true)) {
+        return;
+    }
+    if rng.gen_bool(0.7) {
+        drawn.truncate(1);
+    }
+    set(index, "skipIfAbsent", text_list(&drawn));
 }
 
 /// The properties of an index and the keywords it declares.
@@ -231,6 +299,9 @@ struct Done {
     compared: u32,
     /// Windows with a time to live that the draw made
     windows_made: u32,
+    /// Types with several indexes over the same windows with a time to live, one of which leaves
+    /// documents out.
+    sharing_windows: u32,
     /// The keywords and the properties of the valid types' indexes.
     indexed: BTreeSet<String>,
 }
@@ -239,7 +310,7 @@ struct Done {
 fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
     let platform_version = PlatformVersion::latest();
     let mut done = Done::default();
-    for seed in 0..20 {
+    for seed in 0..40 {
         run_random_block(seed, platform_version, &mut done);
     }
     assert!(
@@ -251,8 +322,9 @@ fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
             && done.deleted > 10
             && done.drawn > 50
             && done.found > 20
-            && done.compared == 40
-            && done.windows_made > 0,
+            && done.compared == 80
+            && done.windows_made > 0
+            && done.sharing_windows > 5,
         "{done:?}"
     );
     for name in [
@@ -268,6 +340,8 @@ fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
         "stats.luck",
         "tags",
         "setId.name",
+        "summable",
+        "averageable",
     ] {
         assert!(done.indexed.contains(name), "{name}: {done:?}");
     }
@@ -303,15 +377,111 @@ fn set_schema() -> Value {
     })
 }
 
-/// The first of a run of random types that is valid.
+/// The document of [`set_schema`] with this number.
+fn set_document(number: u8) -> Document {
+    let name = Value::Text(format!("set{number}"));
+    Document::V0(DocumentV0 {
+        id: Identifier::from([number; 32]),
+        owner_id: Identifier::from([8; 32]),
+        properties: BTreeMap::from([("name".to_string(), name)]),
+        ..Default::default()
+    })
+}
+
+/// The first of a run of random types that is valid, more often than not with indexes that share
+/// their windows.
 fn valid_schema(rng: &mut StdRng, platform_version: &PlatformVersion) -> Value {
-    std::iter::repeat_with(|| random_schema(rng))
+    let is_valid = |schema: &Value| {
+        let schemas = platform_value!({ "only": schema.clone(), "set": set_schema() });
+        contract_of(schemas, 1, platform_version).is_ok()
+    };
+    let mut schema = std::iter::repeat_with(|| random_schema(rng))
         .take(100)
-        .find(|schema| {
-            let schemas = platform_value!({ "only": schema.clone(), "set": set_schema() });
-            contract_of(schemas, 1, platform_version).is_ok()
+        .find(is_valid)
+        .expect("one in a hundred types is valid");
+    if rng.gen_bool(0.6) {
+        for index in indexes_sharing_windows(rng) {
+            let mut with_index = schema.clone();
+            let mut indices = match schema.get("indices").expect("a map") {
+                Some(indices) => indices.as_array().expect("a list").clone(),
+                None => vec![],
+            };
+            indices.push(index);
+            set(&mut with_index, "indices", Value::Array(indices));
+            if is_valid(&with_index) {
+                schema = with_index;
+            }
+        }
+    }
+    schema
+}
+
+/// Indexes over the same windows whose next properties are the same too, each with keywords of
+/// its own. Not every one is valid, by itself or beside the others.
+fn indexes_sharing_windows(rng: &mut StdRng) -> Vec<Value> {
+    let on = *["$createdAt", "$updatedAt"]
+        .choose(rng)
+        .expect("there are choices");
+    let range = 100 * rng.gen_range(1..=2u32);
+    let mut window = platform_value!({ "on": on, "range": range, "step": 100 });
+    if rng.gen_bool(0.75) {
+        set(&mut window, "ttl", Value::U32(range));
+    }
+    let mut chain = [
+        "name",
+        "kind",
+        "rarity",
+        "power",
+        "stats.luck",
+        "tags",
+        "$ownerId",
+    ];
+    chain.shuffle(rng);
+    let shared = rng.gen_range(1..=2);
+    (0..rng.gen_range(3..=6))
+        .map(|number| {
+            let mut rest = chain[shared..].to_vec();
+            rest.shuffle(rng);
+            let own = rng.gen_range(0..=2);
+            let properties: Vec<&str> = [on]
+                .into_iter()
+                .chain(chain[..shared].iter().copied())
+                .chain(rest.into_iter().take(own))
+                .collect();
+            let listed: Vec<Value> = properties
+                .iter()
+                .map(|property| platform_value!({ *property: "asc" }))
+                .collect();
+            let mut index = platform_value!({
+                "name": format!("shared{number}"),
+                "properties": listed,
+                "timeRange": window.clone()
+            });
+            match rng.gen_range(0..5) {
+                0 | 1 => set(&mut index, "skipIfAbsent", Value::Bool(true)),
+                2 => {
+                    let property = *properties[1..].choose(rng).expect("there are properties");
+                    set(&mut index, "skipIfAbsent", text_list(&[property]));
+                }
+                _ => {}
+            }
+            skip_while_waiting(rng, &properties, &mut index);
+            if rng.gen_bool(0.4) {
+                set(
+                    &mut index,
+                    "countable",
+                    Value::Text("countable".to_string()),
+                );
+                if rng.gen_bool(0.7) {
+                    set(&mut index, "rangeCountable", Value::Bool(true));
+                    if rng.gen_bool(0.6) {
+                        set(&mut index, "rankedCountable", Value::Bool(true));
+                    }
+                }
+            }
+            index
         })
-        .expect("one in a hundred types is valid")
+        .collect()
 }
 
 /// The storage flags of what `owner` writes in the block.
@@ -440,13 +610,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             )
             .expect("the contract applies");
         for number in [1, 2] {
-            let name = Value::Text(format!("set{number}"));
-            let document = Document::V0(DocumentV0 {
-                id: Identifier::from([number; 32]),
-                owner_id: Identifier::from([8; 32]),
-                properties: BTreeMap::from([("name".to_string(), name)]),
-                ..Default::default()
-            });
+            let document = set_document(number);
             insert(
                 drive,
                 &contract,
@@ -477,6 +641,8 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
     };
 
     let mut documents: Vec<(&str, Document)> = vec![];
+    // The contract each document was last written under
+    let mut written_under: BTreeMap<Identifier, DataContract> = BTreeMap::new();
     let mut requests = vec![];
     let updated_at = rng.gen_bool(0.5).then(|| rng.gen_range(1..24));
     for step in 0..24u8 {
@@ -487,7 +653,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 schemas
                     .set_value_at_full_path(
                         &format!("{type_name}.properties.extra"),
-                        platform_value!({ "type": "string", "maxLength": 8, "position": 7 }),
+                        platform_value!({ "type": "string", "maxLength": 8, "position": 8 }),
                     )
                     .expect("the schema takes a property");
             }
@@ -504,8 +670,20 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         if creates {
             let type_name = *TYPES.choose(&mut rng).expect("there are types");
             let document_type = contract.document_type_for_name(type_name).expect("a type");
-            let requires = |name: &str| document_type.flattened_properties()[name].required;
-            let mut properties = BTreeMap::from([("stats".to_string(), platform_value!({}))]);
+            let requires = |name: &str| document_type.properties()[name].required;
+            let DocumentPropertyType::Object(stats_members) =
+                &document_type.properties()["stats"].property_type
+            else {
+                panic!("stats is an object");
+            };
+            let mut stats = platform_value!({});
+            if stats_members["extra"].required || rng.gen_bool(0.5) {
+                set(&mut stats, "extra", random_object(&mut rng));
+            }
+            let mut properties = BTreeMap::from([("stats".to_string(), stats)]);
+            if requires("meta") || rng.gen_bool(0.5) {
+                properties.insert("meta".to_string(), random_object(&mut rng));
+            }
             if requires("name") || rng.gen_bool(0.7) {
                 let name = Value::Text(format!("name{}", rng.gen_range(0..4)));
                 properties.insert("name".to_string(), name);
@@ -548,6 +726,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 document_type_name: type_name.to_string(),
                 document_id: document.id(),
             });
+            written_under.insert(document.id(), contract.clone());
             documents.push((type_name, document));
             continue;
         }
@@ -586,7 +765,15 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 done.priced += 1;
             }
         } else if document_type.documents_mutable() {
-            document.set("name", Value::Text(format!("name{}", rng.gen_range(0..4))));
+            if document_type.flattened_properties()["name"].required || rng.gen_bool(0.7) {
+                document.set("name", Value::Text(format!("name{}", rng.gen_range(0..4))));
+            } else {
+                document.properties_mut().remove("name");
+            }
+            if rng.gen_bool(0.5) {
+                let tags = ["a", "b"][..rng.gen_range(0..3)].to_vec();
+                document.set("tags", text_list(&tags));
+            }
             if document_type.flattened_properties()["kind"].required || rng.gen_bool(0.5) {
                 document.set("kind", Value::U8(rng.gen_range(0..4)));
             } else {
@@ -600,6 +787,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             .increment_revision()
             .expect("the revision increments");
         let owner = document.owner_id();
+        written_under.insert(document.id(), contract.clone());
         for (drive, document) in [
             (&waiting, &*document),
             (&filled, &with_values(&contract, type_name, document)),
@@ -620,6 +808,24 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         }
     }
 
+    let stored = |type_name: &str, document: &Document| {
+        let path = contract_documents_primary_key_path(contract.id_ref().as_bytes(), type_name);
+        waiting
+            .grove_get_raw(
+                (&path).into(),
+                document.id_ref().as_slice(),
+                DirectQueryType::StatefulDirectQuery,
+                None,
+                &mut vec![],
+                &platform_version.drive,
+            )
+            .expect("the document reads")
+            .expect("the document is stored")
+    };
+    let stored_before: Vec<Element> = documents
+        .iter()
+        .map(|(type_name, document)| stored(type_name, document))
+        .collect();
     let expiring_before = expiring_windows(&waiting, &contract, None, platform_version);
     let drawn = waiting
         .draw_random_document_properties(
@@ -630,8 +836,50 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             platform_version,
         )
         .expect("the draw succeeds");
-    assert_eq!(drawn as usize, documents.len(), "seed {seed}");
-    done.drawn += drawn;
+    assert_eq!(drawn.drawn as usize, documents.len(), "seed {seed}");
+    done.drawn += drawn.drawn;
+
+    // The draw changes nothing of a document but the values it draws: without them, and written
+    // under the contract it was last written under, it has the bytes it had
+    for ((type_name, document), before) in documents.iter().zip(stored_before) {
+        let parts = |element: Element| match element {
+            Element::Item(bytes, flags) => (bytes, None, flags),
+            Element::ItemWithSumItem(bytes, sum, flags) => (bytes, Some(sum), flags),
+            other => panic!("a document is an item: {other:?}"),
+        };
+        let (bytes_before, sum_before, flags_before) = parts(before);
+        let (bytes, sum, flags) = parts(stored(type_name, document));
+        assert_eq!((sum, flags), (sum_before, flags_before), "seed {seed}");
+        let document_type = contract.document_type_for_name(type_name).expect("a type");
+        let mut without_values = Document::from_bytes_with_budget(
+            &bytes,
+            document_type,
+            &mut DecodedValueBudget::new(usize::MAX).keeping_objects_without_members(),
+            platform_version,
+        )
+        .expect("decodes");
+        let properties = without_values.properties_mut();
+        for name in ["rarity", "power"] {
+            properties.remove(name).expect("the value is drawn");
+        }
+        properties
+            .get_mut("stats")
+            .expect("the document holds the object")
+            .remove("luck")
+            .expect("the value is drawn");
+        let earlier = &written_under[&document.id()];
+        assert_eq!(
+            without_values
+                .serialize(
+                    earlier.document_type_for_name(type_name).expect("a type"),
+                    earlier,
+                    platform_version,
+                )
+                .expect("serializes"),
+            bytes_before,
+            "seed {seed}, {document:?}"
+        );
+    }
 
     // Every window with a time to live is in the queue it is removed through, whichever block made it
     let expiring = expiring_windows(&waiting, &contract, None, platform_version);
@@ -648,7 +896,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
 
     for type_name in TYPES {
         let schema = schemas.get(type_name).expect("a map").expect("a type");
-        let hides_pending = note_indexes(schema, done);
+        note_indexes(schema, done);
         let elements_of = |drive: &Drive| {
             let path = vec![
                 vec![RootTree::DataContractDocuments as u8],
@@ -658,14 +906,12 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             ];
             let documents_key = path.len();
             let mut elements = BTreeSet::new();
-            // An index that hides pending documents keeps the branch of one that left it, as it
-            // does for any document
             // The draw writes the bytes of its entries for the last owner alone, where the
             // block may have shared them out among several
             add_elements_below(
                 drive,
                 path,
-                !hides_pending,
+                true,
                 single_owner,
                 platform_version,
                 &mut elements,
@@ -686,6 +932,11 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         done.compared += 1;
     }
 
+    let root_hash = waiting
+        .grove
+        .root_hash(None, &platform_version.drive.grove_version)
+        .unwrap()
+        .expect("the root hash");
     for (type_name, document) in &mut documents {
         let document_type = contract.document_type_for_name(type_name).expect("a type");
         *document = with_values(&contract, type_name, document);
@@ -724,18 +975,27 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 platform_version,
             )
             .expect("the query builds");
-            let (results, _, _) = query
-                .execute_raw_results_no_proof(&waiting, None, None, platform_version)
-                .expect("the query runs");
+            // Proved, since an entry commits to the document it points at
+            let (proof, _) = query
+                .clone()
+                .execute_with_proof(&waiting, None, None, platform_version)
+                .expect("the query is proved");
+            let (root, results) = query
+                .verify_proof(&proof, platform_version)
+                .expect("the proof is valid");
+            assert_eq!(root, root_hash, "seed {seed}, index {}", index.name);
             let found = results
-                .iter()
-                .map(|bytes| {
-                    Document::from_bytes(bytes, document_type, platform_version).expect("decodes")
-                })
+                .into_iter()
                 .find(|found| found.id() == document.id());
+            // A query gives no object without members
+            let bytes = document
+                .serialize(document_type, &contract, platform_version)
+                .expect("serializes");
+            let expected =
+                Document::from_bytes(&bytes, document_type, platform_version).expect("decodes");
             assert_eq!(
                 found.as_ref(),
-                Some(&*document),
+                Some(&expected),
                 "seed {seed}, index {}",
                 index.name
             );
@@ -743,7 +1003,76 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         }
     }
 
-    // Nothing is left behind that a deletion would miss
+    // Replaced and moved as they were, the documents stand in the indexes as documents created
+    // as they are now do
+    let afresh = setup_drive_with_initial_state_structure(Some(platform_version));
+    afresh
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            platform_version,
+        )
+        .expect("the contract applies");
+    for number in [1, 2] {
+        insert(
+            &afresh,
+            &contract,
+            "set",
+            &set_document(number),
+            &block_info,
+            platform_version,
+        );
+    }
+    for (type_name, document) in &documents {
+        insert(
+            &afresh,
+            &contract,
+            type_name,
+            document,
+            &block_info,
+            platform_version,
+        );
+    }
+    let indexed_in = |drive: &Drive, type_name: &str, with_empty_trees: bool| {
+        let path = contract_document_type_path_vec(contract.id_ref().as_bytes(), type_name);
+        let documents_key = path.len();
+        let mut elements = BTreeSet::new();
+        add_elements_below(
+            drive,
+            path,
+            with_empty_trees,
+            false,
+            platform_version,
+            &mut elements,
+        );
+        elements.retain(|(path, _)| path[documents_key] != [0]);
+        elements
+    };
+    for type_name in TYPES {
+        let schema = schemas.get(type_name).expect("a map").expect("a type");
+        // An index that hides documents without a value keeps the branch of one that left it
+        let indices = schema.get("indices").expect("a map");
+        let with_empty_trees = !indices
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|index| index.get("nullSearchable").expect("a map").is_some());
+        let (moved, created) = (
+            indexed_in(&waiting, type_name, with_empty_trees),
+            indexed_in(&afresh, type_name, with_empty_trees),
+        );
+        assert!(
+            moved == created,
+            "seed {seed}, {schema}\nonly moved: {:?}\nonly created: {:?}",
+            moved.difference(&created).collect::<Vec<_>>(),
+            created.difference(&moved).collect::<Vec<_>>(),
+        );
+    }
+
+    // Deleting them leaves nothing in the indexes
     for (type_name, document) in documents {
         delete(
             &waiting,
@@ -753,6 +1082,10 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             &block_info,
             platform_version,
         );
+    }
+    for type_name in TYPES {
+        let left = indexed_in(&waiting, type_name, false);
+        assert!(left.is_empty(), "seed {seed}, {schemas}\nleft: {left:?}");
     }
 }
 
@@ -794,15 +1127,20 @@ fn expiring_windows(
     windows
 }
 
-/// Notes what the indexes of `schema` declare. Returns whether one of its indexes leaves documents out
-/// that lack a value.
-fn note_indexes(schema: &Value, done: &mut Done) -> bool {
-    let mut hides = false;
+/// Notes what the indexes of `schema` declare.
+fn note_indexes(schema: &Value, done: &mut Done) {
+    let mut over: BTreeMap<String, (u32, bool)> = BTreeMap::new();
     let indices = schema.get("indices").expect("a map");
     for index in indices.and_then(Value::as_array).into_iter().flatten() {
+        if let Some(window) = index.get("timeRange").expect("a map") {
+            if window.get("ttl").expect("a map").is_some() {
+                let (indexes, skips) = over.entry(window.to_string()).or_default();
+                *indexes += 1;
+                *skips |= index.get("skipIfAbsent").expect("a map").is_some();
+            }
+        }
         for (keyword, value) in index.as_map().expect("a map") {
             let keyword = keyword.as_text().expect("a name");
-            hides |= keyword == "nullSearchable";
             done.indexed.insert(keyword.to_string());
             if keyword == "properties" {
                 let properties = value.as_array().expect("a list").iter();
@@ -813,7 +1151,8 @@ fn note_indexes(schema: &Value, done: &mut Done) -> bool {
             }
         }
     }
-    hides
+    let shares = |(indexes, skips): &(u32, bool)| *indexes > 1 && *skips;
+    done.sharing_windows += over.values().filter(|one| shares(one)).count() as u32;
 }
 
 fn delete(

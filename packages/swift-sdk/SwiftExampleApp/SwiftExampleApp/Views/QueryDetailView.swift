@@ -297,7 +297,7 @@ struct QueryDetailView: View {
                         self.error = "Internal Error: \(message)"
                     case .stateTransitionResultUnconfirmed:
                         self.error = sdkError.localizedDescription
-                    case .identityCreateKeysRefused:
+                    case .identityCreateKeysRefused, .randomValuesNotWritten:
                         self.error = sdkError.localizedDescription
                     case .consensusRejection(let consensus, let message):
                         self.error = "Rejected by Platform (code \(consensus.code)): \(message)"

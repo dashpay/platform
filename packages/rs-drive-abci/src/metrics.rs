@@ -16,6 +16,7 @@ const COUNTER_LAST_BLOCK_TIME: &str = "abci_last_block_time_seconds";
 const COUNTER_LAST_HEIGHT: &str = "abci_last_finalized_height";
 const COUNTER_LAST_CHECKPOINT_HEIGHT: &str = "abci_last_checkpoint_height";
 const COUNTER_CHECKPOINT_FAILURES: &str = "abci_checkpoint_failures";
+const COUNTER_FAILED_RANDOM_DRAWS: &str = "abci_failed_random_draws_total";
 const COUNTER_CHECK_TX_PROOF_ADMISSION_REFUSALS: &str = "check_tx_proof_admission_refusals_total";
 const HISTOGRAM_FINALIZED_ROUND: &str = "abci_finalized_round";
 const HISTOGRAM_ABCI_REQUEST_DURATION: &str = "abci_request_duration_seconds";
@@ -217,6 +218,11 @@ impl Prometheus {
             );
 
             describe_counter!(
+                COUNTER_FAILED_RANDOM_DRAWS,
+                "Number of failed writes of the random values drawn for a document, one for each time a node runs the block"
+            );
+
+            describe_counter!(
                 COUNTER_CHECK_TX_PROOF_ADMISSION_REFUSALS,
                 "Total CheckTx state transitions refused by node-local proof admission control"
             );
@@ -288,6 +294,12 @@ pub fn abci_last_checkpoint_height(height: u64) {
 /// Count a GroveDB checkpoint attempt that failed after its block was committed.
 pub fn abci_checkpoint_failed() {
     counter!(COUNTER_CHECKPOINT_FAILURES).increment(1);
+}
+
+/// Count a document whose drawn random values could not be written, each time the node runs the
+/// block: to propose it, to check it and in every further round.
+pub fn random_draw_failed() {
+    counter!(COUNTER_FAILED_RANDOM_DRAWS).increment(1);
 }
 
 /// Count a CheckTx state transition refused by node-local proof admission control.

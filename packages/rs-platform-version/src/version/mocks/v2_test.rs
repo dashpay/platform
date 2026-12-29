@@ -790,9 +790,9 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_p2pqsh_keys: None, // read only from protocol version 16
         max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
         max_temporary_classical_key_budget: None, // read only from protocol version 16
-        max_document_generated_bytes: None, // read only from protocol version 16
         max_random_draw_work_per_block: None, // no type draws a value before protocol version 17
         max_random_draw_work_per_document: None, // no type draws a value before protocol version 17
+        max_document_generated_bytes: None, // read only from protocol version 16
         max_referenced_contracts_per_document: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {

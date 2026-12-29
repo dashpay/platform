@@ -12,8 +12,8 @@ use crate::version::system_limits::SystemLimits;
 /// * A state transition creates at most 5,316 trees and entries that expire
 ///   (`max_expiring_trees_per_transition`, `None` before). That is as many as one document can: nine
 ///   indexes over 24 windows with nine properties below, and a tenth over 20 windows whose first
-///   property is a list of two. A value drawn at random counts twice the work of its draw besides;
-///   the limit on that work leaves an index with one so few windows that no such type comes near.
+///   property is a list of two. An index with a value drawn at random gets its trees from the
+///   next block, and they count with the creation.
 pub const SYSTEM_LIMITS_V8: SystemLimits = SystemLimits {
     max_time_range_ttl_drops_per_block: Some(256), // changed: fewer in each of more blocks
     max_time_range_ttl_drops_per_late_block: Some(1_024), // changed: more when the oldest window is late

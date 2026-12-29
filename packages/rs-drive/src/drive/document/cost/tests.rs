@@ -863,7 +863,7 @@ fn should_refuse_the_cost_of_a_type_indexing_a_property_drawn_at_random() {
                             "position": 1
                         }
                     },
-                    "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                    "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
                     "required": ["name"],
                     "additionalProperties": false
                 }

@@ -748,57 +748,44 @@ fn should_count_the_trees_and_entries_that_a_document_creates() {
     }
 }
 
-/// The next block files a document anew under a value that it draws, and an index that leaves out
-/// what has no value gets its windows only then, with their entries in the queue. The creation counts
-/// all of it.
+/// An index that has a drawn value gets the document only from the next block, which draws it, and so its
+/// windows, with their entries in the queue. The creation counts all of it.
 #[test]
 fn should_count_the_trees_that_the_draw_of_a_value_creates() {
     let version = PlatformVersion::latest();
-    let index = |name: &str, windows: u32, properties: [&str; 2], skips: bool| {
-        let properties = properties.map(|property| platform_value!({ property: "asc" }));
-        let [first, second] = properties;
+    let index = |name: &str, windows: u32, properties: &[&str]| {
+        let mut all = vec![platform_value!({ "$createdAt": "asc" })];
+        all.extend(
+            properties
+                .iter()
+                .map(|property| platform_value!({ *property: "asc" })),
+        );
         let mut index = platform_value!({
             "name": name,
             "timeRange": {
                 "on": "$createdAt", "range": windows, "step": 1, "ttl": windows,
             },
-            "properties": [{ "$createdAt": "asc" }, first, second],
+            "properties": Value::Array(all),
         });
-        if skips {
+        if properties.contains(&"drawn") {
             index
-                .insert("skipIfAbsent".to_string(), true.into())
+                .insert("skipIfAbsent".to_string(), platform_value!(["drawn"]))
                 .unwrap();
         }
         index
     };
-    let least = platform_value!({
-        "name": "least", "skipIfAbsent": true,
-        "timeRange": { "on": "$createdAt", "range": 1, "step": 1, "ttl": 1 },
-        "properties": [{ "$createdAt": "asc" }, { "drawn": "asc" }],
-    });
     let cases = [
+        ("drawn first", vec![index("a", 3, &["drawn", "tag"])], true),
+        ("drawn last", vec![index("a", 3, &["tag", "drawn"])], true),
+        ("the least one", vec![index("a", 1, &["drawn"])], true),
+        ("without it", vec![index("a", 3, &["tag"])], false),
         (
-            "drawn first",
-            vec![index("a", 3, ["drawn", "tag"], false)],
-            false,
-        ),
-        (
-            "drawn last",
-            vec![index("a", 3, ["tag", "drawn"], false)],
-            false,
-        ),
-        (
-            "left out",
-            vec![index("a", 3, ["drawn", "tag"], true)],
-            true,
-        ),
-        ("the least one", vec![least], true),
-        (
-            "all of them, with a grid that two share",
+            "all of them, with a grid that three share",
             vec![
-                index("a", 3, ["drawn", "tag"], false),
-                index("b", 3, ["tag", "drawn"], true),
-                index("c", 1, ["drawn", "tag"], true),
+                index("a", 3, &["drawn", "tag"]),
+                index("b", 3, &["tag", "drawn"]),
+                index("c", 1, &["drawn", "tag"]),
+                index("d", 3, &["tag"]),
             ],
             false,
         ),
@@ -852,14 +839,10 @@ fn should_count_the_trees_that_the_draw_of_a_value_creates() {
             Some(&block),
             version,
         );
-        assert_eq!(drawn.unwrap(), 1);
-        // At worst none of the first ones is of use any more. The creation has no value for the draw.
+        assert_eq!(drawn.unwrap().drawn, 1);
+        // The creation has no value for the draw.
         let most = expiring_trees_of_document(document_type, Some(note.properties()));
-        let work = u64::from(document_type.random_draw_work());
-        assert!(created + count_all() <= most, "{kind}: {created} of {most}");
-        assert!(created <= most - 2 * work, "{kind}");
-        // The draw alone creates no more than counts for it.
-        assert!(!is_left_out || count_all() <= 2 * work, "{kind}");
+        assert_eq!(count_all(), most, "{kind}: {created} from the creation");
 
         // Each window has its entry, with the lifetime, so it goes without the contract.
         let windows: BTreeSet<_> = notes

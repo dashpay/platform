@@ -125,6 +125,11 @@ pub enum Error {
     /// SDK operation timeout reached error
     #[error("SDK operation timeout {} secs reached: {}", .0.as_secs(), .1)]
     TimeoutReached(Duration, String),
+    /// Platform did not write the random values drawn for this document (`sys.random`): the
+    /// document still lacks them in a state later than that of the block that created it.
+    /// They are lost for good, so asking again does not help.
+    #[error("the random values of document {0} were not written and never will be")]
+    RandomValuesNotWritten(Identifier),
 
     /// Returned when an attempt is made to create an object that already exists in the system
     #[error("Object already exists: {0}")]
@@ -271,6 +276,7 @@ impl Error {
             | Self::TotalCreditsNotFound
             | Self::EpochNotFound
             | Self::TimeoutReached(..)
+            | Self::RandomValuesNotWritten(..)
             | Self::AlreadyExists(..)
             | Self::InvalidCreditTransfer(..)
             | Self::NonceOverflow(..)

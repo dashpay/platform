@@ -188,6 +188,14 @@ sealed class DashSdkError(
             "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again."
     }
 
+    /**
+     * Platform did not write the random values drawn for a document
+     * (`sys.random`), and never will: the document stays without them. Asking
+     * again does not help.
+     */
+    class RandomValuesNotWritten(message: String, cause: Throwable? = null) :
+        DashSdkError(message, cause)
+
     class InternalError(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
 
@@ -1830,6 +1838,7 @@ sealed class DashSdkError(
                 9 -> NotImplemented(message, e)
                 10 -> DriveInternalError(message, e)
                 11 -> StateTransitionResultUnconfirmed(message, e)
+                13 -> RandomValuesNotWritten(message, e)
                 else -> InternalError(message, e)
             }
         }

@@ -78,10 +78,18 @@ fn null_sdk_handle() -> DashSDKResult {
 /// Fetch a document with the values Platform draws for it at random (`sys.random`), as soon
 /// as they can be known, which is before the next block writes them.
 ///
-/// Call it once the state transition that creates the document was executed. It blocks for
+/// Values given early hold once the next block is committed, which writes the same ones into the
+/// document, or none at all where it cannot. Do not present them as final before that: fetch the
+/// document again once that block is there and compare it.
+///
+/// Call it as soon as the state transition that creates the document was executed: asked later
+/// about one that lost its values, it can only tell if the document says when it was created
+/// (`$createdAt` or `$createdAtBlockHeight`). It blocks for
 /// `timeout_ms` at most and then fails with the code `Timeout`: the document does not exist,
-/// for example. It also fails when the values are not written yet and the network runs a
-/// protocol version newer than this SDK knows; fetch the document again after the next block.
+/// for example. It fails with the code `RandomValuesNotWritten` when the document lost its
+/// values: it still waits in a state later than that of the block that created it. It also
+/// fails when the values are not written yet and the network runs a protocol version newer
+/// than this SDK knows; fetch the document again after the next block.
 ///
 /// # Returns
 /// The document as a JSON object, in the shape every document read returns.
@@ -126,7 +134,8 @@ pub unsafe extern "C" fn dash_sdk_document_wait_for_random_values(
 /// to draw at random (`sys.random`)
 ///
 /// The document lacks these properties until the block after the one that created it writes
-/// them. `dash_sdk_document_wait_for_random_values` gives them earlier.
+/// them; one that lacks them later has lost them. `dash_sdk_document_wait_for_random_values`
+/// gives them earlier.
 ///
 /// # Returns
 /// A JSON object: `{"document":{…},"pending":["rarity"]}`. `document` is null and `pending`

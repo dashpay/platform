@@ -1391,7 +1391,8 @@ class Documents internal constructor(private val sdk: Sdk) {
      * Platform still has to draw at random (`sys.random`, protocol version
      * 17); returns the JSON object `{"document":{…},"pending":["rarity"]}`.
      * The document lacks these properties until the block after the one that
-     * created it writes them; [waitForRandomValues] gives them earlier.
+     * created it writes them, and one that lacks them later has lost them;
+     * [waitForRandomValues] gives them earlier.
      * `document` is null if it does not exist. [contractId] is base58 and is
      * resolved through the SDK's current context provider. Mirrors Swift's
      * `SDK.documentGetPendingRandomValues` in `PlatformQueryExtensions.swift`.
@@ -1412,9 +1413,16 @@ class Documents internal constructor(private val sdk: Sdk) {
      * Fetch a document with the values Platform draws for it at random
      * (`sys.random`, protocol version 17), as soon as they can be known,
      * which is before the next block writes them; returns the document's JSON
-     * object. Call it once the state transition that creates the document was
-     * executed. Fails when they cannot be read within [timeoutMs], for
-     * example because the document does not exist, and when they are not
+     * object. Values given early hold once the next block is committed, which
+     * writes the same ones into the document, or none at all where it cannot.
+     * Do not show them as final before that: get the document again once that
+     * block is there and compare it. Call it as soon as the state transition
+     * that creates the document was executed: asked later about one that lost
+     * its values, it can only tell if the document says when it was created
+     * (`${'$'}createdAt` or `${'$'}createdAtBlockHeight`). Fails when they cannot be read within
+     * [timeoutMs], for example because the document does not exist, with
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.RandomValuesNotWritten]
+     * when the document lost them, and when they are not
      * written yet and the network runs a protocol version newer than this SDK
      * knows. The native call cannot be interrupted, so cancelling the
      * coroutine does not cut it short, and closing the SDK waits for it.

@@ -100,7 +100,8 @@ final class ErrorResultCodeTests: XCTestCase {
     func testShouldReadBackTheCodeEverySdkErrorWasBuiltFrom() {
         let codes: [UInt32] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 99,
                                StateTransitionResultUnconfirmed.rawValue,
-                               IdentityCreateKeysRefused.rawValue]
+                               IdentityCreateKeysRefused.rawValue,
+                               RandomValuesNotWritten.rawValue]
         for raw in codes {
             let error = SDKError.fromDashSDKError(DashSDKError(
                 code: DashSDKErrorCode(rawValue: raw),

@@ -7,8 +7,8 @@ use super::preallocation_bindings_targeting;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentTypeRef, Index, IndexLevel, PropertyReference,
-    ReferenceHolder,
+    indexes_a_random_property, DocumentPropertyReferenceTarget, DocumentTypeRef, Index, IndexLevel,
+    PropertyReference, ReferenceHolder,
 };
 use dpp::data_contract::DataContract;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
@@ -179,15 +179,20 @@ pub fn values_of(holder: ReferenceHolder, reference: &PropertyReference, data: S
 
 impl IndexLevels {
     /// The levels of a new document of this type: its own, those that a type preallocates which
-    /// refers to it, and those of the documents that it consumes.
+    /// refers to it, and those of the documents that it consumes. The draw of a value writes the indexes
+    /// that have one, in the next block, which has a time of its own for that.
     pub fn of_new_document(
         contract: &DataContract,
         document_type: DocumentTypeRef,
         data: SentValues,
     ) -> Self {
-        let own = own_levels(document_type, data);
-        let mut ranked = own_ranked_levels(document_type, data);
-        let mut written = own;
+        let now = document_type.indexes().values();
+        let now = now.filter(|index| !indexes_a_random_property(document_type, index));
+        let (mut written, mut ranked) = (0_u64, 0_u64);
+        for index in now {
+            written = written.saturating_add(repeated(index, document_type, data, |_| true));
+            ranked = ranked.saturating_add(ranked_levels(index, document_type, data));
+        }
         for (of, index, _) in preallocation_bindings_targeting(contract, document_type) {
             written = written.saturating_add(weighted_levels(index, of));
             ranked = ranked.saturating_add(ranked_levels(index, of, None));

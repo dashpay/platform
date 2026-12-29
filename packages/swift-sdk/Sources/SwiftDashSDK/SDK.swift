@@ -807,6 +807,10 @@ public enum SDKError: Error {
   /// and the input addresses are untouched. Change the keys (or update the
   /// SDK) and register again.
   case identityCreateKeysRefused(String)
+  /// Platform did not write the random values drawn for a document
+  /// (`sys.random`), and never will: the document stays without them. Asking
+  /// again does not help.
+  case randomValuesNotWritten(String)
   /// Platform refused the state transition. Carries the rs-dpp consensus
   /// code and family, so a host can branch on the exact rule that refused it
   /// (`error.consensusError?.code == 10422` is a violated propertyConstraints
@@ -825,7 +829,8 @@ public enum SDKError: Error {
   /// The `DashSDKErrorCode` of this case, as Rust numbers it, so a host that
   /// passes errors on (a bridge to another language, a log) can carry a
   /// number instead of the case: 1 to 9 and 99 for the coarse cases, 11 for
-  /// `.stateTransitionResultUnconfirmed`, 12 for `.identityCreateKeysRefused`.
+  /// `.stateTransitionResultUnconfirmed`, 12 for `.identityCreateKeysRefused`,
+  /// 13 for `.randomValuesNotWritten`.
   ///
   /// It is the code of the case, not a record of what Rust sent. The two
   /// differ for:
@@ -854,6 +859,7 @@ public enum SDKError: Error {
     case .internalError: return 99
     case .stateTransitionResultUnconfirmed: return StateTransitionResultUnconfirmed.rawValue
     case .identityCreateKeysRefused: return IdentityCreateKeysRefused.rawValue
+    case .randomValuesNotWritten: return RandomValuesNotWritten.rawValue
     case .consensusRejection, .unknown: return nil
     }
   }
@@ -866,6 +872,9 @@ public enum SDKError: Error {
     }
     if error.code == IdentityCreateKeysRefused {
       return .identityCreateKeysRefused(message)
+    }
+    if error.code == RandomValuesNotWritten {
+      return .randomValuesNotWritten(message)
     }
 
     // Platform's verdict wins over the coarse code, which rs-sdk-ffi picks
@@ -953,6 +962,8 @@ extension SDKError: LocalizedError {
       return "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again. \(message)"
     case .identityCreateKeysRefused(let message):
       return "Identity keys refused before sending (nothing was paid): \(message)"
+    case .randomValuesNotWritten(let message):
+      return "Random Values Not Written: \(message)"
     case .consensusRejection(_, let message):
       return "Rejected by Platform: \(message)"
     case .unknown(let message):

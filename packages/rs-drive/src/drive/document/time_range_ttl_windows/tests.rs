@@ -305,6 +305,110 @@ fn should_queue_a_window_once_when_two_indexes_share_its_grid() {
         .all(|entry| entry.grid_level_key == b"$createdAt#2#1"));
 }
 
+/// Two indexes over one grid share the level of a property below its windows, and one of them
+/// leaves out a document without its last property.
+#[test]
+fn should_let_indexes_that_share_a_window_see_each_others_operations() {
+    let platform_version = PlatformVersion::latest();
+    let text =
+        |position: u32| platform_value!({"type": "string", "maxLength": 20, "position": position});
+    let window = || platform_value!({"on": "$createdAt", "range": 2, "step": 1, "ttl": 2});
+    let contract = DataContractFactory::new(platform_version.protocol_version)
+        .expect("factory")
+        .create_with_value_config(
+            Identifier::from([52; 32]),
+            0,
+            platform_value!({"post": {
+                "type": "object",
+                "properties": {"group": text(0), "raw": text(1), "note": text(2)},
+                "required": ["$createdAt"],
+                "indices": [
+                    {"name": "byNote", "timeRange": window(), "skipIfAbsent": true, "properties":
+                        [{"$createdAt": "asc"}, {"group": "asc"}, {"note": "asc"}]},
+                    {"name": "byRaw", "timeRange": window(), "properties":
+                        [{"$createdAt": "asc"}, {"group": "asc"}, {"raw": "asc"}]},
+                ],
+                "additionalProperties": false,
+            }}),
+            None,
+            None,
+        )
+        .expect("the contract is valid")
+        .data_contract_owned();
+    let document_type = contract.document_type_for_name("post").expect("post");
+    let mut before = windowed_document(document_type, 1, FILLED_AT, "first");
+    before.properties_mut().remove("note");
+
+    // The change enters `byNote` and moves to another group, in the same windows or in others
+    for moved_to in [FILLED_AT, FILLED_AT + 100 * SECOND] {
+        let mut after = windowed_document(document_type, 1, FILLED_AT, "second");
+        after.set_id(before.id());
+        after.properties_mut().remove("raw");
+        after.set_created_at(Some(moved_to));
+        after.set_revision(Some(2));
+
+        let changed = setup_drive_with_initial_state_structure(Some(platform_version));
+        apply_contract(&changed, &contract, platform_version);
+        create_document(&changed, &contract, &before, true, None, platform_version);
+        let transaction = changed.grove.start_transaction();
+        let operations = changed
+            .update_document_for_contract_operations(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentRefInfo((
+                            &after,
+                            StorageFlags::optional_default_as_cow(),
+                        )),
+                        owner_id: None,
+                    },
+                    contract: &contract,
+                    document_type,
+                },
+                &block_at(moved_to),
+                &mut None,
+                &mut None,
+                Some(&transaction),
+                platform_version,
+            )
+            .expect("the operations are built");
+        let prepaid: Credits = operations
+            .iter()
+            .map(|operation| match operation {
+                LowLevelDriveOperation::PreCalculatedFeeResult(fee) => fee.processing_fee,
+                _ => 0,
+            })
+            .sum();
+        changed
+            .apply_batch_low_level_drive_operations(
+                None,
+                Some(&transaction),
+                operations,
+                &mut vec![],
+                &platform_version.drive,
+            )
+            .expect("the change is applied");
+
+        // The trees of a document created as it is now, and nothing of what it was
+        let created = setup_drive_with_initial_state_structure(Some(platform_version));
+        apply_contract(&created, &contract, platform_version);
+        let price = prepaid_removal(&created, &contract, &after, false, platform_version);
+        create_document(&created, &contract, &after, true, None, platform_version);
+        let path = grid_path(&contract);
+        assert_eq!(
+            count_trees_below(&changed, &path, Some(&transaction), platform_version),
+            count_trees_below(&created, &path, None, platform_version),
+        );
+        let queued = queued_windows(&changed, Some(&transaction), platform_version);
+        if moved_to == FILLED_AT {
+            assert_eq!(queued.len(), 2);
+        } else {
+            // Every tree and queue entry the change makes is prepaid once, as for a creation
+            assert_eq!(queued.len(), 4);
+            assert_eq!(prepaid, price);
+        }
+    }
+}
+
 #[test]
 fn should_prepay_the_removal_of_every_tree_and_queue_entry_a_write_creates() {
     let platform_version = PlatformVersion::latest();

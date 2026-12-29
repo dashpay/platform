@@ -11,7 +11,7 @@ use super::*;
 
 mod generated_from_random_tests {
     use super::*;
-    use crate::execution::check_tx::{CheckTxInput, CheckTxLevel};
+    use crate::execution::check_tx::{CheckTxInput, CheckTxLevel, CheckTxResult};
     use crate::execution::engine::consensus_params_update::activation_consensus_params;
     use crate::execution::engine::order_rules::tests::{check, first_of, picks};
     use crate::platform_types::block_proposal::{BlockTransactions, NextTransaction, OrderedRun};
@@ -30,7 +30,7 @@ mod generated_from_random_tests {
     use dpp::dashcore_rpc::Error as CoreRpcError;
     use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
-    use dpp::document::Document;
+    use dpp::document::{Document, DocumentV0};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
     use dpp::platform_value::platform_value;
@@ -45,7 +45,7 @@ mod generated_from_random_tests {
     use dpp::state_transition::batch_transition::BatchTransitionV1;
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
-    use dpp::state_transition::proof_result::StateTransitionProofResult;
+    use dpp::state_transition::proof_result::{EntryState, StateTransitionProofResult, StateValue};
     use dpp::state_transition::split_form::RawStateTransition;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::get_data_contract_fixture;
@@ -70,10 +70,11 @@ mod generated_from_random_tests {
             "type": "object",
             "documentsMutable": true,
             "indices": [
-                { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
+                { "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] },
                 {
                     "name": "byRarityAndName",
-                    "properties": [{ "rarity": "asc" }, { "name": "asc" }]
+                    "properties": [{ "rarity": "asc" }, { "name": "asc" }],
+                    "skipIfAbsent": ["rarity"]
                 }
             ],
             "properties": {
@@ -146,25 +147,6 @@ mod generated_from_random_tests {
                 next_nonce: 1,
                 split: false,
             }
-        }
-
-        /// Stores the parameters that `InitChain` or the activation block would have, which the
-        /// check of a transition in the split form reads.
-        fn install_consensus_params(&self) {
-            let platform_version = PlatformVersion::latest();
-            let params =
-                activation_consensus_params(self.platform.config.network, platform_version)
-                    .expect("expected the parameters");
-            let transaction = self.platform.drive.grove.start_transaction();
-            self.platform
-                .store_consensus_params(&params, &transaction, platform_version)
-                .expect("expected to store the parameters");
-            self.platform
-                .drive
-                .grove
-                .commit_transaction(transaction)
-                .value
-                .expect("expected to commit");
         }
 
         /// Has the next transitions come from another identity. Returns the one before it.
@@ -407,6 +389,58 @@ mod generated_from_random_tests {
             .expect("expected the split form")
         }
 
+        /// Stores the consensus parameters that `InitChain` or the activation block would have
+        /// stored: check tx reads the limit of a witness from them.
+        fn install_consensus_params(&self) {
+            let platform_version = PlatformVersion::latest();
+            let params =
+                activation_consensus_params(self.platform.config.network, platform_version)
+                    .expect("expected the parameters");
+            let transaction = self.platform.drive.grove.start_transaction();
+            self.platform
+                .store_consensus_params(&params, &transaction, platform_version)
+                .expect("expected to store the parameters");
+            self.platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit the transaction");
+        }
+
+        /// What check tx says of `transition`, first and again, in the legacy and the split form.
+        async fn check_tx_results(
+            &self,
+            transition: &StateTransition,
+        ) -> Vec<(CheckTxResult, Vec<ConsensusError>)> {
+            let platform_version = PlatformVersion::latest();
+            self.install_consensus_params();
+            let state = self.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &self.platform.drive,
+                state: &state,
+                config: &self.platform.config,
+                core_rpc: &self.platform.core_rpc,
+            };
+            let legacy = transition.serialize_to_bytes().expect("expected bytes");
+            let split = self.split_form_of(&self.signed_for_split_form(transition).await);
+            let mut results = vec![];
+            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                for input in [
+                    CheckTxInput::Transaction(&legacy),
+                    CheckTxInput::Pair(&split),
+                ] {
+                    let checked = self
+                        .platform
+                        .check_tx(input, level, &platform_ref, platform_version)
+                        .expect("expected to check the transition");
+                    let result = checked.data.expect("expected a result");
+                    results.push((result, checked.errors));
+                }
+            }
+            results
+        }
+
         fn root_hash(&self, transaction: &Transaction) -> [u8; 32] {
             self.platform
                 .drive
@@ -515,7 +549,7 @@ mod generated_from_random_tests {
                     PlatformVersion::latest(),
                 )
                 .expect("expected the draw to run");
-            assert_eq!(drawn, 1);
+            assert_eq!(drawn.drawn, 1);
         }
 
         /// Proves the committed state `transition` wrote and verifies the proof as a client
@@ -661,6 +695,7 @@ mod generated_from_random_tests {
         schema["indices"] = platform_value!([{
             "name": "byRarityEachHour",
             "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+            "skipIfAbsent": ["rarity"],
             "timeRange": { "on": "$createdAt", "range": 3600, "step": 3600, "ttl": 3600 }
         }]);
         schema["required"] = platform_value!(["name", "$createdAt"]);
@@ -735,7 +770,6 @@ mod generated_from_random_tests {
     /// of others in the next. Among its own kind the one that pays more still comes first.
     #[tokio::test]
     async fn should_queue_a_create_with_a_random_value_behind_the_rest() {
-        let platform_version = PlatformVersion::latest();
         let mut plain_schema = card_schema();
         plain_schema["properties"]["rarity"]
             .remove("generatedFrom")
@@ -754,28 +788,10 @@ mod generated_from_random_tests {
             let mut transition = fixture.create_transition(data.clone(), 1).await;
             transition.set_user_fee_increase(fee_increase);
             let transition = fixture.send_as_given(transition, data).await;
-            let state = fixture.platform.state.load();
-            let platform_ref = PlatformRef {
-                drive: &fixture.platform.drive,
-                state: &state,
-                config: &fixture.platform.config,
-                core_rpc: &fixture.platform.core_rpc,
-            };
-            let legacy = transition.serialize_to_bytes().expect("expected bytes");
-            let split = fixture.split_form_of(&fixture.signed_for_split_form(&transition).await);
             let mut of_this_one = vec![];
-            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
-                for input in [
-                    CheckTxInput::Transaction(&legacy),
-                    CheckTxInput::Pair(&split),
-                ] {
-                    let result = fixture
-                        .platform
-                        .check_tx(input, level, &platform_ref, platform_version)
-                        .expect("expected to check the transition");
-                    assert!(result.is_valid(), "{:?}", result.errors);
-                    of_this_one.push(result.data.expect("expected a result").priority);
-                }
+            for (result, errors) in fixture.check_tx_results(&transition).await {
+                assert!(errors.is_empty(), "{errors:?}");
+                of_this_one.push(result.priority);
             }
             priorities.push(of_this_one);
         }
@@ -799,7 +815,7 @@ mod generated_from_random_tests {
 
     #[tokio::test]
     async fn should_refuse_a_wrong_typed_indexed_value_with_the_schema_and_bump_the_nonce() {
-        // The create prepays the entries the draw moves in `byRarityAndName`, which key its
+        // The create prepays the entries the draw adds to `byRarityAndName`, which key its
         // name: the prepayment is charged once the schema holds, so a name of the wrong type
         // meets the schema's paid refusal, which bumps the nonce, not an internal error
         let mut fixture = CardFixture::new();
@@ -1071,39 +1087,30 @@ mod generated_from_random_tests {
         }
     }
 
-    /// A card whose draw takes 32 units of work, the most a type may: its rarity, and its
-    /// entries in nine indexes of one to three properties.
+    /// A card whose draw takes 64 units of work, the most a type may: two for itself and its
+    /// rarity, two for its entry by rarity, and three for each of its entries by rarity in the
+    /// 20 windows it was created in.
     fn heavy_card_schema() -> Value {
         let mut schema = card_schema();
-        let index = |properties: &[&str]| {
-            let properties: Vec<Value> = properties
-                .iter()
-                .map(|property| platform_value!({ *property: "asc" }))
-                .collect();
-            platform_value!({ "name": format!("by{}", properties.len()), "properties": properties })
-        };
-        let mut indices: Vec<Value> = [
-            &["rarity"][..],
-            &["rarity", "name"],
-            &["name", "rarity"],
-            &["note", "rarity"],
-            &["rarity", "name", "note"],
-            &["rarity", "note", "name"],
-            &["name", "rarity", "note"],
-            &["note", "rarity", "name"],
-            &["name", "note", "rarity"],
-        ]
-        .into_iter()
-        .map(index)
-        .collect();
-        for (number, index) in indices.iter_mut().enumerate() {
-            index
-                .insert("name".to_string(), Value::Text(format!("index{number}")))
-                .expect("the index is a map");
-        }
+        let indices = platform_value!([
+            {
+                "name": "byRarity",
+                "properties": [{ "rarity": "asc" }],
+                "skipIfAbsent": ["rarity"]
+            },
+            {
+                "name": "byWindowAndRarity",
+                "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+                "timeRange": { "on": "$createdAt", "range": 72_000, "step": 3_600 },
+                "skipIfAbsent": ["rarity"]
+            }
+        ]);
         schema
-            .insert("indices".to_string(), Value::Array(indices))
+            .insert("indices".to_string(), indices)
             .expect("the schema is a map");
+        schema["required"]
+            .push(Value::Text("$createdAt".to_string()))
+            .expect("the required properties are a list");
         schema
     }
 
@@ -1228,18 +1235,21 @@ mod generated_from_random_tests {
         assert_eq!(first_of(platform, &[&create[0], &other], &[], &left_out), 1);
     }
 
-    /// So many creates of a card in one batch.
-    async fn batch_of(fixture: &mut CardFixture, count: u64, seed: u64) -> StateTransition {
-        let mut transitions = Vec::new();
-        for number in 0..count {
-            let card = CardFixture::card_data(None, None);
-            let create = fixture.create_transition(card, seed + number).await;
-            let StateTransition::Batch(create) = create else {
-                panic!("expected a batch");
-            };
-            let items = create.transitions_iter();
-            transitions.extend(items.map(|item| item.to_owned_transition()));
-        }
+    /// The items of `transitions` in one batch.
+    async fn in_one_batch(
+        fixture: &CardFixture,
+        transitions: Vec<StateTransition>,
+    ) -> StateTransition {
+        let transitions = transitions
+            .iter()
+            .flat_map(|transition| {
+                let StateTransition::Batch(batch) = transition else {
+                    panic!("expected a batch");
+                };
+                batch.transitions_iter()
+            })
+            .map(|item| item.to_owned_transition())
+            .collect();
         let mut batch: StateTransition = BatchTransition::V1(BatchTransitionV1 {
             owner_id: fixture.identity.id(),
             transitions,
@@ -1255,6 +1265,16 @@ mod generated_from_random_tests {
             .await
             .expect("expected to sign the batch");
         batch
+    }
+
+    /// So many creates of a card in one batch.
+    async fn batch_of(fixture: &mut CardFixture, count: u64, seed: u64) -> StateTransition {
+        let mut creates = Vec::new();
+        for number in 0..count {
+            let card = CardFixture::card_data(None, None);
+            creates.push(fixture.create_transition(card, seed + number).await);
+        }
+        in_one_batch(fixture, creates).await
     }
 
     /// No block could ever hold it, so it is refused before it is executed, and what a block can hold
@@ -1303,11 +1323,11 @@ mod generated_from_random_tests {
                 }
             }
         }
-        let platform = &fixture.platform;
-        for (batch, code) in [(&fits, 0), (&too_much, error.code())] {
-            let bytes = batch.serialize_to_bytes().expect("expected bytes");
-            for is_again in [false, true] {
-                assert_eq!(check(platform, &bytes, is_again).0, code);
+        for (batch, refusals) in [(&fits, vec![]), (&too_much, vec![error])] {
+            for (result, errors) in fixture.check_tx_results(batch).await {
+                assert_eq!(errors, refusals);
+                // One that fits comes after all that draw nothing, as a single create does
+                assert_eq!(result.priority < 0, errors.is_empty());
             }
         }
     }
@@ -1368,5 +1388,338 @@ mod generated_from_random_tests {
             assert_eq!(processed.valid_count(), fitting as usize);
             assert_eq!(processed.random_requests().len(), fitting as usize);
         }
+    }
+
+    /// The card `create` creates, as it is stored before its draw.
+    fn created_card(fixture: &CardFixture, create: &StateTransition) -> Document {
+        Document::V0(DocumentV0 {
+            id: created_document_id(create),
+            owner_id: fixture.identity.id(),
+            properties: CardFixture::card_data(None, None),
+            revision: Some(1),
+            ..Default::default()
+        })
+    }
+
+    /// The rarity of the card each item of the batch wrote, as the proof of the batch shows it:
+    /// `None` for a card that is gone, `Some(None)` for one that waits.
+    fn proved_rarities(proof_result: StateTransitionProofResult) -> Vec<Option<Option<u8>>> {
+        let StateTransitionProofResult::VerifiedBatchFinalState(state) = proof_result else {
+            panic!("expected the state the batch left, got {proof_result:?}");
+        };
+        state
+            .items
+            .iter()
+            .map(|item| match item.entries.as_slice() {
+                [entry] => match &entry.state {
+                    EntryState::Absent => None,
+                    EntryState::Value(StateValue::Document(card)) => Some(rarity_of(card)),
+                    other => panic!("expected a card, got {other:?}"),
+                },
+                other => panic!("expected one card for each item, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// A second batch in the block replaces, deletes and hands over what the first one created.
+    /// The block asks for one draw for each create, in the order of the items, and the next block
+    /// draws the value each card would have had alone, for whoever holds it then.
+    #[tokio::test]
+    async fn should_draw_for_each_create_of_a_batch_whatever_the_block_did_to_its_cards() {
+        let platform_version = PlatformVersion::latest();
+        let mut schema = card_schema();
+        schema
+            .insert("transferable".to_string(), Value::U8(1))
+            .expect("the schema is a map");
+        let mut fixture = CardFixture::with_card(schema);
+        let (holder, ..) = setup_identity(&mut fixture.platform, 959, dash_to_credits!(5));
+
+        let mut creates = vec![];
+        for seed in 0..4 {
+            let card = CardFixture::card_data(None, None);
+            creates.push(fixture.create_transition(card, 500 + seed).await);
+        }
+        let cards: Vec<Document> = creates
+            .iter()
+            .map(|create| created_card(&fixture, create))
+            .collect();
+        let changed = CardFixture::card_data(None, Some("changed"));
+        let mut changes = vec![fixture.replace_transition(&cards[1], changed).await];
+        let document_type = fixture
+            .contract
+            .document_type_for_name("card")
+            .expect("expected the card document type");
+        let deletion = BatchTransition::new_document_deletion_transition_from_document(
+            cards[2].clone(),
+            document_type,
+            &fixture.key,
+            fixture.next_nonce,
+            0,
+            None,
+            &fixture.signer,
+            platform_version,
+            None,
+        );
+        changes.push(deletion.await.expect("expected the deletion"));
+        let mut handed_over = cards[3].clone();
+        handed_over
+            .increment_revision()
+            .expect("expected the revision to increment");
+        let transfer = BatchTransition::new_document_transfer_transition_from_document(
+            handed_over,
+            document_type,
+            holder.id(),
+            &fixture.key,
+            fixture.next_nonce + 1,
+            0,
+            None,
+            &fixture.signer,
+            platform_version,
+            None,
+        );
+        changes.push(transfer.await.expect("expected the transfer"));
+        fixture.next_nonce += 2;
+
+        let created: Vec<Identifier> = cards.iter().map(|card| card.id()).collect();
+        let rarity_alone = |card: &Document| {
+            let mut card = card.clone();
+            fixture
+                .contract
+                .document_type_for_name("card")
+                .expect("expected the card document type")
+                .draw_pending_random_properties(&mut card, &SEED, platform_version)
+                .expect("expected to draw the rarity");
+            rarity_of(&card)
+        };
+        let expected: Vec<Option<u8>> = cards.iter().map(rarity_alone).collect();
+        assert!(expected.iter().all(Option::is_some));
+        let created_by = in_one_batch(&fixture, creates).await;
+        let changed_by = in_one_batch(&fixture, changes).await;
+        let block_info = blocks()[1];
+        let state = fixture.platform.state.load().as_ref().clone();
+        let split = [
+            fixture.signed_for_split_form(&created_by).await,
+            fixture.signed_for_split_form(&changed_by).await,
+        ];
+        fixture.split = true;
+        let of_split =
+            fixture.assert_block_leaves_out(&[&split[0], &split[1]], &[], &state, &block_info);
+        assert_eq!(of_split, created);
+        fixture.split = false;
+        let batches = [&created_by, &changed_by];
+        let of_legacy = fixture.assert_block_leaves_out(&batches, &[], &state, &block_info);
+        assert_eq!(of_legacy, created);
+
+        let commit = |transaction| {
+            let grove = &fixture.platform.drive.grove;
+            grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit the transaction");
+        };
+        let transaction = fixture.platform.drive.grove.start_transaction();
+        let processed = fixture.run_block(&batches, &state, &block_info, &transaction, false);
+        let asks = fixture
+            .platform
+            .store_random_requests(
+                processed.random_requests(),
+                &block_info,
+                &transaction,
+                platform_version,
+            )
+            .expect("expected to store the requests");
+        assert!(asks);
+        commit(transaction);
+        let waits = Some(None);
+        assert_eq!(
+            proved_rarities(fixture.verify_proof(&created_by)),
+            [waits, waits, None, waits]
+        );
+        assert_eq!(
+            proved_rarities(fixture.verify_proof(&changed_by)),
+            [waits, None, waits]
+        );
+
+        let transaction = fixture.platform.drive.grove.start_transaction();
+        let refusal = fixture
+            .platform
+            .draw_pending_random_requests(Some(&SEED), &transaction, platform_version)
+            .expect("expected the draw to run");
+        assert!(refusal.is_none());
+        commit(transaction);
+        let drawn: Vec<_> = expected.iter().copied().map(Some).collect();
+        assert_eq!(
+            proved_rarities(fixture.verify_proof(&created_by)),
+            [drawn[0], drawn[1], None, drawn[3]]
+        );
+        assert_eq!(
+            proved_rarities(fixture.verify_proof(&changed_by)),
+            [drawn[1], None, drawn[3]]
+        );
+
+        let stored: BTreeMap<Identifier, Document> = fixture
+            .stored_cards()
+            .into_iter()
+            .map(|card| (card.id(), card))
+            .collect();
+        assert_eq!(stored.len(), 3);
+        assert!(!stored.contains_key(&created[2]));
+        for number in [0, 1, 3] {
+            assert_eq!(rarity_of(&stored[&created[number]]), expected[number]);
+        }
+        let note = stored[&created[1]].get("note");
+        assert_eq!(note, Some(&Value::from("changed")));
+        assert_eq!(stored[&created[3]].owner_id(), holder.id());
+    }
+
+    /// No item of a batch can name the document an earlier one of it creates.
+    #[tokio::test]
+    async fn should_refuse_a_batch_that_deletes_the_card_it_creates() {
+        let mut fixture = CardFixture::new();
+        let card = CardFixture::card_data(None, None);
+        let create = fixture.create_transition(card, 650).await;
+        let deletion = BatchTransition::new_document_deletion_transition_from_document(
+            created_card(&fixture, &create),
+            fixture
+                .contract
+                .document_type_for_name("card")
+                .expect("expected the card document type"),
+            &fixture.key,
+            fixture.next_nonce,
+            0,
+            None,
+            &fixture.signer,
+            PlatformVersion::latest(),
+            None,
+        );
+        let deletion = deletion.await.expect("expected the deletion");
+        let batch = in_one_batch(&fixture, vec![create, deletion]).await;
+        let state = fixture.platform.state.load().as_ref().clone();
+        for proposing in [true, false] {
+            let transaction = fixture.platform.drive.grove.start_transaction();
+            let processed =
+                fixture.run_block(&[&batch], &state, &blocks()[1], &transaction, proposing);
+            assert_matches!(
+                processed.execution_results().as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(
+                        BasicError::DuplicateDocumentTransitionsWithIdsError(_)
+                    )
+                )]
+            );
+            assert!(processed.random_requests().is_empty());
+        }
+    }
+
+    /// A batch refused at a later item, after its first ones created their cards, asks for
+    /// nothing, and leaves the block its whole draw work.
+    #[tokio::test]
+    async fn should_ask_for_nothing_when_a_later_item_undoes_the_batch() {
+        let platform_version = PlatformVersion::latest();
+        let mut fixture = CardFixture::with_card(heavy_card_schema());
+        let limits = &platform_version.system_limits;
+        let fitting = limits.max_random_draw_work_per_block.expect("a limit")
+            / limits.max_random_draw_work_per_document.expect("a limit");
+        let mut items = vec![];
+        for (number, picked) in [None, None, Some(5)].into_iter().enumerate() {
+            let card = CardFixture::card_data(picked, None);
+            items.push(fixture.create_transition(card, 600 + number as u64).await);
+        }
+        let undone: Vec<Identifier> = items.iter().map(created_document_id).collect();
+        let batch = in_one_batch(&fixture, items).await;
+        let mut creates = vec![];
+        for number in 0..u64::from(fitting) {
+            let card = CardFixture::card_data(None, None);
+            creates.push(fixture.create_transition(card, 700 + number).await);
+        }
+        let state = fixture.platform.state.load().as_ref().clone();
+        let block_info = blocks()[1];
+        for split in [false, true] {
+            fixture.split = split;
+            let mut transitions = vec![];
+            for transition in std::iter::once(&batch).chain(&creates) {
+                transitions.push(match split {
+                    true => fixture.signed_for_split_form(transition).await,
+                    false => transition.clone(),
+                });
+            }
+            let transitions: Vec<&StateTransition> = transitions.iter().collect();
+            let roots = [true, false].map(|proposing| {
+                let transaction = fixture.platform.drive.grove.start_transaction();
+                let alone = fixture.run_block(
+                    &transitions[..1],
+                    &state,
+                    &block_info,
+                    &transaction,
+                    proposing,
+                );
+                assert_matches!(
+                    alone.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::PaidConsensusError {
+                        error: ConsensusError::BasicError(
+                            BasicError::DocumentPropertyNotGeneratedError(_)
+                        ),
+                        ..
+                    }]
+                );
+                assert!(alone.random_requests().is_empty());
+                let asks = fixture
+                    .platform
+                    .store_random_requests(
+                        alone.random_requests(),
+                        &block_info,
+                        &transaction,
+                        platform_version,
+                    )
+                    .expect("expected nothing to store");
+                assert!(!asks);
+
+                let transaction = fixture.platform.drive.grove.start_transaction();
+                let processed =
+                    fixture.run_block(&transitions, &state, &block_info, &transaction, proposing);
+                assert_eq!(processed.invalid_paid_count(), 1);
+                assert_eq!(processed.valid_count(), creates.len());
+                let asked: Vec<Identifier> = processed
+                    .random_requests()
+                    .iter()
+                    .map(|request| request.document_id)
+                    .collect();
+                let created: Vec<Identifier> = creates.iter().map(created_document_id).collect();
+                assert_eq!(asked, created);
+                assert!(undone.iter().all(|card| !asked.contains(card)));
+                fixture.root_hash(&transaction)
+            });
+            assert_eq!(roots[0], roots[1]);
+        }
+    }
+
+    /// Every create of a batch pays for its own draw and seed.
+    #[tokio::test]
+    async fn should_charge_each_create_of_a_batch_for_its_draw() {
+        let platform_version = PlatformVersion::latest();
+        let mut plain_schema = card_schema();
+        plain_schema["properties"]["rarity"]
+            .remove("generatedFrom")
+            .expect("expected to remove the function");
+        let count = 3;
+        let mut fees = vec![];
+        for schema in [plain_schema, card_schema()] {
+            let mut fixture = CardFixture::with_card(schema);
+            let batch = batch_of(&mut fixture, count, 800).await;
+            let state = fixture.platform.state.load().as_ref().clone();
+            let transaction = fixture.platform.drive.grove.start_transaction();
+            let processed = fixture.run_block(&[&batch], &state, &blocks()[1], &transaction, false);
+            assert_eq!(processed.valid_count(), 1);
+            fees.push(processed.aggregated_fees().processing_fee);
+        }
+        let schedule = &platform_version.fee_version.random_draw;
+        let work = CardFixture::new()
+            .contract
+            .document_type_for_name("card")
+            .expect("expected the card document type")
+            .random_draw_work();
+        let draw = u64::from(work) * schedule.draw_processing_per_work + schedule.seed_price;
+        assert!(fees[1] - fees[0] >= count * draw, "{fees:?}");
+        assert!(fees[1] - fees[0] < (count + 1) * draw, "{fees:?}");
     }
 }

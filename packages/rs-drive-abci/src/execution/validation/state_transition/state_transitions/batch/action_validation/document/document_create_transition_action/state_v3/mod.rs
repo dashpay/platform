@@ -233,7 +233,7 @@ mod tests {
             schema
                 .insert(
                     "indices".to_string(),
-                    platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }]),
+                    platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }]),
                 )
                 .expect("the schema is a map");
         }

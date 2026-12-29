@@ -36,6 +36,7 @@ pub enum WasmSdkErrorKind {
     ContextProviderError,
     Cancelled,
     StaleNode,
+    RandomValuesNotWritten,
     StateTransitionBroadcastError,
     NonceOverflow,
     IdentityNonceNotFound,
@@ -348,6 +349,12 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             Cancelled(msg) => Self::new(WasmSdkErrorKind::Cancelled, msg, None, retriable),
+            RandomValuesNotWritten(_) => Self::new(
+                WasmSdkErrorKind::RandomValuesNotWritten,
+                err.to_string(),
+                None,
+                retriable,
+            ),
             StaleNode(e) => Self::new(WasmSdkErrorKind::StaleNode, e.to_string(), None, retriable),
             StateTransitionBroadcastError(e) => WasmSdkError::from(e),
             NonceOverflow(nonce) => Self::new(
@@ -557,6 +564,7 @@ impl WasmSdkError {
             K::ContextProviderError => "ContextProviderError",
             K::Cancelled => "Cancelled",
             K::StaleNode => "StaleNode",
+            K::RandomValuesNotWritten => "RandomValuesNotWritten",
             K::StateTransitionBroadcastError => "StateTransitionBroadcastError",
             K::NonceOverflow => "NonceOverflow",
             K::IdentityNonceNotFound => "IdentityNonceNotFound",

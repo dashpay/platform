@@ -238,3 +238,27 @@ fn should_refuse_an_update_that_changes_the_width_of_the_sums() {
     .expect("expected another narrow type");
     assert_eq!(width_change_message(&narrow, &also_narrow), None);
 }
+
+/// A type entering only some of its indexes keeps the levels of all of them, their sums' width
+/// included.
+#[test]
+fn should_keep_the_index_levels_of_a_type_entering_only_some_indexes() {
+    for maximum in [LIMIT, LIMIT + 1] {
+        let document_type = parse(tip_schema(
+            amount(Some(0), Some(maximum)),
+            summed_by_the_type(),
+            summed_by_the_index(),
+        ))
+        .unwrap_or_else(|error| panic!("0..{maximum} must register: {error:?}"));
+        for enters in [true, false] {
+            let entering = document_type
+                .as_ref()
+                .entering_only_indexes(|_| enters, PlatformVersion::latest())
+                .expect("the levels are built");
+            assert_eq!(index_marks(&entering), index_marks(&document_type));
+            if enters {
+                assert_eq!(entering.index_structure(), document_type.index_structure());
+            }
+        }
+    }
+}

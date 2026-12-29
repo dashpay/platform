@@ -14,7 +14,9 @@ pub mod v1;
 #[derive(Clone, Debug, Encode, Decode, Default, PartialEq, Eq)]
 pub struct FeeRandomDrawVersion {
     /// The credits each unit of draw work costs (`DocumentTypeBasicMethods::random_draw_work`):
-    /// the processing of drawing a value, or of one level of an index entry the draw moves.
+    /// a share of the processing that writes the document again with its values, adds it to the
+    /// indexes holding them, refreshes its entries in the others and reads the documents its
+    /// indexes take values from.
     pub draw_processing_per_work: u64,
     /// The flat credits each create of a drawing type pays for the seed. One create makes the
     /// quorum sign it and the next block wait for it, so every create pays the whole price, with

@@ -1631,6 +1631,52 @@ mod tests {
         }
     }
 
+    /// The next block writes the indexes that have a value which it draws, and later changes write all.
+    #[test]
+    fn should_not_count_for_a_new_document_what_its_draw_writes() {
+        let index = |name: &str, properties: [&str; 2], skips: bool| {
+            let properties = properties.map(|property| json!({ property: "asc" }));
+            match skips {
+                true => {
+                    json!({ "name": name, "properties": properties, "skipIfAbsent": ["drawn"] })
+                }
+                false => json!({ "name": name, "properties": properties }),
+            }
+        };
+        let content = json!({
+            "$formatVersion": "1", "id": Identifier::from([9; 32]),
+            "ownerId": Identifier::from([9; 32]), "version": 1,
+            "documentSchemas": { "card": {
+                "type": "object", "ttl": 3_600,
+                "properties": {
+                    "tag": { "type": "string", "maxLength": 9, "position": 0 },
+                    "drawn": {
+                        "type": "integer", "minimum": 1, "maximum": 9, "position": 1,
+                        "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                    },
+                },
+                "indices": [
+                    index("plain", ["$ownerId", "tag"], false),
+                    index("first", ["drawn", "tag"], true),
+                    index("last", ["tag", "drawn"], true),
+                ],
+                "required": ["tag", "$createdAt"], "additionalProperties": false,
+            } },
+        });
+        let contract = DataContract::from_json(content, true, PlatformVersion::latest()).unwrap();
+        let card = contract.document_type_for_name("card").unwrap();
+        let sent = BTreeMap::from([("tag".to_string(), Value::Text("a".to_string()))]);
+        let new = IndexLevels::of_new_document(&contract, card, Some(&sent));
+        assert_eq!(new, levels(2, 0));
+        let changed = IndexLevels::of_changed_document(card, Some(&sent));
+        assert_eq!(changed, levels(6, 6));
+        assert_eq!(
+            own_levels(card, Some(&sent)),
+            6,
+            "what a later block deletes"
+        );
+    }
+
     /// Nothing is written there, as far as the transition tells which values the document has.
     #[test]
     fn should_not_count_an_index_that_leaves_the_document_out() {
@@ -1970,10 +2016,8 @@ mod tests {
         let usual = in_an_order(1, 3);
         let go = version.system_limits.max_time_range_ttl_drops_per_block;
         assert!(usual <= go.unwrap().into(), "{usual}");
-        // The next block files a document anew under a value that it draws. The least such index has
-        // two levels, whose five trees may all be new again, and one more counts. An index that leaves
-        // out what has no value gets those five only from the draw, and the creation counts all eleven.
-        let come = u64::from(in_an_order(2, 11)) + most_trees(version).div_ceil(LONG_TURNS);
+        // What the draw of a value makes in the next block counts with the creation, as often as it comes.
+        let come = u64::from(usual) + most_trees(version).div_ceil(LONG_TURNS);
         let go = version
             .system_limits
             .max_time_range_ttl_drops_per_late_block;

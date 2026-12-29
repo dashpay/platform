@@ -2571,6 +2571,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         | dash_sdk::Error::TotalCreditsNotFound
         | dash_sdk::Error::EpochNotFound
         | dash_sdk::Error::TimeoutReached(..)
+        | dash_sdk::Error::RandomValuesNotWritten(_)
         | dash_sdk::Error::AlreadyExists(_)
         | dash_sdk::Error::InvalidCreditTransfer(_)
         | dash_sdk::Error::NonceOverflow(_)
