@@ -163,6 +163,10 @@ def plan(tier, base, changed, rust_packages):
         "js": off_push("js"),
         "js-everything": off_push("js-everything"),
         "js-dependencies": off_push("js-dependencies"),
+        "wasm-optimization": off_push(
+            "wasm-optimization", "js-everything", "js-dependencies",
+            "platform-test-suite", "dashmate-network", "e2e", "functional",
+        ),
         "platform-test-suite": platform_test_suite,
         "dashmate-e2e": dashmate,
         "functional": off_push("functional"),
