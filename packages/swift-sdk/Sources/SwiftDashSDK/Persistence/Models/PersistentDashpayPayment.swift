@@ -5,12 +5,10 @@ import SwiftData
 /// the Rust-side `PaymentEntry` map on a `ManagedIdentity`
 /// (`dashpay_payments`, keyed by txid).
 ///
-/// Unlike the contact-request rows this model is **not** populated by
-/// the persister callback. The Rust persister doesn't project payment
-/// history; rows are refreshed on demand from the
-/// `managed_identity_get_dashpay_payments` FFI getter via
-/// `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`,
-/// which upserts here so the UI can `@Query` payments reactively.
+/// Written by the persister callback `on_persist_dashpay_payments_fn`
+/// alone. `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`
+/// has Rust send the history through it again. A second writer could
+/// store a confirmation that a chain fork took back.
 ///
 /// One row per `(network, owner, txid)` — the Rust map is keyed by
 /// txid per identity, scoped by network so two networks don't collide
