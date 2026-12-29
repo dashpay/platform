@@ -312,6 +312,17 @@ class FullCiWorkflowTest(unittest.TestCase):
 
 
 class WiringTest(unittest.TestCase):
+    def test_should_check_out_every_source_mounted_for_the_debian_installer(self):
+        job = WORKFLOW.split("\n  dashmate-debian-installer:\n", 1)[1].split("\n  ci-script-tests:", 1)[0]
+        checkout = job.split("sparse-checkout: |\n", 1)[1].split("\n      - uses:", 1)[0]
+        directories = [Path(line.strip()) for line in checkout.splitlines()]
+        script = ROOT / "scripts/release/test_dashmate_deb.sh"
+        sources = re.findall(r"/source/([\w./-]+)", script.read_text())
+        self.assertTrue(sources)
+        for source in [script.relative_to(ROOT), *map(Path, sources)]:
+            with self.subTest(source=source):
+                self.assertTrue(any(source.is_relative_to(directory) for directory in directories))
+
     def test_should_define_every_filter_the_plan_reads(self):
         source = (ROOT / ".github/scripts/ci-tier.py").read_text()
         read = {name for call in re.findall(r"(?:when|off_push)\(([^)]*)\)", source) for name in re.findall(r'"([^"]+)"', call)}
