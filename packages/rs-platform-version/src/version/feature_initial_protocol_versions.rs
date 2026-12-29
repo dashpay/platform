@@ -141,4 +141,4 @@ pub const PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 1
 /// tables decide that. This is only the version the refusal names as the one to reach: the
 /// first after the protocol versions that exist. The change that selects fee shares in a
 /// protocol version's tables sets this to that version.
-pub const CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 17;
+pub const CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 18;
