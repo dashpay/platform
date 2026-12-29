@@ -37,6 +37,41 @@ use std::ptr;
 /// [`platform_address_wallet_transfer_typed`], whose outputs carry an
 /// address of any type; it also serves P2PKH outputs before 16.
 ///
+/// The transfer is a pending operation of the wallet
+/// (`platform_wallet_manager_pending_operations`): its signed bytes are
+/// kept before they are first sent, the same bytes are sent again after a
+/// restart, and the host hears through `on_pending_operation_resolved_fn`
+/// when its outcome is proved. While its outcome is not known it holds its
+/// account, against another transfer, and the addresses it takes from,
+/// against every spend of the wallet. So besides its own errors a transfer
+/// answers:
+///
+/// - `ErrorPendingOperationInProgress` (101): an earlier transfer from this
+///   account, or an earlier spend from one of the named inputs, was sent and
+///   its outcome is not known yet. With `Auto` inputs an earlier spend from
+///   any address of the account counts, so that the same payment made again
+///   does not go out from other addresses. Nothing was signed.
+/// - `ErrorEarlierOperationExecuted` (102): an earlier transfer from this
+///   account turns out to have executed. Nothing was signed; calling again
+///   transfers again.
+/// - `ErrorPendingOperationStore` (103): the operation could not be
+///   recorded, so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier transfer from this
+///   account was closed by this call with nothing to show whether it
+///   executed. Nothing was signed. The refusal is made once; calling again
+///   transfers.
+///
+/// An error whose delivery class is "maybe sent" usually leaves the
+/// operation open, a node's own refusal included: the host must not transfer
+/// again on its own, and a second call is refused with 101 until the first
+/// is resolved. The class does not say whether the record is open; the
+/// pending-operations list does.
+///
+/// On success `out_changeset` is empty when the result of the transfer
+/// brought no balances and other proved reads showed that it executed. The
+/// wallet's own balances are then right, or become so with the next sync.
+///
 /// Free result with `platform_address_wallet_free_changeset`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -198,6 +233,9 @@ unsafe fn transfer_to_p2pkh_outputs(
 /// The inputs are spent as on [`platform_address_wallet_transfer`]: from
 /// P2PKH addresses only. To spend from the wallet's own P2PQKH addresses use
 /// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
+///
+/// It is a pending operation of the wallet, and answers for it, as
+/// [`platform_address_wallet_transfer`] does.
 ///
 /// Free result with `platform_address_wallet_free_changeset`.
 ///
@@ -394,7 +432,9 @@ unsafe fn transfer_to_typed_outputs(
 /// network does not have the address type for, when the mnemonic is not this
 /// wallet's, and when the wallet was removed before the transfer was sent:
 /// before the call, while the mnemonic was read or while the host signed. A
-/// removal after the last signature waits for the transfer to finish. A
+/// removal that comes during the send waits for the send, and not for its
+/// result. The transfer is a pending operation of the wallet, and answers for
+/// it, as [`platform_address_wallet_transfer`] does. A
 /// mnemonic that cannot be read stops the transfer as well, with `Unknown`,
 /// as every failure at this boundary. For a P2PQKH input where the address
 /// type is missing the code says why: `ErrorProtocolVersionNotActive` (70)
@@ -936,13 +976,18 @@ mod tests {
         result
     }
 
-    /// The mock SDK answers the nonce lookup and no broadcast, so a transfer
-    /// that was signed for every input fails at the broadcast.
-    fn assert_signed_and_broadcast(result: &PlatformWalletFFIResult) {
+    /// The mock SDK answers the nonce lookup, and neither the broadcast nor
+    /// the result wait, so a transfer that was signed for every input is sent
+    /// and its outcome stays unknown.
+    fn assert_signed_and_sent(result: &PlatformWalletFFIResult) {
         let message = message(result);
         assert!(
-            message.contains("BroadcastStateTransitionRequest"),
+            message.contains("WaitForStateTransitionResultRequest"),
             "{message}"
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
         );
     }
 
@@ -960,9 +1005,46 @@ mod tests {
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
         let result = transfer_with_resolver(&wallet, Some(&[own, classical]), &signer, &resolver);
-        assert_signed_and_broadcast(&result);
+        assert_signed_and_sent(&result);
         assert_eq!(resolver.asked(), 1);
         assert_eq!(signer.asked(), vec![vec![0x11; 20]]);
+    }
+
+    /// While the outcome of a transfer is not known, the next one from the
+    /// account answers with the code of a pending operation, as not sent, and
+    /// the host is not asked to sign it.
+    #[test]
+    fn should_refuse_a_second_transfer_while_the_outcome_of_the_first_is_not_known() {
+        let sdk = mock_sdk();
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+        let classical = PlatformAddress::P2pkh([0x11; 20]);
+        let other = PlatformAddress::P2pkh([0x12; 20]);
+        for address in [classical, other] {
+            expect_balances(&sdk, &[(address, FUNDED)]);
+        }
+        let resolver = CountingResolver::new(None);
+        let sent = transfer_with_resolver(
+            &wallet,
+            Some(&[classical]),
+            &HostSigner::default(),
+            &resolver,
+        );
+        assert_signed_and_sent(&sent);
+
+        let signer = HostSigner::default();
+        let refused = transfer_with_resolver(&wallet, Some(&[other]), &signer, &resolver);
+
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+            "{}",
+            message(&refused)
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(signer.asked().is_empty());
     }
 
     /// With the inputs left to the wallet, its `P2pqkh` addresses are
@@ -983,7 +1065,7 @@ mod tests {
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
         let result = transfer_with_resolver(&wallet, None, &signer, &resolver);
-        assert_signed_and_broadcast(&result);
+        assert_signed_and_sent(&result);
         assert_eq!(resolver.asked(), 1);
         assert!(signer.asked().is_empty());
     }
@@ -1002,7 +1084,7 @@ mod tests {
             let signer = HostSigner::default();
             let resolver = CountingResolver::new(None);
             let result = transfer_with_resolver(&wallet, Some(&[classical]), &signer, &resolver);
-            assert_signed_and_broadcast(&result);
+            assert_signed_and_sent(&result);
             assert_eq!(resolver.asked(), 0);
             assert_eq!(signer.asked(), vec![vec![0x11; 20]]);
         }
@@ -1215,7 +1297,7 @@ mod tests {
     fn should_refuse_malformed_arguments_before_the_mnemonic_is_read() {
         let wallet = wallet_over(mock_sdk(), p2pqkh_storing_persister());
         let own = wallet.p2pqkh_addresses()[0].address().to_bytes();
-        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
         let host = HostSigner::default();
         let signer = host.handle();
         let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));

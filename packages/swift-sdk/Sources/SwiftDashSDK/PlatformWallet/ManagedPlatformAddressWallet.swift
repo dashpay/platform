@@ -431,6 +431,21 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// The signer must be able to sign for the auto-selected inputs — i.e.
     /// the `KeychainSigner` resolves their derivation paths via SwiftData + the
     /// wallet mnemonic (the `0xFF` branch in `KeychainSigner.swift`).
+    ///
+    /// The transfer is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`). While its
+    /// outcome is not known, a second transfer from the same account, and any
+    /// spend from an address it takes from, throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier transfer from
+    /// this account turned out to have executed; calling again transfers
+    /// again. After an error whose `payment` class is `.maybeSent`, a node's
+    /// own refusal included, do not transfer again until the operation is
+    /// resolved or the user gives up on it.
+    ///
+    /// Returns the addresses that changed. It is empty when the transfer was
+    /// proved to have executed by other means than its result, which alone
+    /// brings the balances: the wallet's rows hold them all the same.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,
@@ -552,7 +567,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// credited. Inputs are chosen and signed as for the fixed-size overload.
     /// Those are P2PKH addresses only;
     /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`
-    /// spends from the wallet's P2PQKH ones too.
+    /// spends from the wallet's P2PQKH ones too. It is a pending operation of
+    /// the wallet as that overload is, with the same errors and the same
+    /// return.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,

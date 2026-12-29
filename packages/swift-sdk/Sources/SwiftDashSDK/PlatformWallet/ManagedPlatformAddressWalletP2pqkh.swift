@@ -289,6 +289,13 @@ extension ManagedPlatformAddressWallet {
     /// Returns the P2PKH addresses that changed, and never a P2PQKH one, as
     /// `UpdatedBalance` cannot hold it. Read `p2pqkhAddresses()` after the
     /// call for the new balances of those.
+    ///
+    /// The transfer is one of the wallet's pending operations, as
+    /// `transfer(accountIndex:outputs:signer:)` is: while an earlier transfer
+    /// from the account, or an earlier spend from an address it would take
+    /// from, has no known outcome, it throws
+    /// `PlatformWalletError.pendingOperationInProgress`. With `inputs` nil an
+    /// earlier spend from any address of the account counts.
     @discardableResult
     public func transferWithP2pqkh(
         accountIndex: UInt32,
