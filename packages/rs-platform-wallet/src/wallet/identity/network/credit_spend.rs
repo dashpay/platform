@@ -13,9 +13,7 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{Identifier, IdentityNonce};
-use dpp::state_transition::proof_result::{
-    StateTransitionProofGuarantee, StateTransitionProofResult,
-};
+use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionBaseStructureValidation};
 use dpp::version::PlatformVersion;
@@ -26,9 +24,9 @@ use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationKind};
 use crate::outbox::record::{IntentKey, OperationId};
-use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
+use crate::outbox::{Reservation, SentDelivery};
 use crate::wallet::PlatformWallet;
-use crate::write_evidence::{split_wait, WaitResult, WriteStep};
+use crate::write_evidence::{WaitResult, WriteStep};
 use crate::WalletResult;
 
 /// A spend of an identity's credits that the wallet keeps as a pending operation.
@@ -164,7 +162,8 @@ pub(crate) struct SentCreditSpend {
 /// What the network answered a spend it was handed. No answer closes the record.
 pub(crate) enum SpendAnswer {
     /// Platform's rules refused it at the first node it reached, and no dispatch before that
-    /// one may have been delivered ([`Sent::refusal`]). Its result was not waited for.
+    /// one may have been delivered ([`crate::outbox::Sent::refusal`]). Its result was not waited
+    /// for.
     RefusedOnArrival(dash_sdk::Error),
     /// What the result wait answered, or why there is no result. What its proof tells of the
     /// spend is for the operation's kind to say.
@@ -344,19 +343,12 @@ impl IdentityWallet {
         )?)
     }
 
-    /// Send a signed spend through the wallet's pending operations
-    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result.
-    ///
-    /// The transition's exact bytes are stored, and its record marked dispatched, before the
-    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for
-    /// a removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
-    /// caller must not hold it.
+    /// Send a signed spend through the pending operations of `wallet`, which this identity wallet
+    /// belongs to, and wait for its result ([`PlatformWallet::send_recorded_and_wait`]).
     ///
     /// What the wait answered is returned, not judged: the result proof shows the balance of the
     /// identity that paid, not that this transition executed, which only the receipt that may
-    /// come with it does. [`crate::outbox::Outbox::resolve`] alone closes the record. A node that
-    /// refused the transition is not waited on when its refusal is the reason the send ended
-    /// ([`result_unless_refused`]).
+    /// come with it does.
     pub(crate) async fn send_signed_credit_spend(
         &self,
         wallet: &PlatformWallet,
@@ -369,85 +361,29 @@ impl IdentityWallet {
             settings,
             reservation,
         } = signed;
-        let noun = spend.noun();
-        let operation = reservation.id();
-        let sent = self
-            .core
-            .outbox
-            .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
-            .await;
-        let (delivery, refusal) = match sent {
-            Ok(Sent {
-                id,
-                hash,
-                delivery,
-                refusal,
-            }) => {
-                if id != operation || hash != raw.id() {
-                    return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                        "the recorded {noun} does not match the submission"
-                    ))));
-                }
-                (delivery, refusal)
-            }
-            Err(SendError::NeverSent(error)) => return Err(spend.failure(error).before_dispatch()),
-            Err(SendError::WalletRemoved) => {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.core.wallet_id,
-                )))
-            }
-            Err(
-                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
-            ) => {
-                return Err(
-                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
-                )
-            }
-            // Nothing was sent, but the record stays and its bytes may be sent later: not a
-            // transition that never left the wallet, and no result to wait for now.
-            Err(SendError::NotWithdrawn { never_sent, store }) => {
-                tracing::warn!(%operation, error = %store,
-                    "an unsent {noun} could not be withdrawn from the pending operations; \
-                     it may be sent later");
-                return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                    "the {noun} was not sent ({never_sent}), but its record could not be \
-                     withdrawn and its bytes may be sent later"
-                ))));
-            }
-            Err(SendError::StoreAfterDispatch(error)) => (
-                SentDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string())),
-                None,
-            ),
-        };
-        let answer = result_unless_refused(operation, noun, delivery, refusal, || async {
-            self.core
-                .sdk
-                .wait_for_raw_outcome_in_version(
-                    &raw,
-                    StateTransitionProofGuarantee::AffectedState,
-                    settings,
-                    version,
-                )
-                .await
-                .map(|wait| {
-                    let (result, wait) = split_wait(wait);
-                    WaitedResult { result, wait }
-                })
-        })
-        .await;
+        let (operation, answer) = wallet
+            .send_recorded_and_wait(
+                reservation,
+                &raw,
+                settings,
+                spend.noun(),
+                |error| spend.failure(error),
+                version,
+            )
+            .await?;
         Ok(SentCreditSpend { operation, answer })
     }
 }
 
 /// What a sent spend was answered: its result, from `wait`, or the refusal its send ended with.
 ///
-/// `wait` does not run when `refusal` is the reason the send ended ([`Sent::refusal`]): the only
-/// node the bytes reached answered with it, so no node holds a result to wait for. The answer is
-/// not proved, so the record stays as it is.
+/// `wait` does not run when `refusal` is the reason the send ended
+/// ([`crate::outbox::Sent::refusal`]): the only node the bytes reached answered with it, so no
+/// node holds a result to wait for. The answer is not proved, so the record stays as it is.
 ///
 /// A refusal that is not the reason can be the effect of an earlier dispatch that was delivered
 /// (the nonce it used), so it is not the answer, and the result is waited for.
-async fn result_unless_refused<Fut>(
+pub(crate) async fn result_unless_refused<Fut>(
     operation: OperationId,
     noun: &str,
     delivery: SentDelivery,
