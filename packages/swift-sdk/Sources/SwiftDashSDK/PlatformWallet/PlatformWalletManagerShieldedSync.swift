@@ -118,7 +118,7 @@ public enum ShieldedSpendAmount: Sendable, Equatable {
 
 /// A shielded spend planned before it is confirmed
 /// (`PlatformWalletManager.shieldedPlanSpend`): the notes Rust would select
-/// now, by count and digest, and their exact fee. All amounts are credits.
+/// now, by count, digest and nullifiers, and their exact fee. All amounts are credits.
 /// Pass it as `plan:` to the spend to run exactly this plan; the spend throws
 /// `PlatformWalletError.shieldedPlanChanged` when the notes moved since.
 public struct ShieldedSpendPlan: Sendable, Equatable {
@@ -146,8 +146,11 @@ public struct ShieldedSpendPlan: Sendable, Equatable {
     public let noteCount: UInt32
     /// 32 bytes naming the selection; opaque to the host.
     public let digest: Data
-    /// The nullifiers of the selected notes, 32 bytes each, sorted: what the
-    /// spend's History row lists as spent (compare as sets).
+    /// The nullifiers of the selected notes, 32 bytes each, sorted and without
+    /// repeats. The History row recorded as this plan's spend runs lists the
+    /// same set. A retry after a failed send selects the same notes, so more
+    /// than one row can list it; a row rebuilt by a later sync lists only some
+    /// of them, or none.
     public let nullifiers: [Data]
 }
 

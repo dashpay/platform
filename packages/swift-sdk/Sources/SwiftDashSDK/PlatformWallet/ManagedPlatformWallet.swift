@@ -3447,7 +3447,7 @@ extension ManagedPlatformWallet {
 
     /// Prefix-search DPNS documents on Platform.
     ///
-    /// `limit == 0` defers to the SDK's default cap (currently 10).
+    /// `limit == 0` defers to the SDK's default cap (currently 100).
     public func searchDpnsNames(
         prefix: String,
         limit: UInt32 = 0
