@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   isDashSdkError,
+  receivedShieldedPayments,
   shieldedDefaultAddress,
   shieldedTransfer,
 } from '@dashevo/react-native-sdk';
@@ -107,13 +108,26 @@ export function paymentsOfContact(
   );
 }
 
+/** Whose address each payment was paid to, by its note commitment. */
+export function originsOf(
+  received: ReceivedShieldedPayments | null,
+): ReadonlyMap<string, string> {
+  return new Map(
+    received?.payments.map(({ noteCommitment, paidTo }) => [
+      noteCommitment,
+      originText(paidTo),
+    ]),
+  );
+}
+
 /**
- * Whose address a received activity entry was paid to, `null` for any other entry
- * and where the wallet does not say one for all of it: an older version put
- * several payments in one entry, beside the sum of them.
+ * Whose address a received activity entry was paid to, by `byNote`
+ * ({@link originsOf}). `null` for any other entry and where the wallet does not
+ * say one for all of it: an older version put several payments in one entry,
+ * beside the sum of them.
  */
 export function originOfEntry(
-  received: ReceivedShieldedPayments | null,
+  byNote: ReadonlyMap<string, string>,
   entry: ShieldedActivityEntry,
 ): string | null {
   // 2: received
@@ -121,12 +135,7 @@ export function originOfEntry(
     return null;
   }
   const origins = new Set(
-    entry.noteCommitments.map(note => {
-      const payment = received?.payments.find(
-        ({ noteCommitment }) => noteCommitment === note,
-      );
-      return payment === undefined ? null : originText(payment.paidTo);
-    }),
+    entry.noteCommitments.map(note => byNote.get(note) ?? null),
   );
   const [origin = null] = origins;
   return origins.size === 1 ? origin : null;
@@ -147,18 +156,24 @@ export function balanceText(balance: ShieldedIdentityBalance | null): string {
 }
 
 /**
- * Credits of `account` that a payment holds which is not settled yet, `null` where
- * none are. The private balance leaves them out, and they are not gone.
+ * What a payment that is not settled yet holds of `account`, `null` where none
+ * does. The private balance leaves it out, and it is not gone. Without a balance of
+ * the account in `state` it is not known, which is not none.
  */
-export function reservedOf(
+export function reservedText(
   state: ShieldedBalanceState | undefined,
   account: number,
 ): string | null {
-  const credits =
+  const known =
     state?.kind === 'ready'
-      ? state.accounts.find(row => row.account === account)?.reservedCredits
+      ? state.accounts.find(row => row.account === account && row.established)
       : undefined;
-  return credits === undefined || credits === '0' ? null : credits;
+  if (known === undefined) {
+    return 'Not known yet';
+  }
+  return known.reservedCredits === '0'
+    ? null
+    : creditsToDash(known.reservedCredits);
 }
 
 /** Why nothing can be moved although there is a balance, `null` where that is not so. */
@@ -188,11 +203,14 @@ export type MoveState = { amount: string } & (
 /** The moves of one wallet since the app started. */
 interface WalletMoves {
   current: MoveState | null;
-  /** How many were sent, or may have been. A balance read before one is out of date. */
-  sent: number;
+  /**
+   * Another number once what was read before is out of date: a move was sent, or may
+   * have been, one on hold was released, or the wallet says another amount.
+   */
+  generation: number;
 }
 
-const NO_MOVES: WalletMoves = { current: null, sent: 0 };
+const NO_MOVES: WalletMoves = { current: null, generation: 0 };
 
 let moves: ReadonlyMap<string, WalletMoves> = new Map();
 const listeners = new Set<() => void>();
@@ -227,27 +245,31 @@ export function useMoves(walletId: string): WalletMoves {
   return useSyncExternalStore(subscribe, () => movesOf(walletId));
 }
 
-/** The user checked the move that may have been sent. */
+/** The user checked the move that may have been sent. What was read meanwhile has to be read again. */
 export function releaseMove(walletId: string) {
-  if (movesOf(walletId).current?.kind === 'held') {
-    update(walletId, { current: null });
+  const { current, generation } = movesOf(walletId);
+  if (current?.kind === 'held') {
+    update(walletId, { current: null, generation: generation + 1 });
   }
 }
 
 /**
  * Sends `amount`, the `movableCredits` the user was shown, from the identity's
  * `account` to the wallet's own shielded address: a shielded transfer, so that
- * neither the amount nor the destination becomes public. One that may have been
- * sent holds the wallet's next move.
+ * neither the amount nor the destination becomes public. Nothing is sent when the
+ * wallet says another amount by now. One that may have been sent holds the wallet's
+ * next move.
  */
 export async function movePrivateBalance({
   managerId,
   walletId,
+  identityId,
   account,
   amount,
 }: {
   managerId: string;
   walletId: string;
+  identityId: string;
   account: number;
   amount: string;
 }): Promise<void> {
@@ -258,7 +280,7 @@ export async function movePrivateBalance({
   }
   update(walletId, { current: { kind: 'running', amount } });
   let after: MoveState | null = null;
-  let isSent = false;
+  let isOutdated = false;
   try {
     const recipient = await shieldedDefaultAddress(
       managerId,
@@ -268,7 +290,17 @@ export async function movePrivateBalance({
     if (recipient === null) {
       throw new Error("The wallet's shielded balance is not set up yet.");
     }
-    isSent = true;
+    const { movableCredits } = await receivedShieldedPayments(
+      managerId,
+      walletId,
+      identityId,
+    );
+    isOutdated = true;
+    if (movableCredits !== amount) {
+      throw new Error(
+        'What can be moved changed since it was read, so nothing was sent. Read it again.',
+      );
+    }
     try {
       await shieldedTransfer(managerId, {
         walletId,
@@ -279,7 +311,7 @@ export async function movePrivateBalance({
     } catch (error) {
       // Only what the wallet says was not sent leaves the way free
       if (isDashSdkError(error) && error.delivery === 'notSent') {
-        isSent = false;
+        isOutdated = false;
       } else {
         after = {
           kind: 'held',
@@ -293,7 +325,7 @@ export async function movePrivateBalance({
   } finally {
     update(walletId, {
       current: after,
-      sent: movesOf(walletId).sent + (isSent ? 1 : 0),
+      generation: movesOf(walletId).generation + (isOutdated ? 1 : 0),
     });
   }
 }

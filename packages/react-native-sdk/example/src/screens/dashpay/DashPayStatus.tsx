@@ -115,7 +115,7 @@ export function DashPayStatus() {
   return (
     <Section
       title="DashPay status"
-      note="Of the session's wallet and identity."
+      note="Of the session's wallet and identity. Received privately from contacts: what is not spent of the payments to the private addresses this identity gave its contacts. That does not prove who paid."
       testID="dashpayStatus"
     >
       {banner === null ? null : (

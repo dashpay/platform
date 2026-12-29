@@ -63,10 +63,11 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     params.hidden === 'true' ? 'true' : 'false',
   );
 
-  const [payments, setPayments] = useState<StoredDashPayPayment[]>([]);
+  // Null until they were read
+  const [payments, setPayments] = useState<StoredDashPayPayment[] | null>(null);
   const withContact = useMemo(
     () =>
-      payments.filter(
+      (payments ?? []).filter(
         payment => payment.counterpartyIdentityId === contactId.toLowerCase(),
       ),
     [payments, contactId],
@@ -173,7 +174,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
       >
         <Rows
           testID="payments"
-          title="Payments with this contact"
+          title="Core payments with this contact"
           rows={withContact.map(payment => ({
             key: payment.txid,
             title: `${DIRECTIONS[payment.direction] ?? payment.direction} ${
@@ -181,7 +182,9 @@ export function ContactDetailScreen({ params }: ScreenProps) {
             } duffs, ${STATUSES[payment.status] ?? payment.status}`,
             detail: [payment.txid, payment.memo].filter(Boolean).join('\n'),
           }))}
-          empty="No payments with this contact."
+          empty={
+            payments === null ? null : 'No Core payments with this contact.'
+          }
         />
       </Action>
 

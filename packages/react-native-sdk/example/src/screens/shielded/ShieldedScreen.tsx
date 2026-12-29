@@ -3,7 +3,7 @@
  * activity (rows with their detail, as the reference apps list it) and
  * addresses, shielded tips, transfers and shielding.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   bindShielded,
   parseShieldedTipAmount,
@@ -43,7 +43,13 @@ import {
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { PrivateBalance } from './PrivateBalance';
-import { originOfEntry, originText, spentText } from './receivedPayments';
+import {
+  NEEDS_OTHERS_NOTE,
+  originOfEntry,
+  originsOf,
+  originText,
+  spentText,
+} from './receivedPayments';
 import { Rows, rowsOf, short } from './Rows';
 
 /**
@@ -52,9 +58,9 @@ import { Rows, rowsOf, short } from './Rows';
  */
 function activityLabel(
   entry: ShieldedActivityEntry,
-  received: ReceivedShieldedPayments | null,
+  origins: ReadonlyMap<string, string>,
 ): string {
-  const origin = originOfEntry(received, entry);
+  const origin = originOfEntry(origins, entry);
   return [
     `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${
       entry.kind
@@ -75,6 +81,7 @@ export function ShieldedScreen() {
   const [received, setReceived] = useScoped<ReceivedShieldedPayments>(
     `${managerId}\n${walletId}\n${identityId}`,
   );
+  const origins = useMemo(() => originsOf(received), [received]);
 
   const [amountText, setAmountText] = useState('');
   const [reviewUsername, setReviewUsername] = useState('');
@@ -200,7 +207,7 @@ export function ShieldedScreen() {
         list="shieldedActivity"
         title="Activity entry"
         rows={activity}
-        label={entry => activityLabel(entry, received)}
+        label={entry => activityLabel(entry, origins)}
       />
 
       <Action
@@ -249,7 +256,11 @@ export function ShieldedScreen() {
         label={payment =>
           `${payment.credits} credits ${originText(payment.paidTo)}${spentText(
             payment,
-          )}`
+          )}${
+            payment.needsOthersToSpend && !payment.isSpent
+              ? `. ${NEEDS_OTHERS_NOTE}`
+              : ''
+          }`
         }
       />
 

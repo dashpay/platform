@@ -11,7 +11,7 @@
  * runs: `identity.privateBalance.moving`. While one may have been sent:
  * `identity.privateBalance.held` with `identity.privateBalance.release-button`.
  */
-import React from 'react';
+import React, { useState } from 'react';
 import {
   receivedShieldedPayments,
   shieldedBalance,
@@ -32,14 +32,14 @@ import {
   creditsToDash,
   movePrivateBalance,
   releaseMove,
-  reservedOf,
+  reservedText,
   useMoves,
 } from './receivedPayments';
 
 interface Read {
   balance: ShieldedIdentityBalance;
   received: ReceivedShieldedPayments;
-  /** What an unsettled payment holds of it, not in the balance. */
+  /** What an unsettled payment holds of it, not in the balance, as text. */
   reserved: string | null;
 }
 
@@ -53,12 +53,13 @@ export function PrivateBalance({
   identityId: string;
 }) {
   const palette = usePalette();
-  const { current: move, sent } = useMoves(walletId);
-  // A move that was sent, or may have been, drops what was read before it: the
-  // next one sends what the wallet says after it.
+  const { current: move, generation } = useMoves(walletId);
+  // A move drops what was read before it, and so does a release: the next one
+  // sends what the wallet says after it.
   const [read, setRead] = useScoped<Read>(
-    `${managerId}\n${walletId}\n${identityId}\n${sent}`,
+    `${managerId}\n${walletId}\n${identityId}\n${generation}`,
   );
+  const [isReading, setIsReading] = useState(false);
   const balance = read?.balance ?? null;
   const received = read?.received ?? null;
   const reserved = read?.reserved ?? null;
@@ -74,7 +75,7 @@ export function PrivateBalance({
         }
       : null;
 
-  const readAgain = async () => {
+  const readAll = async () => {
     const readBalance = () =>
       shieldedIdentityBalance(managerId, walletId, identityId);
     const before = await readBalance();
@@ -85,9 +86,12 @@ export function PrivateBalance({
     );
     const wallet = await shieldedBalance(managerId, walletId);
     const nextBalance = await readBalance();
-    // Two reads: only of one moment do they say what stays and what the fee takes
-    if (balanceText(before) !== balanceText(nextBalance)) {
-      setRead(null);
+    // Several reads: only of one moment do they say what stays and what the fee takes
+    if (
+      balanceText(before) !== balanceText(nextBalance) ||
+      (nextBalance.kind === 'available' &&
+        BigInt(nextReceived.movableCredits) > BigInt(nextBalance.credits))
+    ) {
       throw new Error('The balance changed while it was read. Read it again.');
     }
     setRead({
@@ -95,10 +99,21 @@ export function PrivateBalance({
       received: nextReceived,
       reserved:
         nextBalance.kind === 'available'
-          ? reservedOf(wallet?.state, nextBalance.account)
+          ? reservedText(wallet?.state, nextBalance.account)
           : null,
     });
     return nextBalance;
+  };
+  // One at a time, and nothing is offered from the last one meanwhile, nor after
+  // one that failed
+  const readAgain = async () => {
+    setRead(null);
+    setIsReading(true);
+    try {
+      return await readAll();
+    } finally {
+      setIsReading(false);
+    }
   };
 
   return (
@@ -115,7 +130,7 @@ export function PrivateBalance({
         <Line
           testID="identity.privateBalance.reserved"
           label="Held by a payment that is not settled yet"
-          value={creditsToDash(reserved)}
+          value={reserved}
         />
       )}
       {belowFee === null ? null : (
@@ -139,7 +154,12 @@ export function PrivateBalance({
           />
         </>
       )}
-      <Flow name="identity.privateBalance.read" title="Read" run={readAgain} />
+      <Flow
+        name="identity.privateBalance.read"
+        title="Read"
+        disabled={isReading}
+        run={readAgain}
+      />
       {move?.kind === 'running' ? (
         <IdText
           testID="identity.privateBalance.moving"
@@ -185,6 +205,7 @@ export function PrivateBalance({
           await movePrivateBalance({
             managerId,
             walletId,
+            identityId,
             account: movable.account,
             amount: movable.amount,
           });

@@ -473,7 +473,10 @@ export function shieldedIdentityBalance(
  * read (`syncKeyExchangeContactRequests`). To use the money in the wallet's
  * shielded balance, {@link shieldedTransfer} `movableCredits` from the `account`
  * {@link shieldedIdentityBalance} names to the wallet's own
- * {@link shieldedDefaultAddress}: it spends the same notes for the same fee.
+ * {@link shieldedDefaultAddress}. This read reserves nothing and fixes no fee: the
+ * transfer selects the notes again when it runs. After a sync or another spend it
+ * can take other notes for another fee, or be refused, so read this again right
+ * before it.
  */
 export function receivedShieldedPayments(
   managerId: ManagerId,

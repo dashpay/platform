@@ -160,6 +160,14 @@ test("should list the private payments of the contact alone on the contact's pag
   expect(list).toContain('Received privately (1)');
   expect(list).toContain('Date not known');
   expect(list).toContain('cannot be spent on its own');
+
+  // The list above it has the Core ones alone, and counts none before it was read
+  expect(text('payments-rows')).toBe('Core payments with this contact');
+  nativeModule.dashPayPayments.mockResolvedValue([]);
+  await press('dashPayPayments-button');
+  expect(text('payments-rows')).toContain(
+    'No Core payments with this contact.',
+  );
 });
 
 /** A move that may have been sent holds a payment that is not known to be spent, nor to be there. */
@@ -182,6 +190,8 @@ test('should say that a payment was spent, and never that one was not', async ()
   const rows = text('receivedShieldedPayments-rows');
   expect(rows).toContain(`given to ${BOB}, spent`);
   expect(rows).not.toContain('not spent');
+  // Said of the one that is there to spend
+  expect(rows.match(/cannot be spent on its own/g)).toHaveLength(1);
 });
 
 /** After a restart the wallet does not know the addresses of earlier requests until they are read. */
@@ -296,6 +306,7 @@ test('should show what contacts paid privately on a line of its own', async () =
   await press('dashpayStatus-read-button');
   expect(text('dashpayStatus-received')).toBe('0.00000000 DASH');
   expect(text('dashpay.receivedPrivately')).toBe('0.00123 DASH');
+  expect(text('dashpayStatus')).toContain('does not prove who paid');
 
   nativeModule.receivedShieldedPayments.mockRejectedValueOnce(failed(null));
   await press('dashpayStatus-read-button');
@@ -377,9 +388,14 @@ test('should hold the wallet after a move that may have been sent, until the use
   expect(nativeCalls().shieldedTransfer).toHaveLength(1);
   expect(isShown('identity.privateBalance.held')).toBe(true);
 
+  // What was read while it was on hold does not count after the release
+  expect(text('identity.privateBalance')).toBe('0.01 DASH');
   await press('identity.privateBalance.release-button');
   expect(isShown('identity.privateBalance.held')).toBe(false);
+  expect(text('identity.privateBalance')).toBe('Not read yet');
   await press('identity.privateBalance.move-button');
+  expect(nativeCalls().shieldedTransfer).toHaveLength(1);
+  await readAndMove();
   expect(nativeCalls().shieldedTransfer).toHaveLength(2);
 });
 
@@ -409,6 +425,10 @@ test('should show what an unsettled payment holds of the private balance', async
     account: ACCOUNT,
     credits: '0',
   });
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...received,
+    movableCredits: '0',
+  });
   nativeModule.shieldedBalance.mockResolvedValue(state('1000000000'));
   await open('shielded');
   await press('identity.privateBalance.read-button');
@@ -419,6 +439,22 @@ test('should show what an unsettled payment holds of the private balance', async
   nativeModule.shieldedBalance.mockResolvedValue(state('0'));
   await press('identity.privateBalance.read-button');
   expect(isShown('identity.privateBalance.reserved')).toBe(false);
+
+  // Not known is not none
+  const noAccount = state('0');
+  noAccount.state.accounts.pop();
+  const notEstablished = state('0');
+  notEstablished.state.accounts[1].established = false;
+  for (const unknown of [
+    null,
+    { ...state('0'), state: { kind: 'restoreIncomplete' as const } },
+    noAccount,
+    notEstablished,
+  ]) {
+    nativeModule.shieldedBalance.mockResolvedValue(unknown);
+    await press('identity.privateBalance.read-button');
+    expect(text('identity.privateBalance.reserved')).toContain('Not known yet');
+  }
 });
 
 test("should hold a move that Platform refused too, and give the refusal in place of 'may have gone through'", async () => {
@@ -493,6 +529,51 @@ test('should offer nothing from a balance that changed while it was read', async
   );
   expect(text('identity.privateBalance')).toBe('Not read yet');
   expect(nativeCalls().shieldedTransfer).toBeUndefined();
+
+  // More to move than there is: a payment arrived between the reads
+  nativeModule.receivedShieldedPayments.mockResolvedValueOnce({
+    ...received,
+    movableCredits: '1000000001',
+  });
+  await readAndMove();
+  expect(text('identity.privateBalance')).toBe('Not read yet');
+  expect(nativeCalls().shieldedTransfer).toBeUndefined();
+});
+
+test('should offer nothing from the last read once another one failed', async () => {
+  await open('shielded');
+  for (const read of [
+    nativeModule.shieldedIdentityBalance,
+    nativeModule.receivedShieldedPayments,
+    nativeModule.shieldedBalance,
+  ]) {
+    await press('identity.privateBalance.read-button');
+    expect(text('privateBalance.move.amount')).toBe('0.0085 DASH');
+    read.mockRejectedValueOnce(failed(null));
+    await readAndMove();
+    expect(text('identity.privateBalance')).toBe('Not read yet');
+    expect(isShown('privateBalance.move.amount')).toBe(false);
+  }
+  expect(nativeCalls().shieldedTransfer).toBeUndefined();
+});
+
+test('should send nothing when what can be moved changed since it was shown', async () => {
+  await open('shielded');
+  await press('identity.privateBalance.read-button');
+  nativeModule.receivedShieldedPayments.mockResolvedValue({
+    ...received,
+    movableCredits: '50000000',
+  });
+  await press('identity.privateBalance.move-button');
+  expect(text('identity.privateBalance.move-output')).toContain(
+    'changed since it was read, so nothing was sent',
+  );
+  expect(nativeCalls().shieldedTransfer).toBeUndefined();
+  expect(isShown('identity.privateBalance.held')).toBe(false);
+  expect(text('identity.privateBalance')).toBe('Not read yet');
+
+  await readAndMove();
+  expect(nativeCalls().shieldedTransfer).toHaveLength(1);
 });
 
 test('should leave the way free after a move that sent nothing', async () => {
