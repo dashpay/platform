@@ -99,9 +99,11 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             XCTAssertTrue(read(unnamed).missesAContact)
             XCTAssertFalse(read(unnamed).hasEveryPayment)
         }
-        let all = read(received(isAccountProved: false))
+        var all = read(received(isAccountProved: false))
         XCTAssertNil(all.note)
         XCTAssertTrue(all.hasEveryPayment)
+        all.apply(.failure(PlatformWalletError.shieldedBalanceBusy("busy")))
+        XCTAssertFalse(all.hasEveryPayment, "what it left standing does not speak for what arrived since")
         for unknown in [ReceivedPaymentsRead(), read(received(isEstablished: false))] {
             XCTAssertFalse(unknown.hasEveryPayment)
             XCTAssertFalse(unknown.missesAContact, "no read of the requests helps")
@@ -168,7 +170,7 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             return read
         }
         let busy = PlatformWalletError.shieldedBalanceBusy("busy")
-        XCTAssertEqual(Offer(balance: some, received: read(.success(received(movable: 1)))), .move)
+        XCTAssertEqual(Offer(balance: some, received: read(.success(received(movable: 1)))), .move(isCurrent: true))
         XCTAssertEqual(Offer(balance: some, received: read(.success(received()))), .belowFee(150_000_000))
         XCTAssertTrue(Offer.belowFeeText(150_000_000).contains("at least 0.0015 DASH"))
         XCTAssertEqual(Offer(balance: some, received: read()), .nothing)
@@ -179,7 +181,8 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             Offer(balance: some, received: read(.success(received()), .failure(busy))), .nothing,
             "an older answer does not speak for what arrived since")
         XCTAssertEqual(
-            Offer(balance: some, received: read(.success(received(movable: 1)), .failure(busy))), .move)
+            Offer(balance: some, received: read(.success(received(movable: 1)), .failure(busy))),
+            .move(isCurrent: false), "what a busy wallet left standing can be spent by now")
         XCTAssertEqual(
             Offer(balance: some, received: read(.failure(PlatformWalletError.walletOperation("no store")))),
             .notRead(PlatformWalletError.walletOperation("no store").localizedDescription))

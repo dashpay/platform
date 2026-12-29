@@ -102,7 +102,8 @@ struct PrivateBalanceSection: View {
     /// What the section offers for a balance: the wallet decides it.
     enum Offer: Equatable {
         case nothing
-        case move
+        /// Not current is what a busy wallet left standing: it can be spent by now.
+        case move(isCurrent: Bool)
         /// A private payment would take all of it; its least fee.
         case belowFee(UInt64)
         /// Why the wallet could not say.
@@ -124,7 +125,7 @@ struct PrivateBalanceSection: View {
                 return
             }
             if payments.movableCredits > 0 {
-                self = .move
+                self = .move(isCurrent: !received.isBusy)
             } else {
                 // Nor does an older answer that a busy wallet left standing speak
                 // for what arrived since
@@ -190,12 +191,13 @@ struct PrivateBalanceSection: View {
             switch Offer(balance: balance, received: received) {
             case .nothing:
                 EmptyView()
-            case .move:
+            case .move(let isCurrent):
                 Button {
                     isMoveShown = true
                 } label: {
                     Label("Move to the wallet's shielded balance", systemImage: "arrow.right.circle")
                 }
+                .disabled(!isCurrent)
                 .accessibilityIdentifier("identity.privateBalance.move")
             case .belowFee(let fee):
                 Text(Offer.belowFeeText(fee))

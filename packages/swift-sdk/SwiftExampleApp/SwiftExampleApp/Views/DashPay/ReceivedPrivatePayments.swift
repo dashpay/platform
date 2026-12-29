@@ -28,8 +28,11 @@ struct ReceivedPaymentsRead: Equatable {
     var missesAContact: Bool { received.map { $0.isEstablished && !$0.isEveryContactKnown } ?? false }
 
     /// Whether the page of a contact has every private payment, so that it can say
-    /// that there is none.
-    var hasEveryPayment: Bool { received.map { $0.isEstablished && $0.isEveryContactKnown } ?? false }
+    /// that there is none. An answer that a busy wallet left standing does not speak
+    /// for what arrived since.
+    var hasEveryPayment: Bool {
+        !isBusy && (received.map { $0.isEstablished && $0.isEveryContactKnown } ?? false)
+    }
 
     /// What the page of a contact can miss of the private payments, nil when nothing is.
     var note: String? {
