@@ -168,10 +168,10 @@ interface TransactionDao {
     suspend fun getUnaccountedBodies(walletId: ByteArray): List<ByteArray>
 
     /**
-     * The wallet's sends to replay at load, oldest first: transactions with a
-     * body that no block holds, each found through a coin of the wallet that
-     * is still unspent and linked to it. A send that lost its coins to
-     * another transaction is linked to none of them, so it is not listed.
+     * The wallet's unconfirmed sends, oldest first: transactions with a body
+     * that no block holds, each found through a coin of the wallet that is
+     * still unspent and linked to it. A send that lost only some of its coins
+     * to another transaction is still listed; the caller leaves it out.
      */
     @Query(
         "SELECT * FROM transactions WHERE $UNCONFIRMED_WITH_BODY AND txid IN " +
