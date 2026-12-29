@@ -15,9 +15,10 @@ struct DashSdkWalletRemovalFailed: Error {
 ///
 /// The fields are read off the SDK error unchanged: the Rust result code from
 /// the error's `resultCode`, the consensus verdict from its `consensusError`,
-/// the delivery (with the outpoint of a `lockHeld` one), the retry and the
-/// Platform refusal marker from its own classification, and the message from
-/// its description. Nothing is mapped or defaulted here.
+/// the verified receipt of a refusal from its `refusalReceipt`, the delivery
+/// (with the outpoint of a `lockHeld` one), the retry and the Platform
+/// refusal marker from its own classification, and the message from its
+/// description. Nothing is mapped or defaulted here.
 enum DashSdkErrors {
     /// `NATIVE_ERROR_CODE` in `src/errors.ts`.
     static let rejectionCode = "DASH_SDK_ERROR"
@@ -67,13 +68,16 @@ enum DashSdkErrors {
                 message: error.message
             )
         case let error as SDKError:
-            // `SDKError` carries no retry or delivery classification.
+            // `SDKError` carries no retry or delivery classification. Its
+            // receipt crosses on a settled refusal and on an unconfirmed
+            // outcome alike; it settles neither.
             return info(
                 domain: "sdk",
                 code: error.resultCode.map { NSNumber(value: $0) },
                 consensus: error.consensusError,
                 delivery: nil,
                 retryable: false,
+                refusalReceipt: error.refusalReceipt,
                 message: error.localizedDescription
             )
         case let error as WalletStorageError:
@@ -148,21 +152,28 @@ enum DashSdkErrors {
     /// (`batchMayStillExecute`). A failed resolution carries the wallet's
     /// typed error, whose fields these are. Any other batch error keeps no
     /// Rust code and no delivery class (`wallet`, both `null`); a refusal's
-    /// consensus code and family are the node's unproved hint, and a batch
-    /// signed and never sent says itself whether its items may be signed
-    /// again (`retryable`). The message is the batch error's own, which
-    /// says when the batch may still execute.
+    /// consensus code and family are the node's unproved hint, while the
+    /// receipt of a refusal (`.refused`, `.missingDetail`) is proved and
+    /// crosses as `refusalReceipt`. A batch signed and never sent says itself
+    /// whether its items may be signed again (`retryable`). The message is
+    /// the batch error's own, which says when the batch may still execute.
     private static func batchFields(_ error: BatchError) -> [String: Any] {
         var out: [String: Any]
         switch error {
         case .resolutionFailed(let walletError, _):
             out = fields(of: walletError)
         case .refused(let refusal, _):
-            out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false, message: "")
+            out = info(
+                domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false,
+                refusalReceipt: refusal.receipt, message: "")
             out["consensusCode"] = NSNumber(value: refusal.hint.consensusCode)
             out["consensusKind"] = refusal.hint.consensusKind ?? NSNull()
             out["documentActionNotPermitted"] = DashSdkMarshal.orNull(
                 documentActionNotPermitted(refusal.hint.documentActionNotPermitted))
+        case .missingDetail(_, _, _, let receipt, _, _):
+            out = info(
+                domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false,
+                refusalReceipt: receipt, message: "")
         case .signedNotSent(_, _, let isRetryable):
             out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: isRetryable, message: "")
         default:
@@ -182,6 +193,7 @@ enum DashSdkErrors {
         heldAssetLock: [String: Any]? = nil,
         retryable: Bool,
         platformRefusal: Bool = false,
+        refusalReceipt receipt: VerifiedTransactionReceipt? = nil,
         message: String
     ) -> [String: Any] {
         [
@@ -195,17 +207,18 @@ enum DashSdkErrors {
             "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
             "retryable": retryable,
             "platformRefusal": platformRefusal,
-            "refusalReceipt": DashSdkMarshal.orNull(refusalReceipt(consensus?.receipt)),
+            "refusalReceipt": DashSdkMarshal.orNull(refusalReceipt(receipt)),
             "message": message,
             "batchIntent": NSNull(),
             "batchMayStillExecute": NSNull(),
         ]
     }
 
-    /// `RefusalReceipt`: the receipt of a settled refusal
-    /// (`PlatformConsensusError.receipt`), the block height and the fee as
-    /// decimal strings and the code as a number. The Swift SDK carries no
-    /// receipt for an unconfirmed outcome, so one never crosses here.
+    /// `RefusalReceipt`: the verified receipt of a refusal Platform charged
+    /// for, the block height and the fee as decimal strings and the code as a
+    /// number. It comes from `SDKError.refusalReceipt` (a settled refusal's,
+    /// or the one beside an unconfirmed outcome, which stays unconfirmed) or
+    /// from a refused batch's receipt; wallet results carry none yet.
     private static func refusalReceipt(_ receipt: VerifiedTransactionReceipt?) -> [String: Any]? {
         receipt.map {
             [
