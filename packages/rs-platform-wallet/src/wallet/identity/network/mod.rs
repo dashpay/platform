@@ -60,7 +60,8 @@ pub use document_erase::{
 };
 mod credit_spend;
 pub(crate) use credit_spend::{
-    result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer, WaitedResult,
+    legacy_form, result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer,
+    WaitedResult,
 };
 mod dpns;
 mod dpns_marketplace;

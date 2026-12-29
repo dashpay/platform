@@ -26,7 +26,7 @@ use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationK
 use crate::outbox::record::{IntentKey, OperationId};
 use crate::outbox::{Reservation, SentDelivery};
 use crate::wallet::PlatformWallet;
-use crate::write_evidence::{WaitResult, WriteStep};
+use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep};
 use crate::WalletResult;
 
 /// A spend of an identity's credits that the wallet keeps as a pending operation.
@@ -174,6 +174,18 @@ pub(crate) enum SpendAnswer {
 }
 
 impl SpendAnswer {
+    /// The evidence a spend proved executed hands back: what its result wait established when it
+    /// returned a verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none
+    /// (the wait failed, or the node that refused the transition on arrival was not waited on).
+    pub(crate) fn into_evidence(self, step: WriteStep) -> WriteEvidence {
+        match self {
+            SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
+            SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
+                WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+            }
+        }
+    }
+
     /// Why the spend has no result, when that is what was answered.
     pub(crate) fn into_error(self) -> Option<dash_sdk::Error> {
         match self {
@@ -408,7 +420,7 @@ where
 
 /// The bytes to send of `signed`, which carries its signature in its body, checked as a node at
 /// `version` checks them on arrival.
-pub(super) fn legacy_form(
+pub(crate) fn legacy_form(
     signed: &StateTransition,
     version: &PlatformVersion,
 ) -> Result<RawStateTransition, dash_sdk::Error> {

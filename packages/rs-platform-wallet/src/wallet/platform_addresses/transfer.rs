@@ -9,26 +9,27 @@ use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::prelude::AddressNonce;
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::validate_state_transition_size;
 use dpp::state_transition::StateTransitionType;
 use dpp::version::{PlatformVersion, ProtocolVersion};
 
 use crate::error::promote_address_nonce_error_or_sdk;
+use crate::outbox::kind::AddressFundsTransfer;
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
-use crate::write_evidence::{WriteStep, Written};
+use crate::write_evidence::Written;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
-use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
-use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFundsWithWaitResult;
 use dash_sdk::platform::FetchMany;
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
+use dash_sdk::query_types::AddressInfo;
 
 use super::admission_reserve::{transfer_admission_reserve, transfer_storage_estimate};
 use super::archive_reserve::{archive_fee_of_size, ArchiveReserve};
 use super::p2pqkh::p2pqkh_addresses_since;
+use super::spend::{gates_of, AddressSpend, SignedAddressSpend};
 pub use super::InputSelection;
 use super::{
     address_lookup_batches, checked_sum_credits, saturating_sum_credits, P2pqkhAddressBook,
@@ -39,6 +40,9 @@ mod plan;
 pub(crate) use plan::refuse_fee_above_limit;
 use plan::require_auto_fee_strategy;
 pub use plan::{TransferPlan, TransferPreflight};
+
+/// Each input of a spend, with the nonce it is spent with and the credits taken from it.
+type InputsWithNonces = BTreeMap<PlatformAddress, (AddressNonce, Credits)>;
 
 /// Address-keyed step in a fee strategy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -230,8 +234,11 @@ impl PlatformAddressWallet {
     ///
     /// # The evidence
     ///
-    /// A transfer is one state transition, and it succeeds only once its wait returned: what
-    /// changed comes with what that wait established ([`WriteStep::AddressFundsTransfer`]).
+    /// A transfer is one state transition, and it succeeds once it is proved executed. What
+    /// changed comes with what its wait established
+    /// ([`WriteStep::AddressFundsTransfer`](crate::write_evidence::WriteStep)), or with
+    /// [`AbsentWait::ProvedByLaterRead`](crate::write_evidence::AbsentWait) and no change when
+    /// that wait returned no verified result: the balances are then in the wallet's state.
     pub async fn transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,
@@ -277,25 +284,27 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        let Some(max_fee_credits) = max_fee_credits else {
+        if max_fee_credits.is_none() {
             return self
-                .transfer_with_no_fee_limit(
+                .send_transfer(
                     account_index,
                     input_selection,
                     outputs,
                     fee_strategy,
+                    None,
                     platform_version,
                     address_signer,
                 )
                 .await;
-        };
+        }
         let address_signer = NoStoredKeyAddressSigner::new(address_signer);
-        self.transfer_held_to(
+        self.send_transfer(
             account_index,
             input_selection,
             outputs,
             fee_strategy,
             max_fee_credits,
+            None,
             &address_signer,
         )
         .await
@@ -308,178 +317,191 @@ impl PlatformAddressWallet {
         })
     }
 
-    /// The transfer with no limit on its fee.
-    async fn transfer_with_no_fee_limit<S: Signer<PlatformAddress> + Send + Sync>(
+    /// The transfer as a pending operation of the wallet: recorded before it is signed, stored
+    /// before it is sent, and open until its outcome is proved.
+    ///
+    /// Until then a second transfer from the account is refused, and so is any other spend from
+    /// the addresses this one takes from. Every error before the send is `NotSent`.
+    #[allow(clippy::too_many_arguments)] // `transfer_within_fee_limit`
+    async fn send_transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,
         input_selection: InputSelection,
         outputs: BTreeMap<PlatformAddress, Credits>,
         fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        self.require_transfer_can_be_asked(&input_selection, &outputs)
-            .await?;
+        self.require_transfer_can_be_asked(&input_selection, &outputs, &fee_strategy)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let wallet = self.owner()?;
+        let gates = self
+            .gates_of_inputs(account_index, &input_selection)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let spend = AddressSpend::Transfer(AddressFundsTransfer { account_index });
+        let sign = self.sign_transfer(
+            account_index,
+            input_selection,
+            outputs,
+            fee_strategy,
+            max_fee_credits,
+            platform_version,
+            address_signer,
+        );
+        wallet.spend_from_addresses(spend, &gates, sign).await
+    }
 
-        let waited = match input_selection {
-            InputSelection::Explicit(inputs) => {
-                self.ensure_no_pending_spend(inputs.keys())?;
-                self.sdk
-                    .transfer_address_funds_with_wait_result(
-                        inputs,
-                        outputs,
-                        fee_strategy,
-                        address_signer,
-                        None,
-                    )
-                    .await
-                    .map_err(promote_address_nonce_error_or_sdk)?
+    /// Choose the inputs of a transfer, then build, record and sign it. Nothing is sent.
+    ///
+    /// The nonces of the inputs are read here, so this starts once the wallet's earlier
+    /// operations are settled
+    /// ([`PlatformWallet::spend_from_addresses`](crate::PlatformWallet)).
+    #[allow(clippy::too_many_arguments)] // `transfer_within_fee_limit`
+    pub(crate) async fn sign_transfer<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<SignedAddressSpend> {
+        let (inputs, version) = match max_fee_credits {
+            Some(max_fee_credits) => {
+                self.inputs_held_to(
+                    account_index,
+                    input_selection,
+                    &outputs,
+                    &fee_strategy,
+                    max_fee_credits,
+                    address_signer,
+                )
+                .await?
             }
-            InputSelection::ExplicitWithNonces(inputs) => {
-                self.ensure_no_pending_spend(inputs.keys())?;
-                self.sdk
-                    .transfer_address_funds_with_nonce_with_wait_result(
-                        inputs,
-                        outputs,
-                        fee_strategy,
-                        address_signer,
-                        None,
-                    )
-                    .await
-                    .map_err(promote_address_nonce_error_or_sdk)?
+            None => {
+                self.inputs_with_no_fee_limit(
+                    account_index,
+                    input_selection,
+                    &outputs,
+                    &fee_strategy,
+                    platform_version,
+                    address_signer,
+                )
+                .await?
             }
+        };
+        self.sign_address_spend(
+            AddressSpend::Transfer(AddressFundsTransfer { account_index }),
+            gates_of(inputs.keys()),
+            version,
+            AddressFundsTransferTransition::try_from_inputs_with_signer(
+                inputs,
+                outputs,
+                fee_strategy,
+                address_signer,
+                0,
+                version,
+            ),
+        )
+        .await
+    }
+
+    /// The inputs of a transfer with no limit on its fee, each with the nonce it is spent with,
+    /// and the protocol version to build the transfer under.
+    async fn inputs_with_no_fee_limit<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &AddressFundsFeeStrategy,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<(InputsWithNonces, &'static PlatformVersion)> {
+        let inputs = match input_selection {
+            InputSelection::Explicit(inputs) => self.with_next_nonces(&inputs).await?,
+            InputSelection::ExplicitWithNonces(inputs) => inputs,
             InputSelection::AutoForAmount(_) => {
                 return Err(amount_selection_is_withdrawal_only());
             }
             InputSelection::Auto => {
-                require_auto_fee_strategy(&fee_strategy)?;
                 let (plan, _) = self
                     .plan_transfer(
                         account_index,
-                        &outputs,
-                        &fee_strategy,
-                        address_signer,
-                        platform_version,
-                    )
-                    .await
-                    .map_err(PlatformWalletError::before_dispatch)?;
-                self.ensure_no_pending_spend(plan.inputs.keys())?;
-                self.sdk
-                    .transfer_address_funds_with_wait_result(
-                        plan.inputs,
                         outputs,
                         fee_strategy,
                         address_signer,
-                        None,
+                        platform_version,
                     )
-                    .await
-                    .map_err(promote_address_nonce_error_or_sdk)?
+                    .await?;
+                self.with_next_nonces(&plan.inputs).await?
             }
         };
-
-        Ok(self.settle_transfer(waited).await)
+        Ok((inputs, self.sdk.version()))
     }
 
-    /// Records what the wait of a transfer proved and hands back what changed with the
-    /// evidence of that wait.
-    pub(super) async fn settle_transfer(
-        &self,
-        waited: TypedWaitResult<AddressInfos>,
-    ) -> Written<PlatformAddressChangeSet> {
-        self.settle_address_spend(WriteStep::AddressFundsTransfer, waited, "address transfer")
-            .await
-    }
-
-    /// The transfer, refused where it would keep more than `max_fee_credits` for its fee.
+    /// The inputs of a transfer that must not keep more than `max_fee_credits` for its fee, each
+    /// with the nonce it is spent with, and the protocol version to build the transfer under.
     ///
-    /// The fee is compared at the protocol version the transfer is built under. The SDK learns
-    /// the network's version from the answers it reads, so the wallet reads the nonces of the
-    /// inputs itself, compares the fee at the version the SDK holds then, and hands the SDK the
-    /// nonces: nothing is read between the comparison and the build.
-    async fn transfer_held_to<S: Signer<PlatformAddress> + Send + Sync>(
+    /// The fee is compared at that version. The SDK learns the network's version from the
+    /// answers it reads, so the nonces of the inputs are read first and the fee is compared at
+    /// the version the SDK holds then.
+    async fn inputs_held_to<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
         input_selection: InputSelection,
-        outputs: BTreeMap<PlatformAddress, Credits>,
-        fee_strategy: AddressFundsFeeStrategy,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &AddressFundsFeeStrategy,
         max_fee_credits: Credits,
         address_signer: &S,
-    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        self.require_transfer_can_be_asked(&input_selection, &outputs)
-            .await?;
-
-        let inputs = match input_selection {
+    ) -> WalletResult<(InputsWithNonces, &'static PlatformVersion)> {
+        match input_selection {
             InputSelection::Explicit(inputs) => {
-                self.ensure_no_pending_spend(inputs.keys())?;
                 let with_nonces = self.with_next_nonces(&inputs).await?;
+                let version = self.sdk.version();
                 refuse_fee_above_limit(
-                    self.fee_reserve_of_named_inputs(
-                        &inputs,
-                        &outputs,
-                        &fee_strategy,
-                        self.sdk.version(),
-                    )?,
+                    self.fee_reserve_of_named_inputs(&inputs, outputs, fee_strategy, version)?,
                     Some(max_fee_credits),
                 )?;
-                with_nonces
+                Ok((with_nonces, version))
             }
             InputSelection::ExplicitWithNonces(inputs) => {
-                self.ensure_no_pending_spend(inputs.keys())?;
                 let taken: BTreeMap<PlatformAddress, Credits> = inputs
                     .iter()
                     .map(|(address, (_, credits))| (*address, *credits))
                     .collect();
                 // Read for the network's version alone: the nonces are the caller's.
                 self.with_next_nonces(&taken).await?;
+                let version = self.sdk.version();
                 refuse_fee_above_limit(
-                    self.fee_reserve_of_named_inputs(
-                        &taken,
-                        &outputs,
-                        &fee_strategy,
-                        self.sdk.version(),
-                    )?,
+                    self.fee_reserve_of_named_inputs(&taken, outputs, fee_strategy, version)?,
                     Some(max_fee_credits),
                 )?;
-                inputs
+                Ok((inputs, version))
             }
-            InputSelection::AutoForAmount(_) => {
-                return Err(amount_selection_is_withdrawal_only());
-            }
+            InputSelection::AutoForAmount(_) => Err(amount_selection_is_withdrawal_only()),
             InputSelection::Auto => {
-                require_auto_fee_strategy(&fee_strategy)?;
                 // The version the fee was worked out at, and not one read afterwards.
                 let (plan, planned_at) = self
-                    .plan_transfer(account_index, &outputs, &fee_strategy, address_signer, None)
-                    .await
-                    .map_err(PlatformWalletError::before_dispatch)?;
-                self.ensure_no_pending_spend(plan.inputs.keys())?;
+                    .plan_transfer(account_index, outputs, fee_strategy, address_signer, None)
+                    .await?;
                 refuse_fee_above_limit(plan.fee_reserve, Some(max_fee_credits))?;
                 let with_nonces = self.with_next_nonces(&plan.inputs).await?;
-                let built_at = self.sdk.version().protocol_version;
+                let version = self.sdk.version();
+                let built_at = version.protocol_version;
                 if built_at != planned_at {
                     return Err(PlatformWalletError::AddressOperation(format!(
                         "the network moved from protocol version {planned_at} to {built_at} \
                          while the transfer was planned, so its fee is not the one that was \
                          compared with the limit; nothing was sent. Send it again."
-                    ))
-                    .before_dispatch());
+                    )));
                 }
-                with_nonces
+                Ok((with_nonces, version))
             }
-        };
-
-        let waited = self
-            .sdk
-            .transfer_address_funds_with_nonce_with_wait_result(
-                inputs,
-                outputs,
-                fee_strategy,
-                address_signer,
-                None,
-            )
-            .await
-            .map_err(promote_address_nonce_error_or_sdk)?;
-        Ok(self.settle_transfer(waited).await)
+        }
     }
 
     /// What every transfer is held to before anything is asked of the network or built.
@@ -487,6 +509,7 @@ impl PlatformAddressWallet {
         &self,
         input_selection: &InputSelection,
         outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &AddressFundsFeeStrategy,
     ) -> WalletResult<()> {
         if outputs.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
@@ -533,8 +556,10 @@ impl PlatformAddressWallet {
             true,
             || self.sdk.network_protocol_version_now(),
         )
-        .await
-        .map_err(PlatformWalletError::before_dispatch)?;
+        .await?;
+        if matches!(input_selection, InputSelection::Auto) {
+            require_auto_fee_strategy(fee_strategy)?;
+        }
         Ok(())
     }
 
@@ -544,7 +569,7 @@ impl PlatformAddressWallet {
     async fn with_next_nonces(
         &self,
         inputs: &BTreeMap<PlatformAddress, Credits>,
-    ) -> WalletResult<BTreeMap<PlatformAddress, (AddressNonce, Credits)>> {
+    ) -> WalletResult<InputsWithNonces> {
         fetch_inputs_with_nonce(self.sdk.as_ref(), inputs)
             .await
             .map_err(|error| promote_address_nonce_error_or_sdk(error).before_dispatch())?
@@ -936,7 +961,7 @@ fn enforce_max_address_inputs(
     Ok(())
 }
 
-fn p2pqkh_addresses_of_account(
+pub(super) fn p2pqkh_addresses_of_account(
     book: &P2pqkhAddressBook,
     account_index: u32,
 ) -> Vec<(PlatformAddress, KeyType)> {
