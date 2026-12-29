@@ -533,11 +533,10 @@ async fn should_give_a_contested_input_to_the_lock_that_has_a_proof() {
 async fn should_use_the_proof_of_any_row_that_shares_the_transaction() {
     for proven_vout in [0, 1] {
         let (mut host, coins) = Host::holding(1).await;
-        let dead = host.lock_spending(&coins, COIN, 0);
-        let lock = (1..64)
-            .map(|nonce| host.lock_spending(&coins, COIN, nonce))
-            .find(|lock| dead.txid() < lock.txid())
-            .expect("without the proof the lower txid goes first");
+        // Without the proof the lower txid goes first.
+        let mut locks = [0, 1].map(|nonce| host.lock_spending(&coins, COIN, nonce));
+        locks.sort_by_key(|lock| lock.txid());
+        let [dead, lock] = locks;
         host.locks = [0, 1]
             .map(|vout| TrackedAssetLock {
                 out_point: OutPoint::new(lock.txid(), vout),
