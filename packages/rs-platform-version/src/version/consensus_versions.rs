@@ -130,6 +130,9 @@ pub struct OrderCosts {
     /// A document that a transition writes and that expires, and each of its index levels, those that
     /// the draw of a value writes included: what it takes a later block to delete it.
     pub expiring_weight: u32,
+    /// Each of those index levels in an index that has a drawn value, on top of that. The creation does
+    /// not count writing these, so an order has room for more of them.
+    pub expiring_drawn_level: u32,
     /// A transition that registers or changes a contract.
     pub contract: u32,
     /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile, and what

@@ -107,6 +107,15 @@ pub fn own_levels(document_type: DocumentTypeRef, data: SentValues) -> u64 {
     levels.fold(0, u64::saturating_add)
 }
 
+/// Those of them that are in an index with a value which is drawn at random, whatever the draw writes later.
+/// The document gets none of these before the draw.
+pub fn drawn_levels(document_type: DocumentTypeRef, data: SentValues) -> u64 {
+    let indexes = document_type.indexes().values();
+    let drawn = indexes.filter(|index| indexes_a_random_property(document_type, index));
+    let levels = drawn.map(|index| repeated(index, document_type, data, |_| true));
+    levels.fold(0, u64::saturating_add)
+}
+
 /// Those levels of an index that rank what is below them.
 fn ranked_levels(index: &Index, document_type: DocumentTypeRef, data: SentValues) -> u64 {
     if !index.declares_any_ranking() {

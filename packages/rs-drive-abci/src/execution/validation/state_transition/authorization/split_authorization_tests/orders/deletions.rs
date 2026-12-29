@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::execution::engine::order_rules::tests::{usual_limit, KEPT_SHARE};
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::version::OrderCosts;
-use drive::drive::document::index_levels::own_levels;
+use drive::drive::document::index_levels::{drawn_levels, own_levels};
 
 fn costs() -> OrderCosts {
     PlatformVersion::latest().consensus.ordering.unwrap().costs
@@ -289,4 +290,83 @@ async fn should_count_what_a_changed_document_weighs_when_it_goes() {
     last.set_owner_id(to);
     last.set("$price", Value::U64(5));
     assert_eq!(weight(&last), before);
+}
+
+/// An index with a drawn value gets the document only from the draw. Each of its levels counts more for the
+/// deletion, those before the drawn value too, and as often as the type says, whatever is drawn later.
+#[tokio::test]
+async fn should_count_more_for_the_deletion_of_what_only_a_draw_writes() {
+    let mut p = platform();
+    let who = sender(&mut p, 45, dash_to_credits!(5.0));
+    let word = |place: usize| json!({ "type": "string", "maxLength": 9, "position": place });
+    let words = (0..10).map(|place| (format!("word{place}"), word(place)));
+    let mut properties: serde_json::Map<_, _> = words.collect();
+    properties.insert("more".to_string(), word(10));
+    properties.insert(
+        "drawn".to_string(),
+        json!({
+            "type": "u8", "minimum": 1, "maximum": 100, "position": 11,
+            "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+        }),
+    );
+    let window = json!({ "on": "$createdAt", "range": 300, "step": 100 });
+    let contract = insert(
+        &p,
+        json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([9; 32]),
+            "ownerId": Identifier::from([9; 32]),
+            "version": 1,
+            "documentSchemas": { "note": {
+                "type": "object", "documentsMutable": true, "canBeDeleted": true, "ttl": 3_600,
+                "properties": properties,
+                "required": ["$createdAt", "word0", "word1"],
+                "indices": [
+                    { "name": "always", "properties": [{ "word0": "asc" }, { "word1": "asc" }] },
+                    { "name": "drawn", "skipIfAbsent": ["drawn"], "timeRange": window, "properties":
+                        [{ "$createdAt": "asc" }, { "word0": "asc" }, { "drawn": "asc" }] },
+                ],
+                "additionalProperties": false,
+            } },
+        }),
+    );
+    let document_type = contract.document_type_for_name("note").unwrap();
+    assert!(document_type.random_draw_work() > 0);
+    let costs = costs();
+    let count = |levels: u64, drawn: u64| {
+        (1 + levels) * u64::from(costs.expiring_weight)
+            + drawn * u64::from(costs.expiring_drawn_level)
+    };
+    // Three windows of three levels, whether the other value is there or not.
+    let (levels, drawn) = (11, 9);
+    for others in [&[][..], &[("more", "b")][..]] {
+        let mut document = note(&contract, &who, others);
+        let data = document.properties().clone();
+        assert_eq!(own_levels(document_type, Some(&data)), levels);
+        assert_eq!(drawn_levels(document_type, Some(&data)), drawn);
+        let create = creation(&contract, &who, document.clone()).await;
+        assert_eq!(run_cost(&p, &create).later, count(levels, drawn));
+
+        document.set_revision(Some(2));
+        let replace = BatchTransition::new_document_replacement_transition_from_document(
+            document.clone(),
+            document_type,
+            &who.critical_key,
+            2,
+            0,
+            None,
+            &who.signer,
+            VERSION,
+            None,
+        );
+        let replace = replace.await.unwrap().serialize_to_bytes().unwrap();
+        assert_eq!(run_cost(&p, &replace).later, count(levels, drawn));
+
+        // With the value it weighs what was counted, and without it no more.
+        document.set("drawn", Value::U8(5));
+        assert_eq!(
+            own_levels(document_type, Some(document.properties())),
+            levels
+        );
+    }
 }

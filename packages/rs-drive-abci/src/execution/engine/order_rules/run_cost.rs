@@ -88,7 +88,7 @@ use dpp::voting::vote_polls::VotePoll;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use drive::drive::contract::DataContractFetchInfo;
-use drive::drive::document::index_levels::{own_levels, values_of, IndexLevels, SentValues};
+use drive::drive::document::index_levels::{drawn_levels, own_levels, values_of, IndexLevels, SentValues};
 use drive::drive::document::time_range_ttl_windows::created_trees::expiring_trees_of_document;
 use drive::drive::identity::key::fetch::{IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap};
 use drive::grovedb::TransactionArg;
@@ -459,6 +459,8 @@ impl<C> Reads<'_, C> {
             let (documents, all) = self.expiring;
             self.expiring = (documents + 1, all.saturating_add(weight));
             self.add_later(weight, self.costs.expiring_weight);
+            let drawn = drawn_levels(document_type, data);
+            self.add_later(drawn, self.costs.expiring_drawn_level);
         }
     }
 
@@ -2085,17 +2087,28 @@ mod tests {
 
     /// The weight of each document that expires and has room in an order, and the least that it has counted
     /// in all of its transitions together. Moderators change or restore only what has counted so much.
+    /// The draw of a value writes the levels of the indexes that have it, which count only the deletion. It
+    /// takes a unit of work for each of these levels and for each entry, of ten levels at most, one for the
+    /// value, one for the document and three for each eight levels of the other indexes.
     fn documents_that_expire() -> impl Iterator<Item = (u32, u32)> {
         let costs = costs();
         let limits = &PlatformVersion::latest().system_limits;
         let in_a_batch = u32::from(limits.max_transitions_in_documents_batch);
-        let all = (0..).map(move |levels: u32| {
-            let written = (levels * costs.index_level_written).max(costs.batch_member);
-            let weight = 1 + levels;
-            let time = costs.transition / in_a_batch + written + weight * costs.expiring_weight;
-            (weight, time)
-        });
-        all.take_while(move |(_, time)| *time <= costs.limit)
+        let most_work = limits.max_random_draw_work_per_document.unwrap();
+        let of = move |drawn: u32| {
+            let all = (0..).map(move |others: u32| {
+                let written = (others * costs.index_level_written).max(costs.batch_member);
+                let weight = 1 + others + drawn;
+                let deleted = weight * costs.expiring_weight + drawn * costs.expiring_drawn_level;
+                let time = costs.transition / in_a_batch + written + deleted;
+                let work = 2 + drawn + drawn.div_ceil(10) + (3 * others).div_ceil(8);
+                (weight, time, if drawn == 0 { 0 } else { work })
+            });
+            let all =
+                all.take_while(move |(_, time, work)| *time <= costs.limit && *work <= most_work);
+            all.map(|(weight, time, _)| (weight, time))
+        };
+        (0..most_work).flat_map(of)
     }
 
     /// So do they delete documents that expire, whatever these are and in whatever order they go.
@@ -2125,7 +2138,7 @@ mod tests {
         };
         let blocks = (1..most).map(blocks).fold(f64::MAX, f64::min);
         assert!(blocks < LONG_TURNS as f64, "{blocks}");
-        assert_eq!((100.0 * blocks).ceil(), 694.0);
+        assert_eq!((100.0 * blocks).ceil(), 776.0);
     }
 
     #[test]

@@ -120,6 +120,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 claimed_epoch: 110,
                 expiring_tree: 600,
                 expiring_weight: 600,
+                expiring_drawn_level: 250,
                 contract: 20_000,
                 contract_kilobyte: 2_000,
                 contract_unpacked_kilobyte: 600,

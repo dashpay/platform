@@ -48,7 +48,10 @@ the document in place.
   the contract had before stays as it is, and its owner can still update the contract. Whoever
   writes a document counts 600 microseconds for each unit of its weight towards the room of its
   order (`OrderCosts::expiring_weight`), so over some blocks no more documents come than these can delete.
-  A replacement counts all that the document weighs afterwards.
+  A replacement counts all that the document weighs afterwards. Each level of an index that has a
+  `sys.random` value counts 850 (`OrderCosts::expiring_drawn_level`), as the creation does not count
+  writing these. So a document that draws counts as long from 96 to 107 levels on, depending on how
+  many of them that is, and it never uses the place that is kept free.
 - That counts too for a sender who holds little more than the fee, or whose sponsor pays only when
   nothing goes wrong. A document of one index level still fits into the place that each order keeps
   free for these. One with 2 to 95 levels waits until an order has room beside those that pay for
