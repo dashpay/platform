@@ -1038,11 +1038,20 @@ fn refusal_response(
     after: TransitionBlockState,
     before: (Proof, ResponseMetadata),
 ) -> WaitForStateTransitionResultResponse {
+    refusal_response_with_code(after, before, REFUSAL_CODE)
+}
+
+/// [`refusal_response`] reporting the refusal with `code`, the code its receipt holds.
+fn refusal_response_with_code(
+    after: TransitionBlockState,
+    before: (Proof, ResponseMetadata),
+    code: u32,
+) -> WaitForStateTransitionResultResponse {
     let (proof, metadata, receipt) = after;
     WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
             result: Some(WaitV1Result::Error(WaitError {
-                code: REFUSAL_CODE,
+                code,
                 ..Default::default()
             })),
             metadata: None,
@@ -1728,6 +1737,244 @@ fn should_refuse_a_state_before_a_batch_that_holds_the_state_after_it() {
     );
 
     assert!(result.is_err(), "{result:?}");
+}
+
+/// The result code of the refused batch's refusal: a create that breaks a unique index, which
+/// a block refuses after its signer paid (`DuplicateUniqueIndexError`).
+const DUPLICATE_UNIQUE_INDEX_CODE: u32 = 40_105;
+
+/// A batch that creates a handle whose name another handle holds already, the proofs of its keys
+/// before and after the block that refuses it and takes the fee, each signed for its own block,
+/// and the balance its owner started with.
+struct RefusedBatchFixture {
+    provider: ContractProvider,
+    request: BroadcastStateTransitionRequest,
+    before: (Proof, ResponseMetadata),
+    after: TransitionBlockState,
+    refused_document_id: Identifier,
+    owner_balance: u64,
+}
+
+fn refused_batch_fixture() -> RefusedBatchFixture {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let contract = Arc::new(
+        DataContract::from_json(
+            json!({
+                "$formatVersion": "1",
+                "id": Identifier::from([0x74; 32]).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([0x75; 32]).to_string(Encoding::Base58),
+                "version": 1,
+                "config": { "$formatVersion": "1" },
+                "documentSchemas": {
+                    "handle": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "position": 0, "maxLength": 20 }
+                        },
+                        "required": ["name"],
+                        "indices": [
+                            { "name": "name", "properties": [{ "name": "asc" }], "unique": true }
+                        ],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            true,
+            platform_version,
+        )
+        .expect("expected the contract to register"),
+    );
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            None,
+            platform_version,
+        )
+        .expect("expected to store the contract");
+    let owner = Identity::random_identity(3, Some(13), platform_version).unwrap();
+    drive
+        .add_new_identity(
+            owner.clone(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .unwrap();
+    let handle = contract.document_type_for_name("handle").unwrap();
+    let create_named = |id: u8, nonce| {
+        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                id: Identifier::from([id; 32]),
+                identity_contract_nonce: nonce,
+                document_type_name: "handle".to_string(),
+                data_contract_id: contract.id(),
+            }),
+            entropy: [id; 32],
+            data: BTreeMap::from([("name".to_string(), Value::Text("taken".to_string()))]),
+            prefunded_voting_balance: None,
+        })
+    };
+
+    // A handle named "taken", written by an earlier block
+    let earlier = BlockInfo {
+        height: BLOCK_HEIGHT - 5,
+        ..Default::default()
+    };
+    let existing = Document::try_from_create_transition(
+        &create_named(9, 1),
+        owner.id(),
+        &earlier,
+        &contract,
+        &handle,
+        platform_version,
+    )
+    .unwrap();
+    drive
+        .add_document_for_contract(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentRefInfo((&existing, None)),
+                    owner_id: None,
+                },
+                contract: &contract,
+                document_type: handle,
+            },
+            false,
+            earlier,
+            true,
+            None,
+            platform_version,
+        )
+        .expect("expected to insert the existing handle");
+
+    // A second handle with the same name: the block refuses it after its signer paid
+    let refused = create_named(8, 2);
+    let refused_document_id = Identifier::from([8; 32]);
+    let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: owner.id(),
+        transitions: vec![BatchedTransition::Document(DocumentTransition::Create(
+            refused,
+        ))],
+        ..Default::default()
+    }));
+
+    // The state the block before the refusal's left
+    let before = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT - 1,
+        platform_version,
+        &TEST_QUORUM,
+    );
+
+    // What the block that refuses the batch does to its keys: it takes the fee and spends the
+    // nonce, and writes no document
+    drive
+        .remove_from_identity_balance(
+            owner.id().to_buffer(),
+            REFUSAL_FEE,
+            &BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .unwrap();
+    drive
+        .merge_identity_contract_nonce(
+            owner.id().to_buffer(),
+            contract.id().to_buffer(),
+            2,
+            &BlockInfo::default(),
+            true,
+            None,
+            &mut vec![],
+            platform_version,
+        )
+        .unwrap();
+
+    // The state the refusal's block left
+    let after = transition_block_state_with_code(
+        &drive,
+        &transition,
+        &TEST_QUORUM,
+        DUPLICATE_UNIQUE_INDEX_CODE,
+    );
+
+    RefusedBatchFixture {
+        provider: ContractProvider(contract),
+        request: BroadcastStateTransitionRequest {
+            witness: Vec::new(),
+            state_transition: transition.serialize_to_bytes().unwrap(),
+        },
+        before,
+        after,
+        refused_document_id,
+        owner_balance: owner.balance(),
+    }
+}
+
+/// A refused batch's pair, read by the reader a client uses with no stub: both sides of the
+/// block that refused it, each read with the batch reader against its own block's signature,
+/// the later one the state the refusal's own block left. The refused handle is absent on both
+/// sides, and the owner's balance differs by the fee.
+#[test]
+fn should_verify_the_state_before_and_after_the_block_of_a_refused_batch() {
+    let fixture = refused_batch_fixture();
+    let response =
+        refusal_response_with_code(fixture.after, fixture.before, DUPLICATE_UNIQUE_INDEX_CODE);
+    let inclusion = inclusion_of(&fixture.request, &response)
+        .expect("expected the receipt to verify")
+        .expect("expected the answer to carry the receipt");
+    assert_eq!(inclusion.code, DUPLICATE_UNIQUE_INDEX_CODE);
+
+    let verified = verify_state_transition_refusal_around_verified_inclusion(
+        fixture.request,
+        response,
+        Some(inclusion),
+        &fixture.provider,
+        PlatformVersion::latest(),
+    )
+    .expect("expected both sides to verify beside the receipt");
+
+    let RefusalStateVerification::Verified(pair) = &verified.state_around_block else {
+        panic!(
+            "expected the state around the block, got {:?}",
+            verified.state_around_block
+        );
+    };
+    let RefusalStateAroundBlock { before, after } = pair.as_ref();
+    assert_eq!(before.metadata.height, BLOCK_HEIGHT - 1);
+    assert_eq!(after.metadata.height, BLOCK_HEIGHT);
+    assert_eq!(before.owner_balance, Some(fixture.owner_balance));
+    assert_eq!(
+        after.owner_balance,
+        Some(fixture.owner_balance - REFUSAL_FEE)
+    );
+    let refused_handle = vec![StateEntry {
+        key: StateKey::Document {
+            contract_id: fixture.provider.0.id(),
+            document_type: "handle".to_string(),
+            document_id: fixture.refused_document_id,
+            contested: false,
+        },
+        state: EntryState::Absent,
+    }];
+    for (side, state) in [("before", before), ("after", after)] {
+        let StateTransitionProofResult::VerifiedBatchFinalState(batch) = &state.state else {
+            panic!(
+                "expected the keys of a batch {side} the block, got {:?}",
+                state.state
+            );
+        };
+        assert_eq!(batch.items.len(), 1, "{side}");
+        assert_eq!(batch.items[0].entries, refused_handle, "{side}");
+    }
 }
 
 /// Stores what an address holds.
