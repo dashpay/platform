@@ -7004,7 +7004,8 @@ fn decode_unconfirmed_outgoing(
             cannot_confirm = cannot_confirm.len(),
             "load: unconfirmed sends"
         );
-        // `tracing` does not reach logcat.
+        // Also through `log`, because `tracing` does not reach logcat. The
+        // counts come with every read of the store, several in a session.
         log::info!(
             "load: unconfirmed sends offered={offered} \
              left_off_cannot_confirm={left_off_cannot_confirm} cannot_confirm={}",
