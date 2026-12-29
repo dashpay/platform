@@ -1,4 +1,4 @@
-# Platform E2E
+# Platform Test Suite
 
 Run end-to-end checks against a running Dash Platform network. The runner uses a shared Rust SDK and verifies Platform data proofs with quorum keys from Core RPC or a trusted HTTP provider. Node status and Core RPC responses describe what the node reports. They do not carry Platform state proofs.
 
@@ -7,16 +7,16 @@ Run end-to-end checks against a running Dash Platform network. The runner uses a
 From the workspace root, list cases or run the offline harness tests without a network.
 
 ```sh
-cargo run -p platform-e2e -- --list
-cargo test -p platform-e2e
+cargo run -p platform-test-suite -- --list
+cargo test -p platform-test-suite
 ```
 
-For a local network configured with dashmate, run `scripts/configure_e2e.sh`. It reads the local group's miner and gateway from `$DASHMATE_HOME_DIR/config.json` (default `~/.dashmate/config.json`). It writes a private `packages/rs-platform-e2e/.env` atomically, retaining existing faucet settings. Set `E2E_ENV_FILE` to write elsewhere. A file without the generated header is left alone.
+For a local network configured with dashmate, run `scripts/configure_e2e.sh`. It reads the local group's miner and gateway from `$DASHMATE_HOME_DIR/config.json` (default `~/.dashmate/config.json`). It writes a private `packages/rs-test-suite/.env` atomically, retaining existing faucet settings. Set `E2E_ENV_FILE` to write elsewhere. A file without the generated header is left alone.
 
 ```sh
-cargo run -p platform-e2e -- --tier smoke --strict --deadline 600
-cargo run -p platform-e2e -- core:: platform:: --skip unknown
-cargo run -p platform-e2e -- --env-file /path/to/run.env --junit result.xml
+cargo run -p platform-test-suite -- --tier smoke --strict --deadline 600
+cargo run -p platform-test-suite -- core:: platform:: --skip unknown
+cargo run -p platform-test-suite -- --env-file /path/to/run.env --junit result.xml
 ```
 
 Process variables override the file. See [.env.example](.env.example). Supply all four Core RPC settings together when using a trusted Core endpoint. Mainnet is refused. Keep remote credentials outside the checkout.
@@ -45,9 +45,9 @@ JUnit treats skips and expected failures according to the same `--require-all` a
 Keep remote env files outside the checkout, in `$XDG_CONFIG_HOME/platform-e2e` or `~/.config/platform-e2e`, with mode `600`. For a read-only testnet run, create `testnet.env` there containing only `DASH_E2E_NETWORK=testnet`. Unset inherited faucet credentials first. Testnet uses the SDK's TLS seeds when `DASH_E2E_DAPI_ADDRESSES` is empty.
 
 ```sh
-cargo run --locked -p platform-e2e -- --env-file ~/.config/platform-e2e/testnet.env platform::
+cargo run --locked -p platform-test-suite -- --env-file ~/.config/platform-e2e/testnet.env platform::
 yarn configure:e2e:network devnet-example ../dash-network-configs
-cargo run --locked -p platform-e2e -- --env-file ~/.config/platform-e2e/devnet-example.env --tier smoke
+cargo run --locked -p platform-test-suite -- --env-file ~/.config/platform-e2e/devnet-example.env --tier smoke
 ```
 
 The configurator needs Bash and Mike Farah's yq v4. It reads the inventory and YAML from `dash-network-configs`, including the faucet key, and prints the path to the generated file. It refuses to run in GitHub Actions or replace a file without its generated header. Keep a separate name for your hand-written read-only file if you also generate a funded file for the same network.
@@ -60,7 +60,7 @@ Without Core RPC the runner trusts quorum keys from `https://quorums.<name>.netw
 
 **Use one runner per key.** Writes spend real test coins and leave state behind. The runner does not return funds from test identities. Budget the declared cost below for the selected tier. Remote defaults are two concurrent cases and 150 seconds per Core block. Cases requiring fast blocks, a newer protocol or missing credentials skip. Use `--list` with the same filters to inspect declared costs offline before the run.
 
-The `dashpay/platform-e2e` image runs the same CLI. Supply settings at runtime with Docker's `--env-file` or `-e`, or mount a private file read-only and pass its container path to the runner's `--env-file`.
+The `dashpay/platform-test-suite` image runs the same CLI. Supply settings at runtime with Docker's `--env-file` or `-e`, or mount a private file read-only and pass its container path to the runner's `--env-file`.
 
 ## Funding
 
