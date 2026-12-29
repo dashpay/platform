@@ -154,11 +154,28 @@ public struct RefusalStateAroundBlock: Sendable, Equatable {
     init?(refusalStateAroundBlock json: UnsafePointer<CChar>?) {
         guard let json,
               let value = try? BatchJSONValue(json: String(cString: json)),
-              let object = try? BatchJSONObject(value, path: "refusal_state_around_block"),
-              let before = try? StateBeforeBlockVerification(
-                  json: object.value("before"), path: "refusal_state_around_block.before"),
+              let object = try? BatchJSONObject(value, path: "refusal_state_around_block")
+        else {
+            return nil
+        }
+        self.init(object)
+    }
+
+    /// A refused batch's `state_around_block`, the same object rs-sdk-ffi
+    /// writes beside any other refusal, or `nil` for none or for one that
+    /// does not decode: an unreadable pair must not replace the refusal.
+    init?(batchRefusal e: BatchJSONObject) {
+        guard let object = try? e.optionalObject("state_around_block") else {
+            return nil
+        }
+        self.init(object)
+    }
+
+    private init?(_ object: BatchJSONObject) {
+        guard let before = try? StateBeforeBlockVerification(
+                  json: object.value("before"), path: "\(object.path).before"),
               let after = try? StateBeforeBlockVerification(
-                  json: object.value("after"), path: "refusal_state_around_block.after")
+                  json: object.value("after"), path: "\(object.path).after")
         else {
             return nil
         }
