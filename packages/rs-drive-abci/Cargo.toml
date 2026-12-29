@@ -12,7 +12,12 @@ edition = "2021"
 rust-version.workspace = true
 license = "MIT"
 
+[[example]]
+name = "gate13"
+required-features = ["gate13-bench"]
+
 [dependencies]
+nix = { version = "0.32", features = ["time"], optional = true }
 arc-swap = "1.7.0"
 bincode = { workspace = true, features = ["serde"] }
 ciborium = { version = "0.2.2" }
@@ -148,6 +153,7 @@ grovedb-storage = { workspace = true }
 nix = { version = "0.32", features = ["resource"] }
 
 [features]
+gate13-bench = ["dep:nix", "mocks", "testing-config"]
 default = []
 mocks = ["mockall", "drive/fixtures-and-mocks", "dep:dashcore-crypto"]
 console = ["console-subscriber", "tokio/tracing"]

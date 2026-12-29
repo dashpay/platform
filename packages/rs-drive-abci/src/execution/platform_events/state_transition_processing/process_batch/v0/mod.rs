@@ -19,6 +19,8 @@ use crate::execution::validation::state_transition::processor::shielded_proof::{
     validate_shielded_proof, ShieldedProofToCheck,
 };
 use crate::execution::validation::state_transition::ValidationMode;
+#[cfg(feature = "gate13-bench")]
+use crate::gate13_bench::{self as bench, Span, Timer};
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::{
@@ -121,6 +123,14 @@ impl<C: CoreRPCLike> Platform<C> {
                     )
                 }),
         };
+        #[cfg(feature = "gate13-bench")]
+        {
+            bench::items_done(&self.drive, tx, platform_version);
+            if bench::bare() {
+                // This disposable transaction ends at the target. It is never committed.
+                return trial.exit(Outcome::InternalError("bare prefix complete".into()));
+            }
+        }
         // A journal failure escapes the ordinary per-transition error boundary.
         trial.check()?;
         let result = match run {
@@ -204,10 +214,14 @@ impl<C: CoreRPCLike> Platform<C> {
         )?;
         let epoch = platform.state.last_committed_block_epoch_ref();
 
+        #[cfg(feature = "gate13-bench")]
+        bench::items();
         for view in views {
             let mut item =
                 StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
             let index = view.member_index;
+            #[cfg(feature = "gate13-bench")]
+            bench::attempt(index);
             let mut result = if let Some(error) =
                 settlement.before_item(index, view.batch()?, view.form, platform_version)?
             {
@@ -289,6 +303,13 @@ impl<C: CoreRPCLike> Platform<C> {
                 }
             };
 
+            #[cfg(feature = "gate13-bench")]
+            {
+                bench::items_done(&self.drive, trial.tx, platform_version);
+                if bench::bare() {
+                    return Ok(Outcome::InternalError("bare refusal".into()));
+                }
+            }
             if index > 0 {
                 trial.rewind()?;
                 if trial.rewinds.paid >= trial.paid_limit {
@@ -300,6 +321,8 @@ impl<C: CoreRPCLike> Platform<C> {
             // The inner scope has been consumed. From here on even a partial
             // settlement belongs to the proposer's outer scope.
             trial.clean = false;
+            #[cfg(feature = "gate13-bench")]
+            let _timer = Timer::start(Span::Settlement);
             let paid = settlement.refuse(
                 self,
                 item,
@@ -318,6 +341,10 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             return Ok(paid);
         }
+        #[cfg(feature = "gate13-bench")]
+        bench::items_done(&self.drive, trial.tx, platform_version);
+        #[cfg(feature = "gate13-bench")]
+        let _timer = Timer::start(Span::Settlement);
         settlement.success(self, trial, block_info, platform_version)
     }
 }

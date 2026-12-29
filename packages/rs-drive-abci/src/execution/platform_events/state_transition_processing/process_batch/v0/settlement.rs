@@ -12,6 +12,8 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::TransitionForm;
+#[cfg(feature = "gate13-bench")]
+use crate::gate13_bench as bench;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult as Outcome;
 use crate::rpc::core::CoreRPCLike;
@@ -415,6 +417,8 @@ impl Settlement {
             .ok_or(ExecutionError::CorruptedCodeExecution(
                 "missing reserved batch item",
             ))?;
+        #[cfg(feature = "gate13-bench")]
+        let operation_count = operations.len();
         trial.begin_writes()?;
         let mut gross = platform.apply_writes_with_refunds_v3(
             operations,
@@ -422,6 +426,12 @@ impl Settlement {
             trial.tx,
             platform_version,
         )?;
+        #[cfg(feature = "gate13-bench")]
+        if bench::applied(operation_count, gross.processing_fee, gross.storage_fee) {
+            return Err(
+                ExecutionError::CorruptedCodeExecution("benchmark post-write fault").into(),
+            );
+        }
         #[cfg(test)]
         if super::tests::FAIL_APPLY.replace(false) {
             return Err(ExecutionError::CorruptedCodeExecution("injected post-apply error").into());
@@ -555,6 +565,8 @@ impl Settlement {
         } else {
             platform_version.fee_version.batch_rewind_fee
         };
+        #[cfg(feature = "gate13-bench")]
+        bench::surcharge(rewind);
         let prefix = sum(sum(self.measured, rewind)?, self.pending_compute)?;
         execution_operations.push(ValidationOperation::PrecalculatedOperation(
             FeeResult::new_from_processing_fee(prefix),

@@ -4,6 +4,8 @@ use crate::error::{execution::ExecutionError, Error};
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::inject_metered_overrun;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
+#[cfg(feature = "gate13-bench")]
+use crate::gate13_bench as bench;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
@@ -98,6 +100,13 @@ impl<C: CoreRPCLike> Platform<C> {
                 if mints != 0 {
                     return Err(ExecutionError::CorruptedCodeExecution(
                         "unexpected batch credit mint",
+                    )
+                    .into());
+                }
+                #[cfg(feature = "gate13-bench")]
+                if bench::fail_nonce() {
+                    return Err(ExecutionError::CorruptedCodeExecution(
+                        "benchmark post-nonce fault",
                     )
                     .into());
                 }

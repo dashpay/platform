@@ -5,6 +5,8 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
 use crate::execution::types::block_state_info::v0::BlockStateInfoV0Methods;
+#[cfg(feature = "gate13-bench")]
+use crate::gate13_bench::{committed, Time};
 use crate::metrics;
 #[cfg(debug_assertions)]
 use crate::perf::{self, PhaseTimer};
@@ -218,7 +220,11 @@ where
         return Err(Error::Abci(error));
     }
 
+    #[cfg(feature = "gate13-bench")]
+    let started = Time::now();
     let result = app.commit_transaction(platform_version);
+    #[cfg(feature = "gate13-bench")]
+    committed(Time::now() - started);
 
     // Mainnet's vote-cleanup incident began at 32326 (platform#2309). Tenderdash#966
     // let validators continue after the resulting commit conflict with partially committed

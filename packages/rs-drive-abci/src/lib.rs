@@ -117,3 +117,7 @@ pub mod server;
 pub mod shielded_snapshot;
 /// Verification helpers
 pub mod verify;
+
+/// Isolated executor probes for the release benchmark example.
+#[cfg(feature = "gate13-bench")]
+pub mod gate13_bench;

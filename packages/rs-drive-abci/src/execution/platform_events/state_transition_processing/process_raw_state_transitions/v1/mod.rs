@@ -12,6 +12,8 @@ use crate::execution::validation::state_transition::authorization::{
 use crate::execution::validation::state_transition::processor::{
     process_state_transition, v1::execute_state_transition,
 };
+#[cfg(feature = "gate13-bench")]
+use crate::gate13_bench as bench;
 use crate::metrics::{state_transition_execution_histogram, HistogramTiming};
 use crate::platform_types::block_proposal::{witness_entry_size, BlockTransactions};
 use crate::platform_types::platform::{Platform, PlatformRef};
@@ -64,6 +66,8 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut encoded = 0usize;
         let mut has_sidecar = false;
         for (index, tx) in block.txs.iter().enumerate() {
+            #[cfg(feature = "gate13-bench")]
+            bench::enter(index, &self.drive, transaction, platform_version);
             if proposing
                 && timer.is_some_and(|timer| {
                     timer.elapsed().as_millis()
@@ -246,6 +250,8 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             state_transition_execution_histogram(start.elapsed(), &name, code);
             results.add(result)?;
+            #[cfg(feature = "gate13-bench")]
+            bench::leave();
             if batch_trial && !proposing && !kept {
                 break;
             }
