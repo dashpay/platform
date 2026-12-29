@@ -281,8 +281,9 @@ fun DocumentWithPriceScreen(
                         label = { Text("New price (credits)") },
                         supportingText = {
                             Text(
-                                "0 lists the document for free purchase (PV16+); " +
-                                    "transfer to current owner to take it off sale",
+                                "0 lists the document for free purchase (PV16+). This app " +
+                                    "cannot take it off sale: that takes a transfer to the " +
+                                    "current owner from another client.",
                             )
                         },
                         singleLine = true,

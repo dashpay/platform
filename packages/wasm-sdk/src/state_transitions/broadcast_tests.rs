@@ -1,4 +1,4 @@
-use crate::error::WasmSdkErrorKind;
+use crate::error::{WasmSdkError, WasmSdkErrorKind};
 use crate::sdk::WasmSdk;
 use dapi_grpc::platform::v0::{
     get_recent_state_transition_status_request::{
@@ -248,6 +248,27 @@ fn failed_check_tx(text: &str) -> Status {
         MetadataValue::from_bytes(&cbor(platform_value!({ "code": 13, "message": info }))),
     );
     status
+}
+
+/// Every call reports a failed CheckTx as the same kind, the ones that put and wait included:
+/// they convert the SDK error as it is.
+#[test]
+fn should_report_a_failed_check_tx_as_a_drive_internal_error_from_any_call() {
+    let text = "storage: identity: critical balance overflow error";
+    let failure = SdkError::from(DapiClientError::Transport(TransportError::Grpc(
+        failed_check_tx(text),
+    )));
+
+    let error = WasmSdkError::from(failure);
+
+    assert_eq!(error.kind(), WasmSdkErrorKind::DriveInternalError);
+    assert!(
+        error.message().contains("reconcile the original operation"),
+        "{}",
+        error.message()
+    );
+    assert!(error.message().ends_with(text), "{}", error.message());
+    assert!(!error.is_retriable());
 }
 
 /// A failed CheckTx ends the call with Drive's error and asks for no result. It is one node's

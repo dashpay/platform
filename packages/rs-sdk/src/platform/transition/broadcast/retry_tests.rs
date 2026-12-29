@@ -1020,6 +1020,32 @@ async fn should_wait_when_a_failed_check_tx_is_followed_by_another_answer() {
     }
 }
 
+/// A later failed CheckTx does not put away a different answer that came between.
+#[tokio::test(start_paused = true)]
+async fn should_wait_when_another_answer_came_between_failed_check_txs() {
+    for other in [connect_failure(), mempool_full()] {
+        let (outcome, sent, _) = retrying_broadcast(
+            &signed_transition(),
+            vec![
+                failed_check_tx_attempt(),
+                Attempt::Error(other),
+                failed_check_tx_attempt(),
+            ],
+            2,
+        )
+        .await;
+        assert_eq!(sent.len(), 3);
+        let error = outcome.as_ref().unwrap_err();
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert_eq!(
+            wait_after_broadcast(outcome, async { Ok(42) })
+                .await
+                .unwrap(),
+            42
+        );
+    }
+}
+
 /// A custom relay may hand back the transport status itself, without the DAPI client's history.
 #[tokio::test]
 async fn should_keep_a_relayed_failed_check_tx_admitted() {

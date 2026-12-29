@@ -243,23 +243,23 @@ struct DeliveryHistory {
     /// An attempt was refused on its node's word alone
     /// ([TransportError::check_tx_internal_error])
     refused_on_a_nodes_word: bool,
-    last_refused_on_a_nodes_word: bool,
 }
 
 impl DeliveryHistory {
     fn record(&mut self, error: &TransportError, classification: RequestErrorClassification) {
         self.possibly_accepted |= classification.possibly_accepted;
-        self.last_refused_on_a_nodes_word =
-            !classification.possibly_accepted && error.check_tx_internal_error().is_some();
-        self.refused_on_a_nodes_word |= self.last_refused_on_a_nodes_word;
+        if !classification.possibly_accepted && error.check_tx_internal_error().is_some() {
+            self.refused_on_a_nodes_word = true;
+        } else {
+            self.record_other_outcome();
+        }
     }
 
-    /// Whether the request is possibly accepted if the execution ends now. An execution that
-    /// ends differently after a node said it did not take the request does not take that
-    /// node's word for it: the later answer may be the effect of the request.
-    fn possibly_accepted(&self) -> bool {
-        self.possibly_accepted
-            || (self.refused_on_a_nodes_word && !self.last_refused_on_a_nodes_word)
+    /// An attempt ended in something else than a refusal on a node's word. After such a
+    /// refusal, that leaves the request possibly accepted for the rest of the execution: no
+    /// later answer takes the node's word for it, as it may be the effect of the request.
+    fn record_other_outcome(&mut self) {
+        self.possibly_accepted |= self.refused_on_a_nodes_word;
     }
 }
 
@@ -1500,6 +1500,11 @@ mod tests {
             status
         }
 
+        /// A refusal that leaves another node to ask.
+        fn mempool_full() -> Status {
+            Status::resource_exhausted("mempool is full")
+        }
+
         fn refusal() -> Status {
             let mut status = Status::invalid_argument("refused");
             status.metadata_mut().insert_bin(
@@ -1523,6 +1528,16 @@ mod tests {
                     "a refusal after a failed check tx",
                     vec![failed_check_tx(), refusal()],
                     true,
+                ),
+                (
+                    "another answer between failed check txs",
+                    vec![failed_check_tx(), mempool_full(), failed_check_tx()],
+                    true,
+                ),
+                (
+                    "another answer before a failed check tx",
+                    vec![mempool_full(), failed_check_tx()],
+                    false,
                 ),
             ] {
                 let client = DapiClient::new(
@@ -1906,7 +1921,7 @@ impl DapiRequestExecutor for DapiClient {
                     };
 
                     return Err(ExecutionError {
-                        possibly_accepted: history.possibly_accepted(),
+                        possibly_accepted: history.possibly_accepted,
                         inner: error,
                         retries,
                         address: None,
@@ -1951,10 +1966,9 @@ impl DapiRequestExecutor for DapiClient {
                         // Clone error before moving it
                         let cloned_error = transport_error.clone();
 
-                        // This attempt ends differently from a node's refusal.
-                        history.last_refused_on_a_nodes_word = false;
+                        history.record_other_outcome();
                         let execution_error = ExecutionError {
-                            possibly_accepted: history.possibly_accepted(),
+                            possibly_accepted: history.possibly_accepted,
                             inner: DapiClientError::Transport(transport_error),
                             retries,
                             address: Some(address.clone()),
@@ -2040,7 +2054,7 @@ impl DapiRequestExecutor for DapiClient {
                     Err(transport_error) => {
                         tracing::debug!(error = ?transport_error, "received error: {transport_error}");
                         Err(ExecutionError {
-                            possibly_accepted: history.possibly_accepted(),
+                            possibly_accepted: history.possibly_accepted,
                             inner: DapiClientError::Transport(transport_error),
                             retries,
                             address: Some(address.clone()),

@@ -272,12 +272,21 @@ impl From<SdkError> for WasmSdkError {
             }
             // The SDK's own text: it says that a node may have received the transition
             // and that the cause is only the last error.
-            StateTransitionResultUnconfirmed(source) => Self::new(
-                WasmSdkErrorKind::Generic,
-                StateTransitionResultUnconfirmed(source).to_string(),
-                None,
-                false,
-            ),
+            StateTransitionResultUnconfirmed(source) => {
+                // A failed CheckTx leaves nothing to wait for, so the calls that put and wait
+                // report it as `broadcast_and_wait` does
+                let kind = if matches!(*source, DriveCheckTxFailed(_)) {
+                    WasmSdkErrorKind::DriveInternalError
+                } else {
+                    WasmSdkErrorKind::Generic
+                };
+                Self::new(
+                    kind,
+                    StateTransitionResultUnconfirmed(source).to_string(),
+                    None,
+                    false,
+                )
+            }
             InvalidProvedResponse(msg) => Self::new(
                 WasmSdkErrorKind::InvalidProvedResponse,
                 msg,
