@@ -46,8 +46,10 @@ impl From<AddableKeyType> for AddableKeyTypeFFI {
 /// derives and signs with, as of this call: judged at the protocol version
 /// the network runs now (one proved query). Nothing is signed or sent.
 ///
-/// The types that make a lasting key come first, then the temporary ones.
-/// The first entry is the type a client preselects. What is not judged is
+/// The types that make a lasting key come first, then the temporary ones;
+/// from protocol version 16 the classical types the network still takes
+/// come after all the post-quantum ones. The first entry is the type a
+/// client preselects. What is not judged is
 /// listed on `IdentityWallet::addable_key_types`.
 ///
 /// An error result when `purpose` or `security_level` is no DPP
