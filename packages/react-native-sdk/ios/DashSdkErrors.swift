@@ -195,9 +195,24 @@ enum DashSdkErrors {
             "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
             "retryable": retryable,
             "platformRefusal": platformRefusal,
+            "refusalReceipt": DashSdkMarshal.orNull(refusalReceipt(consensus?.receipt)),
             "message": message,
             "batchIntent": NSNull(),
             "batchMayStillExecute": NSNull(),
         ]
+    }
+
+    /// `RefusalReceipt`: the receipt of a settled refusal
+    /// (`PlatformConsensusError.receipt`), the block height and the fee as
+    /// decimal strings and the code as a number. The Swift SDK carries no
+    /// receipt for an unconfirmed outcome, so one never crosses here.
+    private static func refusalReceipt(_ receipt: VerifiedTransactionReceipt?) -> [String: Any]? {
+        receipt.map {
+            [
+                "blockHeight": String($0.blockHeight),
+                "code": NSNumber(value: $0.code),
+                "gasUsed": String($0.gasUsed),
+            ]
+        }
     }
 }
