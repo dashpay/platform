@@ -501,10 +501,10 @@ impl Drive {
             if current_index_level.bucketing().is_some()
                 || index_names_indexed_array(index, current_index_level)
             {
-                // TTL'd (ephemeral) sub-levels ride their own op batch and carry
-                // no storage flags — same routing as the insert and delete
-                // walkers; see the ttl module's Billing section. Only a time
-                // grid can declare a ttl.
+                // TTL'd (ephemeral) sub-levels carry no storage flags —
+                // same routing as the insert and delete walkers; see the
+                // ttl module's Billing section. Only a time grid can
+                // declare a ttl.
                 let index_is_ephemeral = current_index_level
                     .time_range()
                     .is_some_and(|transform| transform.ttl_seconds.is_some());
@@ -1245,11 +1245,10 @@ impl Drive {
     ) -> Result<(), Error> {
         let drive_version = &platform_version.drive;
 
-        // TTL drainage already ran: the caller sweeps every TTL'd level
-        // once (deduplicated) before the per-index loop, so the removable
-        // checks below see post-drain state and no direct drop can race a
-        // queued mutation. Do not drain here — several indexes may share
-        // this level.
+        // No write drains a TTL'd level: expired buckets are dropped after a
+        // block's state transitions, so the removable checks below see what
+        // the last drain left and no direct drop can race a queued mutation.
+        // Do not drain here — several indexes may share this level.
 
         // Only a time grid can declare a ttl; an integer grid never expires.
         let bucketing = top_index_level.bucketing();
@@ -1352,8 +1351,8 @@ impl Drive {
         // whose windows have all expired leaves it with no entries under
         // this index, and never resurrects a dropped bucket. The old set is
         // NOT filtered: its expired keys flow to the delete loop below,
-        // whose per-key removable check skips exactly the buckets the lazy
-        // drop already took.
+        // whose per-key removable check skips exactly the buckets the drain
+        // already took.
         if let (Some(transform), Some(window_keys)) = (ttl_transform, new_key_sets.first_mut()) {
             *window_keys =
                 live_time_range_entry_keys(transform, std::mem::take(window_keys), block_time_ms);
@@ -1638,8 +1637,8 @@ impl Drive {
             // bucket), so the entry is checked at full-path granularity
             // below and skipped when its deeper trees are gone. A live
             // bucket behaves exactly as before. This path is stateful-only
-            // (estimation redirects to the insert walker at the top of the
-            // v1 update), so the existence reads are always legal here.
+            // (estimation redirects to the insert walker at the top of this
+            // update), so the existence reads are always legal here.
             let expired_transform = ttl_transform.filter(|transform| {
                 entry_key_bucket_start(entry_key)
                     .zip(transform.expiry_horizon_ms(block_time_ms))

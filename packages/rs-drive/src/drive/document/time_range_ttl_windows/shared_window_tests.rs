@@ -357,7 +357,7 @@ fn root_hash(
         .expect("the root hash is read")
 }
 
-/// A write of a random block and the time it happens at.
+/// One of the random writes.
 enum Write {
     Create(Document),
     Change { document: Document, replaces: bool },
