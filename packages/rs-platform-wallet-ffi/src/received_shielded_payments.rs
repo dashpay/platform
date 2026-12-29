@@ -332,6 +332,7 @@ mod tests {
             lone_transfer_fee: 9,
             is_established: true,
             is_account_proved: true,
+            is_every_contact_known: true,
             ..ReceivedShieldedPaymentsFFI::EMPTY
         };
         for (wallet, identity, code) in [
@@ -362,7 +363,8 @@ mod tests {
             };
             assert_eq!(result.code, code);
             assert_eq!((out.count, out.lone_transfer_fee), (0, 0));
-            assert!(out.payments.is_null() && !out.is_established && !out.is_account_proved);
+            assert!(out.payments.is_null() && !out.is_established);
+            assert!(!out.is_account_proved && !out.is_every_contact_known);
             unsafe { platform_wallet_ffi_result_free(&mut result) };
         }
     }

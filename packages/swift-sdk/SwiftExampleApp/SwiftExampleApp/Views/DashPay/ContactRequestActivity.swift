@@ -496,10 +496,19 @@ extension ContactRequestActivity {
         checks[pair] = self.moment
     }
 
+    /// A refresh for `identities`, the identity id of each stored row, that started at
+    /// `moment` came to `outcome`. A public read that failed keeps no page from going on
+    /// after a rotation: the private requests say how that ended.
+    func noteRead(_ outcome: ContactRequestReads.Outcome, of identities: [AnyHashable: Data], readAt moment: Int) {
+        for (row, identityId) in identities {
+            noteRead(of: identityId, readAt: moment, isComplete: outcome.readPrivately.contains(row))
+        }
+    }
+
     /// The requests of `identityId` were read for all its contacts, by a refresh that
-    /// started at `moment`, to the end or not. What the wallet answered before about any
-    /// of them is over, as after a check of each (`noteCheck`): no page goes on saying
-    /// that they are not read.
+    /// started at `moment`, the private ones to the end (`isComplete`) or not. What the
+    /// wallet answered before about any of them is over, as after a check of each
+    /// (`noteCheck`): no page goes on saying that they are not read.
     func noteRead(of identityId: Data, readAt moment: Int, isComplete: Bool) {
         if isComplete { endRefusals(of: identityId, readAt: moment) }
         self.moment += 1

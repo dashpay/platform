@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use crate::{Error, Sdk};
@@ -9,11 +8,9 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::validate_private_document_entry_size;
 use dpp::data_contract::DataContract;
-use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, PartialIdentity, SecurityLevel};
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::StateTransition;
@@ -28,28 +25,6 @@ pub const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
 
 /// The security levels of the AUTHENTICATION keys that sign a data contract update.
 pub const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
-/// The key of `identity` to sign a data contract create or update with, whose levels are
-/// `security_levels`: an enabled AUTHENTICATION key without contract bounds, of the weakest level
-/// that signs, then of the lowest id. Platform refuses one signed by a key with a budget or an
-/// expiry, so such a key is never returned.
-pub fn contract_write_signing_key<'a>(
-    identity: &'a Identity,
-    security_levels: &[SecurityLevel],
-) -> Option<&'a IdentityPublicKey> {
-    identity
-        .public_keys()
-        .values()
-        .filter(|key| {
-            key.purpose() == Purpose::AUTHENTICATION
-                && security_levels.contains(&key.security_level())
-                && key.key_type().signs_state_transitions()
-                && key.disabled_at().is_none()
-                && key.can_sign_non_batch()
-                && !key.has_limits()
-        })
-        .min_by_key(|key| (Reverse(key.security_level() as u8), key.id()))
-}
 
 /// Refuses `data_contract` when one of its private document types takes entries too small for
 /// its largest payload in the standard private document envelope, or has a property with no
@@ -416,73 +391,12 @@ mod tests {
     #[cfg(feature = "mocks")]
     use crate::sdk::put_test_support::PutFixture;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
-    use dpp::identity::contract_bounds::ContractBounds;
-    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::KeyType;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::{platform_value, Identifier};
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     #[cfg(feature = "mocks")]
     use std::sync::atomic::Ordering;
-
-    /// A key Platform refuses for a contract write is never given: not beside a usable one of a
-    /// higher id, and not when it is the only one.
-    #[test]
-    fn should_give_only_a_key_that_can_sign_a_contract_write() {
-        let key = |id, change: &dyn Fn(&mut IdentityPublicKeyV0)| {
-            let mut key = IdentityPublicKeyV0 {
-                id,
-                purpose: Purpose::AUTHENTICATION,
-                security_level: SecurityLevel::CRITICAL,
-                contract_bounds: None,
-                key_type: KeyType::ECDSA_SECP256K1,
-                read_only: false,
-                data: vec![2; 33].into(),
-                disabled_at: None,
-            };
-            change(&mut key);
-            IdentityPublicKey::from(key)
-        };
-        let pick = |keys: Vec<IdentityPublicKey>| {
-            let identity = Identity::V0(IdentityV0 {
-                id: Identifier::from([1; 32]),
-                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
-                balance: 0,
-                revision: 0,
-            });
-            contract_write_signing_key(&identity, &CONTRACT_UPDATE_SIGNING_LEVELS)
-                .map(|key| key.id())
-        };
-        let usable = || key(9, &|_| {});
-        let bounds = ContractBounds::SingleContract {
-            id: Identifier::from([3; 32]),
-        };
-        for (what, refused) in [
-            (
-                "bound",
-                key(1, &|key| key.contract_bounds = Some(bounds.clone())),
-            ),
-            ("disabled", key(1, &|key| key.disabled_at = Some(1))),
-            (
-                "no signing type",
-                key(1, &|key| key.key_type = KeyType::BIP13_SCRIPT_HASH),
-            ),
-            (
-                "another purpose",
-                key(1, &|key| key.purpose = Purpose::TRANSFER),
-            ),
-            (
-                "another level",
-                key(1, &|key| key.security_level = SecurityLevel::HIGH),
-            ),
-            ("a budget", key(1, &|_| {}).with_limits(Some(1_000), None)),
-        ] {
-            assert_eq!(pick(vec![refused.clone(), usable()]), Some(9), "{what}");
-            assert_eq!(pick(vec![refused]), None, "{what}");
-        }
-    }
 
     /// A contract with the private type `request` of `entry_size`-byte entries, whose largest
     /// payload is 8 + 69 = 77 bytes, so it needs 77 + 299 = 376; with `label`, an optional string

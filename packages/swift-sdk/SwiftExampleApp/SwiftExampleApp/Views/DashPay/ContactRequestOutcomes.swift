@@ -137,6 +137,13 @@ enum ContactRequestSubmissionOutcome: Equatable {
         + "a public one would show that you are connected. To accept theirs, try again: you are "
         + "then asked about a private reply. To send one, turn on Send privately."
 
+    /// The wallet found that the public request it was waiting on had arrived
+    /// (code 131), and did not send the private one: the two identities are
+    /// linked on chain already.
+    static let publicRequestDeliveredMessage = "Your earlier public request to this contact did "
+        + "arrive, so it is already public that you are connected. A private request cannot hide "
+        + "that. To send one as well, send again."
+
     /// The notice shown while the wallet's private payments are not
     /// restored: why opening the shielded store failed, why the last
     /// restoration failed, or that they are being set up.
@@ -288,6 +295,8 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 return .failed(sdkPinnedMessage)
             case .privateContactRequestNeedsPrivateReply:
                 return .failed(needsPrivateReplyMessage)
+            case .publicContactRequestAlreadyDelivered:
+                return .failed(publicRequestDeliveredMessage)
             case .documentTypeClosedToNewDocuments:
                 // The wallet's own check, made with the DashPay contract it
                 // proved, refused before signing.

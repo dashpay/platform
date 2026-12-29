@@ -965,6 +965,12 @@ settled yet. The held amount is not gone. `shieldedBalance` gives it as
 `ordinaryReservedCredits`, and per account as `reservedCredits`. A shielded sync
 settles the earlier payment. Never offer to pay that one again.
 
+`sendPrivateContactRequest` gives code 131 with `notSent` when a public request
+to the recipient was awaiting its outcome (code 76) and the wallet now finds it
+on Platform. The wallet records that request and signs and pays for nothing: the
+two identities are linked on chain already, which a private request cannot undo.
+Say so, and send again only when the user asks for a private request as well.
+
 The three calls also give code 71, which `delivery` tells apart. With `notSent`
 another private request to the contact is being sent, or may already be paid
 for: run `syncKeyExchangeContactRequests` before trying again. With `maybeSent`
@@ -1002,23 +1008,25 @@ batch error other than a failed resolution has no Rust `code` and no
 `delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
 other fields are those of the SDK error the batch error wraps.
 
-No batch executes today. No protocol version released so far accepts a
-documents batch of more than one transition, and neither does the one in
-development (`max_transitions_in_documents_batch` is 1 in every protocol
-version), while both SDKs take at least two items. So the SDK refuses every
-`executeBatch` before signing anything, until a protocol version raises that
-limit: the caller receives `batchMayStillExecute` `false`, `batchIntent`
-`null`, and, in the order Rust checks: for no item or more than 64 the
-parser's refusal, for one item the two-item minimum, for two or more without
-a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
-(`MaxDocumentsTransitionsExceededError`). The package passes the list on and
-checks neither count. The three batch calls also need the wallet's durable
+On PV16, `executeBatch` can sign and send 2 to 10 items. A paid refusal
+rolls back item writes but charges fees and consumes only the first item's
+nonce. After an uncertain submission, check `listPendingBatches` for the
+original wallet and signer, including after a restart. The example screen's
+local guard cannot establish that an earlier attempt has settled.
+
+PV1–15 allow one item, below the SDK's two-item minimum. Rust checks the count
+against the SDK's current protocol version. An over-limit batch within the
+parser's 64-item limit and with a store available fails before signing
+with `consensusCode` 10412 (`MaxDocumentsTransitionsExceededError`),
+`batchMayStillExecute` set to `false` and `batchIntent` set to `null`.
+
+The three batch calls need the wallet's durable
 pending-batch store, which every wallet of a manager has once
 `configureShielded` has run on that manager: call it once per manager, in
 every process. No `bindShielded` and no seed is needed. Without the store
 they reject with wallet code 110
 (`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
-`null` code). The doc comment of `executeBatch` lists every refusal.
+`null` code). The doc comment of `executeBatch` lists the pre-signing checks.
 
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection

@@ -225,11 +225,11 @@ struct SendTransactionView: View {
 
     // MARK: - Form sections
 
-    /// Why no shielded transfer is offered, at the top of a form that would make
-    /// one, also when it was opened again since.
+    /// Why no shielded transfer is offered, at the top of the form, also when it was
+    /// opened again since.
     @ViewBuilder
     private var heldShieldedTransferSection: some View {
-        if viewModel.isShieldedTransferHeld, !viewModel.isSending {
+        if viewModel.showsShieldedTransfer {
             Section { ShieldedTransferHoldRows(walletId: wallet.walletId) }
         }
     }

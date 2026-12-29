@@ -153,6 +153,7 @@ impl PlatformWalletError {
             | Self::AddressFeeAboveLimit { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::PrivateContactRequestNeedsPrivateReply(_)
+            | Self::PublicContactRequestAlreadyDelivered(_)
             | Self::PrivateContactPaymentsNotRestored
             | Self::PrivateContactRecoveryUnsupported
             | Self::DpnsNameNotFound { .. }
@@ -206,6 +207,11 @@ impl PlatformWalletError {
             // pay twice.
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            // The earlier payment may have executed: the same request made again is not refused,
+            // so the user checks the balance first, and a host does not run it again by itself.
+            | Self::EarlierOperationUnattributed { .. }
+            // The host's own refusal: the host knows whether it would refuse the call again.
+            | Self::ShieldedDispatchRefused { .. }
             // Giving up on an operation is asked for once, by the user.
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
@@ -220,6 +226,8 @@ impl PlatformWalletError {
             | Self::ShieldedTreeUpdateFailed(_)
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound
+            // Another keyset to pass: the same one meets the same refusal.
+            | Self::ShieldedKeysetMismatch { .. }
             | Self::PendingBatchStoreUnavailable
             | Self::ShieldedTooManyNotes { .. }
             | Self::ShieldedProtocolVersionMismatch { .. }
@@ -361,6 +369,18 @@ impl PlatformWalletError {
             | Self::AssetLockIdentityNotLoaded { out_point, .. } => {
                 ErrorClass::lock_held(*out_point)
             }
+            // Resuming the earlier top-up pays the same identity. Without one to resume the caller
+            // acknowledges the locks first, so the same call meets the same refusal.
+            Self::UnfinishedAssetLocks {
+                top_up_to_resume: Some(out_point),
+                ..
+            } => ErrorClass::lock_held(*out_point),
+            Self::UnfinishedAssetLocks {
+                top_up_to_resume: None,
+                ..
+            }
+            // Only the acknowledgement is refused: the lock itself can still be resumed.
+            | Self::UnfinishedAssetLockNotNamed(_) => ErrorClass::not_sent(),
             Self::AssetLockNotChainLocked {
                 after_broadcast: false,
                 ..

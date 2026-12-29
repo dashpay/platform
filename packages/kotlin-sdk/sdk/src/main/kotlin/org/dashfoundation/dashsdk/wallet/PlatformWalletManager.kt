@@ -44,6 +44,7 @@ import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.PendingOperationRowStore
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.logReference
@@ -175,8 +176,10 @@ internal data class PlatformWalletNativeInitialization(
  * No partially-constructed [PlatformWalletManager] exists for callers to
  * close, so every failure path must release the resources created by property
  * initializers above the native bundle. Cleanup mirrors the successful close
- * order: stop Kotlin work, destroy the callback-owning native bundle, then
- * release its resolver/signer dependencies and the persistence executor.
+ * order: stop Kotlin work, destroy the callback-owning native bundle, retire
+ * the pending operation store (whether or not a bundle was created: a create
+ * that failed may have read the store, and nothing else stops its thread),
+ * then release its resolver/signer dependencies and the persistence executor.
  * Cleanup failures are suppressed onto the initialization failure so all
  * resources still receive one close attempt.
  */
@@ -186,6 +189,8 @@ internal fun initializePlatformWalletNativeManager(
     nativePersistenceCapabilitiesVersion: (Long) -> Int,
     nativePersistenceCapabilitiesBits: (Long) -> Long,
     nativeDestroy: (Long) -> Unit,
+    activatePendingOperationStore: () -> Unit,
+    retirePendingOperationStore: () -> Unit,
     cancelScope: () -> Unit,
     closeMnemonicResolver: () -> Unit,
     closeSigner: () -> Unit,
@@ -199,13 +204,22 @@ internal fun initializePlatformWalletNativeManager(
         val managerHandle = nativeManagerHandle(bundle)
         check(managerHandle != 0L) { "nativeManagerHandle returned a zero manager handle" }
 
+        val persistenceCapabilities = PlatformWalletPersistenceCapabilities(
+            version = nativePersistenceCapabilitiesVersion(bundle),
+            bits = nativePersistenceCapabilitiesBits(bundle),
+        )
+
+        // Last, and only once the manager exists: a manager that was refused
+        // (a second one on this SDK) never gets here, so it cannot take the
+        // rows from the live one. Here and not after this function, because
+        // a database that cannot be opened fails it, and what was created
+        // above is then released below.
+        activatePendingOperationStore()
+
         return PlatformWalletNativeInitialization(
             bundle = bundle,
             managerHandle = managerHandle,
-            persistenceCapabilities = PlatformWalletPersistenceCapabilities(
-                version = nativePersistenceCapabilitiesVersion(bundle),
-                bits = nativePersistenceCapabilitiesBits(bundle),
-            ),
+            persistenceCapabilities = persistenceCapabilities,
         )
     } catch (initializationFailure: Throwable) {
         fun cleanup(action: () -> Unit) {
@@ -225,6 +239,7 @@ internal fun initializePlatformWalletNativeManager(
             cleanup { nativeDestroy(bundle) }
             bundle = 0L
         }
+        cleanup(retirePendingOperationStore)
         cleanup(closeMnemonicResolver)
         cleanup(closeSigner)
         cleanup(closePersistenceHandler)
@@ -396,6 +411,11 @@ class PlatformWalletManager(
      * `lastResolvedPendingOperation`. A signal to read [pendingOperations]
      * again, not a history: an operation closed while no manager ran, and one
      * the user gave up on, are found by listing. Held in memory only.
+     *
+     * Rust's worker publishes it, so a collector that runs inline on the
+     * publishing thread (`Dispatchers.Unconfined`) and closes the manager
+     * must use [closeSuspending]: the blocking [close] would wait there for
+     * the worker it is running on.
      */
     val lastResolvedPendingOperation: StateFlow<PendingOperation?> = resolvedPendingOperations.last
 
@@ -1294,15 +1314,30 @@ class PlatformWalletManager(
 
     // ── Native manager bundle ─────────────────────────────────────────
 
+    /**
+     * Where Rust keeps this manager's pending operations: Room, so that a
+     * restart still knows them. Rust owns the reference it is given; the
+     * store answers from [PendingOperationRowStore.activate] to
+     * [PendingOperationRowStore.retire].
+     */
+    private val pendingOperationStore = PendingOperationRowStore(database, network)
+
     private val nativeInitialization = initializePlatformWalletNativeManager(
         nativeCreate = {
-            WalletManagerNative.nativeCreate(sdk.handle, persistenceHandler, eventBridge)
+            WalletManagerNative.nativeCreate(
+                sdk.handle,
+                persistenceHandler,
+                eventBridge,
+                pendingOperationStore,
+            )
         },
         nativeManagerHandle = WalletManagerNative::nativeManagerHandle,
         nativePersistenceCapabilitiesVersion =
             WalletManagerNative::nativePersistenceCapabilitiesVersion,
         nativePersistenceCapabilitiesBits = WalletManagerNative::nativePersistenceCapabilitiesBits,
         nativeDestroy = WalletManagerNative::nativeDestroy,
+        activatePendingOperationStore = pendingOperationStore::activate,
+        retirePendingOperationStore = pendingOperationStore::retire,
         cancelScope = scope::cancel,
         closeMnemonicResolver = mnemonicResolver::close,
         closeSigner = signer::close,
@@ -5434,6 +5469,11 @@ class PlatformWalletManager(
 
             // Destroy the native manager (shutdown + free contexts).
             WalletManagerNative.nativeDestroy(bundle)
+
+            // A native worker that outlived the destroy still holds the
+            // store: from here its calls are refused, so it cannot write
+            // into rows the next manager uses.
+            runCatching { pendingOperationStore.retire() }
 
             // Now safe to release the resolver / signer bridges.
             runCatching { mnemonicResolver.close() }

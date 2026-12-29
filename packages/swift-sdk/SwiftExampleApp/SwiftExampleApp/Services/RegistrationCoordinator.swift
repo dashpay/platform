@@ -70,10 +70,22 @@ final class RegistrationCoordinator: ObservableObject {
     /// (same as the dismissal gate): an `.unconfirmed` row blocks network
     /// switching until it becomes dismissable (the identity row arrives
     /// via sync) or the app restarts.
-    var hasInFlightRegistrations: Bool {
-        controllers.contains { _, controller in
-            controller.phase.isActive
-        }
+    var hasInFlightRegistrations: Bool { !runningSlots.isEmpty }
+
+    /// The slots that hold themselves against a fresh registration
+    /// (`controller.phase.isActive`). Their asset locks are left out of the
+    /// Identities tab's Resumable Registrations, which lists what no flow of
+    /// this app is running.
+    var runningSlots: Set<SlotKey> {
+        Set(controllers.filter { $1.phase.isActive }.keys)
+    }
+
+    /// The asset locks the running registrations resume, left out with
+    /// `runningSlots`. The slot is not enough for one rebuilt from the chain:
+    /// until Rust has recorded the slot it is resumed at, it lists the lock at
+    /// the lowest free one, which that resume already made another.
+    var resumedLocks: Set<AssetLockBuiltOutPoint> {
+        Set(controllers.values.filter(\.phase.isActive).compactMap(\.resuming))
     }
 
     /// Look up the controller for a slot if one exists. Returns
@@ -120,12 +132,7 @@ final class RegistrationCoordinator: ObservableObject {
     /// overwrites `phase`; without a phase check before that call, a
     /// second tap on the same slot during the FFI window would set
     /// `.inFlight → .preparingKeys → .inFlight`, racing two FFI calls
-    /// for the same asset lock. The Resumable Registrations section
-    /// surfaces orphan locks based on the absence of a
-    /// `PersistentIdentity` row, which only lands after the FFI
-    /// returns — so during the lock-broadcast-to-identity-write
-    /// window, the same slot was visible in both Pending and
-    /// Resumable surfaces and could be double-tapped.
+    /// for the same asset lock.
     ///
     /// `resuming` names the asset lock `body` resumes, `nil` for a fresh
     /// registration. A failed slot restarts only as its payment class
@@ -133,7 +140,8 @@ final class RegistrationCoordinator: ObservableObject {
     /// failure that releases the slot (any `.notSent`), a resume only of the
     /// lock a held failure names, nothing after one that may have left. A
     /// refused one hands back the failed controller and never runs `body`
-    /// (`holdAgainst`).
+    /// (`holdAgainst`). A resume that runs replaces the failures that hold
+    /// its lock at another slot (`dropFailures`).
     func startRegistration(
         walletId: Data,
         identityIndex: UInt32,
@@ -166,6 +174,7 @@ final class RegistrationCoordinator: ObservableObject {
                 // again, for another funding source: that one gets its own
                 // controller below, whose steps are its source's.
                 guard existing.fundingKind == fundingKind else { break }
+                dropFailures(holding: resuming, of: walletId, except: key)
                 existing.enterPreparingKeys()
                 existing.submit(resuming: resuming, body: body)
                 scheduleRetentionSweep(key: key, controller: existing)
@@ -177,6 +186,7 @@ final class RegistrationCoordinator: ObservableObject {
             identityIndex: identityIndex,
             fundingKind: fundingKind
         )
+        dropFailures(holding: resuming, of: walletId, except: key)
         controllers[key] = controller
         phaseObservers[key] = controller.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -224,6 +234,20 @@ final class RegistrationCoordinator: ObservableObject {
         }
         remove(key)
         return true
+    }
+
+    /// Drops the failures that hold `lock` at another slot of the wallet, as
+    /// `lock` starts to be resumed at the slot `key`. Rust names another slot
+    /// for a lock rebuilt from the chain when Platform has an identity at the
+    /// one it was refused at. The new attempt holds the lock from here on,
+    /// and `dismiss` would keep the old one until the app restarts.
+    private func dropFailures(holding lock: AssetLockBuiltOutPoint?, of walletId: Data, except key: SlotKey) {
+        guard let lock else { return }
+        for (other, controller) in controllers where other != key && other.walletId == walletId {
+            if case .failed(let failure) = controller.phase, failure.heldLock == lock {
+                remove(other)
+            }
+        }
     }
 
     private func remove(_ key: SlotKey) {

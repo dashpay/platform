@@ -422,6 +422,14 @@ class SendViewModel: ObservableObject {
         isShieldedTransfer && walletId.map { shieldedTransfers.permitsTransfer(from: $0) } == false
     }
 
+    /// Whether the form tells of that transfer. One that may have gone through stands on
+    /// every form of the wallet: its notes may be all there were, and then no shielded
+    /// source is offered to release it by. One that runs, only where it keeps Send off.
+    var showsShieldedTransfer: Bool {
+        guard !isSending, let walletId else { return false }
+        return shieldedTransfers.failure(of: walletId) != nil || isShieldedTransferHeld
+    }
+
     /// Amount in duffs (1 DASH = 1e8). Used by core/L1 flows.
     /// Backed by `Decimal` parsing — typing 0.0001 deterministically
     /// yields exactly 10_000 duffs, not 9_999 or 10_001 depending on

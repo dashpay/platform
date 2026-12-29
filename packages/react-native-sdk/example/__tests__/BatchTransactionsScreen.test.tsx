@@ -3,8 +3,8 @@
  * list, and the reference apps' guard holds. A batch that may still execute
  * shows so first, and neither its items nor a new batch are offered until a
  * resolution proves it can no longer execute; a failure that signed nothing
- * leaves the items to send again. The top says that no batch executes today;
- * the app checks no item count and shows the SDK's refusal as it came, and a
+ * leaves the items to send again. The notice explains PV16 fees and limits.
+ * The app checks no item count and shows the SDK's refusal as it came, and a
  * press while an earlier one is still being sent makes no call.
  *
  * @format
@@ -88,11 +88,15 @@ async function composeTwoTransfers(): Promise<void> {
   await press('batchItem-add-button');
 }
 
-test('should say at the top that no batch executes today, and still pass a list of any length to the SDK', async () => {
-  expect(text('batch-limit-note')).toContain(
-    'max_transitions_in_documents_batch is 1',
-  );
+test('should explain PV16 execution and still pass any item count to the SDK', async () => {
+  expect(text('batch-limit-note')).toContain('PV16');
+  expect(text('batch-limit-note')).toContain('2 to 10 items');
+  expect(text('batch-limit-note')).toContain('paid refusal');
+  expect(text('batch-limit-note')).toContain('first item’s nonce');
+  expect(text('batch-limit-note')).toContain('original wallet and signer');
   expect(text('batch-limit-note')).toContain('10412');
+  expect(text('batch-limit-note')).toContain('after signing');
+  expect(text('batch-limit-note')).toContain('batchMayStillExecute');
   expect(text('batch-store-note')).toContain('configureShielded');
   expect(text('batch-store-note')).toContain('No bindShielded is needed');
   const empty = batchRejection({

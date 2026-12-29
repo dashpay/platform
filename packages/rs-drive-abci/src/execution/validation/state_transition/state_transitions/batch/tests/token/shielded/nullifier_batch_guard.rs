@@ -1,6 +1,6 @@
-//! The cap-two fixtures are deliberately synthetic: the funded pool is real, but the
+//! The two-bundle fixtures are deliberately synthetic: the funded pool is real, but the
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
-//! Validator-verified proof. Production batches remain capped at one.
+//! Validator-verified proof. The wire rules allow only one bundle per batch.
 
 use dpp::serialization::Signable;
 use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
@@ -652,13 +652,6 @@ impl FundedPool {
     }
 }
 
-fn cap_two() -> PlatformVersion {
-    let mut version = PlatformVersion::latest().clone();
-    assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
-    version.system_limits.max_transitions_in_documents_batch = 2;
-    version
-}
-
 /// How the Debug output of a contract fetch info names the protocol version its contract was
 /// parsed under, for a contract read at `platform_version`. It records which reader parsed the
 /// copy, which the characterizations below do not cover.
@@ -782,7 +775,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
 }
 
 #[tokio::test]
-async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
+async fn should_reject_two_valid_spends_in_one_batch() {
     let pool = FundedPool::new().await;
     let (first_bundle, second_bundle, nullifier) = pool.transfers(false);
     let first = pool.transfer(first_bundle.clone(), 3).await;
@@ -799,16 +792,16 @@ async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
     let StateTransition::Batch(raw_batch) = &batch else {
         panic!("batch")
     };
-    // With the count raised, the wire rule still rejects the second bundle. Exercise
+    // The wire rule rejects the second bundle. Exercise
     // the independent state-level nullifier guard directly below.
     assert_matches!(
-        raw_batch.validate_base_structure(&cap_two()).unwrap().errors.as_slice(),
+        raw_batch.validate_base_structure(PlatformVersion::latest()).unwrap().errors.as_slice(),
         [ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))]
         if error.item_index() == 1
     );
     assert_matches!(
         raw_batch
-            .validate_base_structure(PlatformVersion::latest())
+            .validate_base_structure(PlatformVersion::get(15).unwrap())
             .unwrap()
             .errors
             .as_slice(),
@@ -817,7 +810,7 @@ async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
         )]
     );
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     let errors = validated.errors.clone();
     let actions = validated.data.clone().expect("action");
     let result = pool.execute(&batch, validated, context);
@@ -882,7 +875,7 @@ async fn should_accept_distinct_real_spends_in_one_pool() {
     let second = pool.transfer(second_bundle.clone(), 4).await;
     let batch = pool.pair(&first, &second).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert!(
         validated.is_valid(),
         "distinct notes must not conflict: {:?}",
@@ -911,7 +904,7 @@ async fn should_not_reserve_nullifiers_of_a_candidate_with_an_invalid_proof() {
     let second = pool.transfer(valid_bundle.clone(), 4).await;
     let batch = pool.pair(&first, &second).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert_matches!(
         validated.errors.as_slice(),
         [ConsensusError::StateError(
@@ -1011,14 +1004,14 @@ async fn should_reject_a_signed_two_token_batch_before_any_state_or_fee_effect()
     assert_matches!(
         check.errors.as_slice(),
         [ConsensusError::BasicError(
-            BasicError::MaxDocumentsTransitionsExceededError(_)
-        )]
+            BasicError::MultipleBatchShieldedBundlesError(error)
+        )] if error.item_index() == 1
     );
     assert_matches!(
         process_together(&pool, &[&batch]).as_slice(),
         [StateTransitionExecutionResult::UnpaidConsensusError(
-            ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(_))
-        )]
+            ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))
+        )] if error.item_index() == 1
     );
     assert_eq!(
         pool.platform
@@ -1028,7 +1021,7 @@ async fn should_reject_a_signed_two_token_batch_before_any_state_or_fee_effect()
             .value
             .unwrap(),
         root,
-        "cap rejection must charge nothing, bump no nonce and write no output/nullifier"
+        "bundle rejection must charge nothing, bump no nonce and write no output/nullifier"
     );
 }
 
@@ -1093,7 +1086,7 @@ async fn should_reject_an_outputs_only_bundle_repeated_in_one_batch() {
     }
     let batch = pool.pair(&candidates[0], &candidates[1]).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert_matches!(validated.errors.as_slice(), [ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))]
         if e.nullifier() == bundle.actions[0].nullifier);
     assert_matches!(
@@ -1189,7 +1182,8 @@ async fn should_detect_a_transfer_and_document_payment_overlap_in_both_action_or
             }
             let batch = pool.pair(&document_transition, &transfer).await;
             let before = pool_notes_count(&pool.platform, pool.token_id);
-            let (validated, context) = pool.validate_order(&batch, &cap_two(), transfer_first);
+            let (validated, context) =
+                pool.validate_order(&batch, PlatformVersion::latest(), transfer_first);
             assert_matches!(validated.errors.as_slice(), [ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))]
                 if e.nullifier() == nullifier);
             let Some(StateTransitionAction::BatchAction(action)) = &validated.data else {
@@ -1366,7 +1360,7 @@ async fn should_not_reserve_a_payment_rejected_by_the_later_consumption_check() 
     }
     let batch = pool.pair(&create, &transfer).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert_matches!(
         validated.errors.as_slice(),
         [ConsensusError::StateError(
@@ -1563,7 +1557,7 @@ async fn should_check_real_non_closing_mint_and_burn_groups_without_reserving_th
                 pool.pair(&group, &writer).await
             };
             let before = pool_notes_count(&pool.platform, pool.token_id);
-            let (validated, context) = pool.validate(&batch, &cap_two());
+            let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
             if writer_first {
                 assert_matches!(
                     validated.errors.as_slice(),
@@ -1736,7 +1730,7 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
         [ConsensusError::StateError(StateError::DataTriggerError(_))]
     );
     let batch = pool.pair(&contact, &transfer).await;
-    let (natural, natural_context) = pool.validate_order(&batch, &cap_two(), false);
+    let (natural, natural_context) = pool.validate_order(&batch, PlatformVersion::latest(), false);
     assert_matches!(
         natural.errors.as_slice(),
         [ConsensusError::StateError(StateError::DataTriggerError(_))]
@@ -1751,7 +1745,8 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
             BatchedTransitionAction::TokenAction(TokenTransitionAction::ShieldedTransferAction(_))
         ]
     );
-    let (duplicate, duplicate_context) = pool.validate_order(&batch, &cap_two(), true);
+    let (duplicate, duplicate_context) =
+        pool.validate_order(&batch, PlatformVersion::latest(), true);
     assert_matches!(
         duplicate.errors.as_slice(),
         [ConsensusError::StateError(
@@ -1759,8 +1754,10 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
         )]
     );
     pool.platform.config.execution.use_document_triggers = false;
-    let (_, disabled_natural_context) = pool.validate_order(&batch, &cap_two(), false);
-    let (_, disabled_duplicate_context) = pool.validate_order(&batch, &cap_two(), true);
+    let (_, disabled_natural_context) =
+        pool.validate_order(&batch, PlatformVersion::latest(), false);
+    let (_, disabled_duplicate_context) =
+        pool.validate_order(&batch, PlatformVersion::latest(), true);
     pool.platform.config.execution.use_document_triggers = true;
     assert_eq!(
         natural_context.operations_slice().len(),

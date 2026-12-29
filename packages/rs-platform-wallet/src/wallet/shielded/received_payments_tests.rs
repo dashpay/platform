@@ -294,7 +294,6 @@ async fn should_name_the_contact_each_payment_s_address_was_given_to() {
         .all(|payment| payment.needs_others_to_spend));
 }
 
-/// A payment that holds exactly the fee leaves nothing to send, and one credit more does.
 /// As after a restart: the payments are restored, and the earlier requests, whose addresses they
 /// were paid to, are read later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -322,6 +321,7 @@ async fn should_know_every_contact_once_the_requests_were_read() {
     assert!(read.is_every_contact_known, "a tip is of no contact");
 }
 
+/// A payment that holds exactly the fee leaves nothing to send, and one credit more does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_tell_a_payment_that_cannot_be_spent_alone_as_the_spend_plan_does() {
     let (seed, owner) = seed_and_owner().await;

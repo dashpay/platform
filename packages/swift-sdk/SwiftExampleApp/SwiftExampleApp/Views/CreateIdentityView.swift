@@ -31,33 +31,33 @@ import SwiftUI
 import SwiftDashSDK
 import SwiftData
 
-/// Minimum surface of a tracked asset-lock row needed by the
-/// cross-wallet anti-join behind the Identities-tab "Resumable
-/// Registrations" section. Exists so the pure filter
-/// `IdentitiesContentView.crossWalletResumableLocks(in:usedSlots:)`
-/// can be unit-tested with lightweight structs instead of forcing
-/// tests to spin up a SwiftData `ModelContainer` just to construct
-/// `PersistentAssetLock` `@Model` instances. `PersistentAssetLock`
-/// conforms automatically because it already exposes all four
-/// properties on its public surface.
-///
-/// `fundingTypeRaw` is the `AssetLockFundingType` discriminator
-/// (0 IdentityRegistration, 1 IdentityTopUp, 2 IdentityTopUpNotBound,
-/// 3 IdentityInvitation, 4 AssetLockAddressTopUp,
-/// 5 AssetLockShieldedAddressTopUp). Generic identity Resume accepts
-/// only 0...2. IdentityInvitation (3) is a bearer voucher consumed
-/// only by the invitation reclaim flow with
-/// `consumeInvitationVoucher: true`; 4 and 5 belong to the platform-
-/// address and shielded-address trackers. The filter rejects every
-/// other discriminator fail-closed.
-protocol AssetLockResumeRow {
-    var walletId: Data { get }
-    var statusRaw: Int { get }
-    var identityIndexRaw: Int32 { get }
-    var fundingTypeRaw: Int { get }
-}
+/// An interrupted registration the user resumes: its unfinished lock and the
+/// identity slot Rust says to finish it at.
+struct ResumedRegistration: Identifiable, Equatable {
+    let walletId: Data
+    let identityIndex: UInt32
+    let lock: UnfinishedAssetLock
 
-extension PersistentAssetLock: AssetLockResumeRow {}
+    /// `nil` unless Rust's action for the row is to resume its registration:
+    /// a lock whose slot another identity took must never be submitted.
+    init?(_ row: UnfinishedAssetLocksModel.Row) {
+        guard case .registerIdentity(let identityIndex) = row.lock.action else { return nil }
+        self.walletId = row.walletId
+        self.identityIndex = identityIndex
+        self.lock = row.lock
+    }
+
+    var id: AssetLockBuiltOutPoint { lock.outPoint }
+
+    /// The same resume with what Rust says of the lock in `locks`, read
+    /// later: the slot offered for a lock rebuilt from the chain is one that
+    /// was free, and may be taken since. `nil` when the lock is not listed
+    /// any more, or no longer registers an identity.
+    func updated(from locks: [UnfinishedAssetLock]) -> ResumedRegistration? {
+        locks.first { $0.outPoint == lock.outPoint }
+            .flatMap { ResumedRegistration(.init(walletId: walletId, lock: $0)) }
+    }
+}
 
 struct CreateIdentityView: View {
     @Environment(\.dismiss) private var dismiss
@@ -74,7 +74,7 @@ struct CreateIdentityView: View {
     // This view registers the rows at the slot it gets back, unchanged. The
     // screen asks Rust whether the network takes the pair only to show the
     // toggle (`newIdentityTakesClassicalDashPayKeys()`). A resume registers
-    // at its tracked lock's own slot
+    // at the slot Rust gives for its tracked lock
     // (`prePersistIdentityKeysForRegistration(identityIndex:)`), with no pair.
 
     /// Credits per DASH (1e11) — the divisor used for Platform-side
@@ -201,16 +201,6 @@ struct CreateIdentityView: View {
     /// re-fire a SwiftData query.
     @Query private var allAccounts: [PersistentAccount]
 
-    /// All tracked asset locks across wallets. Used here only to
-    /// resolve `selectedAssetLockId` (the resume-flow init seed
-    /// from Path B) back to a concrete row so the submit gate can
-    /// hand its outpoint to the FFI. The cross-wallet anti-join
-    /// that drives the Identities-tab Resumable Registrations
-    /// section lives in `IdentitiesContentView` and runs against
-    /// its own `@Query`.
-    @Query(sort: [SortDescriptor(\PersistentAssetLock.updatedAt, order: .reverse)])
-    private var allAssetLocks: [PersistentAssetLock]
-
     // MARK: - Selection state
 
     /// The source wallet selection. `nil` encodes "pick nothing yet";
@@ -240,12 +230,6 @@ struct CreateIdentityView: View {
     /// Accepted encoding is base64 or lowercase hex — the submit
     /// logic (future) will detect + decode.
     @State private var walletlessProof: String = ""
-
-    /// Persistent-id of the asset-lock row the user picked under
-    /// `.unusedAssetLock`. Nil until they tap one. Identifying via
-    /// `PersistentIdentifier` (not `outPointHex`) keeps the picker
-    /// resilient if the underlying row updates its status mid-pick.
-    @State private var selectedAssetLockId: PersistentIdentifier? = nil
 
     /// Amount (in DASH) to fund the new identity with. Populated
     /// automatically from the selected account's balance; the user
@@ -287,6 +271,10 @@ struct CreateIdentityView: View {
     /// Create Identity off until its release or another selection.
     @State private var registrationHold: RegistrationHold? = nil
 
+    /// The slot the last submission of a resume read from Rust, for the
+    /// summary; `nil` before one, when it is the tapped row's.
+    @State private var resumeSlot: UInt32? = nil
+
     /// The selected wallet's P2PQKH address records as Rust last held them,
     /// for the Platform Payment accounts' balances.
     @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
@@ -299,37 +287,34 @@ struct CreateIdentityView: View {
     /// on the Identities tab after this sheet dismisses.
     @State private var activeController: IdentityRegistrationController? = nil
 
-    /// Optional pre-pick wired up by the Identities-tab "Resumable
-    /// Registrations" section. When non-nil, the three selection
-    /// `@State`s below are seeded in `init` so the form opens
-    /// already-configured for the resume path — same final state
-    /// the user would land on by hand-picking the wallet, choosing
-    /// "Fund from unused Asset Lock", and tapping the lock in the
-    /// picker. Seeding in `init` (via `_state = State(initialValue:
-    /// …)`) — rather than mutating in `.onAppear` / `.task` —
-    /// matters because the form's `.onChange(of: walletSelection)`
-    /// handler resets `fundingSelection` on any
-    /// runtime mutation; treating the preselect as the *initial*
-    /// state instead never trips that reset cascade.
-    /// Default `nil` keeps the original "Identities tab → + →
-    /// Create Identity" entry point unchanged.
-    let preselectedAssetLock: PersistentAssetLock?
+    /// The interrupted registration this form finishes, from the
+    /// Identities-tab "Resumable Registrations" section; `nil` for a new
+    /// identity. The two selection `@State`s are seeded from it in `init`
+    /// (via `State(initialValue:)`) — rather than mutated in `.onAppear` /
+    /// `.task` — because the form's `.onChange(of: walletSelection)`
+    /// handler resets `fundingSelection` on any runtime mutation.
+    let resuming: ResumedRegistration?
 
-    init(preselectedAssetLock: PersistentAssetLock? = nil) {
-        self.preselectedAssetLock = preselectedAssetLock
-        if let lock = preselectedAssetLock {
+    /// Takes over the unfinished lock the user chose to resume in the warning,
+    /// once this form has closed.
+    let onResumeUnfinished: (UnfinishedAssetLocksModel.Row) -> Void
+
+    init(
+        resuming: ResumedRegistration? = nil,
+        onResumeUnfinished: @escaping (UnfinishedAssetLocksModel.Row) -> Void = { _ in }
+    ) {
+        self.resuming = resuming
+        self.onResumeUnfinished = onResumeUnfinished
+        if let resuming {
             // Explicit `Optional(…)` wraps so the `@State` initial
             // values match the underlying Optional types — Swift
             // can't infer a `T?` from a bare `.wallet(...)` literal
             // here because the inferred type lands on `T`.
             _walletSelection = State(
-                initialValue: Optional(WalletSelection.wallet(id: lock.walletId))
+                initialValue: Optional(WalletSelection.wallet(id: resuming.walletId))
             )
             _fundingSelection = State(
                 initialValue: Optional(FundingSelection.unusedAssetLock)
-            )
-            _selectedAssetLockId = State(
-                initialValue: Optional(lock.persistentModelID)
             )
         }
     }
@@ -337,7 +322,16 @@ struct CreateIdentityView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let controller = activeController {
+                if let controller = activeController,
+                   let refusal = controller.refusalBesideUnfinishedLocks {
+                    Section {
+                        UnfinishedLockWarningView(
+                            refusal: refusal,
+                            manager: walletManager,
+                            actions: warningActions(for: refusal, of: controller)
+                        )
+                    }
+                } else if let controller = activeController {
                     // While registration is in flight (or has just
                     // reached a terminal phase), swap the entire
                     // form for the 5-step progress section + the
@@ -350,7 +344,7 @@ struct CreateIdentityView: View {
                     identitySlotSection(controller.identityIndex)
                     RegistrationProgressSection(controller: controller)
                     terminalSection(for: controller)
-                } else if let lock = preselectedAssetLock {
+                } else if let resuming {
                     // Path B (Resumable Registrations → Resume):
                     // wallet + lock + slot are all pinned by the
                     // tapped row, so the form collapses to a
@@ -358,7 +352,7 @@ struct CreateIdentityView: View {
                     // The picker UI is intentionally absent — the
                     // user already chose the lock on the Identities
                     // tab; re-prompting would be noise.
-                    resumeSummarySection(for: lock)
+                    resumeSummarySection(for: resuming)
                     registrationHoldSection
                     if canSubmit {
                         submitSection
@@ -399,7 +393,6 @@ struct CreateIdentityView: View {
                 await loadClassicalDashPayKeys(for: classicalDashPayKeysRequest)
             }
             .task(id: selectedWalletId) { loadPostQuantumRecords() }
-            .onChange(of: selectedAssetLockId) { registrationHold = nil }
             .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
                 // A sync may have brought credits to a post-quantum address.
                 guard let walletId = selectedWalletId,
@@ -487,7 +480,8 @@ struct CreateIdentityView: View {
 
     /// Inline terminal banner that appears under the progress
     /// section once the controller has reached `.completed` or
-    /// `.failed`. On success, shows the new identity id + a
+    /// `.failed`, except for a refusal beside unfinished locks, which has a
+    /// warning of its own. On success, shows the new identity id + a
     /// "Done" button that dismisses the sheet (the new identity
     /// appears in the Identities tab's `@Query` automatically).
     /// On failure, shows the error message inline.
@@ -627,44 +621,49 @@ struct CreateIdentityView: View {
 
     /// Read-only summary shown in place of the source-wallet /
     /// funding-source / amount / DashPay sections when the
-    /// caller pre-pinned an asset lock via `init(preselectedAssetLock:)`
+    /// caller pre-pinned an asset lock via `init(resuming:)`
     /// (Path B — Identities tab → "Resumable Registrations" → Resume).
     /// The choices are already made; this view confirms them so the
     /// user can sanity-check before tapping Create Identity.
     @ViewBuilder
-    private func resumeSummarySection(for lock: PersistentAssetLock) -> some View {
+    private func resumeSummarySection(for resuming: ResumedRegistration) -> some View {
         let walletLabel = wallets
-            .first(where: { $0.walletId == lock.walletId })?
+            .first(where: { $0.walletId == resuming.walletId })?
             .label ?? "Wallet"
+        let lock = resuming.lock
+        let statusRaw = Int(lock.status.rawValue)
         Section {
             summaryRow("Wallet", value: walletLabel)
             summaryRow(
                 "Asset Lock",
-                value: lock.shortOutPointDisplay,
+                value: PersistentAssetLock.shortOutPointDisplay(lock.outPoint.outPointHex),
                 monospaced: true
             )
             summaryRow(
                 "Amount",
                 value: Self.formatDash(
-                    raw: UInt64(bitPattern: Int64(lock.amountDuffs)),
+                    raw: lock.amountDuffs,
                     divisor: Double(Self.duffsPerDash)
                 )
             )
             summaryRow(
                 "Status",
-                value: lock.statusLabel
+                value: PersistentAssetLock.statusLabel(statusRaw: statusRaw)
             )
             summaryRow(
                 "Identity Slot",
-                value: "#\(UInt32(bitPattern: lock.identityIndexRaw))"
+                value: PersistentAssetLock.identitySlotLabel(resumeSlot ?? resuming.identityIndex)
             )
         } header: {
             Text("Resuming Registration")
         } footer: {
             Text(
                 "Tap Create Identity to complete this in-flight "
-                + "registration. The wallet, slot, and asset lock are "
-                + "fixed by the original registration."
+                + "registration. The wallet and asset lock are fixed by "
+                + "the original registration. So is the slot, unless the "
+                + "wallet was restored and no longer knows it: then it is "
+                + "one the wallet has free. "
+                + PersistentAssetLock.resumeExplanation(statusRaw: statusRaw)
             )
         }
     }
@@ -1094,21 +1093,10 @@ struct CreateIdentityView: View {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty
         case (.wallet(let walletId), .some):
-            // The resume path is bound to the lock's original
-            // identity-index slot. Resume specifically needs the slot to
-            // NOT have a `PersistentIdentity`: the cross-wallet
-            // anti-join in `IdentitiesContentView` already filtered
-            // for that on the row the user tapped Resume on, so
-            // we trust the lock's slot.
+            // The resume path is bound to the lock's own slot, and Rust
+            // listed the lock as one to register there.
             if fundingSelection == .unusedAssetLock {
-                // Resolve the id to a live row before enabling
-                // submit — the row could have been deleted between
-                // Path B's init-seed and now (e.g. another flow
-                // consumed the same outpoint, or SwiftData pruning
-                // collapsed it). Submitting with a stale id would
-                // fall into the dispatch's "not yet supported"
-                // branch and show a confusing error.
-                return selectedAssetLock != nil
+                return resuming != nil
             }
             if let account = selectedPlatformAccount {
                 guard let credits = parsedAmountCredits else { return false }
@@ -1142,6 +1130,43 @@ struct CreateIdentityView: View {
         default:
             return false
         }
+    }
+
+    // MARK: - Unfinished locks
+
+    /// What the user can do when Rust refused this registration beside
+    /// unfinished ones. Either way the refused attempt is dropped: it built
+    /// nothing, and Rust has freed its slot.
+    private func warningActions(
+        for refusal: UnfinishedLockRefusal,
+        of controller: IdentityRegistrationController
+    ) -> UnfinishedLockWarningView.Actions {
+        let coordinator = walletManager.registrationCoordinator
+        func dropRefused() {
+            coordinator.dismiss(walletId: controller.walletId, identityIndex: controller.identityIndex)
+        }
+        return .init(
+            resume: { row in
+                dropRefused()
+                onResumeUnfinished(row)
+                dismiss()
+            },
+            payAnyway: { shownAsFinished in
+                guard let wallet = walletManager.wallet(for: refusal.walletId) else {
+                    throw SDKError.invalidState("The wallet of this registration is not loaded.")
+                }
+                try await UnfinishedLockRefusal.acknowledge(
+                    refusal.outPoints,
+                    shownAsFinished: shownAsFinished,
+                    with: wallet.acknowledgeUnfinishedAssetLock(outPoint:)
+                )
+                dropRefused()
+                // Back to the form, whose choices still stand, and from there
+                // as for any new identity: with a slot and keys of its own.
+                activeController = nil
+                submit()
+            }
+        )
     }
 
     // MARK: - Submit
@@ -1229,7 +1254,7 @@ struct CreateIdentityView: View {
             // whose slot is its lock's.
             let provisionedSlot: UInt32?
             do {
-                if case .resumed(let lockSlot, _, _) = plan {
+                if case .resumed(let lockSlot, _) = plan {
                     // Resume: the tracked lock fixes the slot, and the keys
                     // are the new identity's own at it, with no DashPay pair.
                     identityIndex = lockSlot
@@ -1340,10 +1365,9 @@ struct CreateIdentityView: View {
                     managedWallet: managedWallet,
                     network: network
                 )
-            case .resumed(_, let txid, let vout):
+            case .resumed(_, let outPoint):
                 submitResumed(
-                    txid: txid,
-                    vout: vout,
+                    outPoint: outPoint,
                     walletId: walletId,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
@@ -1369,8 +1393,8 @@ struct CreateIdentityView: View {
     /// key is derived, or `nil` with `submitError` set when the form cannot
     /// be submitted as it is. Every check that does not need the keys runs
     /// here, so its refusal leaves no slot provisioned. The form is read
-    /// before the one suspension, Rust's answer on the shielded pool's
-    /// fallback address.
+    /// before the one suspension, Rust's answer on the resumed lock or on the
+    /// shielded pool's fallback address.
     private func submissionPlan(
         walletId: Data,
         managedWallet: ManagedPlatformWallet
@@ -1392,26 +1416,38 @@ struct CreateIdentityView: View {
             return .coreFunded(accountIndex: account.accountIndex, amountDuffs: amountDuffs)
         }
         if fundingSelection == .unusedAssetLock {
-            guard let lock = selectedAssetLock else {
-                submitError = .init(message: "The tracked asset lock is no longer available.")
+            guard let resuming else {
+                submitError = .init(message: "No unfinished registration was chosen to resume.")
                 return nil
             }
-            guard let outPoint = Self.parseOutPointHex(lock.outPointHex) else {
+            // Read again, once: the plan, the hold check, the keys and the
+            // registration all use this slot.
+            let current: ResumedRegistration
+            do {
+                guard let listed = resuming.updated(from: try await managedWallet.unfinishedAssetLocks()) else {
+                    submitError = .init(
+                        message: "This asset lock can no longer register an identity. Close this form to see "
+                            + "what is left of it."
+                    )
+                    return nil
+                }
+                current = listed
+            } catch {
                 submitError = .init(
-                    message: "Tracked asset lock has a malformed outpoint and can't be resumed: \(lock.outPointHex)"
+                    message: "Could not read the asset lock's identity slot: \(error.localizedDescription)"
                 )
                 return nil
             }
+            resumeSlot = current.identityIndex
             let plan = SubmissionPlan.resumed(
-                identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
-                txid: outPoint.0,
-                vout: outPoint.1
+                identityIndex: current.identityIndex,
+                outPoint: current.lock.outPoint
             )
             // The lock fixes the slot, so one an earlier registration holds
             // is refused here, before any key is derived.
             registrationHold = walletManager.registrationCoordinator.holdAgainst(
                 walletId: walletId,
-                identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
+                identityIndex: current.identityIndex,
                 resuming: plan.resuming
             )
             return registrationHold == nil ? plan : nil
@@ -1487,12 +1523,9 @@ struct CreateIdentityView: View {
     /// (a) the body closure invokes
     /// `resumeIdentityWithAssetLock(...)` instead of
     /// `registerIdentityWithFunding(amountDuffs:...)`, and (b) the
-    /// outpoint, which `submissionPlan` decoded from the lock row's
-    /// display-order `outPointHex` to the raw 32-byte txid + u32 vout
-    /// the FFI wants.
+    /// outpoint of the lock Rust listed.
     private func submitResumed(
-        txid txidRaw: Data,
-        vout: UInt32,
+        outPoint: AssetLockBuiltOutPoint,
         walletId: Data,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
@@ -1508,11 +1541,11 @@ struct CreateIdentityView: View {
             identityIndex: identityIndex,
             // Names the lock this body resumes, so a slot whose failure
             // holds that lock may restart through it (and only it).
-            resuming: .resuming(txid: txidRaw, vout: vout),
+            resuming: outPoint,
             body: {
                 let (identityId, _) = try await managedWallet.resumeIdentityWithAssetLock(
-                    outPointTxid: txidRaw,
-                    outPointVout: vout,
+                    outPointTxid: outPoint.txid,
+                    outPointVout: outPoint.vout,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
                     signer: signer
@@ -1736,7 +1769,10 @@ struct CreateIdentityView: View {
                     // ~30 s post-completion retention.
                     return
                 case .failed(let failure):
-                    self.submitError = .init(title: failure.title, message: failure.message)
+                    // The warning says it in place of the form.
+                    if failure.unfinishedLocks.isEmpty {
+                        self.submitError = .init(title: failure.title, message: failure.message)
+                    }
                     self.isCreating = false
                     // Same rationale as `.completed`: keep the
                     // controller so the destination can render
@@ -1882,15 +1918,6 @@ struct CreateIdentityView: View {
             return nil
         }
         return account
-    }
-
-    /// The tracked asset lock the user picked in the resume flow.
-    /// Looked up via `persistentModelID` so it stays valid even if
-    /// the row's mutable fields (status, updatedAt) tick after
-    /// selection.
-    private var selectedAssetLock: PersistentAssetLock? {
-        guard let id = selectedAssetLockId else { return nil }
-        return allAssetLocks.first { $0.persistentModelID == id }
     }
 
     /// The currently-selected Core BIP44 standard account, if any.
@@ -2274,43 +2301,6 @@ struct CreateIdentityView: View {
         }
     }
 
-    /// Decode the display-order `outPointHex` (`<txid hex>:<vout>`)
-    /// stored on `PersistentAssetLock` back into `(rawTxidBytes,
-    /// vout)`. The rawTxidBytes are 32 bytes in wire / little-
-    /// endian order — what the FFI's `OutPointFFI.txid` field
-    /// expects. Reverse of `PersistentAssetLock.encodeOutPoint`.
-    /// Returns `nil` on any parse failure.
-    ///
-    /// Internal (not private) so the unit test target can pin the
-    /// round-trip with `encodeOutPoint`. Wrong endianness on either
-    /// side would silently address a different outpoint and produce
-    /// confusing Platform-side proof-verification failures, so the
-    /// round-trip invariant is worth pinning explicitly.
-    nonisolated static func parseOutPointHex(_ hex: String) -> (Data, UInt32)? {
-        let parts = hex.split(
-            separator: ":",
-            maxSplits: 1,
-            omittingEmptySubsequences: false
-        )
-        guard parts.count == 2 else { return nil }
-        let txidHex = String(parts[0])
-        guard let vout = UInt32(parts[1]) else { return nil }
-        guard txidHex.count == 64 else { return nil }
-        var txidDisplay = Data(capacity: 32)
-        var idx = txidHex.startIndex
-        for _ in 0..<32 {
-            let end = txidHex.index(idx, offsetBy: 2)
-            guard let byte = UInt8(txidHex[idx..<end], radix: 16) else {
-                return nil
-            }
-            txidDisplay.append(byte)
-            idx = end
-        }
-        // Reverse to raw wire-order to match OutPointFFI.txid.
-        let txidRaw = Data(txidDisplay.reversed())
-        return (txidRaw, vout)
-    }
-
     /// `"0.01 DASH"` — stripped of trailing zeros, uses up to 8 decimals.
     private static func formatDash(raw: UInt64, divisor: Double) -> String {
         let dash = Double(raw) / divisor
@@ -2386,16 +2376,16 @@ private enum SubmissionPlan {
     case platformPayment(accountIndex: UInt32, amountCredits: UInt64)
     /// A BIP44 standard account funds an asset lock of this amount.
     case coreFunded(accountIndex: UInt32, amountDuffs: UInt64)
-    /// A tracked asset lock is resumed at its own slot.
-    case resumed(identityIndex: UInt32, txid: Data, vout: UInt32)
+    /// A tracked asset lock is resumed at the slot Rust gives for it.
+    case resumed(identityIndex: UInt32, outPoint: AssetLockBuiltOutPoint)
     /// The shielded pool spends this denomination, with the REQUIRED
     /// Type-20 creation-failure fallback address.
     case shieldedPool(denomination: UInt64, fallbackAddressBytes: Data)
 
     /// The lock this submission resumes, `nil` for a fresh registration.
     var resuming: AssetLockBuiltOutPoint? {
-        guard case .resumed(_, let txid, let vout) = self else { return nil }
-        return .resuming(txid: txid, vout: vout)
+        guard case .resumed(_, let outPoint) = self else { return nil }
+        return outPoint
     }
 }
 

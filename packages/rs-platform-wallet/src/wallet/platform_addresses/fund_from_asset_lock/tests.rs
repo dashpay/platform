@@ -2147,6 +2147,7 @@ async fn should_refuse_old_payees_for_a_row_that_no_longer_records_them() {
                 0,
                 Some(AssetLockRecipient::PlatformAddresses(payees)),
                 ExistingLockAuthority::RecordedPlatformAddressRecipients,
+                None,
                 &NullAssetLockSigner,
                 None,
                 recreate,

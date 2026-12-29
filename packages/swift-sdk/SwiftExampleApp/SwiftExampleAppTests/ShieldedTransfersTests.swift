@@ -1,4 +1,5 @@
 import SwiftDashSDK
+import SwiftData
 import XCTest
 @testable import SwiftExampleApp
 
@@ -75,8 +76,42 @@ final class ShieldedTransfersTests: XCTestCase {
         XCTAssertTrue(form.isShieldedTransferHeld, "the form says why")
         form.selectSource(.platform)
         XCTAssertFalse(form.isShieldedTransferHeld)
+        form.applyPlatformShieldQuote(PlatformShieldQuote(
+            paymentAccount: SendViewModel.platformShieldPaymentAccount, canShield: true,
+            feeReserveCredits: 3_000_000, maxShieldableCredits: 1_000_000_000, reason: nil))
+        XCTAssertTrue(form.canSend)
         form.recipientAddress = ""
         XCTAssertFalse(form.isShieldedTransferHeld)
+    }
+
+    /// The notes of the transfer may be all there were. The form then has no shielded
+    /// source, and so no shielded route, but it is where the user releases the hold.
+    func testShouldShowTheHoldOnEveryFormOfTheWallet() async {
+        let transfers = ShieldedTransfers()
+        XCTAssertFalse(openForm(transfers, of: walletId).showsShieldedTransfer)
+        await send(transfers, throwing: error(.maybeSent))
+
+        let form = openForm(transfers, of: walletId)
+        form.reconcileSource(available: [])
+        XCTAssertNil(form.detectedFlow)
+        XCTAssertTrue(form.showsShieldedTransfer)
+        form.recipientAddress = ""
+        XCTAssertTrue(form.showsShieldedTransfer)
+        XCTAssertFalse(openForm(transfers, of: otherWallet).showsShieldedTransfer)
+
+        transfers.release(walletId)
+        XCTAssertFalse(form.showsShieldedTransfer)
+    }
+
+    /// One that runs is only in the way of another one.
+    func testShouldShowARunningTransferOnlyWhereItKeepsSendOff() async {
+        let transfers = ShieldedTransfers()
+        _ = try? await transfers.run(record, from: walletId) {
+            let form = openForm(transfers, of: walletId)
+            XCTAssertTrue(form.showsShieldedTransfer)
+            form.selectSource(.platform)
+            XCTAssertFalse(form.showsShieldedTransfer)
+        }
     }
 
     func testShouldRunOneTransferOfAWalletAtATime() async {
@@ -177,5 +212,53 @@ final class ShieldedTransfersTests: XCTestCase {
         after.release(walletId)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         XCTAssertTrue(openForm(started(), of: walletId).canSend)
+    }
+
+    // MARK: - The record
+
+    private func allowRemoval(_ isAllowed: Bool) throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: isAllowed ? 0o700 : 0o500], ofItemAtPath: directory.path)
+    }
+
+    /// The form offers the next transfer then, so that one has to go. After a restart the
+    /// record holds the wallet once more, which is the safe side.
+    func testShouldNotHoldByARecordThatCouldNotBeRemoved() async throws {
+        for isReleased in [true, false] {
+            let transfers = started()
+            if isReleased {
+                await send(transfers, throwing: error(.maybeSent))
+                try allowRemoval(false)
+                transfers.release(walletId)
+            } else {
+                let isSent = try await transfers.run(record, from: walletId) { try allowRemoval(false) }
+                XCTAssertTrue(isSent)
+            }
+            try allowRemoval(true)
+            let file = try XCTUnwrap(transfers.recordURL(of: walletId))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the removal failed")
+            XCTAssertFalse(openForm(started(), of: walletId).canSend, "after a restart")
+
+            XCTAssertTrue(openForm(transfers, of: walletId).canSend)
+            var ran = false
+            let isSent = try await transfers.run(record, from: walletId) {
+                ran = true
+                XCTAssertFalse(openForm(started(), of: walletId).canSend, "it is kept as any other")
+            }
+            XCTAssertTrue(isSent)
+            XCTAssertTrue(ran)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    /// The hold goes by the wallet's id alone. No other network has a wallet of that id
+    /// that could release it: the store keeps one row for an id, whatever its network.
+    func testShouldKnowOneWalletByAnIdOnWhateverNetwork() throws {
+        let context = ModelContext(try DashModelContainer.createInMemory())
+        for network in [Network.devnet, .testnet] {
+            context.insert(PersistentWallet(walletId: walletId, network: network))
+            try context.save()
+        }
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersistentWallet>()), 1)
     }
 }

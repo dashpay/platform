@@ -22,7 +22,10 @@ pub enum UnfinishedAssetLockActionFFI {
     /// Resume the registration at `identity_index` with
     /// `platform_wallet_resume_identity_with_existing_asset_lock_signer`. When
     /// the lock already registered its identity, held by the wallet or not, the
-    /// resume returns that one and sends nothing.
+    /// resume returns that one and sends nothing. For a lock rebuilt from the
+    /// chain, whose slot is not known, `identity_index` is the lowest slot the
+    /// wallet has free, the same for several such locks: read the list again
+    /// after each resume.
     RegisterIdentity = 0,
     /// Nothing: another identity is at `identity_index`, the slot the lock
     /// registers. Do not resume it: Platform would refuse the registration and
@@ -62,6 +65,10 @@ pub struct UnfinishedAssetLockFFI {
     pub identity_index: u32,
     /// The identity of `TopUpIdentity`, zeros otherwise.
     pub identity_id: [u8; 32],
+    /// Whether the user agreed to pay with a new lock although this one is
+    /// unfinished ([`platform_wallet_acknowledge_unfinished_asset_lock`]). It
+    /// can still be resumed. Not kept over a restart.
+    pub acknowledged: bool,
 }
 
 impl From<&UnfinishedLock> for UnfinishedAssetLockFFI {
@@ -99,6 +106,7 @@ impl From<&UnfinishedLock> for UnfinishedAssetLockFFI {
             action,
             identity_index,
             identity_id,
+            acknowledged: lock.acknowledged,
         }
     }
 }
@@ -234,12 +242,66 @@ pub unsafe extern "C" fn platform_wallet_refresh_unfinished_asset_locks(
     )
 }
 
+/// Record that the user agreed to pay with a new lock although the one at
+/// `out_point` is unfinished: a new registration or top-up is then no longer
+/// refused for this lock (`ErrorUnfinishedAssetLocks`, 132). When the lock
+/// executes after all, both pay, so call this only after a warning that names
+/// it. The lock stays in the list, with `acknowledged` set, and can still be
+/// resumed.
+///
+/// Holds for this lock only, until the wallet is loaded again; nothing is
+/// stored or sent.
+///
+/// Errors, with nothing recorded. The first two need opposite answers from
+/// the host:
+/// - `ErrorAssetLockNotTracked` (23): pass over this lock and go on. The
+///   wallet does not track it, or no refusal (132) has named it since it was
+///   built or the wallet was loaded: the warning was about an earlier lock at
+///   this outpoint. The new payment is refused again when this one stands
+///   against it.
+/// - `ErrorAssetLockAlreadyConsumed` (24): stop, do not pay. The lock was used
+///   meanwhile, so its payment may have gone through, and the wallet no longer
+///   refuses a new one beside it. Tell the user, and pay only when they
+///   confirm again. The lock keeps returning 24, so pass over it then.
+/// - `ErrorInvalidParameter` (2): the lock funds no registration or top-up of
+///   an identity.
+///
+/// # Safety
+/// `out_point`, when not null, must be valid and readable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_acknowledge_unfinished_asset_lock(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_acknowledge_unfinished_asset_lock",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was sent; read the unfinished asset locks again.",
+        || {
+            check_ptr!(out_point);
+            let out_point = dashcore::OutPoint::from(unsafe { &*out_point });
+            unwrap_result_or_return!(ensure_not_on_runtime(
+                "the acknowledgement of an unfinished asset lock"
+            ));
+            let identity = unwrap_option_or_return!(PLATFORM_WALLET_STORAGE
+                .with_item(wallet_handle, |wallet| wallet.identity().clone()));
+            unwrap_result_or_return!(block_on_worker(async move {
+                identity.acknowledge_unfinished_lock(&out_point).await
+            }));
+            PlatformWalletFFIResult::ok()
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::runtime;
     use dash_sdk::platform::Identifier;
-    use platform_wallet::test_support::test_platform_wallet_manager;
+    use platform_wallet::test_support::{
+        refuse_registration_beside_unfinished_locks, test_platform_wallet_manager,
+    };
     use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
 
     fn out_point() -> dashcore::OutPoint {
@@ -321,17 +383,21 @@ mod tests {
                 (UnfinishedAssetLockActionFFI::AssignRecipient, 0, [0; 32]),
             ),
         ] {
-            let row = UnfinishedAssetLockFFI::from(&UnfinishedLock {
+            let lock = |acknowledged| UnfinishedLock {
                 out_point: out_point(),
                 funding_type: AssetLockFundingType::IdentityTopUpNotBound,
                 status: AssetLockStatus::RecoveredFromChain,
                 amount_duffs: 7,
                 action,
-            });
+                acknowledged,
+            };
+            let row = UnfinishedAssetLockFFI::from(&lock(false));
 
             assert_eq!((row.action, row.identity_index, row.identity_id), expected);
             assert_eq!((row.out_point.txid, row.out_point.vout), ([0x71; 32], 1));
             assert_eq!((row.funding_type, row.status, row.amount), (2, 5, 7));
+            assert!(!row.acknowledged);
+            assert!(UnfinishedAssetLockFFI::from(&lock(true)).acknowledged);
         }
     }
 
@@ -360,6 +426,56 @@ mod tests {
                 (UnfinishedAssetLockActionFFI::RegisterIdentity, 3)
             );
             platform_wallet_unfinished_asset_locks_free(locks, count);
+        }
+        PLATFORM_WALLET_STORAGE.remove(handle);
+    }
+
+    #[test]
+    fn should_acknowledge_only_the_refused_lock_it_is_given_and_keep_it_listed() {
+        let (handle, _manager) = wallet_with_a_lock();
+        let refused = OutPointFFI::from(&out_point());
+        let acknowledged = || unsafe {
+            let mut locks: *mut UnfinishedAssetLockFFI = ptr::null_mut();
+            let mut count = 0usize;
+            let result = platform_wallet_unfinished_asset_locks(handle, &mut locks, &mut count);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(count, 1);
+            let acknowledged = (*locks).acknowledged;
+            platform_wallet_unfinished_asset_locks_free(locks, count);
+            acknowledged
+        };
+        let unknown = OutPointFFI {
+            txid: [0x71; 32],
+            vout: 2,
+        };
+        unsafe {
+            assert_eq!(
+                platform_wallet_acknowledge_unfinished_asset_lock(handle, &unknown).code,
+                PlatformWalletFFIResultCode::ErrorAssetLockNotTracked
+            );
+            assert_eq!(
+                platform_wallet_acknowledge_unfinished_asset_lock(handle, &refused).code,
+                PlatformWalletFFIResultCode::ErrorAssetLockNotTracked,
+                "before a refusal named it"
+            );
+            assert!(!acknowledged());
+
+            let wallet = PLATFORM_WALLET_STORAGE
+                .with_item(handle, |wallet| wallet.clone())
+                .unwrap();
+            runtime().block_on(refuse_registration_beside_unfinished_locks(&wallet));
+            let result = platform_wallet_acknowledge_unfinished_asset_lock(handle, &refused);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert!(acknowledged());
+
+            assert_eq!(
+                platform_wallet_acknowledge_unfinished_asset_lock(handle, ptr::null()).code,
+                PlatformWalletFFIResultCode::ErrorNullPointer
+            );
+            assert_eq!(
+                platform_wallet_acknowledge_unfinished_asset_lock(Handle::MAX, &unknown).code,
+                PlatformWalletFFIResultCode::NotFound
+            );
         }
         PLATFORM_WALLET_STORAGE.remove(handle);
     }

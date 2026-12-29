@@ -513,6 +513,18 @@ fn private_pair_refusal(
     Ok(())
 }
 
+/// What settling a held public request came to
+/// (`DashPayView::settle_held_public_request`).
+#[derive(Debug, Default)]
+pub(super) struct SettledPublicRequest {
+    /// The held request's document was found on Platform: the two identities are linked on
+    /// chain, whichever request the wallet tracks now.
+    pub(super) delivered: bool,
+    /// The request found, where it is the one the wallet tracks as sent. `None` beside
+    /// `delivered` where the wallet tracks a newer one, which is kept.
+    pub(super) recorded: Option<ContactRequest>,
+}
+
 /// What a contact request to send is built from, whether it is published as a `contactRequest`
 /// document or sealed privately: see `DashPayView::prepare_contact_request`.
 pub(super) struct PreparedContactRequest {
@@ -639,7 +651,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             read.is_ok(),
         ))
         .await;
-        if let Some(request) = settled {
+        if let Some(request) = settled.recorded {
             return Ok((!adopt_reply).then_some(request));
         }
         let mut claim = {
@@ -1165,20 +1177,34 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .public_contact_request_unconfirmed(recipient))
     }
 
-    /// Settle a held public request by proved sender, recipient and account reference. Record and
-    /// return a found document. Release a missing one only if execution is impossible or a proved
-    /// used nonce precedes the absence proof: read the nonce first, then the document at least as
-    /// high.
-    ///
-    /// Otherwise keep the hold regardless of rebroadcast outcome. Only rebroadcast identical
-    /// bytes when permitted and still eligible. Private sends never request it; public sends
-    /// require a successful store read.
+    /// What [`Self::settle_held_public_request`] recorded, for the tests that settle a held request
+    /// directly.
+    #[cfg(test)]
     pub(super) async fn settle_unconfirmed_public_request(
         &self,
         sender: &Identifier,
         recipient: &Identifier,
         broadcast_again: bool,
     ) -> WalletResult<Option<ContactRequest>> {
+        Box::pin(self.settle_held_public_request(sender, recipient, broadcast_again))
+            .await
+            .map(|settled| settled.recorded)
+    }
+
+    /// Settle a held public request by proved sender, recipient and account reference. Record a
+    /// found document, and say that it was found ([`SettledPublicRequest`]). Release a missing
+    /// one only if execution is impossible or a proved used nonce precedes the absence proof:
+    /// read the nonce first, then the document at least as high.
+    ///
+    /// Otherwise keep the hold regardless of rebroadcast outcome. Only rebroadcast identical
+    /// bytes when permitted and still eligible. Private sends never request it; public sends
+    /// require a successful store read.
+    async fn settle_held_public_request(
+        &self,
+        sender: &Identifier,
+        recipient: &Identifier,
+        broadcast_again: bool,
+    ) -> WalletResult<SettledPublicRequest> {
         let held = {
             let state = self.core.ledger().read().await;
             state
@@ -1193,7 +1219,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 })
         };
         let Some(held) = held else {
-            return Ok(None);
+            return Ok(SettledPublicRequest::default());
         };
         let outcome = self
             .core
@@ -1229,23 +1255,28 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     );
                 }
             }
-            return Ok(None);
+            return Ok(SettledPublicRequest::default());
         }
         let _lifecycle = self.core.generation_payment_guard().await;
         if !self.core.is_current_generation().await {
-            return Ok(None);
+            return Ok(SettledPublicRequest::default());
         }
         match found {
             Some(request) => {
-                self.record_settled_public_request(
-                    sender,
-                    recipient,
-                    request,
-                    held.attempt,
-                    held.account_index,
-                    held.contact_xpub,
-                )
-                .await
+                let recorded = self
+                    .record_settled_public_request(
+                        sender,
+                        recipient,
+                        request,
+                        held.attempt,
+                        held.account_index,
+                        held.contact_xpub,
+                    )
+                    .await?;
+                Ok(SettledPublicRequest {
+                    delivered: true,
+                    recorded,
+                })
             }
             None => {
                 let mut state = self.core.ledger().write().await;
@@ -1256,7 +1287,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 {
                     managed.settle_unconfirmed_public_request(recipient, held.attempt);
                 }
-                Ok(None)
+                Ok(SettledPublicRequest::default())
             }
         }
     }
@@ -1291,11 +1322,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender: &Identifier,
         recipient: &Identifier,
         broadcast_again: bool,
-    ) -> Option<ContactRequest> {
-        match Box::pin(self.settle_unconfirmed_public_request(sender, recipient, broadcast_again))
-            .await
-        {
-            Ok(recorded) => recorded,
+    ) -> SettledPublicRequest {
+        match Box::pin(self.settle_held_public_request(sender, recipient, broadcast_again)).await {
+            Ok(settled) => settled,
             Err(error) => {
                 tracing::warn!(
                     sender = %sender,
@@ -1303,7 +1332,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     %error,
                     "an unconfirmed public contact request could not be settled; it stays held"
                 );
-                None
+                SettledPublicRequest::default()
             }
         }
     }

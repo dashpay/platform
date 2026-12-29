@@ -6,6 +6,9 @@ use key_wallet::account::AccountType;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+/// The family `account_type` funds, and the account's index within it. Only a bound top-up has an
+/// account of its own per identity slot; every other family has one account, at index 0. So the 0
+/// of a registration says nothing about the slot a lock was made for.
 pub(crate) fn funding_family(
     account_type: &AccountType,
 ) -> Option<(AssetLockFundingType, ChildIndex)> {
