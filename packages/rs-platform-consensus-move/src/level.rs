@@ -604,6 +604,18 @@ mod tests {
     }
 
     #[test]
+    fn should_refuse_an_entry_that_claims_more_than_its_batch_holds() {
+        let (home, path, mut journal, _) = journal();
+        let mut batch = 3u64.to_le_bytes().to_vec();
+        batch.extend(1u32.to_le_bytes());
+        batch.extend([1, 1, 3, 100, 3]);
+        add_record(&mut journal, &batch);
+        fs::write(&path, &journal).expect("it writes");
+        let read = open(&home).and_then(|level| content(&level));
+        assert!(matches!(read, Err(MoveError::Level(_))));
+    }
+
+    #[test]
     fn should_not_take_damaged_files_for_whole_ones() {
         let (home, path, journal, start) = journal();
         fs::write(&path, &journal[..start]).expect("it writes");
