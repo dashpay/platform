@@ -16,6 +16,16 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletError::payment_delivery` and `is_retryable`; never derive
   either from a list of variants. `MaybeSent` waits for a sync and is never
   paid again. `LockHeld` resumes the asset lock it names.
+- **No new lock beside an unfinished one.** A registration is refused while any
+  registration lock of the wallet is unfinished, a top-up while an unfinished
+  lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may
+  still execute, and then both pay. The user resumes a lock of
+  `IdentityWallet::unfinished_locks`, or agrees to a warning that names them
+  all; the host then passes each to `IdentityWallet::acknowledge_unfinished_lock`
+  and starts a new payment. An agreement lasts until the wallet is loaded again.
+  A refused registration has given its slot back, so the new one provisions a
+  slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
+  not refused.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
   holds the lowest slot no stored identity, unconsumed registration lock or
   other hold takes and Platform has no identity at, and derives the keys there.

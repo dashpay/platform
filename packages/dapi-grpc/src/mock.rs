@@ -113,20 +113,23 @@ struct MockableStatus {
     committed_height: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     consensus_error: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drive_error_data: Option<Vec<u8>>,
 }
 impl Mockable for crate::tonic::Status {
     #[cfg(feature = "mocks")]
     fn mock_serialize(&self) -> Option<Vec<u8>> {
         let header = |key: &'static str| self.metadata().get(key)?.to_str().ok().map(str::to_owned);
+        let binary = |key: &'static str| {
+            let value = self.metadata().get_bin(key)?.to_bytes().ok()?;
+            Some(value.to_vec())
+        };
         let mockable = MockableStatus {
             application_code: header("code"),
             item_index: header("dash-batch-item-index"),
             committed_height: header("dash-committed-height"),
-            consensus_error: self
-                .metadata()
-                .get_bin("dash-serialized-consensus-error-bin")
-                .and_then(|value| value.to_bytes().ok())
-                .map(|bytes| bytes.to_vec()),
+            consensus_error: binary("dash-serialized-consensus-error-bin"),
+            drive_error_data: binary("drive-error-data-bin"),
             code: self.code().into(),
             message: self.message().as_bytes().to_vec(),
         };
@@ -150,11 +153,18 @@ impl Mockable for crate::tonic::Status {
                 status.metadata_mut().insert(name, value.parse().ok()?);
             }
         }
-        if let Some(bytes) = recorded.consensus_error {
-            status.metadata_mut().insert_bin(
+        for (name, bytes) in [
+            (
                 "dash-serialized-consensus-error-bin",
-                MetadataValue::from_bytes(&bytes),
-            );
+                recorded.consensus_error,
+            ),
+            ("drive-error-data-bin", recorded.drive_error_data),
+        ] {
+            if let Some(bytes) = bytes {
+                status
+                    .metadata_mut()
+                    .insert_bin(name, MetadataValue::from_bytes(&bytes));
+            }
         }
         Some(status)
     }

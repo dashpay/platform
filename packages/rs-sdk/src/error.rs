@@ -161,6 +161,16 @@ pub enum Error {
     #[error("Drive internal error: {0}")]
     DriveInternalError(String),
 
+    /// Drive failed to evaluate the CheckTx of a state transition, on every node that
+    /// answered the broadcast, with the text the encoded error info holds.
+    ///
+    /// Only ever the cause inside [`Error::StateTransitionResultUnconfirmed`]: the answers are
+    /// the nodes' word alone, so the transition is not known to be refused, and no node is
+    /// known to hold it, so there is no result to wait for. Once an earlier attempt may have
+    /// delivered the transition, the cause is [`Error::DriveInternalError`].
+    #[error("Drive internal error: {0}")]
+    DriveCheckTxFailed(String),
+
     /// Generic error
     // TODO: Use domain specific errors instead of generic ones
     #[error("SDK error: {0}")]
@@ -282,6 +292,7 @@ impl Error {
             | Self::NonceOverflow(..)
             | Self::IdentityNonceNotFound(..)
             | Self::DriveInternalError(..)
+            | Self::DriveCheckTxFailed(..)
             | Self::Generic(..)
             | Self::ContextProviderError(..)
             | Self::Cancelled(..)
@@ -332,6 +343,35 @@ impl Error {
                 inner.is_state_transition_result_unconfirmed()
             }
             _ => false,
+        }
+    }
+
+    /// A failed CheckTx as the SDK reports it: unconfirmed, with nothing to wait for.
+    fn check_tx_failed(message: String) -> Self {
+        Self::DriveCheckTxFailed(message).into_unconfirmed()
+    }
+
+    /// Whether this unconfirmed transition leaves nothing to wait for: every node that
+    /// answered said Drive failed to evaluate its CheckTx.
+    pub(crate) fn has_no_result_to_wait_for(&self) -> bool {
+        matches!(
+            self,
+            Self::StateTransitionResultUnconfirmed(cause)
+                if matches!(**cause, Self::DriveCheckTxFailed(_))
+        )
+    }
+
+    /// The same error for a transition an earlier attempt may have delivered, which does
+    /// leave a result to wait for.
+    pub(crate) fn with_result_to_wait_for(self) -> Self {
+        match self {
+            Self::StateTransitionResultUnconfirmed(cause) => {
+                Self::StateTransitionResultUnconfirmed(Box::new(match *cause {
+                    Self::DriveCheckTxFailed(message) => Self::DriveInternalError(message),
+                    cause => cause,
+                }))
+            }
+            error => error,
         }
     }
 
@@ -424,6 +464,69 @@ impl Error {
             // establish that an earlier node never accepted the operation.
             Self::StateTransitionResultUnconfirmed(_) => None,
             _ => None,
+        }
+    }
+
+    /// The verified receipt of the refusal this error reports, when it has one
+    /// ([`StateTransitionBroadcastError::receipt`]): a quorum-signed block holds the exact
+    /// bytes this SDK sent with the refusal's nonzero code as their result, and records the
+    /// fee in credits it charged for them (`gas_used`). It looks through the retry and
+    /// uncertainty envelopes, and means a different thing in each place:
+    ///
+    /// - directly in [`Error::StateTransitionBroadcastError`] (also inside
+    ///   [`Error::NoAvailableAddressesToRetry`]), the refusal is settled as Platform's verdict:
+    ///   the transition can never execute, and the receipt is its proved cost. Only a batch,
+    ///   a data contract create or update, an identity update, a key limits update, a contract
+    ///   moderation and a contract fee claim settle this way;
+    /// - inside [`Error::StateTransitionResultUnconfirmed`], the receipt proves the same facts
+    ///   (these bytes refused in that block with that code, and the fee that block's result
+    ///   records), but the SDK does not settle the submission on it: the flows of these kinds
+    ///   (asset-lock and address-funded writes, payments out of an identity's credits, and the
+    ///   others not listed above) account for a refusal their own way, so the original
+    ///   operation is still to be reconciled before anything replaces it. A receipt never
+    ///   makes such an error settled, and [`Self::is_state_transition_result_unconfirmed`]
+    ///   stays true. These kinds get a receipt only from the wait's answer; the SDK reads no
+    ///   block for them.
+    ///
+    /// `None` for every other error, for a refusal the SDK could prove no receipt of, and for
+    /// a refusal whose receipt shows another code than the node reported (the error then stays
+    /// unconfirmed).
+    pub fn refusal_receipt(&self) -> Option<&VerifiedTransactionReceipt> {
+        match self {
+            Self::StateTransitionBroadcastError(refusal) => refusal.receipt.as_ref(),
+            Self::StateTransitionResultUnconfirmed(inner)
+            | Self::NoAvailableAddressesToRetry(inner) => inner.refusal_receipt(),
+            Self::Config(..)
+            | Self::InvalidRequest(..)
+            | Self::StaleDataContract { .. }
+            | Self::Drive(..)
+            | Self::DriveProofError(..)
+            | Self::Protocol(..)
+            | Self::Proof(..)
+            | Self::InvalidProvedResponse(..)
+            | Self::ExecutionNotProved(..)
+            | Self::DapiClientError(..)
+            | Self::DapiMocksError(..)
+            | Self::CoreError(..)
+            | Self::MerkleBlockError(..)
+            | Self::CoreClientError(..)
+            | Self::MissingDependency(..)
+            | Self::TotalCreditsNotFound
+            | Self::EpochNotFound
+            | Self::TimeoutReached(..)
+            | Self::AlreadyExists(..)
+            | Self::InvalidCreditTransfer(..)
+            | Self::NonceOverflow(..)
+            | Self::IdentityNonceNotFound(..)
+            | Self::DriveInternalError(..)
+            | Self::DriveCheckTxFailed(..)
+            | Self::Generic(..)
+            | Self::ContextProviderError(..)
+            | Self::Cancelled(..)
+            | Self::StaleNode(..)
+            | Self::EncryptedFor(..)
+            | Self::RandomValuesNotWritten(..)
+            | Self::ProtocolVersionNotActive { .. } => None,
         }
     }
 
@@ -631,9 +734,12 @@ pub(crate) struct WaitRefusal {
     pub receipt: Option<VerifiedTransactionReceipt>,
 }
 
+/// The refusal with the receipt the wait's answer carried, when that receipt proves it
+/// ([`StateTransitionBroadcastError::proved_by`]). The item index is a node hint and is not
+/// kept.
 impl From<WaitRefusal> for Error {
     fn from(refusal: WaitRefusal) -> Self {
-        refusal.error.into()
+        refusal.error.proved_by(refusal.receipt).into()
     }
 }
 
@@ -647,6 +753,46 @@ pub struct StateTransitionBroadcastError {
     pub message: String,
     /// Consensus error caused the state transition broadcast error
     pub cause: Option<ConsensusError>,
+    /// The verified receipt of this refusal, when the SDK has one: a quorum-signed block at
+    /// [`block_height`](VerifiedTransactionReceipt::block_height) holds the exact bytes this
+    /// SDK sent, with this refusal's nonzero `code` as their result, and
+    /// [`gas_used`](VerifiedTransactionReceipt::gas_used) is the fee in credits that block's
+    /// result records for them: what the block charged for the refusal (see
+    /// [`VerifiedTransactionReceipt::gas_used`] for what that sum holds).
+    ///
+    /// In an error the SDK returns, only [`Self::proved_by`] has set it, and only to a receipt
+    /// whose code is this refusal's `code`. So `code` is then proved too, while `message` stays
+    /// the node's word; `cause` is the node's decoded detail, kept only while its own code is
+    /// the proved one when the refusal settles. A value built by hand carries whatever its
+    /// author put here.
+    ///
+    /// A receipt is not a verdict on its own. Whether the refusal is Platform's final answer
+    /// depends on where this error sits: directly in [`Error::StateTransitionBroadcastError`] it
+    /// is, and inside [`Error::StateTransitionResultUnconfirmed`] it is not, receipt or not
+    /// (see [`Error::refusal_receipt`]). `None` when no receipt that proves the refusal was
+    /// verified: the wait's answer carried none (a wait below protocol version 16 returns a
+    /// refusal without one) and no proved block was read, or the receipt the SDK read shows
+    /// another code.
+    pub receipt: Option<VerifiedTransactionReceipt>,
+}
+
+impl StateTransitionBroadcastError {
+    /// This refusal with `receipt` attached when the receipt proves it: Platform refused
+    /// these bytes in a block with a nonzero code, and that code is this refusal's `code`.
+    /// Any other receipt (none, one of an executed transition with code 0, or one with
+    /// another code than the node reported) leaves the refusal as it is.
+    ///
+    /// This is the one place a refusal and its receipt are put together: the receipt a
+    /// wait's answer carried ([`WaitRefusal`]) and the one a proved block holds (read after
+    /// a wait that carried none) both reach the refusal through it.
+    pub(crate) fn proved_by(mut self, receipt: Option<VerifiedTransactionReceipt>) -> Self {
+        if let Some(receipt) =
+            receipt.filter(|receipt| receipt.proved_included_paid() && receipt.code == self.code)
+        {
+            self.receipt = Some(receipt);
+        }
+        self
+    }
 }
 
 impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastError {
@@ -670,6 +816,7 @@ impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastErr
             code: value.code,
             message: value.message,
             cause,
+            receipt: None,
         })
     }
 }
@@ -677,7 +824,14 @@ impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastErr
 // TODO: Decompose DapiClientError to more specific errors like connection, node error instead of DAPI client error
 impl From<DapiClientError> for Error {
     fn from(value: DapiClientError) -> Self {
-        if let DapiClientError::Transport(TransportError::Grpc(status)) = &value {
+        // The nodes asked may run out after a failed CheckTx: the request still ends in what
+        // they answered
+        if let DapiClientError::NoAvailableAddressesToRetry(transport) = &value {
+            if let Some(message) = transport.check_tx_internal_error() {
+                return Self::check_tx_failed(message);
+            }
+        }
+        if let DapiClientError::Transport(transport @ TransportError::Grpc(status)) = &value {
             // If we have some consensus error metadata, we deserialize it and return as ConsensusError
             if let Some(consensus_error_value) = status
                 .metadata()
@@ -702,6 +856,10 @@ impl From<DapiClientError> for Error {
                         // TODO: Introduce a specific error for this case
                         Self::Generic(format!("Invalid consensus error encoding: {e}"))
                     });
+            }
+            // A failed CheckTx carries Drive's text still encoded
+            if let Some(message) = transport.check_tx_internal_error() {
+                return Self::check_tx_failed(message);
             }
             // Check drive-error-data-bin for decoded Drive error messages
             if status.code() == Code::Internal {
@@ -987,6 +1145,49 @@ pub enum StaleNodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait's refusal keeps the receipt that proves it, its nonzero code being the refusal's,
+    /// and drops any other. The receipt is read through the retry and uncertainty envelopes,
+    /// and does not change how the error is classified.
+    #[test]
+    fn should_keep_only_a_receipt_that_proves_the_refusal_through_every_envelope() {
+        let receipt = |code| VerifiedTransactionReceipt {
+            block_height: 7,
+            code,
+            gas_used: 90,
+        };
+        let refusal = |receipt| WaitRefusal {
+            error: StateTransitionBroadcastError {
+                code: 40100,
+                message: "refused".into(),
+                cause: None,
+                receipt: None,
+            },
+            item_index: Some(1),
+            receipt,
+        };
+
+        let proved = Error::from(refusal(Some(receipt(40100))));
+        assert_eq!(proved.refusal_receipt(), Some(&receipt(40100)));
+        assert!(!proved.is_state_transition_result_unconfirmed());
+        let retried = Error::NoAvailableAddressesToRetry(Box::new(Error::from(refusal(Some(
+            receipt(40100),
+        )))));
+        assert_eq!(retried.refusal_receipt(), Some(&receipt(40100)));
+        let unconfirmed = proved.into_unconfirmed();
+        assert!(unconfirmed.is_state_transition_result_unconfirmed());
+        assert!(unconfirmed.consensus_error().is_none());
+        assert_eq!(unconfirmed.refusal_receipt(), Some(&receipt(40100)));
+
+        for other in [None, Some(receipt(0)), Some(receipt(40101))] {
+            assert_eq!(
+                Error::from(refusal(other)).refusal_receipt(),
+                None,
+                "{other:?}"
+            );
+        }
+        assert_eq!(Error::Generic("refused".into()).refusal_receipt(), None);
+    }
 
     /// Only the typed source failure, including nested retry exhaustion,
     /// receives source attribution; sibling variants and messages do not.
@@ -1521,6 +1722,90 @@ mod tests {
         fn test_deeply_nested_cbor_rejected_without_stack_exhaustion() {
             let payload = vec![0xA1u8; 60_000];
             assert!(super::extract_drive_error_message(&payload).is_none());
+        }
+    }
+}
+
+/// Statuses in DAPI's wire shape, for tests of how the SDK reads them.
+#[cfg(test)]
+pub(crate) mod test_statuses {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use ciborium::{cbor, Value};
+    use dapi_grpc::tonic::metadata::MetadataValue;
+    use dapi_grpc::tonic::Status;
+
+    fn cbor_bytes(value: Value) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).expect("encode CBOR");
+        bytes
+    }
+
+    /// Drive's `info`: base64 of the CBOR map holding its error text.
+    pub(crate) fn drive_info(text: &str) -> String {
+        STANDARD.encode(cbor_bytes(cbor!({"message" => text}).expect("CBOR map")))
+    }
+
+    /// An `Internal` status with a `code` header and the matching `drive-error-data-bin`.
+    pub(crate) fn internal_status(code: i64, message: &str) -> Status {
+        let data = cbor_bytes(cbor!({"code" => code, "message" => message}).expect("CBOR map"));
+        let mut status = Status::internal("opaque");
+        status
+            .metadata_mut()
+            .insert("code", code.to_string().parse().expect("header value"));
+        status
+            .metadata_mut()
+            .insert_bin("drive-error-data-bin", MetadataValue::from_bytes(&data));
+        status
+    }
+
+    /// DAPI's answer when Drive failed to evaluate the CheckTx of the bytes just sent.
+    pub(crate) fn failed_check_tx(text: &str) -> Status {
+        internal_status(13, &drive_info(text))
+    }
+}
+
+#[cfg(test)]
+mod check_tx_internal_error_tests {
+    use super::test_statuses::{drive_info, failed_check_tx, internal_status};
+    use super::*;
+
+    const TEXT: &str = "storage: identity: critical balance overflow error";
+
+    fn converted(status: dapi_grpc::tonic::Status) -> Error {
+        DapiClientError::Transport(TransportError::Grpc(status)).into()
+    }
+
+    /// Whether the node was asked last or ran out the node list, its word does not show the
+    /// transition was refused.
+    #[test]
+    fn should_give_drives_text_and_stay_unconfirmed_for_a_check_tx_drive_failed_to_evaluate() {
+        let transport = || TransportError::Grpc(failed_check_tx(TEXT));
+        for error in [
+            DapiClientError::Transport(transport()),
+            DapiClientError::NoAvailableAddressesToRetry(Box::new(transport())),
+        ] {
+            let error = Error::from(error);
+            assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+            assert!(
+                error
+                    .to_string()
+                    .ends_with(&format!("Drive internal error: {TEXT}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_the_text_of_other_internal_statuses() {
+        let envelope = drive_info(TEXT);
+        // A JSON-RPC error carries the same text, but says nothing about admission.
+        for (code, message) in [(-32603, envelope.as_str()), (13, "plain text")] {
+            let error = converted(internal_status(code, message));
+            assert!(
+                matches!(&error, Error::DriveInternalError(text) if text == message),
+                "{error:?}"
+            );
         }
     }
 }

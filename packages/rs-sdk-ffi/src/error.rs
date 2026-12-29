@@ -1,6 +1,6 @@
 //! Error handling for FFI layer
 
-use crate::consensus_error_detail_c_string;
+use crate::{consensus_error_detail_c_string, receipt_to_json};
 use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::DapiClientError;
 use dash_sdk::dapi_grpc::tonic::Code;
@@ -123,6 +123,20 @@ pub struct DashSDKError {
     /// Owned by this error and freed by dash_sdk_error_free or dash_sdk_result_free.
     /// Never free it separately. Copies borrow it until the original is freed.
     consensus_detail: *mut c_char,
+    /// The verified receipt of the refusal this error reports, as the JSON object
+    /// `{"block_height": u64, "code": u32, "gas_used": i64}` (the `receipt` a refused batch's
+    /// error JSON carries), or null. A quorum-signed block at `block_height` holds the exact
+    /// bytes the SDK sent, refused with the nonzero `code`, and `gas_used` is the fee in credits
+    /// that block's result records for them: what Platform charged for the refusal. The SDK
+    /// verified it (`dash_sdk::Error::refusal_receipt`); this layer only writes it out.
+    ///
+    /// It does not settle anything by itself. With `code` `StateTransitionResultUnconfirmed`
+    /// the submission is still unconfirmed, receipt or not: the kind's own flow accounts for
+    /// the refusal and the original operation has to be reconciled. Any other code with a
+    /// receipt is Platform's settled refusal, and `consensus_code` names it.
+    /// Owned by this error and freed by dash_sdk_error_free or dash_sdk_result_free.
+    /// Never free it separately. Copies borrow it until the original is freed.
+    refusal_receipt: *mut c_char,
 }
 
 /// Internal error type for FFI operations
@@ -185,6 +199,7 @@ impl DashSDKError {
             consensus_code: 0,
             consensus_kind: DashSDKConsensusErrorKind::ConsensusErrorKindNone,
             consensus_detail: std::ptr::null_mut(),
+            refusal_receipt: std::ptr::null_mut(),
         }
     }
 
@@ -196,6 +211,7 @@ impl DashSDKError {
             consensus_code: 0,
             consensus_kind: DashSDKConsensusErrorKind::ConsensusErrorKindNone,
             consensus_detail: std::ptr::null_mut(),
+            refusal_receipt: std::ptr::null_mut(),
         }
     }
 
@@ -211,6 +227,34 @@ impl DashSDKError {
             unsafe { drop(CString::from_raw(self.consensus_detail)) };
             self.consensus_detail = std::ptr::null_mut();
         }
+    }
+
+    /// The refusal's receipt JSON, borrowed until the error is freed or stamped again.
+    pub fn refusal_receipt(&self) -> Option<&CStr> {
+        // SAFETY: only this owner sets the pointer, from CString::into_raw.
+        (!self.refusal_receipt.is_null()).then(|| unsafe { CStr::from_ptr(self.refusal_receipt) })
+    }
+
+    fn clear_refusal_receipt(&mut self) {
+        if !self.refusal_receipt.is_null() {
+            // SAFETY: the error owns this allocation exclusively.
+            unsafe { drop(CString::from_raw(self.refusal_receipt)) };
+            self.refusal_receipt = std::ptr::null_mut();
+        }
+    }
+
+    /// Write out the receipt of the refusal `error` reports, when the SDK verified one
+    /// (`dash_sdk::Error::refusal_receipt`), replacing any earlier one. Marshalling only: which
+    /// errors carry a receipt, and what it settles, is the SDK's.
+    pub(crate) fn with_refusal_receipt_of(mut self, error: &dash_sdk::Error) -> Self {
+        self.clear_refusal_receipt();
+        if let Some(receipt) = error.refusal_receipt() {
+            // JSON text of numbers holds no NUL byte.
+            if let Ok(json) = CString::new(receipt_to_json(&Some(*receipt)).to_string()) {
+                self.refusal_receipt = json.into_raw();
+            }
+        }
+        self
     }
 
     /// A node can report just the code. Only a recognized family replaces the verdict.
@@ -322,9 +366,9 @@ impl From<FFIError> for DashSDKError {
 
         let error = DashSDKError::new(code, message);
         match &err {
-            FFIError::SDKError(source) | FFIError::SDKCallFailed { source, .. } => {
-                error.with_consensus_error_of(source)
-            }
+            FFIError::SDKError(source) | FFIError::SDKCallFailed { source, .. } => error
+                .with_consensus_error_of(source)
+                .with_refusal_receipt_of(source),
             _ => error,
         }
     }
@@ -495,6 +539,7 @@ pub unsafe extern "C" fn dash_sdk_error_free(error: *mut DashSDKError) {
 
     let mut error = Box::from_raw(error);
     error.clear_consensus_detail();
+    error.clear_refusal_receipt();
     if !error.message.is_null() {
         let _ = CString::from_raw(error.message);
     }
@@ -1125,6 +1170,48 @@ mod tests {
         assert_eq!(classify(error), DashSDKErrorCode::ProtocolError);
     }
 
+    /// A failed CheckTx is one node's word: the host keeps the code that tells it not to
+    /// submit the operation again, with Drive's text in the message.
+    #[test]
+    fn should_report_a_failed_check_tx_as_unconfirmed_with_drives_text() {
+        use dash_sdk::dapi_grpc::tonic::metadata::MetadataValue;
+        use dash_sdk::dapi_grpc::tonic::Status;
+        use dash_sdk::dpp::platform_value::string_encoding::{encode, Encoding};
+        use dash_sdk::dpp::platform_value::{platform_value, Value};
+
+        let cbor = |value: Value| value.to_cbor_buffer().expect("encode CBOR");
+        let info = encode(
+            &cbor(platform_value!({ "message": "storage: identity: drive failed" })),
+            Encoding::Base64,
+        );
+        let mut status = Status::internal("drive failed");
+        status
+            .metadata_mut()
+            .insert("code", "13".parse().expect("header value"));
+        status.metadata_mut().insert_bin(
+            "drive-error-data-bin",
+            MetadataValue::from_bytes(&cbor(platform_value!({ "code": 13, "message": info }))),
+        );
+
+        let error = dash_sdk::Error::from(DapiClientError::Transport(TransportError::Grpc(status)));
+        let dash_sdk_error: DashSDKError = FFIError::SDKError(error).into();
+        let message = unsafe {
+            let m = std::ffi::CStr::from_ptr(dash_sdk_error.message)
+                .to_string_lossy()
+                .into_owned();
+            let _ = CString::from_raw(dash_sdk_error.message);
+            m
+        };
+        assert_eq!(
+            dash_sdk_error.code,
+            DashSDKErrorCode::StateTransitionResultUnconfirmed
+        );
+        assert!(
+            message.ends_with("Drive internal error: storage: identity: drive failed"),
+            "{message}"
+        );
+    }
+
     #[test]
     fn drive_internal_error_with_not_found_substring_maps_to_drive_internal_error() {
         // Drive emits messages like "data contract not found"; the Display form is
@@ -1286,6 +1373,7 @@ mod tests {
         use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
         use dash_sdk::dpp::version::PlatformVersion;
         use dash_sdk::error::StateTransitionBroadcastError;
+        use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 
         use crate::consensus_detail::tests::refusal;
         use crate::{consensus_error_detail, dash_sdk_result_free, DashSDKResult};
@@ -1299,6 +1387,7 @@ mod tests {
             consensus_code: u32,
             consensus_kind: DashSDKConsensusErrorKind,
             detail: Option<Value>,
+            receipt: Option<Value>,
         }
 
         fn convert(err: FFIError) -> Converted {
@@ -1311,6 +1400,9 @@ mod tests {
                 consensus_code: error.consensus_code,
                 consensus_kind: error.consensus_kind,
                 detail: detail(&error),
+                receipt: error
+                    .refusal_receipt()
+                    .map(|s| serde_json::from_slice(s.to_bytes()).unwrap()),
             };
             unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
             converted
@@ -1467,6 +1559,7 @@ mod tests {
                 code,
                 message: "refused".to_string(),
                 cause,
+                receipt: None,
             })
         }
 
@@ -1618,6 +1711,98 @@ mod tests {
                     "{}",
                     error.message
                 );
+            }
+        }
+
+        /// The receipt of a refusal Platform charged for in block 42, code 41107.
+        fn proved_refusal() -> StateTransitionBroadcastError {
+            StateTransitionBroadcastError {
+                code: 41107,
+                message: "refused".to_string(),
+                cause: Some(contract_user_banned()),
+                receipt: Some(VerifiedTransactionReceipt {
+                    block_height: 42,
+                    code: 41107,
+                    gas_used: 4_321,
+                }),
+            }
+        }
+
+        /// The JSON a refused batch writes its receipt as, which this error writes too.
+        fn receipt_json() -> Value {
+            serde_json::json!({"block_height": 42, "code": 41107, "gas_used": 4_321})
+        }
+
+        /// A settled refusal reaches the host with its consensus code and, beside it, the
+        /// receipt the SDK verified, whichever wrapper the call used.
+        #[test]
+        fn should_write_out_the_receipt_of_a_settled_refusal_beside_its_consensus_code() {
+            for contextual in [false, true] {
+                let source = dash_sdk::Error::StateTransitionBroadcastError(proved_refusal());
+                let error = convert(if contextual {
+                    FFIError::sdk_call_failed("Failed to put data contract and wait", source)
+                } else {
+                    FFIError::SDKError(source)
+                });
+
+                assert_eq!(error.consensus_code, 41107);
+                assert_ne!(
+                    error.code,
+                    DashSDKErrorCode::StateTransitionResultUnconfirmed
+                );
+                assert_eq!(error.receipt, Some(receipt_json()), "{}", error.message);
+            }
+        }
+
+        /// An unconfirmed refusal keeps its code and carries no consensus verdict; the receipt
+        /// the SDK verified is written beside it all the same, and freed with the error by both
+        /// free functions.
+        #[test]
+        fn should_write_out_the_receipt_of_an_unconfirmed_refusal_without_a_verdict() {
+            for retry_envelope in [false, true] {
+                let mut source = dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                    dash_sdk::Error::StateTransitionBroadcastError(proved_refusal()),
+                ));
+                if retry_envelope {
+                    source = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(source));
+                }
+                let error = convert(FFIError::SDKError(source));
+
+                assert_eq!(
+                    error.code,
+                    DashSDKErrorCode::StateTransitionResultUnconfirmed
+                );
+                assert_eq!(error.consensus_code, 0);
+                assert_eq!(error.receipt, Some(receipt_json()));
+            }
+
+            let source = dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                dash_sdk::Error::StateTransitionBroadcastError(proved_refusal()),
+            ));
+            let mut result = DashSDKResult::error(
+                FFIError::sdk_call_failed("Failed to transfer credits and wait", source).into(),
+            );
+            let receipt = unsafe { &*result.error }
+                .refusal_receipt()
+                .map(|s| serde_json::from_slice::<Value>(s.to_bytes()).unwrap());
+            assert_eq!(receipt, Some(receipt_json()));
+            unsafe {
+                dash_sdk_result_free(&mut result);
+                assert!(result.error.is_null());
+                dash_sdk_result_free(&mut result);
+            }
+        }
+
+        /// No receipt is written for an error the SDK verified none for.
+        #[test]
+        fn should_write_out_no_receipt_for_an_error_without_one() {
+            for no_receipt in [
+                FFIError::SDKError(failed_in_block(41107, Some(contract_user_banned()))),
+                FFIError::SDKError(dash_sdk::Error::Generic("boom".to_string())),
+                FFIError::InternalError("boom".to_string()),
+            ] {
+                let error = convert(no_receipt);
+                assert_eq!(error.receipt, None, "{}", error.message);
             }
         }
     }

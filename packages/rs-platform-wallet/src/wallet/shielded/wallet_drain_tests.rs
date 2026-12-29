@@ -2495,6 +2495,7 @@ async fn should_resolve_a_finalized_shield_below_the_new_lock_floor_without_rela
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
             lock.shielded_recipient.map(AssetLockRecipient::Shielded),
+            None,
             &signer,
             None,
         )

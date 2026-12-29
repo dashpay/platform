@@ -59,6 +59,9 @@ pub struct Settings {
     pub lost_logs: bool,
     /// Whether the signers of some nodes, or of all, give no answer for a while.
     pub silent_signers: bool,
+    /// The percentage of nodes that judge a block that is proposed again by its time, as Tenderdash
+    /// v3.0.0-dev.1 does. Below 100 the first validator is never one of them.
+    pub older_nodes: usize,
     /// Whether the network splits.
     pub partitions: bool,
     /// Whether transactions are rare and blocks wait for them, so that silent proposers are
@@ -70,6 +73,13 @@ pub struct Settings {
     pub initial_height: i64,
     /// The simulated seconds with faults.
     pub seconds: i64,
+}
+
+impl Settings {
+    /// Whether a node is one of the older ones, which are spread evenly over all.
+    fn is_older(&self, index: usize) -> bool {
+        (index + 1) * self.older_nodes / 100 > index * self.older_nodes / 100
+    }
 }
 
 /// What came of a run.
@@ -502,7 +512,7 @@ impl Cluster {
                 create_empty_blocks: !settings.quiet,
                 create_empty_blocks_interval: 0,
                 proposed_app_version: 7,
-                times_repeated_blocks: false,
+                times_repeated_blocks: settings.is_older(index),
             },
             genesis: self.genesis.clone(),
             app: Box::new(SimulatedApp {

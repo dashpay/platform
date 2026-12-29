@@ -1,4 +1,4 @@
-"""Follow the Platform E2E tier from the planner to the runner and nightly report."""
+"""Follow the Platform Test Suite tier from the planner to the runner and nightly report."""
 from pathlib import Path
 import re
 import unittest
@@ -6,9 +6,9 @@ import unittest
 
 GITHUB = Path(__file__).resolve().parents[2]
 WORKFLOW = (GITHUB / "workflows/tests.yml").read_text()
-RUNNER = (GITHUB / "workflows/tests-platform-e2e.yml").read_text()
+RUNNER = (GITHUB / "workflows/tests-platform-test-suite.yml").read_text()
 STEPS = dict(step.split("\n", 1) for step in RUNNER.split("\n      - name: ")[1:])
-TIER = "needs.changes.outputs.platform-e2e"
+TIER = "needs.changes.outputs.platform-test-suite"
 
 
 def block(text, key, indent):
@@ -31,7 +31,7 @@ def tier_values(expression):
     return tuple(map(int, match.groups()))
 
 
-class PlatformE2eWiringTest(unittest.TestCase):
+class PlatformTestSuiteWiringTest(unittest.TestCase):
     def test_should_remove_the_legacy_suite_matrix(self):
         self.assertNotIn("test-suites", WORKFLOW)
         self.assertNotIn("tests-test-suite.yml", WORKFLOW)
@@ -41,7 +41,7 @@ class PlatformE2eWiringTest(unittest.TestCase):
         caller = job("single-node-test-suite")
         self.assertEqual(block(caller, "uses", 4), "./.github/workflows/tests-single-node.yml")
         single = (GITHUB / "workflows/tests-single-node.yml").read_text()
-        self.assertNotIn("platform-test-suite", single)
+        self.assertNotIn("@dashevo/platform-test-suite", single)
         self.assertIn("node_count: 1\n", single)
         for command in (
             "yarn workspace @dashevo/wallet-lib test:functional",
@@ -54,7 +54,7 @@ class PlatformE2eWiringTest(unittest.TestCase):
 
     def test_should_start_both_builds_and_request_the_complete_js_artifact(self):
         outputs = block(job("changes"), "outputs", 4)
-        self.assertIn("platform-e2e: ${{ steps.plan.outputs.platform-e2e }}", outputs)
+        self.assertIn("platform-test-suite: ${{ steps.plan.outputs.platform-test-suite }}", outputs)
         js = job("build-js")
         self.assertIn(f"{TIER} != ''", block(js, "if", 4))
         build_filter = block(js, "filter", 6)
@@ -64,11 +64,11 @@ class PlatformE2eWiringTest(unittest.TestCase):
         self.assertIn(f"{TIER} != ''", block(images, "if", 4))
         self.assertRegex(
             block(images, "matrix", 6),
-            r"- name: Platform E2E\s+image_name: platform-e2e\s+target: platform-e2e\b",
+            r"- name: Platform Test Suite\s+image_name: platform-test-suite\s+target: platform-test-suite\b",
         )
 
     def test_should_pass_the_tier_after_both_builds_and_report_nightly_failures(self):
-        runner = job("platform-e2e")
+        runner = job("platform-test-suite")
         needs = block(runner, "needs", 4)
         self.assertEqual(
             set(re.findall(r"- ([\w-]+)", needs)),
@@ -79,13 +79,13 @@ class PlatformE2eWiringTest(unittest.TestCase):
         self.assertIn("needs.build-js.result == 'success'", condition)
         self.assertIn("needs.build-images.result == 'success'", condition)
         self.assertIn(f"{TIER} != ''", condition)
-        self.assertEqual(block(runner, "uses", 4), "./.github/workflows/tests-platform-e2e.yml")
-        self.assertEqual(block(runner, "tier", 6), "${{ needs.changes.outputs.platform-e2e }}")
-        self.assertIn("- platform-e2e", block(job("report-nightly-failure"), "needs", 4))
+        self.assertEqual(block(runner, "uses", 4), "./.github/workflows/tests-platform-test-suite.yml")
+        self.assertEqual(block(runner, "tier", 6), "${{ needs.changes.outputs.platform-test-suite }}")
+        self.assertIn("- platform-test-suite", block(job("report-nightly-failure"), "needs", 4))
 
     def test_should_leave_twenty_minutes_for_setup_and_reporting_in_each_tier(self):
         limits = tier_values(block(RUNNER, "timeout-minutes", 4))
-        deadlines = tier_values(block(STEPS["Run Platform E2E"], "DEADLINE", 10))
+        deadlines = tier_values(block(STEPS["Run Platform Test Suite"], "DEADLINE", 10))
         for tier, minutes, seconds in zip(("smoke", "full"), limits, deadlines):
             with self.subTest(tier=tier):
                 self.assertGreaterEqual(minutes * 60 - seconds, 20 * 60)
@@ -93,24 +93,24 @@ class PlatformE2eWiringTest(unittest.TestCase):
         self.assertEqual(deadlines, (600, 4200))
 
     def test_should_run_strictly_with_the_selected_deadline(self):
-        run = STEPS["Run Platform E2E"]
+        run = STEPS["Run Platform Test Suite"]
         self.assertIn("TIER: ${{ inputs.tier }}", run)
         command = block(run, "run", 8)
-        self.assertIn('"$IMAGE_ORG/platform-e2e:sha-$GITHUB_SHA"', command)
-        self.assertIn("--env-file packages/rs-platform-e2e/.env", command)
-        self.assertIn('--tier "$TIER" --strict --junit /logs/platform-e2e.xml --deadline "$DEADLINE"', command)
+        self.assertIn('"$IMAGE_ORG/platform-test-suite:sha-$GITHUB_SHA"', command)
+        self.assertIn("--env-file packages/rs-test-suite/.env", command)
+        self.assertIn('--tier "$TIER" --strict --junit /logs/platform-test-suite.xml --deadline "$DEADLINE"', command)
 
     def test_should_propagate_runner_failures(self):
-        self.assertNotIn("continue-on-error:", STEPS["Run Platform E2E"])
-        self.assertNotRegex(block(STEPS["Run Platform E2E"], "run", 8), r"\|\|\s*true\b")
+        self.assertNotIn("continue-on-error:", STEPS["Run Platform Test Suite"])
+        self.assertNotRegex(block(STEPS["Run Platform Test Suite"], "run", 8), r"\|\|\s*true\b")
 
     def test_should_upload_after_success_or_failure_but_skip_after_setup_failure(self):
-        self.assertIn("id: runner", STEPS["Run Platform E2E"])
+        self.assertIn("id: runner", STEPS["Run Platform Test Suite"])
         self.assertIn("if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}", STEPS["Upload JUnit report"])
 
     def test_should_replace_the_junit_report_on_rerun(self):
         upload = STEPS["Upload JUnit report"]
-        self.assertIn("path: logs/platform-e2e.xml", upload)
+        self.assertIn("path: logs/platform-test-suite.xml", upload)
         self.assertIn("overwrite: true", upload)
 
     def test_should_invalidate_both_network_caches_when_either_mint_changes(self):
@@ -138,7 +138,7 @@ class PlatformE2eWiringTest(unittest.TestCase):
         self.assertIn("        ./scripts/configure_e2e.sh --mint\n", setup)
         self.assertIn("if: steps.local-network-data.outputs.cache-hit != 'true'", setup)
         names = list(steps)
-        name = "Refresh Platform E2E configuration"
+        name = "Refresh Platform Test Suite configuration"
         self.assertLess(names.index("Save local network data"), names.index(name))
         self.assertLess(names.index(name), names.index("Start local network"))
         refresh = steps[name]

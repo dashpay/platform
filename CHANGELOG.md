@@ -1,3 +1,206 @@
+## [5.2.0-dev.3](https://github.com/dashpay/platform/compare/v5.2.0-dev.2...v5.2.0-dev.3) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **platform:** price the removal of expired time range windows for large windows (PV16) (#8058)
+* **dpp:** keep taking secp256k1 identity keys below MASTER at protocol version 16 (#8061)
+* **test-suite:** rename platform-e2e to platform-test-suite (#8050)
+* **drive:** let a document or token priced at 0 be bought for free (#8006)
+* **platform-wallet:** move the asset-lock registration to PlatformWallet (#8041)
+* **platform-wallet:** refuse to pay beside an unfinished asset lock (#8031)
+* **platform:** refuse actions on documents of index-only types instead of failing (#8009)
+* **drive:** charge the lookups of a contract's search entries from protocol version 16 (#7998)
+* **sdk:** remove the C function that chooses which key signs (#7997)
+* **platform:** activate atomic V1 batches of up to ten items in PV16 (#7980)
+* **sdk:** add a shielded-only native library for host wallets with little room (#7937)
+* **platform:** remove expired time range windows after each block (PV16) (#7946)
+* **dpp:** limit the contracts one document write reads through its references (#7967)
+* **platform:** check only the tokens a contract update adds, and hold token changes to the rules of a new token (#7932)
+* **platform-wallet:** keep sending a refused shielded payment again at a slower pace (#7970)
+* **platform-wallet:** say how much of the shielded balance an unsettled payment holds (#7975)
+* **sdk:** find identities whose master key is stored as a hash (#7961)
+* **dpp:** accept only composite and SLH-DSA keys as identity master keys (PV16) (#7966)
+* **platform:** add hashed ML-DSA-65 + ECDSA P-384 composite identity keys (PV16) (#7965)
+* **platform-wallet:** never sign a contract create or update with a key with limits (#7958)
+* **dpp:** refuse a disabled key when building a new identity (#7949)
+* **dpp:** limit the generated text the platform writes into one document (#7948)
+* **platform-wallet:** refuse to overwrite a contactInfo document the wallet cannot fully read (#6826)
+* **swift-sdk:** keep an address row for each account when two identities of one wallet are contacts (#7890)
+* **platform-wallet:** send, accept and rotate DashPay contact requests through a key exchange (#7788)
+* **test-suite:** replace the JavaScript test suite with platform-e2e (#7661)
+* **kotlin-sdk:** create, unlock and sign for wallets with a BIP-39 passphrase (#7558)
+* **platform-wallet:** make a stored change mean a committed one (#7475)
+* **sdk:** stop offering an offset for vote queries in the mobile SDKs (#7861)
+
+### Features
+
+* **dpp:** accept only composite and SLH-DSA keys as identity master keys (PV16) ([#7966](https://github.com/dashpay/platform/issues/7966))
+* **dpp:** keep taking secp256k1 identity keys below MASTER at protocol version 16 ([#8061](https://github.com/dashpay/platform/issues/8061))
+* **dpp:** limit the contracts one document write reads through its references ([#7967](https://github.com/dashpay/platform/issues/7967))
+* **drive:** hold the data contract cache to a memory budget ([#7952](https://github.com/dashpay/platform/issues/7952))
+* **kotlin-example-app:** pay a contact at the private address its request carries ([#7886](https://github.com/dashpay/platform/issues/7886))
+* **kotlin-example-app:** show and use what an identity was paid privately ([#7992](https://github.com/dashpay/platform/issues/7992))
+* **kotlin-sdk:** create, unlock and sign for wallets with a BIP-39 passphrase ([#7558](https://github.com/dashpay/platform/issues/7558))
+* **kotlin-sdk:** keep pending operations in Room ([#7379](https://github.com/dashpay/platform/issues/7379))
+* **kotlin-sdk:** list, type and give up on pending operations ([#7371](https://github.com/dashpay/platform/issues/7371))
+* **kotlin-sdk:** send and accept DashPay contact requests through a key exchange ([#7797](https://github.com/dashpay/platform/issues/7797))
+* **kotlin-sdk:** show contact codes and send from them through a key exchange ([#7918](https://github.com/dashpay/platform/issues/7918))
+* **platform-wallet-ffi:** send and accept DashPay contact requests through a key exchange from the C interface and JNI ([#7789](https://github.com/dashpay/platform/issues/7789))
+* **platform-wallet:** add the rule against paying beside an unfinished asset lock ([#7984](https://github.com/dashpay/platform/issues/7984))
+* **platform-wallet:** configure shielded attaches the pending batch store to every wallet ([#7960](https://github.com/dashpay/platform/issues/7960))
+* **platform-wallet:** contact codes for requests through a key exchange ([#7913](https://github.com/dashpay/platform/issues/7913))
+* **platform-wallet:** derive hashed composite identity keys and find identities by them ([#7969](https://github.com/dashpay/platform/issues/7969))
+* **platform-wallet:** know an asset lock identity registration as a pending operation ([#7891](https://github.com/dashpay/platform/issues/7891))
+* **platform-wallet:** let a host see and refuse each shielded note spend before its broadcast ([#6265](https://github.com/dashpay/platform/issues/6265))
+* **platform-wallet:** list the shielded payments an identity received, with its contacts ([#7991](https://github.com/dashpay/platform/issues/7991))
+* **platform-wallet:** list unfinished identity asset locks and refresh them from Platform ([#7889](https://github.com/dashpay/platform/issues/7889))
+* **platform-wallet:** refuse to pay beside an unfinished asset lock ([#8031](https://github.com/dashpay/platform/issues/8031))
+* **platform-wallet:** say how much of the shielded balance an unsettled payment holds ([#7975](https://github.com/dashpay/platform/issues/7975))
+* **platform-wallet:** say whether the contact of every received private payment is known ([#8017](https://github.com/dashpay/platform/issues/8017))
+* **platform-wallet:** send, accept and rotate DashPay contact requests through a key exchange ([#7788](https://github.com/dashpay/platform/issues/7788))
+* **platform-wallet:** spend shielded notes with a caller-held keyset ([#6271](https://github.com/dashpay/platform/issues/6271))
+* **platform:** activate atomic V1 batches of up to ten items in PV16 ([#7980](https://github.com/dashpay/platform/issues/7980))
+* **platform:** add hashed ML-DSA-65 + ECDSA P-384 composite identity keys (PV16) ([#7965](https://github.com/dashpay/platform/issues/7965))
+* **platform:** check only the tokens a contract update adds, and hold token changes to the rules of a new token ([#7932](https://github.com/dashpay/platform/issues/7932))
+* **platform:** price the removal of expired time range windows for large windows (PV16) ([#8058](https://github.com/dashpay/platform/issues/8058))
+* **platform:** remove expired time range windows after each block (PV16) ([#7946](https://github.com/dashpay/platform/issues/7946))
+* **react-native-sdk:** send, accept and rotate contact requests through a key exchange ([#7854](https://github.com/dashpay/platform/issues/7854))
+* **react-native-sdk:** show contact codes and send from them through a key exchange ([#7923](https://github.com/dashpay/platform/issues/7923))
+* **sdk:** add a shielded-only native library for host wallets with little room ([#7937](https://github.com/dashpay/platform/issues/7937))
+* **sdk:** add the React Native package for the shielded-only wallet ([#7938](https://github.com/dashpay/platform/issues/7938))
+* **sdk:** find identities whose master key is stored as a hash ([#7961](https://github.com/dashpay/platform/issues/7961))
+* **sdk:** prepare and send an invitation claim as separate steps ([#7446](https://github.com/dashpay/platform/issues/7446))
+* **sdk:** return the verified receipt of a paid refusal with its error ([#8059](https://github.com/dashpay/platform/issues/8059))
+* **swift-sdk:** send and accept DashPay contact requests through a key exchange ([#7796](https://github.com/dashpay/platform/issues/7796))
+* **swift-sdk:** show and resume every unfinished identity asset lock ([#7985](https://github.com/dashpay/platform/issues/7985))
+* **swift-sdk:** show and scan contact codes for requests through a key exchange ([#7926](https://github.com/dashpay/platform/issues/7926))
+
+
+### Bug Fixes
+
+* **dashmate:** finish auto-update planning when Drive is unreachable ([#7885](https://github.com/dashpay/platform/issues/7885))
+* **dashmate:** keep checking other homes when one does not answer ([#7909](https://github.com/dashpay/platform/issues/7909))
+* **dashmate:** start upgraded local networks and devnets at protocol version 15 ([#7989](https://github.com/dashpay/platform/issues/7989))
+* **dpp:** keep local networks running past Core block 30,000 ([#7916](https://github.com/dashpay/platform/issues/7916))
+* **dpp:** limit the generated text the platform writes into one document ([#7948](https://github.com/dashpay/platform/issues/7948))
+* **dpp:** refuse a disabled key when building a new identity ([#7949](https://github.com/dashpay/platform/issues/7949))
+* **drive-abci:** refuse an expired identity key at check tx ([#7947](https://github.com/dashpay/platform/issues/7947))
+* **drive:** charge the lookups of a contract's search entries from protocol version 16 ([#7998](https://github.com/dashpay/platform/issues/7998))
+* **drive:** keep the released getEpochsInfo proof format at protocol version 16 ([#8028](https://github.com/dashpay/platform/issues/8028))
+* **drive:** let a document or token priced at 0 be bought for free ([#8006](https://github.com/dashpay/platform/issues/8006))
+* **drive:** refuse a proof of the document as it was before a transfer ([#7996](https://github.com/dashpay/platform/issues/7996))
+* **kotlin-example-app:** keep an older contact request running past its screen ([#7835](https://github.com/dashpay/platform/issues/7835))
+* **kotlin-example-app:** keep the hold on a shielded transfer that may have been sent across a restart ([#8016](https://github.com/dashpay/platform/issues/8016))
+* **kotlin-example-app:** keep the note while it is not known how a request ended ([#7914](https://github.com/dashpay/platform/issues/7914))
+* **kotlin-example-app:** offer no price or purchase on a type without a trade mode ([#7863](https://github.com/dashpay/platform/issues/7863))
+* **kotlin-example-app:** show a Back arrow on every screen opened from another one ([#7873](https://github.com/dashpay/platform/issues/7873))
+* **kotlin-sdk:** fall back to the TEE for any StrongBox key-generation failure ([#7915](https://github.com/dashpay/platform/issues/7915))
+* **kotlin-sdk:** keep a disabled identity key disabled after a restart ([#7880](https://github.com/dashpay/platform/issues/7880))
+* **platform-wallet-ffi:** refuse a funded registration called inside the runtime ([#7950](https://github.com/dashpay/platform/issues/7950))
+* **platform-wallet:** bind a new identity's shielded account before its contact request is sent ([#7974](https://github.com/dashpay/platform/issues/7974))
+* **platform-wallet:** keep a contact payable after a key of their request is disabled ([#7957](https://github.com/dashpay/platform/issues/7957))
+* **platform-wallet:** keep a tracked masternode's list entry and owner key current ([#7363](https://github.com/dashpay/platform/issues/7363))
+* **platform-wallet:** keep an operation open after a look that could not attribute it ([#8012](https://github.com/dashpay/platform/issues/8012))
+* **platform-wallet:** keep sending a refused shielded payment again at a slower pace ([#7970](https://github.com/dashpay/platform/issues/7970))
+* **platform-wallet:** keep stored acceptedAccounts when replacing a contactInfo document ([#6818](https://github.com/dashpay/platform/issues/6818))
+* **platform-wallet:** keep the stored wallet in step with a chain fork ([#8011](https://github.com/dashpay/platform/issues/8011))
+* **platform-wallet:** make the key of a new contact code at a path the older code does not lead to ([#7956](https://github.com/dashpay/platform/issues/7956))
+* **platform-wallet:** never sign a contract create or update with a key with limits ([#7958](https://github.com/dashpay/platform/issues/7958))
+* **platform-wallet:** rebuild a shielded tree whose root differs from the chain's ([#7941](https://github.com/dashpay/platform/issues/7941))
+* **platform-wallet:** record an invitation before its funding transaction is sent ([#8027](https://github.com/dashpay/platform/issues/8027))
+* **platform-wallet:** record that a node admitted a resent operation ([#8001](https://github.com/dashpay/platform/issues/8001))
+* **platform-wallet:** refuse a private contact request when the public one it waited on was delivered ([#8014](https://github.com/dashpay/platform/issues/8014))
+* **platform-wallet:** refuse a stale masternode list in the remaining blocking reads ([#7267](https://github.com/dashpay/platform/issues/7267))
+* **platform-wallet:** refuse a withdrawal the network's structure rules refuse before it is recorded ([#7993](https://github.com/dashpay/platform/issues/7993))
+* **platform-wallet:** refuse to disable the last key of a level, and let the apps ask the wallet ([#7962](https://github.com/dashpay/platform/issues/7962))
+* **platform-wallet:** refuse to overwrite a contactInfo document the wallet cannot fully read ([#6826](https://github.com/dashpay/platform/issues/6826))
+* **platform-wallet:** report an unsigned contactInfo save as not sent ([#7953](https://github.com/dashpay/platform/issues/7953))
+* **platform-wallet:** resume a restored registration lock at any free slot ([#8003](https://github.com/dashpay/platform/issues/8003))
+* **platform-wallet:** return a refused top-up at once with Platform's reason ([#8023](https://github.com/dashpay/platform/issues/8023))
+* **platform-wallet:** stop a repeated request once when the earlier one closes unattributed ([#8013](https://github.com/dashpay/platform/issues/8013))
+* **platform-wallet:** take an address top-up as executed only when the balance rose by its amount ([#8022](https://github.com/dashpay/platform/issues/8022))
+* **platform-wallet:** wait for a withdrawal whose refusal follows a send that may have been delivered ([#8039](https://github.com/dashpay/platform/issues/8039))
+* **platform:** refuse actions on documents of index-only types instead of failing ([#8009](https://github.com/dashpay/platform/issues/8009))
+* report a refused managed mint as not sent and rank BLS credit keys after wallet key types ([#6658](https://github.com/dashpay/platform/issues/6658))
+* **rs-dapi:** keep answering waits after a block with very many transactions ([#7881](https://github.com/dashpay/platform/issues/7881))
+* **sdk:** give no trusted key to a quorum type that signs no Platform blocks ([#7959](https://github.com/dashpay/platform/issues/7959))
+* **sdk:** report transition results and stalled streams correctly ([#8025](https://github.com/dashpay/platform/issues/8025))
+* **sdk:** review a key limits update again when the wallet did not send it ([#7871](https://github.com/dashpay/platform/issues/7871))
+* **sdk:** stop offering an offset for vote queries in the mobile SDKs ([#7861](https://github.com/dashpay/platform/issues/7861))
+* **swift-example-app,kotlin-example-app,react-native-sdk:** ask before every accept paid from the shielded balance ([#7971](https://github.com/dashpay/platform/issues/7971))
+* **swift-example-app,kotlin-example-app:** say in Add Contact that a request is public before it goes out ([#7930](https://github.com/dashpay/platform/issues/7930))
+* **swift-example-app:** ask again before paying when the earlier lock was used meanwhile ([#8040](https://github.com/dashpay/platform/issues/8040))
+* **swift-example-app:** count the keys the wallet derives as available ([#7864](https://github.com/dashpay/platform/issues/7864))
+* **swift-example-app:** keep an older contact request known past its screen ([#7839](https://github.com/dashpay/platform/issues/7839))
+* **swift-example-app:** show each network's own account count in Wallet Info ([#7848](https://github.com/dashpay/platform/issues/7848))
+* **swift-example-app:** stop calling an earlier payment unfinished once it is not ([#8043](https://github.com/dashpay/platform/issues/8043))
+* **swift-sdk:** hold the withdrawal form after a withdrawal that may have gone through ([#8004](https://github.com/dashpay/platform/issues/8004))
+* **swift-sdk:** keep an address row for each account when two identities of one wallet are contacts ([#7890](https://github.com/dashpay/platform/issues/7890))
+
+
+### Performance Improvements
+
+* **drive-abci:** build a referenced contract once per document write ([#7951](https://github.com/dashpay/platform/issues/7951))
+* **platform-wallet:** read the key exchange contact request buckets sixteen at a time ([#7816](https://github.com/dashpay/platform/issues/7816))
+
+
+### Continuous Integration
+
+* run the release script tests in parallel ([#7855](https://github.com/dashpay/platform/issues/7855))
+* run the Rust lints beside the tests instead of before them ([#7851](https://github.com/dashpay/platform/issues/7851))
+* run the Rust tests on optimized dependencies ([#7867](https://github.com/dashpay/platform/issues/7867))
+* start the Rust tests without queueing for a runner selection job ([#7849](https://github.com/dashpay/platform/issues/7849))
+* start the Swift SDK build beside the Rust tests instead of after them ([#7852](https://github.com/dashpay/platform/issues/7852))
+* stop building the Rust workspace three times in one run ([#7850](https://github.com/dashpay/platform/issues/7850))
+* stop fetching the whole git history in jobs that only need the code ([#7868](https://github.com/dashpay/platform/issues/7868))
+* **test-suite:** run platform-e2e smoke on pull requests and the full tier nightly ([#7658](https://github.com/dashpay/platform/issues/7658))
+
+
+### Build System
+
+* **deps:** pin grovedb v7.1.0 and verify batch trial undo scope depth ([#7979](https://github.com/dashpay/platform/issues/7979))
+* **platform-wallet-ffi:** stop building the wallet FFI crates again when nothing changed ([#7934](https://github.com/dashpay/platform/issues/7934))
+* **test-suite:** run platform-e2e on devnets and testnet and ship it as an image ([#7653](https://github.com/dashpay/platform/issues/7653))
+
+
+### Miscellaneous Chores
+
+* **dashmate:** move shumkov release signing to hardware-backed keys ([#7982](https://github.com/dashpay/platform/issues/7982))
+
+
+### Code Refactoring
+
+* **dpp:** combine document security levels with one SecurityLevel::strongest ([#6673](https://github.com/dashpay/platform/issues/6673))
+* **platform-wallet:** make a stored change mean a committed one ([#7475](https://github.com/dashpay/platform/issues/7475))
+* **platform-wallet:** move the asset-lock registration to PlatformWallet ([#8041](https://github.com/dashpay/platform/issues/8041))
+* **platform-wallet:** one owner for platform-node pool entries ([#6037](https://github.com/dashpay/platform/issues/6037))
+* **sdk:** remove the C function that chooses which key signs ([#7997](https://github.com/dashpay/platform/issues/7997))
+* **swift-sdk:** keep only the stored shape in frozen schema snapshots ([#8051](https://github.com/dashpay/platform/issues/8051))
+* **test-suite:** rename platform-e2e to platform-test-suite ([#8050](https://github.com/dashpay/platform/issues/8050))
+
+
+### Tests
+
+* **drive-abci:** expect the masternode key hashes listed at protocol version 16 ([#7862](https://github.com/dashpay/platform/issues/7862))
+* **drive-abci:** stop a socket test failing when its client hangs up first ([#7865](https://github.com/dashpay/platform/issues/7865))
+* **platform-wallet:** check that a move that may have been sent holds its notes after a restart ([#8055](https://github.com/dashpay/platform/issues/8055))
+* **release:** stop checksum tests failing when gpg-agent removes its sockets first ([#7964](https://github.com/dashpay/platform/issues/7964))
+* **swift-example-app:** run the hosted tests on one booted simulator ([#8034](https://github.com/dashpay/platform/issues/8034))
+* **swift-sdk:** compare frozen schema versions with the models archived in their fixtures ([#8005](https://github.com/dashpay/platform/issues/8005))
+* **test-suite:** drop the removed withdrawal test from the legacy manifest ([#7883](https://github.com/dashpay/platform/issues/7883))
+* **test-suite:** replace the JavaScript test suite with platform-e2e ([#7661](https://github.com/dashpay/platform/issues/7661))
+
+
+### Documentation
+
+* **book:** correct what the React Native page says the module cannot do ([#7940](https://github.com/dashpay/platform/issues/7940))
+* correct six v5.2 QA plan rows that could not pass as written ([#8044](https://github.com/dashpay/platform/issues/8044))
+* correct test plan rows that describe the software wrongly ([#7875](https://github.com/dashpay/platform/issues/7875))
+* correct v5.2 QA plans and SDK example ([#7976](https://github.com/dashpay/platform/issues/7976))
+* say secp256k1 identity keys are still taken below MASTER at protocol version 16 ([#8062](https://github.com/dashpay/platform/issues/8062))
+* **skills:** rewrite simulator-control for how sessions drive the simulator ([#7727](https://github.com/dashpay/platform/issues/7727))
+
 ## [5.2.0-dev.2](https://github.com/dashpay/platform/compare/v5.2.0-dev.1...v5.2.0-dev.2) (2026-12-26)
 
 

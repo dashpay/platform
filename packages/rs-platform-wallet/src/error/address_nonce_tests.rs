@@ -23,6 +23,7 @@ fn broadcast_shape(provided: AddressNonce, expected: AddressNonce) -> dash_sdk::
         code: 40603,
         message: "invalid address nonce".to_string(),
         cause: Some(cause),
+        receipt: None,
     })
 }
 
@@ -53,6 +54,7 @@ fn ignores_unrelated_and_causeless_errors() {
         code: 0,
         message: "timeout".to_string(),
         cause: None,
+        receipt: None,
     });
     assert!(as_address_invalid_nonce(&causeless).is_none());
 }

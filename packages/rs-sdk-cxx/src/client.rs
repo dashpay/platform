@@ -727,6 +727,7 @@ mod tests {
                 code: 40100,
                 message: "refused".to_string(),
                 cause: None,
+                receipt: None,
             },
         ));
         assert_eq!(

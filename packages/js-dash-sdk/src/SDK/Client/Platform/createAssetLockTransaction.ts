@@ -33,8 +33,6 @@ export async function createAssetLockTransaction(
 
   const changeAddress = account.getUnusedAddress('internal').address;
 
-  const lockTransaction = new Transaction(undefined);
-
   const output = {
     satoshis: fundingAmount,
     address: identityAddress,
@@ -46,8 +44,6 @@ export async function createAssetLockTransaction(
   if (balance < output.satoshis) {
     throw new Error(`Not enough balance (${balance}) to cover burn amount of ${fundingAmount}`);
   }
-
-  const selection = utils.coinSelection(utxos, [output]);
 
   const realOutput = {
     satoshis: output.satoshis,
@@ -63,21 +59,31 @@ export async function createAssetLockTransaction(
     }],
   });
 
-  lockTransaction
-  // @ts-ignore
-    .setType(Transaction.TYPES.TRANSACTION_ASSET_LOCK)
-    .from(selection.utxos)
-  // eslint-disable-next-line
+  let selection;
+  let lockTransaction;
+  let fee = 0;
+
+  // The fee depends on the selected coins, so select again until they cover it
+  do {
+    selection = utils.coinSelection(utxos, [{ ...output, satoshis: fundingAmount + fee }]);
+
+    lockTransaction = new Transaction(undefined)
+      // @ts-ignore
+      .setType(Transaction.TYPES.TRANSACTION_ASSET_LOCK)
+      .from(selection.utxos)
       .addOutput(
-      new Transaction.Output({
-        satoshis: realOutput.satoshis,
-        // @ts-ignore
-        script: new Script().add(Opcode.OP_RETURN).add(Buffer.alloc(0)),
-      }),
-    )
-    .change(changeAddress)
-  // @ts-ignore
-    .setExtraPayload(payload);
+        new Transaction.Output({
+          satoshis: realOutput.satoshis,
+          // @ts-ignore
+          script: new Script().add(Opcode.OP_RETURN).add(Buffer.alloc(0)),
+        }),
+      )
+      .change(changeAddress)
+      // @ts-ignore
+      .setExtraPayload(payload);
+
+    fee = utils.setTransactionFee(lockTransaction);
+  } while (selection.utxosValue < fundingAmount + fee);
 
   const utxoAddresses = selection.utxos.map((utxo: any) => utxo.address.toString());
 

@@ -605,6 +605,21 @@ extension VerifiedTransactionReceipt {
             code: try o.uint32("code"),
             gasUsed: try o.int64("gas_used"))
     }
+
+    /// The receipt JSON rs-sdk-ffi writes beside a refusal
+    /// (`DashSDKError.refusal_receipt`, the shape a refused batch's `receipt`
+    /// has), or `nil` for none, or for text that does not decode as one: an
+    /// unreadable receipt must not replace the error it came with.
+    init?(refusalReceipt json: UnsafePointer<CChar>?) {
+        guard let json,
+              let value = try? BatchJSONValue(json: String(cString: json)),
+              let object = try? BatchJSONObject(value, path: "refusal_receipt"),
+              let receipt = try? VerifiedTransactionReceipt(object)
+        else {
+            return nil
+        }
+        self = receipt
+    }
 }
 
 extension BatchResponseMetadata {

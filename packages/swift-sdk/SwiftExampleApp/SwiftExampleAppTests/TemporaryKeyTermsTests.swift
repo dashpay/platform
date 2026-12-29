@@ -89,21 +89,21 @@ final class TemporaryKeyTermsTests: XCTestCase {
                 maxLifetimeMilliseconds: 14 * day,
                 maxTotalBudget: 10 * KeyLimitsFormatting.creditsPerDash
             ),
-            "This network holds a temporary classical key to at most 14 days and 10 DASH."
+            "This network holds a temporary key (ECDSA P-384 above MEDIUM, with an expiry) to at most 14 days and 10 DASH."
         )
     }
 
     func testShouldStateTheOneBoundTheNetworkHas() {
         XCTAssertEqual(
             TemporaryKeyBoundsText.sentence(maxLifetimeMilliseconds: day, maxTotalBudget: nil),
-            "This network holds a temporary classical key to at most 1 day."
+            "This network holds a temporary key (ECDSA P-384 above MEDIUM, with an expiry) to at most 1 day."
         )
         XCTAssertEqual(
             TemporaryKeyBoundsText.sentence(
                 maxLifetimeMilliseconds: nil,
                 maxTotalBudget: KeyLimitsFormatting.creditsPerDash / 2
             ),
-            "This network holds a temporary classical key to at most 0.5 DASH."
+            "This network holds a temporary key (ECDSA P-384 above MEDIUM, with an expiry) to at most 0.5 DASH."
         )
     }
 

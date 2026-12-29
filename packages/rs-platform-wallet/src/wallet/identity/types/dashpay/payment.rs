@@ -84,6 +84,17 @@ impl PaymentEntry {
             status: PaymentStatus::Confirmed,
         }
     }
+
+    /// Take back the confirmation of a sent payment whose block a chain fork dropped. Returns
+    /// whether there was one.
+    pub fn unconfirm(&mut self) -> bool {
+        let confirmed =
+            self.direction == PaymentDirection::Sent && self.status == PaymentStatus::Confirmed;
+        if confirmed {
+            self.status = PaymentStatus::Pending;
+        }
+        confirmed
+    }
 }
 
 #[cfg(test)]

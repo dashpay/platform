@@ -131,13 +131,13 @@ mod tests {
         let result = validate(&[
             key(
                 1,
-                KeyType::ECDSA_SECP256K1,
+                KeyType::ECDSA_P384,
                 SecurityLevel::HIGH,
                 BLOCK_TIME_MS + 1,
             ),
             key(
                 2,
-                KeyType::ECDSA_SECP256K1,
+                KeyType::ECDSA_P384,
                 SecurityLevel::CRITICAL,
                 BLOCK_TIME_MS + max_lifetime_ms(),
             ),
@@ -155,11 +155,11 @@ mod tests {
     fn should_refuse_a_temporary_classical_key_that_expires_later() {
         let too_late = BLOCK_TIME_MS + max_lifetime_ms() + 1;
         let result = validate(&[
-            key(1, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH, too_late),
+            key(1, KeyType::ECDSA_P384, SecurityLevel::HIGH, too_late),
             key(
                 2,
-                KeyType::ECDSA_SECP256K1,
-                SecurityLevel::MEDIUM,
+                KeyType::ECDSA_P384,
+                SecurityLevel::HIGH,
                 BLOCK_TIME_MS + 1,
             ),
             key(3, KeyType::ECDSA_P384, SecurityLevel::CRITICAL, u64::MAX),
@@ -183,12 +183,21 @@ mod tests {
     }
 
     /// The bound is for keys that may be added only because they expire: a post-quantum key,
-    /// and an ECDSA_P384 key at MEDIUM, may be added without an expiry and so take any.
+    /// an ECDSA_SECP256K1 key below MASTER and an ECDSA_P384 key at MEDIUM may be added without
+    /// an expiry and so take any.
     #[test]
     fn should_leave_the_expiry_of_other_keys_unbounded() {
         let result = validate(&[
             key(1, KeyType::ML_DSA_65, SecurityLevel::HIGH, u64::MAX),
             key(2, KeyType::ECDSA_P384, SecurityLevel::MEDIUM, u64::MAX),
+            key(
+                3,
+                KeyType::ECDSA_SECP256K1,
+                SecurityLevel::CRITICAL,
+                u64::MAX,
+            ),
+            key(4, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH, u64::MAX),
+            key(5, KeyType::ECDSA_SECP256K1, SecurityLevel::MEDIUM, u64::MAX),
         ]);
         assert!(result.is_valid(), "{:?}", result.errors);
     }
@@ -219,7 +228,7 @@ mod tests {
     fn should_not_bound_the_expiry_before_protocol_version_16() {
         let keys = [key(
             1,
-            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_P384,
             SecurityLevel::HIGH,
             BLOCK_TIME_MS + max_lifetime_ms() + 1,
         )];

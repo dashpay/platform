@@ -361,10 +361,16 @@ pub(crate) async fn run_transactions(
     }
 }
 
+/// What a peer may be sent: ten seconds' worth at once, and at a slow rate at least the one that a
+/// transaction takes.
+fn transaction_budget(per_second: f64, now: i64) -> Budget {
+    Budget::new(per_second, (10.0 * per_second).max(1.0), now)
+}
+
 async fn send_transactions(gate: TransactionGate, peer: Peer) {
     let mut next = 0;
     let per_second = gate.mempool.settings().sent_per_second;
-    let mut budget = Budget::new(per_second, 10.0 * per_second, gate.now());
+    let mut budget = transaction_budget(per_second, gate.now());
     loop {
         let news = gate.news.notified();
         tokio::pin!(news);
@@ -646,5 +652,16 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(checked(), [0, 1, 2, 3, 4, 0]);
+    }
+
+    #[test]
+    fn should_send_transactions_at_any_rate() {
+        for (per_second, at_once) in [(0.01, 1), (0.05, 1), (0.1, 1), (0.5, 5), (10.0, 100)] {
+            let mut budget = transaction_budget(per_second, 0);
+            let sent = (0..1000).filter(|_| budget.spend(1.0, 0)).count();
+            assert_eq!(sent, at_once, "{per_second}");
+            let later = (1100.0 / per_second) as i64;
+            assert!(budget.spend(1.0, later), "{per_second}");
+        }
     }
 }

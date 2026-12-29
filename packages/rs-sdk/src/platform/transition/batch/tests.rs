@@ -4,8 +4,9 @@ use crate::internal_cache::IdentityContractPair;
 use crate::platform::emergency_switches::{
     EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
 };
+use crate::error::test_statuses::failed_check_tx;
 use crate::platform::transition::broadcast::retry_tests::{retrying_broadcast, Attempt};
-use crate::platform::transition::broadcast::{batch_broadcast_error, default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult, WaitPolicy};
+use crate::platform::transition::broadcast::{batch_broadcast_error, broadcast_and_wait_at, default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
     decode_submission, sign_identity_transition, wait_request, BroadcastRequestForStateTransition,
     TransitionSubmission,
@@ -2185,6 +2186,55 @@ async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
     }
 }
 
+/// A resend that only gets a failed CheckTx has nothing of its own to wait for, but an earlier
+/// send of the same bytes may have delivered them.
+#[tokio::test]
+async fn should_wait_after_a_failed_check_tx_only_when_an_earlier_send_may_have_delivered() {
+    for sent_before in [false, true] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (mut key, signer) = signer();
+        key.set_purpose(Purpose::TRANSFER);
+        let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let request = raw.broadcast_request_for_state_transition().unwrap();
+        let wait = default_wait_request(raw.id(), &version);
+        {
+            let mut dapi = sdk.mock_dapi().lock().await;
+            dapi.expect(
+                &request,
+                &Err(refused(failed_check_tx("drive failed"), false)),
+            )
+            .unwrap();
+            dapi.expect(
+                &wait,
+                &Ok(response(WaitForStateTransitionResultResponse::default())),
+            )
+            .unwrap();
+        }
+        let mut possibly_admitted = sent_before;
+        let error = broadcast_and_wait_at(
+            &raw,
+            &sdk,
+            StateTransitionProofGuarantee::AffectedState,
+            None,
+            Some(&mut possibly_admitted),
+            &version,
+        )
+        .await
+        .expect_err("neither path proves a result");
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert!(possibly_admitted);
+        let dapi = sdk.mock_dapi().lock().await;
+        assert_eq!(
+            dapi.request_count(&wait),
+            usize::from(sent_before),
+            "{error:?}"
+        );
+    }
+}
+
 fn refused(status: Status, possibly_accepted: bool) -> ExecutionError<DapiClientError> {
     ExecutionError {
         inner: DapiClientError::Transport(TransportError::Grpc(status)),
@@ -2795,6 +2845,82 @@ async fn should_remember_uncertain_batch_dispatch_before_a_later_witness_refusal
             .unwrap_err();
         assert_eq!(intent.attempts().len(), 1);
         assert!(matches!(error, BatchError::Sdk(e) if e.is_state_transition_result_unconfirmed()));
+    }
+}
+
+/// A relay whose node answers that Drive failed to evaluate the CheckTx of the pair.
+struct FailedCheckTxRelay;
+
+#[async_trait]
+impl SplitBatchTransport for FailedCheckTxRelay {
+    async fn broadcast_pair(&self, _: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        Err(
+            DapiClientError::Transport(TransportError::Grpc(failed_check_tx("drive failed")))
+                .into(),
+        )
+    }
+}
+
+/// A failed CheckTx is one node's word: it leaves the batch unresolved, on the split relay and
+/// on the legacy fallback, whether or not the batch was sent before.
+#[tokio::test]
+async fn should_keep_a_batch_unresolved_when_a_failed_check_tx_follows_a_possible_delivery() {
+    for (legacy, delivered_before) in [(false, false), (false, true), (true, false), (true, true)] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let witness_limit = if legacy { 0 } else { 9999 };
+        let mut intent = two(u64::MAX)
+            .with_verified_max_witness_bytes(witness_limit)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let request = intent.attempts()[0]
+            .raw()
+            .broadcast_request_for_state_transition()
+            .unwrap();
+        if delivered_before {
+            if legacy {
+                let mut dapi = sdk.mock_dapi().lock().await;
+                dapi.expect(
+                    &request,
+                    &Err(refused(Status::deadline_exceeded("timeout"), true)),
+                )
+                .unwrap();
+                drop(dapi);
+                assert!(intent.submit(&signer, None, None).await.is_err());
+                assert!(sdk.mock_dapi().lock().await.remove(&request));
+            } else {
+                assert!(intent
+                    .submit(&signer, None, Some(&TimedOutRelay))
+                    .await
+                    .is_err());
+            }
+        }
+        let result = if legacy {
+            sdk.mock_dapi()
+                .lock()
+                .await
+                .expect(
+                    &request,
+                    &Err(refused(failed_check_tx("drive failed"), false)),
+                )
+                .unwrap();
+            intent.submit(&signer, None, None).await
+        } else {
+            intent
+                .submit(&signer, None, Some(&FailedCheckTxRelay))
+                .await
+        };
+        let Err(BatchError::Sdk(error)) = result else {
+            panic!("expected the broadcast to fail: {result:?}");
+        };
+        assert!(
+            error.is_state_transition_result_unconfirmed(),
+            "legacy {legacy}, delivered before {delivered_before}: {error:?}"
+        );
+        assert_eq!(intent.attempts().len(), 1);
+        assert!(!intent.is_resolved());
     }
 }
 

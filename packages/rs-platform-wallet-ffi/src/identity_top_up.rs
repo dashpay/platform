@@ -415,6 +415,14 @@ unsafe fn funding_rows(
 /// 50_500 duffs today); the wallet rejects a smaller amount with
 /// `ErrorInvalidParameter` before any lock is built.
 ///
+/// Refused with `ErrorUnfinishedAssetLocks` (132) while an unfinished lock of
+/// the wallet pays this identity, before anything is built: that top-up may
+/// still execute, and then both pay. Resume it with
+/// [`crate::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`],
+/// or, after the user agreed to a warning that names those locks, pass each to
+/// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`] and call
+/// again: a new payment.
+///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
 /// - `identity_id` must point at a 32-byte identity id buffer for the
@@ -552,6 +560,13 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 /// proof. In every one of these
 /// `out_asset_lock_outpoint` is all zero: nothing was built, nothing was
 /// paid, and a new call is safe.
+///
+/// `ErrorUnfinishedAssetLocks` (132) is different, although the outpoint is
+/// all zero and this call paid nothing: an unfinished lock of the wallet pays
+/// this identity, and that top-up may still execute. Resume it, or, after the
+/// user agreed to a warning that names those locks, pass each to
+/// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`]. A new call
+/// then pays the identity a second time when the earlier top-up executes too.
 ///
 /// `out_asset_lock_outpoint` receives the outpoint of the lock this call
 /// built, on success and on failure alike (a panic included), and is all zero

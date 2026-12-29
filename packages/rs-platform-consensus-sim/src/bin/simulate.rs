@@ -17,6 +17,10 @@ struct Arguments {
     /// The simulated seconds with faults in a run.
     #[arg(long, default_value_t = 120)]
     seconds: i64,
+    /// The percentage of nodes that judge a block that is proposed again by its time, as Tenderdash
+    /// v3.0.0-dev.1 does.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(..=100))]
+    older_nodes: u8,
     /// Uses real signatures.
     #[arg(long)]
     real_signatures: bool,
@@ -47,6 +51,7 @@ fn settings(arguments: &Arguments, seed: u64) -> Settings {
         crashes: !seed.is_multiple_of(4),
         lost_logs: byzantine == 0 && validators > 1 && seed % 3 != 2,
         silent_signers: (seed / 3).is_multiple_of(2),
+        older_nodes: arguments.older_nodes.into(),
         partitions: !seed.is_multiple_of(3),
         quiet: seed.is_multiple_of(3),
         real_signatures: arguments.real_signatures,

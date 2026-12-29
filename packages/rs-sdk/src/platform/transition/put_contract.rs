@@ -205,8 +205,8 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 mod submission_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
-        PutFixture, StateBefore,
+        assert_answered_wait, assert_refused_with_receipt, entries_before, expect_executed,
+        expect_refused, verify_receipts_of_test_quorum, PutFixture, StateBefore,
     };
     use dapi_grpc::tonic::Status;
     use dpp::state_transition::proof_result::{
@@ -382,6 +382,54 @@ mod submission_tests {
 
         assert_eq!(waited.value, fixture.contract);
         assert_answered_wait(&waited, None);
+    }
+
+    /// A contract create is among the kinds whose paid refusal settles: both the plain put and
+    /// its `_with_wait_result` twin end with Platform's refusal, carrying the receipt of it, the
+    /// block and the fee it charged.
+    #[tokio::test]
+    async fn should_return_the_receipt_of_a_refused_contract_create_with_platforms_refusal() {
+        for with_wait_result in [true, false] {
+            let mut fixture = PutFixture::new().await;
+            let prepared = prepare_contract_state_transition(
+                &fixture.contract,
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is prepared");
+            // A fresh nonce cache, so that the put prepares the same bytes again
+            fixture.sdk = PutFixture::new().await.sdk;
+            verify_receipts_of_test_quorum(&fixture.sdk);
+            expect_refused(&mut fixture.sdk, &prepared).await;
+            let contract = &fixture.contract;
+            let error = if with_wait_result {
+                contract
+                    .put_to_platform_and_wait_for_response_with_wait_result(
+                        &fixture.sdk,
+                        fixture.key.clone(),
+                        &fixture.signer,
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                contract
+                    .put_to_platform_and_wait_for_response(
+                        &fixture.sdk,
+                        fixture.key.clone(),
+                        &fixture.signer,
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            }
+            .expect_err("the create is refused in its block");
+
+            assert_refused_with_receipt(&error, true);
+        }
     }
 }
 

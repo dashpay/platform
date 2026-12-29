@@ -398,6 +398,12 @@ impl State {
         }
     }
 
+    /// Forgets what came lately. What was refused under other rules may come again.
+    fn forget_all(&mut self) {
+        self.known.clear();
+        self.known_order.clear();
+    }
+
     fn remove(&mut self, number: u64) -> Option<Waiting> {
         let waiting = self.waiting.remove(&number)?;
         self.by_hash.remove(&hash(&waiting.offered.transaction));
@@ -764,8 +770,7 @@ impl Mempool {
         while let Some(number) = state.waiting.keys().next().copied() {
             state.remove(number);
         }
-        state.known.clear();
-        state.known_order.clear();
+        state.forget_all();
     }
 
     /// The limits.
@@ -864,17 +869,16 @@ impl Mempool {
                 let size = room.check_size(&waiting.offered.transaction);
                 size.and_then(|()| room.check_gas(waiting.gas)).is_err()
             });
+            state.forget_all();
         }
         let (old, new) = (state.witness_rules, WitnessRules::of(params));
         if old == new {
             return;
         }
         state.witness_rules = new;
-        // What was refused under the old rules may come again.
         let is_other = old.is_active != new.is_active || (old.max_bytes > 0) != (new.max_bytes > 0);
         if is_other {
-            state.known.clear();
-            state.known_order.clear();
+            state.forget_all();
         }
         state.remove_and_forget_if(|waiting| new.check(&waiting.offered).is_err());
     }
@@ -1411,6 +1415,34 @@ mod tests {
         };
         mempool.checked_again(b"one", Party::default(), answer);
         assert_eq!(mempool.size(), (0, 0));
+    }
+
+    #[test]
+    fn should_look_again_at_a_costly_transaction_once_blocks_have_more_room() {
+        let mempool = mempool(MempoolSettings {
+            remembers_refused: true,
+            ..MempoolSettings::default()
+        });
+        let with_gas = |block_max_gas| ConsensusParams {
+            block_max_bytes: 10_000,
+            block_max_gas,
+            ..ConsensusParams::default()
+        };
+        mempool.follow_params(&with_gas(9));
+        assert!(!add(&mempool, b"new", 1));
+        assert_eq!(mempool.admit(&plain(b"new"), None), Admission::Known);
+        mempool.follow_params(&with_gas(10));
+        assert!(add(&mempool, b"new", 1));
+
+        // The same goes for one that waited until a check said that it costs more.
+        let answer = ResponseCheckTx {
+            gas_wanted: 11,
+            ..answer(1).unwrap()
+        };
+        mempool.checked_again(b"new", Party::default(), answer);
+        assert_eq!(mempool.admit(&plain(b"new"), None), Admission::Known);
+        mempool.follow_params(&with_gas(11));
+        assert!(add(&mempool, b"new", 1));
     }
 
     #[test]

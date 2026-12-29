@@ -249,6 +249,21 @@ pub(crate) async fn sdk_behind_its_network(started_at: u32, network_at: u32) -> 
         .with_initial_version(PlatformVersion::get(started_at).unwrap())
         .build()
         .unwrap();
+    sdk.mock().set_response_protocol_version(network_at);
+    answer_epochs_at(&mut sdk, network_at).await;
+    sdk
+}
+
+/// The network of the mock `sdk` runs the latest protocol version, and the SDK has seen it proved.
+pub(crate) async fn network_at_the_latest_protocol_version(sdk: &dash_sdk::Sdk) {
+    let latest = PlatformVersion::latest().protocol_version;
+    let mut sdk = sdk.clone();
+    answer_epochs_at(&mut sdk, latest).await;
+    sdk.mock_verified_protocol_version(latest).unwrap();
+}
+
+/// The reads of the current epoch answer that it runs protocol version `network_at`.
+async fn answer_epochs_at(sdk: &mut dash_sdk::Sdk, network_at: u32) {
     let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
         index: 0,
         first_block_time: 0,
@@ -258,7 +273,6 @@ pub(crate) async fn sdk_behind_its_network(started_at: u32, network_at: u32) -> 
         protocol_version: network_at,
     });
     let mut mock = sdk.mock();
-    mock.set_response_protocol_version(network_at);
     mock.expect_fetch::<ExtendedEpochInfo, _>(
         LimitQuery {
             query: EpochQuery::genesis(),
@@ -279,6 +293,4 @@ pub(crate) async fn sdk_behind_its_network(started_at: u32, network_at: u32) -> 
     )
     .await
     .unwrap();
-    drop(mock);
-    sdk
 }

@@ -8,7 +8,7 @@ use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{
     digest, duplicate_vote_evidence, Block, BlockId, Bls, ChainState, Commit, ConsensusParams,
-    Message as ConsensusMessage, PartSet, QuorumKey, Time, Vote, VoteType,
+    LightBlock, Message as ConsensusMessage, PartSet, QuorumKey, Time, Vote, VoteType,
 };
 use platform_consensus_node::{
     describe_log, ApplyError, EvidencePool, Follower, Genesis, LogStore, MemoryDatabase,
@@ -364,6 +364,39 @@ fn should_give_the_first_validators_the_threshold_the_parameters_name() {
     };
     let (node, _) = open(&history, genesis, history.store(0, 0), 0).expect("the node starts");
     assert_eq!(node.machine().chain().validators.threshold_power(), total);
+}
+
+#[test]
+fn should_load_the_state_of_a_snapshot_from_where_the_threshold_rises() {
+    let history = History::read();
+    let light = |height: usize| {
+        let record = &history.chain.records[height - 1];
+        let commit = Commit::decode(&record.commit).expect("a commit");
+        LightBlock {
+            header: Block::decode(&record.block).expect("a block").header,
+            id: commit.block_id.clone(),
+            commit,
+            validators: history.states[height - 1].validators.clone(),
+        }
+    };
+    let (mut last, next) = (light(2), light(3));
+    let small = &mut last.validators;
+    small.has_public_keys = false;
+    small.validators.pop();
+    for validator in &mut small.validators {
+        validator.public_key = None;
+    }
+    let threshold = next.validators.total_power();
+    let params = ConsensusParams {
+        voting_power_threshold: Some(threshold as u64),
+        ..history.states[2].params.clone()
+    };
+    let state = last.state(&next, params, 1).expect("the headers fit");
+    assert_eq!(state.validators.threshold_power(), threshold);
+
+    let store = Store::new(Arc::new(MemoryDatabase::default()));
+    store.save_state(&state).expect("it saves");
+    assert_eq!(store.state(&Bls).expect("it loads"), Some(state));
 }
 
 #[test]

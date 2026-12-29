@@ -67,6 +67,7 @@ use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::changeset::changeset::fold_same_txid_records;
 #[cfg(test)]
 use crate::changeset::{DurableCursors, PlatformWalletPersistence};
+use crate::error::PlatformWalletError;
 #[cfg(test)]
 use crate::events::PlatformEventManager;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
@@ -74,12 +75,11 @@ use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::spv::SpvRuntime;
 #[cfg(test)]
 use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::unfinished::NewLockPayment;
 use crate::wallet::core::WalletGeneration;
 #[cfg(test)]
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-#[cfg(test)]
-use crate::wallet::platform_wallet::PlatformWallet;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
 #[cfg(test)]
 use crate::wallet::PlatformAddressWallet;
 #[cfg(test)]
@@ -946,6 +946,23 @@ pub fn hold_for_key_exchange_request(identity: &mut ManagedIdentity, contact: Id
         .expect("nothing else holds the contact");
 }
 
+/// Asks for a new registration that is refused beside the unfinished locks of `wallet`, for a test
+/// outside the crate: only what a refusal named can be acknowledged.
+pub async fn refuse_registration_beside_unfinished_locks(wallet: &PlatformWallet) {
+    let refused = wallet
+        .identity()
+        .refuse_beside_an_unfinished_lock(NewLockPayment::Registration, None)
+        .await
+        .err();
+    assert!(
+        matches!(
+            refused,
+            Some(PlatformWalletError::UnfinishedAssetLocks { .. })
+        ),
+        "{refused:?}"
+    );
+}
+
 #[cfg(test)]
 mod outbox_doubles_guard;
 pub mod persistence_conformance;
@@ -953,7 +970,7 @@ pub mod persistence_conformance;
 mod persister_doubles_guard;
 pub mod persisters;
 
-pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};
+pub use persisters::{Gate, GatedPersister, RecordedWrite, RecordingPersister, RecordingStore};
 
 #[cfg(test)]
 macro_rules! noop_persistence {

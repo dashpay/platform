@@ -1361,7 +1361,7 @@ mod tests {
                 let removal = &platform_version.fee_version.time_range_ttl;
                 assert!(
                     prepaid[1].processing_fee - prepaid[0].processing_fee
-                        >= removal.cleanup_processing_cost_per_ranked_tree
+                        >= removal.cleanup_processing_cost_per_ranking
                 );
             } else {
                 // The ranking takes a row of its own for the tree

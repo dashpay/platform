@@ -1872,6 +1872,7 @@ mod tests {
                 code: 41103,
                 message: cause.to_string(),
                 cause: Some(cause),
+                receipt: None,
             }),
         )
         .into();
