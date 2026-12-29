@@ -27,6 +27,7 @@ use dpp::ProtocolError;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
+use crate::wallet::asset_lock::unfinished::LockReconciliation;
 use crate::wallet::asset_lock::AssetLockOperationState;
 
 use std::future::Future;
@@ -256,6 +257,28 @@ impl PlatformWallet {
             }
             _ => requested_recipient,
         };
+
+        // A drain whose lock Platform proves used up is complete, and another Type 18 for it could
+        // only be refused, so nothing is priced, proved or sent. Asked after the recipient check:
+        // a call for another recipient is refused, not told that its transfer is done. Without
+        // that proof the drain is resumed.
+        if let AssetLockFunding::FromExistingAssetLock { out_point, .. } = &funding {
+            if let Some(operation_id) = self.asset_locks().tracked_operation_id(out_point).await {
+                let settled = self
+                    .asset_locks()
+                    .reconcile_wallet_drain(out_point, operation_id)
+                    .await
+                    .map_err(|error| funding.refused_before_funding(error))?;
+                if matches!(settled, LockReconciliation::Consumed { .. }) {
+                    tracing::info!(
+                        outpoint = %out_point,
+                        "wallet drain completed without a new submission: its asset lock is \
+                         proved consumed by an earlier attempt"
+                    );
+                    return Ok(());
+                }
+            }
+        }
 
         let (mut platform_version, floor_fee) = self
             .shield_lock_floor(&funding, num_actions, confirmed_recipient_minimum)
