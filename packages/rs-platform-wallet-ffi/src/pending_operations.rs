@@ -46,8 +46,10 @@ pub enum PendingOperationStatusFFI {
     Dispatched = 1,
     /// It executed, by `height`.
     Landed = 2,
-    /// The block at `height` holds it with the error `error_code`, which it
-    /// paid for.
+    /// It failed in a block, by `height`, with an error it paid for. With an
+    /// `error_code` other than 0 the block at `height` holds it with that
+    /// error. With 0 the state of its asset lock proves the failure, and
+    /// `height` can be that of a later block.
     FailedPaid = 3,
     /// It did not execute and never will.
     CannotLand = 4,
