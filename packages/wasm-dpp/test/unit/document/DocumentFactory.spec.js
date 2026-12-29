@@ -296,15 +296,14 @@ describe('DocumentFactory', () => {
       }
     });
 
-    it('should reject a nonce supplied only for a different owner', async () => {
+    it('should start at nonce one when the owner and contract pair is missing', async () => {
       const other = await generateRandomIdentifierAsync();
-      try {
-        factory.createStateTransition({ create: [documents[0]] }, {
-          [other.toString()]: { [dataContractId.toString()]: '1' },
-        });
-        expect.fail('Expected a missing nonce counter');
-      } catch (e) {
-        expect(e).to.equal('Missing nonce for the document owner and data contract');
+      for (const counters of [
+        {},
+        { [other.toString()]: { [dataContractId.toString()]: '7' } },
+      ]) {
+        const batch = factory.createStateTransition({ create: [documents[0]] }, counters);
+        expect(batch.getTransitions()[0].getIdentityContractNonce()).to.equal(1n);
       }
     });
 

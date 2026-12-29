@@ -139,18 +139,6 @@ impl DocumentFactoryWASM {
 
         let documents_by_action = extract_documents_by_action(documents)?;
 
-        for (_, documents) in &documents_by_action {
-            for document in documents {
-                if !nonce_counter
-                    .contains_key(&(document.owner_id(), document.data_contract().id()))
-                {
-                    return Err(JsValue::from_str(
-                        "Missing nonce for the document owner and data contract",
-                    ));
-                }
-            }
-        }
-
         // TODO: use types or structs
         #[allow(clippy::type_complexity)]
         let documents: Vec<(
