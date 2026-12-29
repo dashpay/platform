@@ -87,9 +87,33 @@ fn known_index_path(path: &[DriveKeyInfo]) -> Result<Vec<Vec<u8>>, Error> {
 }
 
 impl Drive {
-    /// Gathers operations for updating a document.
+    /// Generation 2: an index over windows that expire does not see what the others queue for the
+    /// same change, unless the document leaves it.
+    pub(in crate::drive::document::update) fn update_document_for_contract_operations_v2(
+        &self,
+        document_and_contract_info: DocumentAndContractInfo,
+        block_info: &BlockInfo,
+        previous_batch_operations: &mut Option<&mut Vec<LowLevelDriveOperation>>,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<LowLevelDriveOperation>, Error> {
+        self.update_document_for_contract_operations_v2_body(
+            document_and_contract_info,
+            block_info,
+            previous_batch_operations,
+            estimated_costs_only_with_layer_info,
+            false,
+            transaction,
+            platform_version,
+        )
+    }
+
+    /// Gathers operations for updating a document, for generation 2 (protocol version 15) and
+    /// generation 3 (from protocol version 16), which differ in
+    /// `expiring_indexes_see_each_other` only.
     ///
-    /// v2 (platform v15+) is v1 with the keep-history primary layout of
+    /// v2 is v1 with the keep-history primary layout of
     /// protocol 15: the old document is read from the primary-key entry
     /// itself instead of the per-document history subtree, and index
     /// references are built by the v1 reference builders, which point at
@@ -139,12 +163,18 @@ impl Drive {
     ///
     /// The `[0]` reference-bucket tree-type dispatch and everything
     /// else match v0.
-    pub(in crate::drive::document::update) fn update_document_for_contract_operations_v2(
+    ///
+    /// `expiring_indexes_see_each_other`: whether each index over windows that expire sees the
+    /// operations that the others queued for the same change, so that several over the same
+    /// windows may share the trees below one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_document_for_contract_operations_v2_body(
         &self,
         document_and_contract_info: DocumentAndContractInfo,
         block_info: &BlockInfo,
         previous_batch_operations: &mut Option<&mut Vec<LowLevelDriveOperation>>,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        expiring_indexes_see_each_other: bool,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
@@ -506,10 +536,11 @@ impl Drive {
                 let mut ephemeral_local_operations: Vec<LowLevelDriveOperation> = vec![];
                 // A leaving index only prunes, so its operations go straight
                 // into this replace's batch (retagged below): its prune has to
-                // see the writes every other index queued there.
-                let leaving_operations_start = batch_operations.len();
+                // see the writes every other index queued there. So do those of
+                // every index where they see each other.
+                let index_operations_start = batch_operations.len();
                 let index_batch_operations: &mut Vec<LowLevelDriveOperation> =
-                    if index_is_ephemeral && !leaving {
+                    if index_is_ephemeral && !leaving && !expiring_indexes_see_each_other {
                         &mut ephemeral_local_operations
                     } else {
                         &mut batch_operations
@@ -540,14 +571,17 @@ impl Drive {
                     platform_version,
                 )?;
                 if index_is_ephemeral {
-                    let index_operations = if leaving {
-                        batch_operations.drain(leaving_operations_start..).collect()
+                    let mut index_operations = if leaving || expiring_indexes_see_each_other {
+                        batch_operations.drain(index_operations_start..).collect()
                     } else {
+                        ephemeral_local_operations
+                    };
+                    if !leaving {
                         // From protocol version 16 the windows this change creates join the
                         // queue the block end removes expired windows from, and the change
                         // prepays the removal of every tree it creates under the level.
-                        // Added in place in this generation, which protocol version 15
-                        // selects too: `add_time_range_ttl_write_operations` is `None` in
+                        // Generation 2, which protocol version 15 selects, runs this line
+                        // too: `add_time_range_ttl_write_operations` is `None` in
                         // the method tables of every protocol version before 16, where the
                         // call returns without reading or changing anything. A change is
                         // estimated as an insert, so no estimate reaches this line.
@@ -558,7 +592,7 @@ impl Drive {
                                 &index_path,
                                 current_index_level,
                                 transform,
-                                &mut ephemeral_local_operations,
+                                &mut index_operations,
                                 previous_batch_operations,
                                 &mut None,
                                 transaction,
@@ -566,8 +600,7 @@ impl Drive {
                                 platform_version,
                             )?;
                         }
-                        ephemeral_local_operations
-                    };
+                    }
                     batch_operations.extend(
                         index_operations
                             .into_iter()
