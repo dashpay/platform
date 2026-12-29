@@ -1422,7 +1422,12 @@ impl Source {
             return;
         }
         let sdk = self.sdk.clone();
-        let settings = self.config.request_settings;
+        // The key of the read's own quorum may be missing too, which says as little about the
+        // node as the refused block does: a ban could take away the only node there is.
+        let settings = RequestSettings {
+            ban_failed_address: Some(false),
+            ..self.config.request_settings
+        };
         self.key_probe = Some(Box::pin(async move {
             sdk.proved_height(settings)
                 .await
@@ -3966,6 +3971,32 @@ mod tests {
             events(&mut subscription, 2).await,
             ["resumed", "checkpoint 45"]
         );
+    }
+
+    /// The key of the read's own quorum can be missing as well. The stream bans no node for a
+    /// missing key, and neither does the read, which could ban the only node the client has.
+    #[tokio::test(start_paused = true)]
+    async fn should_ban_no_node_for_the_read_that_looks_for_a_later_key() {
+        let (mut subscription, _) = stalled_on_a_missing_key(Some(9_000)).await;
+        let sdk = subscription.sources[0].sdk.clone();
+        let read = current_epoch_probe_query()
+            .query(&QuerySettings {
+                prove: true,
+                ..sdk.query_settings()
+            })
+            .unwrap();
+        assert!(sdk
+            .mock_dapi()
+            .lock()
+            .await
+            .last_request_settings(&read)
+            .is_none());
+        while subscription.sources[0].later_proved_at.is_none() {
+            let waited = tokio::time::timeout(Duration::from_secs(1), subscription.next()).await;
+            assert!(waited.is_err(), "{waited:?}");
+        }
+        let sent = sdk.mock_dapi().lock().await.last_request_settings(&read);
+        assert_eq!(sent.unwrap().ban_failed_address, Some(false));
     }
 
     /// After the read, nodes that are behind start the stream at an earlier block whose key is
