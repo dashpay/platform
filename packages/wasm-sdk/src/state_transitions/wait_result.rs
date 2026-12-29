@@ -241,14 +241,14 @@ impl BatchErrorWasm {
     pub fn required(&self) -> Option<u64> {
         self.0
             .insufficient_balance_amounts()
-            .map(|(required, _)| required)
+            .map(|amounts| amounts.required)
     }
 
     #[wasm_bindgen(getter)]
     pub fn found(&self) -> Option<u64> {
         self.0
             .insufficient_balance_amounts()
-            .map(|(_, found)| found)
+            .map(|amounts| amounts.found)
     }
 
     #[wasm_bindgen(getter)]

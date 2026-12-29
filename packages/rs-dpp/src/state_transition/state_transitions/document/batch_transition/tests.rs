@@ -692,6 +692,7 @@ mod batch_transition_tests {
         assert_eq!(batch.identity_contract_nonce(), None);
         let error = batch.try_set_identity_contract_nonce(1).unwrap_err();
         assert!(error.to_string().contains("per-item"));
+        assert!(error.to_string().contains("rebuild document creates"));
         assert_eq!(batch, original);
         batch.set_identity_contract_nonce(1);
         assert_eq!(batch, original);

@@ -7,7 +7,7 @@ const generateRandomIdentifierAsync = require('../../../lib/test/utils/generateR
 
 let {
   Identifier, DocumentFactory, ExtendedDocument, getLatestProtocolVersion,
-  MaxDocumentsTransitionsExceededError,
+  MaxDocumentsTransitionsExceededError, IdentityContractNonceOutOfBoundsError,
   InvalidDocumentTypeInDataContractError, InvalidDocumentError,
   JsonSchemaError, NoDocumentsSuppliedError, MismatchOwnerIdsError, InvalidInitialRevisionError,
   InvalidActionNameError, DocumentCreateTransition,
@@ -29,7 +29,7 @@ describe('DocumentFactory', () => {
   beforeEach(async () => {
     ({
       Identifier, DocumentFactory, ExtendedDocument, getLatestProtocolVersion,
-      MaxDocumentsTransitionsExceededError,
+      MaxDocumentsTransitionsExceededError, IdentityContractNonceOutOfBoundsError,
       // Errors:
       InvalidDocumentTypeInDataContractError,
       InvalidDocumentError,
@@ -296,6 +296,41 @@ describe('DocumentFactory', () => {
       }
     });
 
+    it('should reject a nonce supplied only for a different owner', async () => {
+      const other = await generateRandomIdentifierAsync();
+      try {
+        factory.createStateTransition({ create: [documents[0]] }, {
+          [other.toString()]: { [dataContractId.toString()]: '1' },
+        });
+        expect.fail('Expected a missing nonce counter');
+      } catch (e) {
+        expect(e).to.equal('Missing nonce for the document owner and data contract');
+      }
+    });
+
+    it('should reject an explicit zero nonce', () => {
+      try {
+        factory.createStateTransition({ create: [documents[0]] }, {
+          [ownerId.toString()]: { [dataContractId.toString()]: '0' },
+        });
+        expect.fail('Expected a nonzero nonce');
+      } catch (e) {
+        expect(e).to.be.an.instanceOf(IdentityContractNonceOutOfBoundsError);
+      }
+    });
+
+    it('should preserve the caller order of deletes and creates when assigning nonces', () => {
+      const latestFactory = new DocumentFactory(getLatestProtocolVersion());
+      const create = documents.slice(0, 2);
+      const remove = [documents[5]];
+      const counters = { [ownerId.toString()]: { [dataContractId.toString()]: '7' } };
+      const wire = (actions) => latestFactory.createStateTransition(actions, counters)
+        .getTransitions().map((t) => [t.getAction(), t.getIdentityContractNonce()]);
+
+      expect(wire({ delete: remove, create })).to.deep.equal([[2, 7n], [0, 8n], [0, 9n]]);
+      expect(wire({ create, delete: remove })).to.deep.equal([[0, 7n], [0, 8n], [2, 9n]]);
+    });
+
     it('should create a multi-document batch at the latest protocol version', async () => {
       const [newDocument] = await getDocumentsFixture(dataContract);
       newDocument.setData({ lastName: 'Keck' });
@@ -312,14 +347,11 @@ describe('DocumentFactory', () => {
         },
       });
 
-      const replaceDocuments = stateTransition.getTransitions()
-        .filter((t) => t.getAction() === 1);
-      const createDocuments = stateTransition.getTransitions()
-        .filter((t) => t.getAction() === 0);
-
-      expect(replaceDocuments[0].getId()).to.deep.equal(newDocument.getId());
-      expect(replaceDocuments[0].getRevision()).to.deep.equal(BigInt(2));
-      expect(createDocuments).to.have.lengthOf(2);
+      const transitions = stateTransition.getTransitions();
+      expect(transitions.map((t) => t.getAction())).to.deep.equal([0, 0, 1]);
+      expect(transitions.map((t) => t.getIdentityContractNonce())).to.deep.equal([1n, 2n, 3n]);
+      expect(transitions[2].getId()).to.deep.equal(newDocument.getId());
+      expect(transitions[2].getRevision()).to.equal(2n);
     });
   });
 });

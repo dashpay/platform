@@ -213,13 +213,16 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
     }
 
     /// Set the nonce of a singleton without overwriting independent item nonces.
+    /// Rebuild document creates whose IDs depend on the nonce. This setter
+    /// changes only the nonce field and cannot recompute the ID.
     fn try_set_identity_contract_nonce(
         &mut self,
         nonce: IdentityNonce,
     ) -> Result<(), ProtocolError> {
         if self.transitions_len() > 1 {
             return Err(NonConsensusError::StateTransitionCreationError(
-                "Cannot set a scalar nonce on a multi-item batch. Use the per-item nonce setters."
+                "Cannot set a scalar nonce on a multi-item batch. Use per-item nonce setters, \
+                 but rebuild document creates with their final nonce when the ID depends on it."
                     .into(),
             )
             .into());

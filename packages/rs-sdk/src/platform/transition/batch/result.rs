@@ -97,6 +97,13 @@ impl BatchRefusal {
     }
 }
 
+/// Required and available credits for a balance shortfall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsufficientBalanceAmounts {
+    pub required: Credits,
+    pub found: Credits,
+}
+
 #[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum BatchError {
@@ -166,12 +173,18 @@ impl From<ProtocolError> for BatchError {
 impl BatchError {
     /// Required and available credits for a balance shortfall, including one
     /// reported with an item index or receipt. Node-supplied amounts are hints.
-    pub fn insufficient_balance_amounts(&self) -> Option<(Credits, Credits)> {
+    pub fn insufficient_balance_amounts(&self) -> Option<InsufficientBalanceAmounts> {
         match self {
-            Self::InsufficientBalance { required, found } => Some((*required, *found)),
+            Self::InsufficientBalance { required, found } => Some(InsufficientBalanceAmounts {
+                required: *required,
+                found: *found,
+            }),
             Self::Refused(detail) => match &detail.error {
                 ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)) => {
-                    Some((e.required_balance, e.balance))
+                    Some(InsufficientBalanceAmounts {
+                        required: e.required_balance,
+                        found: e.balance,
+                    })
                 }
                 _ => None,
             },

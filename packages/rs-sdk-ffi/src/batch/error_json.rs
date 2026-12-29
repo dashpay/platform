@@ -68,9 +68,9 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
                     .map(refusal_state_around_block_to_json),
                 "proved_included_paid": refusal.proved_included_paid(),
             });
-            if let Some((required, found)) = error.insufficient_balance_amounts() {
-                value["required"] = required.into();
-                value["found"] = found.into();
+            if let Some(amounts) = error.insufficient_balance_amounts() {
+                value["required"] = amounts.required.into();
+                value["found"] = amounts.found.into();
             }
             value
         }

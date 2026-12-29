@@ -1,7 +1,10 @@
-//! Wire selection for unsigned batches built by either document factory.
+//! Nonce assignment and wire selection shared by both document factories.
 
-use crate::consensus::basic::document::MaxDocumentsTransitionsExceededError;
+use crate::consensus::basic::document::{
+    MaxDocumentsTransitionsExceededError, NonceOutOfBoundsError,
+};
 use crate::consensus::ConsensusError;
+use crate::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use crate::state_transition::batch_transition::batched_transition::DocumentTransition;
 use crate::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
@@ -9,6 +12,46 @@ use crate::state_transition::batch_transition::{
 use crate::version::PlatformVersion;
 use crate::{NonConsensusError, ProtocolError};
 use platform_value::Identifier;
+use std::collections::BTreeMap;
+
+type Counters = BTreeMap<(Identifier, Identifier), u64>;
+
+/// Stage only the pairs this batch uses. A later document can still fail to build.
+pub(super) struct BatchNonces<'a> {
+    counters: &'a mut Counters,
+    pending: Counters,
+}
+
+impl<'a> BatchNonces<'a> {
+    pub(super) fn new(counters: &'a mut Counters) -> Self {
+        Self {
+            counters,
+            pending: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn take(
+        &mut self,
+        owner: Identifier,
+        contract: Identifier,
+    ) -> Result<u64, ProtocolError> {
+        let key = (owner, contract);
+        let next = self
+            .pending
+            .entry(key)
+            .or_insert_with(|| self.counters.get(&key).copied().unwrap_or(1));
+        let nonce = *next;
+        if !(1..=IDENTITY_NONCE_VALUE_FILTER).contains(&nonce) {
+            return Err(ConsensusError::from(NonceOutOfBoundsError::new(nonce)).into());
+        }
+        *next += 1;
+        Ok(nonce)
+    }
+
+    pub(super) fn commit(self) {
+        self.counters.extend(self.pending);
+    }
+}
 
 pub(super) fn check_size(
     count: usize,

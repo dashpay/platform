@@ -755,7 +755,13 @@ async fn should_forward_indexed_admission_shortfall() {
         .submit(&signer, None, Some(&relay))
         .await
         .unwrap_err();
-    assert_eq!(error.insufficient_balance_amounts(), Some((100, 60)));
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
+            found: 60
+        })
+    );
     let cause: ConsensusError = IdentityInsufficientBalanceError::new(OWNER, 60, 100).into();
     assert!(
         matches!(&error, BatchError::Refused(e)
@@ -778,7 +784,13 @@ fn should_keep_paid_balance_shortfall_with_receipt() {
         Some(receipt),
         Some(Box::new(batch_refusal_pair())),
     );
-    assert_eq!(error.insufficient_balance_amounts(), Some((100, 60)));
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
+            found: 60
+        })
+    );
     assert!(matches!(error, BatchError::Refused(e)
         if e.receipt == Some(receipt) && e.error == cause
             && e.state_around_block.as_deref() == Some(&batch_refusal_pair())));
@@ -800,13 +812,18 @@ async fn should_resend_the_same_attempt_after_topping_up() {
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(1),
     };
-    assert!(matches!(
-        intent.submit(&signer, None, Some(&relay)).await,
-        Err(BatchError::InsufficientBalance {
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
             found: 1,
-            required: 100
         })
-    ));
+    );
+    assert!(matches!(error, BatchError::InsufficientBalance { .. }));
     intent.reconcile_nonces().await.unwrap();
     relay.balance.store(100, Ordering::SeqCst);
     intent.submit(&signer, None, Some(&relay)).await.unwrap();

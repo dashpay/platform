@@ -42,7 +42,7 @@ of zero asks the SDK to assign it. A nonzero value asserts the exact reservation
 The active protocol limits the item count. A shortfall against the local floor or an
 unindexed admission reserve returns `BatchError::InsufficientBalance`. An indexed
 admission shortfall or a paid refusal keeps its details in `BatchError::Refused`.
-Use `BatchError::insufficient_balance_amounts()` to read the required and available
+Use `BatchError::insufficient_balance_amounts()` to read the `required` and `found`
 credits in either case. The SDK never sends items separately.
 
 Call `build` and keep the returned `BatchIntent` across submission and waits. The SDK
