@@ -557,6 +557,22 @@ test('should offer nothing from the last read once another one failed', async ()
   expect(nativeCalls().shieldedTransfer).toBeUndefined();
 });
 
+test('should offer nothing from the last read once the check before a move failed', async () => {
+  await open('shielded');
+  for (const check of [
+    nativeModule.shieldedDefaultAddress,
+    nativeModule.receivedShieldedPayments,
+  ]) {
+    await press('identity.privateBalance.read-button');
+    check.mockRejectedValueOnce(failed(null));
+    await press('identity.privateBalance.move-button');
+    expect(text('identity.privateBalance')).toBe('Not read yet');
+    expect(isShown('privateBalance.move.amount')).toBe(false);
+    expect(isShown('identity.privateBalance.held')).toBe(false);
+  }
+  expect(nativeCalls().shieldedTransfer).toBeUndefined();
+});
+
 test('should send nothing when what can be moved changed since it was shown', async () => {
   await open('shielded');
   await press('identity.privateBalance.read-button');

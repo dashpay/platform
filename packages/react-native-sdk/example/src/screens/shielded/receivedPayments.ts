@@ -205,7 +205,7 @@ interface WalletMoves {
   current: MoveState | null;
   /**
    * Another number once what was read before is out of date: a move was sent, or may
-   * have been, one on hold was released, or the wallet says another amount.
+   * have been, one on hold was released, or the check before one failed.
    */
   generation: number;
 }
@@ -280,7 +280,8 @@ export async function movePrivateBalance({
   }
   update(walletId, { current: { kind: 'running', amount } });
   let after: MoveState | null = null;
-  let isOutdated = false;
+  // Unless the wallet says that nothing was sent, the amount has to be read again
+  let isOutdated = true;
   try {
     const recipient = await shieldedDefaultAddress(
       managerId,
@@ -295,7 +296,6 @@ export async function movePrivateBalance({
       walletId,
       identityId,
     );
-    isOutdated = true;
     if (movableCredits !== amount) {
       throw new Error(
         'What can be moved changed since it was read, so nothing was sent. Read it again.',
