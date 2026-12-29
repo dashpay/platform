@@ -1,0 +1,1047 @@
+import XCTest
+import SwiftData
+import DashSDKFFI
+@testable import SwiftDashSDK
+
+/// How the SwiftData store follows a chain fork, through the C slot Rust
+/// calls (`on_persist_chain_truncation_fn`) inside its begin and end pair.
+///
+/// The fork keeps block 100. "Above" is a height it replaced.
+@MainActor
+final class ChainTruncationPersistTests: XCTestCase {
+
+    private let fork: UInt32 = 100
+    private let above: UInt32 = 101
+
+    private let walletA = Data(repeating: 0x0A, count: 32)
+    private let walletB = Data(repeating: 0x0B, count: 32)
+
+    private func txid(_ byte: UInt8) -> Data { Data(repeating: byte, count: 32) }
+
+    private func outpoint(_ byte: UInt8, _ vout: UInt32 = 0) -> Data {
+        PersistentTxo.makeOutpoint(txid: txid(byte), vout: vout)
+    }
+
+    // MARK: - Store
+
+    /// One store with the handler Rust would talk to.
+    private struct Store {
+        let container: ModelContainer
+        let handler: PlatformWalletPersistenceHandler
+        /// Rows are seeded and read through contexts of their own, so a test
+        /// sees only what is saved.
+        var context: ModelContext { ModelContext(container) }
+    }
+
+    private func open(
+        _ url: URL? = nil, fetcher: ModelFetching = LiveModelFetcher()
+    ) throws -> Store {
+        let container: ModelContainer
+        if let url {
+            container = try ModelContainer(
+                for: DashModelContainer.schema,
+                migrationPlan: DashMigrationPlan.self,
+                configurations: [ModelConfiguration(schema: DashModelContainer.schema, url: url)]
+            )
+        } else {
+            container = try DashModelContainer.createInMemory()
+        }
+        return Store(
+            container: container,
+            handler: PlatformWalletPersistenceHandler(
+                modelContainer: container, network: .testnet, modelFetcher: fetcher
+            )
+        )
+    }
+
+    // MARK: - Fixtures
+
+    /// Inserts rows into one context and saves them together.
+    private final class Seed {
+        let context: ModelContext
+        private(set) var accounts: [Data: PersistentAccount] = [:]
+        private(set) var transactions: [Data: PersistentTransaction] = [:]
+
+        init(_ store: Store) { context = store.context }
+
+        @discardableResult
+        func wallet(_ walletId: Data, synced: UInt32) -> PersistentWallet {
+            let wallet = PersistentWallet(walletId: walletId, network: .testnet, syncedHeight: synced)
+            context.insert(wallet)
+            let account = PersistentAccount(
+                wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard"
+            )
+            // Only a wallet with an account key is restored, and no two
+            // accounts can have the same one.
+            account.accountExtendedPubKeyBytes = Data(repeating: walletId[0], count: 78)
+            context.insert(account)
+            accounts[walletId] = account
+            return wallet
+        }
+
+        /// A transaction of `wallets`, mined at `height` unless it is 0.
+        /// `spends` are the outpoints its bytes claim.
+        @discardableResult
+        func transaction(
+            _ txid: Data, height: UInt32, context raw: UInt32? = nil,
+            spends: [Data] = [], of wallets: [Data]
+        ) -> PersistentTransaction {
+            let row = PersistentTransaction(
+                txid: txid,
+                transactionData: Seed.serialized(spends: spends),
+                context: raw ?? (height == 0 ? 0 : 2),
+                blockHeight: height
+            )
+            if height > 0 {
+                row.blockHash = Data(repeating: 0x08, count: 32)
+                row.blockTimestamp = 1_700_000_000
+                row.blockPosition = 3
+                row.hasBlockPosition = true
+            }
+            context.insert(row)
+            for wallet in wallets {
+                row.involvedAccounts.append(accounts[wallet]!)
+                context.insert(PersistentTransactionAccounting(
+                    walletId: wallet, txid: txid, netAmount: 1, direction: 0, fee: nil, transaction: row
+                ))
+            }
+            transactions[txid] = row
+            return row
+        }
+
+        /// Output `vout` of a seeded transaction, a coin of `wallet`.
+        @discardableResult
+        func coin(
+            _ txid: Data, _ vout: UInt32 = 0, of wallet: Data,
+            spentBy spender: Data? = nil, isSpent: Bool? = nil, locked: Bool = false
+        ) -> PersistentTxo {
+            let parent = transactions[txid]!
+            let coin = PersistentTxo(
+                transaction: parent, vout: vout, amount: 1_000, address: "yCoin",
+                scriptPubKey: Data([0x76, 0xa9]), height: parent.blockHeight
+            )
+            coin.account = accounts[wallet]
+            coin.walletId = wallet
+            coin.isConfirmed = parent.blockHeight > 0
+            coin.isInstantLocked = locked
+            if let spender {
+                let row = transactions[spender]!
+                coin.spendingTransaction = row
+                coin.spendingInputIndex = 0
+                // As the store writes it: only a mined spender sets the flag.
+                coin.isSpent = row.context >= 2
+            }
+            if let isSpent { coin.isSpent = isSpent }
+            context.insert(coin)
+            return coin
+        }
+
+        func pending(_ outpoint: Data, spentBy spender: Data, of wallet: Data) {
+            context.insert(PersistentPendingInput(
+                outpoint: outpoint, inputIndex: 0, spendingTxid: spender,
+                spendingTransaction: transactions[spender]!, walletId: wallet
+            ))
+        }
+
+        func tombstone(_ outpoint: Data, winner: Data, of wallet: Data, minedAt: UInt32? = nil) {
+            let hold = PersistentPendingInput(
+                outpoint: outpoint, inputIndex: 0, spendingTxid: winner,
+                spendingTransaction: nil, walletId: wallet
+            )
+            hold.isSweptTombstone = true
+            hold.winnerMinedHeight = minedAt
+            context.insert(hold)
+        }
+
+        func identity(_ id: Data, of wallet: Data) -> PersistentIdentity {
+            let identity = PersistentIdentity(identityId: id, network: .testnet)
+            context.insert(identity)
+            identity.wallet = accounts[wallet]!.wallet
+            return identity
+        }
+
+        func payment(
+            _ txid: Data, owner: PersistentIdentity,
+            _ direction: DashPayPaymentDirection, _ status: DashPayPaymentStatus
+        ) {
+            context.insert(PersistentDashpayPayment(
+                owner: owner, counterpartyIdentityId: Data(repeating: 0xCC, count: 32),
+                amountDuffs: 5, direction: direction, status: status, txid: Seed.hex(txid)
+            ))
+        }
+
+        func assetLock(fundedBy txid: Data, statusRaw: Int, of wallet: Data) {
+            context.insert(PersistentAssetLock(
+                outPointHex: PersistentAssetLock.encodeOutPoint(rawBytes: txid + Data(count: 4)),
+                walletId: wallet, transactionBytes: Data(), fundingTypeRaw: 0,
+                identityIndexRaw: 0, amountDuffs: 1_000, statusRaw: statusRaw
+            ))
+        }
+
+        func save() throws { try context.save() }
+
+        /// The display hex Rust keys payments by.
+        static func hex(_ txid: Data) -> String {
+            txid.reversed().map { String(format: "%02x", $0) }.joined()
+        }
+
+        /// A plain transaction with one output. Its real txid is not the row's
+        /// key, which nothing in the store compares.
+        static func serialized(spends: [Data]) -> Data {
+            var bytes = Data([2, 0, 0, 0, UInt8(spends.count)])
+            for outpoint in spends {
+                bytes.append(outpoint)
+                bytes.append(contentsOf: [0x00, 0xff, 0xff, 0xff, 0xff])
+            }
+            bytes.append(contentsOf: [1, 0xe8, 3, 0, 0, 0, 0, 0, 0, 0x00, 0, 0, 0, 0])
+            return bytes
+        }
+    }
+
+    private func seed(_ store: Store, _ fill: (Seed) throws -> Void) throws {
+        let seed = Seed(store)
+        try fill(seed)
+        try seed.save()
+    }
+
+    // MARK: - The round
+
+    private struct Answer: Equatable {
+        var rc: Int32
+        var removed: Set<Data>
+        var committed: Bool
+    }
+
+    private static func raw(_ txid: Data) -> FFIByteTuple32 {
+        txid.withUnsafeBytes { $0.loadUnaligned(as: FFIByteTuple32.self) }
+    }
+
+    /// The fork as Rust stores it: begin, the C slot, end.
+    @discardableResult
+    private func follow(
+        _ store: Store, _ truncation: ChainTruncation, wallet: Data, file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> Answer {
+        store.handler.beginChangeset(walletId: wallet)
+        let (rc, removed) = callSlot(store, truncation, wallet: wallet, file: file, line: line)
+        let committed = store.handler.endChangeset(walletId: wallet, success: rc == 0)
+        return Answer(rc: rc, removed: removed, committed: committed)
+    }
+
+    private final class Removed {
+        var txids: [Data] = []
+    }
+
+    private func callSlot(
+        _ store: Store, _ truncation: ChainTruncation, wallet: Data, file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> (Int32, Set<Data>) {
+        let slot = store.handler.makePersistenceCallbacksExtension().on_persist_chain_truncation_fn
+        guard let slot else {
+            XCTFail("the store does not follow forks", file: file, line: line)
+            return (-99, [])
+        }
+        let removed = Removed()
+        let txids = truncation.txids.map(Self.raw)
+        let unconfirmed = truncation.unconfirmedTxids.map(Self.raw)
+        let restored = truncation.restoredOutpoints.map { key -> OutPointFFI in
+            var entry = OutPointFFI()
+            entry.txid = Self.raw(Data(key.prefix(32)))
+            entry.vout = Data(key.suffix(4)).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+            return entry
+        }
+        let rc = txids.withUnsafeBufferPointer { txids in
+            unconfirmed.withUnsafeBufferPointer { unconfirmed in
+                restored.withUnsafeBufferPointer { restored in
+                    // As Rust sends it: a list that is empty has no pointer.
+                    var ffi = ChainTruncationFFI()
+                    ffi.height = truncation.height
+                    ffi.txids = txids.isEmpty ? nil : txids.baseAddress
+                    ffi.txids_count = UInt(txids.count)
+                    ffi.unconfirmed_txids = unconfirmed.isEmpty ? nil : unconfirmed.baseAddress
+                    ffi.unconfirmed_txids_count = UInt(unconfirmed.count)
+                    ffi.restored_outpoints = restored.isEmpty ? nil : restored.baseAddress
+                    ffi.restored_outpoints_count = UInt(restored.count)
+                    return Array(wallet).withUnsafeBufferPointer { walletId in
+                        slot(
+                            Unmanaged.passUnretained(store.handler).toOpaque(),
+                            walletId.baseAddress,
+                            &ffi,
+                            Unmanaged.passUnretained(removed).toOpaque(),
+                            { context, txids, count in
+                                guard let context, let txids else { return }
+                                Unmanaged<Removed>.fromOpaque(context).takeUnretainedValue().txids
+                                    += UnsafeBufferPointer(start: txids, count: Int(count)).map(hashData)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(
+            Set(removed.txids).count, removed.txids.count, "a transaction is named twice",
+            file: file, line: line
+        )
+        return (rc, Set(removed.txids))
+    }
+
+    private func gone(_ txids: Data...) -> Answer {
+        Answer(rc: 0, removed: Set(txids), committed: true)
+    }
+
+    // MARK: - What is stored
+
+    private func transaction(_ store: Store, _ byte: UInt8) throws -> PersistentTransaction? {
+        let key = txid(byte)
+        return try store.context.fetch(
+            FetchDescriptor<PersistentTransaction>(predicate: #Predicate { $0.txid == key })
+        ).first
+    }
+
+    private func coin(_ store: Store, _ byte: UInt8, _ vout: UInt32 = 0) throws -> PersistentTxo? {
+        let key = outpoint(byte, vout)
+        return try store.context.fetch(
+            FetchDescriptor<PersistentTxo>(predicate: #Predicate { $0.outpoint == key })
+        ).first
+    }
+
+    private func height(_ store: Store, _ walletId: Data) throws -> UInt32 {
+        try XCTUnwrap(store.context.fetch(
+            FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.walletId == walletId })
+        ).first).syncedHeight
+    }
+
+    private func paymentStatus(_ store: Store, _ byte: UInt8, owner: Data) throws -> DashPayPaymentStatus {
+        let key = Seed.hex(txid(byte))
+        return try XCTUnwrap(store.context.fetch(FetchDescriptor<PersistentDashpayPayment>(
+            predicate: #Predicate { $0.txid == key && $0.ownerIdentityId == owner }
+        )).first).status
+    }
+
+    private func short(_ data: Data?) -> String {
+        data.map { $0.prefix(1).map { String(format: "%02x", $0) }.joined() + ":\($0.count)" } ?? "-"
+    }
+
+    /// Every row a fork can touch, one line each, without its timestamps.
+    private func contents(_ store: Store) throws -> [String] {
+        let context = store.context
+        var lines: [String] = []
+        for row in try context.fetch(FetchDescriptor<PersistentTransaction>()) {
+            let wallets = row.involvedAccounts.map { short($0.wallet.walletId) }.sorted()
+            lines.append("tx \(short(row.txid)) ctx \(row.context) at \(row.blockHeight) "
+                + "\(short(row.blockHash)) \(row.blockTimestamp) \(row.blockPosition) "
+                + "\(row.hasBlockPosition) of \(wallets) bytes \(row.transactionData.count)")
+        }
+        for row in try context.fetch(FetchDescriptor<PersistentTxo>()) {
+            lines.append("coin \(short(row.outpoint)).\(row.vout) of \(short(row.walletId)) "
+                + "at \(row.height) confirmed \(row.isConfirmed) locked \(row.isInstantLocked) "
+                + "spent \(row.isSpent) by \(short(row.spendingTransaction?.txid)) "
+                + "vin \(row.spendingInputIndex.map(String.init) ?? "-") "
+                + "held \(short(row.supersededByTxid)) in \(short(row.transaction?.txid))")
+        }
+        for row in try context.fetch(FetchDescriptor<PersistentPendingInput>()) {
+            lines.append("input \(short(row.outpoint)) by \(short(row.spendingTxid)) "
+                + "link \(short(row.spendingTransaction?.txid)) of \(short(row.walletId)) "
+                + "hold \(row.isSweptTombstone) \(row.winnerMinedHeight.map(String.init) ?? "-")")
+        }
+        for row in try context.fetch(FetchDescriptor<PersistentTransactionAccounting>()) {
+            lines.append("accounting \(short(row.txid)) of \(short(row.walletId))")
+        }
+        for row in try context.fetch(FetchDescriptor<PersistentDashpayPayment>()) {
+            lines.append("payment \(row.txid.prefix(2)) of \(short(row.ownerIdentityId)) "
+                + "\(row.directionRaw) \(row.statusRaw)")
+        }
+        for row in try context.fetch(FetchDescriptor<PersistentWallet>()) {
+            lines.append("wallet \(short(row.walletId)) synced \(row.syncedHeight)")
+        }
+        return lines.sorted()
+    }
+
+    /// The part of `contents` that belongs to one wallet.
+    private func contents(_ store: Store, of wallet: Data) throws -> [String] {
+        try contents(store).filter {
+            $0.contains("of \(short(wallet))") || $0.hasPrefix("wallet \(short(wallet))")
+        }
+    }
+
+    // MARK: - What Rust stores between forks
+
+    /// One round of the wallet's account: a transaction, and a coin it creates.
+    private func store(
+        _ store: Store, wallet: Data, _ byte: UInt8, context: UInt32, height: UInt32,
+        spends: [Data] = [], coin: Bool = true
+    ) {
+        let name = strdup("Standard")
+        let address = strdup("yCoin")
+        defer {
+            free(name)
+            free(address)
+        }
+        let bytes = Array(Seed.serialized(spends: spends))
+        let inputs = spends.map { key -> OutPointFFI in
+            var entry = OutPointFFI()
+            entry.txid = Self.raw(Data(key.prefix(32)))
+            entry.vout = Data(key.suffix(4)).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+            return entry
+        }
+        store.handler.beginChangeset(walletId: wallet)
+        bytes.withUnsafeBufferPointer { bytes in
+            inputs.withUnsafeBufferPointer { inputs in
+                var record = TransactionRecordFFI()
+                record.txid = Self.raw(txid(byte))
+                record.context = context
+                record.block_height = height
+                record.tx_data = UnsafeMutablePointer(mutating: bytes.baseAddress)
+                record.tx_data_len = UInt(bytes.count)
+                record.input_outpoints = UnsafeMutablePointer(mutating: inputs.baseAddress)
+                record.input_outpoints_count = UInt(inputs.count)
+
+                var utxo = UtxoEntryFFI()
+                utxo.outpoint.txid = Self.raw(txid(byte))
+                utxo.amount = 1_000
+                utxo.address = address
+                utxo.height = height
+                utxo.is_confirmed = context >= 2
+                // As `record_new_utxos_ffi` sets it: false once it is mined.
+                utxo.is_instantlocked = context == 1
+
+                withUnsafeMutablePointer(to: &record) { record in
+                    withUnsafeMutablePointer(to: &utxo) { utxo in
+                        var account = AccountChangeSetFFI()
+                        account.account_type_name = name
+                        account.transactions = record
+                        account.transactions_count = 1
+                        account.utxos_added = utxo
+                        account.utxos_added_count = coin ? 1 : 0
+                        withUnsafeMutablePointer(to: &account) { account in
+                            var changes = WalletChangeSetFFI()
+                            changes.accounts = account
+                            changes.accounts_count = 1
+                            XCTAssertTrue(store.handler.persistWalletChangeset(
+                                walletId: wallet, changeset: &changes
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(store.handler.endChangeset(walletId: wallet, success: true))
+    }
+
+    // MARK: - What a restart hands Rust
+
+    private struct RestoredCoin: Equatable {
+        var outpoint: Data
+        var height: UInt32
+        var confirmed: Bool
+        var locked: Bool
+        var parentContext: UInt32
+        var parentHeight: UInt32
+    }
+
+    private struct RestoredWallet: Equatable {
+        var synced: UInt32
+        var processed: UInt32
+        var coins: [RestoredCoin]
+        var replayedSends: Int
+        var payments: [String: UInt8]
+    }
+
+    private func restored(_ store: Store, _ wallet: Data) throws -> RestoredWallet {
+        let (entries, count, errored) = store.handler.loadWalletList()
+        XCTAssertFalse(errored)
+        let first = try XCTUnwrap(entries)
+        defer { store.handler.loadWalletListFree(entries: UnsafeRawPointer(first)) }
+        let entry = try XCTUnwrap(
+            UnsafeBufferPointer(start: first, count: count).first { hashData($0.wallet_id) == wallet }
+        )
+        var payments: [String: UInt8] = [:]
+        for identity in UnsafeBufferPointer(start: entry.identities, count: Int(entry.identities_count)) {
+            for row in UnsafeBufferPointer(start: identity.payments, count: Int(identity.payments_count)) {
+                payments[String(cString: row.txid)] = row.status_raw
+            }
+        }
+        return RestoredWallet(
+            synced: entry.synced_height,
+            processed: entry.last_processed_height,
+            coins: UnsafeBufferPointer(start: entry.utxos, count: Int(entry.utxos_count)).map {
+                RestoredCoin(
+                    outpoint: PersistentTxo.makeOutpoint(txid: hashData($0.prev_txid), vout: $0.vout),
+                    height: $0.height, confirmed: $0.is_confirmed, locked: $0.is_instantlocked,
+                    parentContext: $0.parent_context, parentHeight: $0.parent_block_height
+                )
+            }.sorted { $0.outpoint.lexicographicallyPrecedes($1.outpoint) },
+            replayedSends: Int(entry.unconfirmed_outgoing_tx_records_count),
+            payments: payments
+        )
+    }
+
+    private func temporaryStore() -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chain-fork-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder.appendingPathComponent("wallet.store")
+    }
+
+    // MARK: - After a restart
+
+    /// A restart hands the wallet its coins without the transactions behind
+    /// them, so a fork that follows it names none. The store finds the
+    /// replaced blocks by height, and says what it removed.
+    func testShouldFollowAForkThatNamesNothingAfterAReload() throws {
+        let url = temporaryStore()
+        let payer = Data(repeating: 0xD1, count: 32)
+        try autoreleasepool {
+            let before = try open(url)
+            try seed(before) { seed in
+                seed.wallet(walletA, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA])
+                seed.transaction(txid(0x03), height: above, spends: [outpoint(0x01, 1)], of: [walletA])
+                // Spent by the one that goes, by the one that stays, and by none.
+                seed.coin(txid(0x01), 0, of: walletA, spentBy: txid(0x02))
+                seed.coin(txid(0x01), 1, of: walletA, spentBy: txid(0x03))
+                seed.coin(txid(0x01), 2, of: walletA)
+                seed.coin(txid(0x02), of: walletA)
+                seed.coin(txid(0x03), of: walletA, locked: true)
+                let owner = seed.identity(payer, of: walletA)
+                seed.payment(txid(0x02), owner: owner, .sent, .confirmed)
+                seed.payment(txid(0x03), owner: owner, .sent, .confirmed)
+            }
+        }
+
+        let store = try open(url)
+        let truncation = ChainTruncation(height: fork)
+        XCTAssertEqual(follow(store, truncation, wallet: walletA), gone(txid(0x02)))
+
+        XCTAssertNil(try transaction(store, 0x02))
+        XCTAssertNil(try coin(store, 0x02))
+        let kept = try XCTUnwrap(transaction(store, 0x03))
+        XCTAssertEqual(kept.context, TransactionContextType.instantSend.rawValue)
+        XCTAssertEqual(kept.blockHeight, 0)
+        XCTAssertNil(kept.blockHash)
+        XCTAssertFalse(kept.hasBlockPosition)
+
+        // What the wallet gets at the next launch: the coin nobody spent and
+        // the locked one, but neither spent coin, with the heights of the fork.
+        let wallet = RestoredWallet(
+            synced: fork, processed: fork,
+            coins: [
+                RestoredCoin(
+                    outpoint: outpoint(0x01, 2), height: 90, confirmed: true, locked: false,
+                    parentContext: 2, parentHeight: 90
+                ),
+                RestoredCoin(
+                    outpoint: outpoint(0x03), height: 0, confirmed: false, locked: true,
+                    parentContext: 1, parentHeight: 0
+                ),
+            ],
+            replayedSends: 0,
+            payments: [Seed.hex(txid(0x02)): 0, Seed.hex(txid(0x03)): 1]
+        )
+        XCTAssertEqual(try restored(store, walletA), wallet)
+
+        // The same fork again changes nothing more.
+        let once = try contents(store)
+        XCTAssertEqual(follow(store, truncation, wallet: walletA), gone())
+        XCTAssertEqual(try contents(store), once)
+        XCTAssertEqual(try restored(open(url), walletA), wallet)
+    }
+
+    // MARK: - What goes and what stays
+
+    func testShouldKeepATransactionTheWalletKeptWithItsCoins() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA])
+            seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+            // The store itself knows of no lock.
+            seed.coin(txid(0x02), of: walletA)
+        }
+
+        let truncation = ChainTruncation(height: fork, unconfirmedTxids: [txid(0x02)])
+        XCTAssertEqual(follow(store, truncation, wallet: walletA), gone())
+
+        let kept = try XCTUnwrap(transaction(store, 0x02))
+        XCTAssertEqual(kept.context, TransactionContextType.instantSend.rawValue)
+        XCTAssertEqual(kept.blockHeight, 0)
+        let change = try XCTUnwrap(coin(store, 0x02))
+        XCTAssertFalse(change.isConfirmed)
+        XCTAssertTrue(change.isInstantLocked)
+        XCTAssertEqual(change.height, 0)
+        let input = try XCTUnwrap(coin(store, 0x01))
+        XCTAssertTrue(input.isSpent)
+        XCTAssertEqual(input.spendingTransaction?.txid, txid(0x02))
+    }
+
+    /// Rust names a lock only until the transaction is mined, so the store has
+    /// to remember it for the fork.
+    func testShouldRememberALockOnceTheTransactionIsMined() throws {
+        let store = try open()
+        try seed(store) { $0.wallet(walletA, synced: above) }
+        self.store(store, wallet: walletA, 0x02, context: 1, height: 0)
+        self.store(store, wallet: walletA, 0x02, context: 2, height: above)
+        XCTAssertEqual(try transaction(store, 0x02)?.context, 2)
+
+        XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletA), gone())
+
+        XCTAssertEqual(try transaction(store, 0x02)?.context, 1)
+        XCTAssertEqual(try coin(store, 0x02)?.isInstantLocked, true)
+    }
+
+    /// Such a transaction can have no output of the wallet's own, so its lock
+    /// is all the store has.
+    func testShouldKeepATransactionThatFundsALockedAssetLock() throws {
+        for (status, stays) in [(1, false), (2, true), (4, true)] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA])
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+                seed.assetLock(fundedBy: txid(0x02), statusRaw: status, of: walletA)
+            }
+
+            follow(store, ChainTruncation(height: fork), wallet: walletA)
+
+            XCTAssertEqual(try transaction(store, 0x02)?.context, stays ? 1 : nil, "status \(status)")
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, true, "status \(status)")
+        }
+    }
+
+    /// The wallet has the coins back that it spent, so its word comes first.
+    func testShouldRemoveANamedTransactionEvenIfTheStoreKnowsItsLock() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA])
+            seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+            seed.coin(txid(0x02), of: walletA, locked: true)
+        }
+
+        let answer = follow(
+            store,
+            ChainTruncation(
+                height: fork, txids: [txid(0x02), txid(0x7F)], restoredOutpoints: [outpoint(0x01)]
+            ),
+            wallet: walletA
+        )
+
+        // One the store never had is named all the same.
+        XCTAssertEqual(answer, gone(txid(0x02), txid(0x7F)))
+        XCTAssertNil(try transaction(store, 0x02))
+        XCTAssertNil(try coin(store, 0x02))
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+    }
+
+    /// A stub row has no height of its own: only its coin says which block it
+    /// is in.
+    func testShouldFindAReplacedTransactionByTheHeightOfItsCoin() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            let stub = seed.transaction(txid(0x02), height: 0, of: [])
+            stub.transactionData = Data()
+            let coin = seed.coin(txid(0x02), of: walletA)
+            coin.height = above
+            coin.isConfirmed = true
+            // Its own transaction says this one is in a block the fork keeps.
+            seed.transaction(txid(0x03), height: 95, of: [walletA])
+            seed.coin(txid(0x03), of: walletA).height = above
+        }
+
+        XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletA), gone(txid(0x02)))
+        XCTAssertNil(try coin(store, 0x02))
+        XCTAssertNotNil(try coin(store, 0x03))
+    }
+
+    // MARK: - Spent coins
+
+    func testShouldUnspendOnlyTheCoinsTheWalletHasBack() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            let spends = [outpoint(0x01, 0), outpoint(0x01, 1)]
+            seed.transaction(txid(0x02), height: above, spends: spends, of: [walletA])
+            // Dropped before it was mined, so its spend was only a link.
+            seed.transaction(txid(0x04), height: 0, context: 1, spends: [outpoint(0x01, 2)], of: [walletA])
+            seed.coin(txid(0x01), 0, of: walletA, spentBy: txid(0x02))
+            seed.coin(txid(0x01), 1, of: walletA, spentBy: txid(0x02))
+            seed.coin(txid(0x01), 2, of: walletA, spentBy: txid(0x04))
+            // Spent by a transaction the store never had.
+            seed.coin(txid(0x01), 3, of: walletA, isSpent: true)
+        }
+        XCTAssertEqual(try coin(store, 0x01, 2)?.isSpent, false)
+
+        follow(
+            store,
+            ChainTruncation(
+                height: fork, txids: [txid(0x02), txid(0x04)], restoredOutpoints: [outpoint(0x01, 0)]
+            ),
+            wallet: walletA
+        )
+
+        for vout: UInt32 in 0..<4 {
+            let coin = try XCTUnwrap(coin(store, 0x01, vout))
+            XCTAssertEqual(coin.isSpent, vout != 0, "output \(vout)")
+            XCTAssertNil(coin.spendingTransaction, "output \(vout)")
+            XCTAssertNil(coin.spendingInputIndex, "output \(vout)")
+        }
+        XCTAssertEqual(try restored(store, walletA).coins.map(\.outpoint), [outpoint(0x01, 0)])
+    }
+
+    /// The wallet can have forgotten a settled spender, the store has not. An
+    /// unconfirmed one can be dead for long, and holds nothing.
+    func testShouldKeepACoinSpentThatASettledTransactionStillSpends() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.transaction(txid(0x01), height: 80, of: [walletA])
+            // Linked to its coin with its bytes never stored, claiming one by
+            // its bytes alone, and unconfirmed.
+            seed.transaction(txid(0x05), height: 90, of: [walletA]).transactionData = Data()
+            seed.transaction(txid(0x06), height: 0, context: 1, spends: [outpoint(0x01, 1)], of: [walletA])
+            seed.transaction(txid(0x07), height: 0, context: 0, spends: [outpoint(0x01, 2)], of: [walletA])
+            seed.transaction(
+                txid(0x02), height: above, spends: [outpoint(0x01, 1), outpoint(0x01, 2)], of: [walletA]
+            )
+            seed.coin(txid(0x01), 0, of: walletA, spentBy: txid(0x05))
+            seed.coin(txid(0x01), 1, of: walletA, spentBy: txid(0x02))
+            seed.coin(txid(0x01), 2, of: walletA, spentBy: txid(0x02))
+        }
+
+        follow(
+            store,
+            ChainTruncation(
+                height: fork, txids: [txid(0x02)], restoredOutpoints: (0..<3).map { outpoint(0x01, $0) }
+            ),
+            wallet: walletA
+        )
+
+        XCTAssertEqual(try coin(store, 0x01, 0)?.isSpent, true, "a linked spender keeps it")
+        XCTAssertEqual(try coin(store, 0x01, 0)?.spendingTransaction?.txid, txid(0x05))
+        XCTAssertEqual(try coin(store, 0x01, 1)?.isSpent, true, "so does one the coin does not link")
+        XCTAssertEqual(try coin(store, 0x01, 2)?.isSpent, false, "an unconfirmed one does not")
+    }
+
+    /// The parent goes back to the mempool, its locked child stays. The coin
+    /// between them is gone until the parent is mined again, and must come
+    /// back spent.
+    func testShouldKeepTheClaimOfAKeptTransactionOnACoinThatIsMinedAgain() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.transaction(txid(0x02), height: above, of: [walletA])
+            seed.transaction(txid(0x03), height: above, spends: [outpoint(0x02)], of: [walletA])
+            seed.coin(txid(0x02), of: walletA, spentBy: txid(0x03))
+            seed.coin(txid(0x03), of: walletA, locked: true)
+        }
+
+        let truncation = ChainTruncation(
+            height: fork, txids: [txid(0x02)], unconfirmedTxids: [txid(0x03)]
+        )
+        XCTAssertEqual(follow(store, truncation, wallet: walletA), gone(txid(0x02)))
+        XCTAssertNil(try coin(store, 0x02))
+        let once = try contents(store)
+        follow(store, truncation, wallet: walletA)
+        XCTAssertEqual(try contents(store), once, "a second time changes nothing more")
+
+        self.store(store, wallet: walletA, 0x02, context: 2, height: above + 1)
+        XCTAssertEqual(try coin(store, 0x02)?.spendingTransaction?.txid, txid(0x03))
+        XCTAssertEqual(try restored(store, walletA).replayedSends, 1, "the child is replayed over it")
+
+        self.store(
+            store, wallet: walletA, 0x03, context: 2, height: above + 1, spends: [outpoint(0x02)]
+        )
+        XCTAssertEqual(try coin(store, 0x02)?.isSpent, true)
+    }
+
+    func testShouldStoreATransactionOnceWhenItIsMinedAgain() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA])
+            seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+            seed.coin(txid(0x02), of: walletA)
+        }
+        follow(
+            store,
+            ChainTruncation(height: fork, txids: [txid(0x02)], restoredOutpoints: [outpoint(0x01)]),
+            wallet: walletA
+        )
+
+        self.store(
+            store, wallet: walletA, 0x02, context: 2, height: above + 2, spends: [outpoint(0x01)]
+        )
+
+        XCTAssertEqual(try store.context.fetchCount(FetchDescriptor<PersistentTransaction>()), 2)
+        XCTAssertEqual(try transaction(store, 0x02)?.blockHeight, above + 2)
+        XCTAssertEqual(try coin(store, 0x02)?.height, above + 2)
+        XCTAssertEqual(try coin(store, 0x02)?.isSpent, false)
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
+        XCTAssertEqual(try coin(store, 0x01)?.spendingTransaction?.txid, txid(0x02))
+    }
+
+    // MARK: - Sweep holds
+
+    func testShouldDropOnlyTheHoldsOfTransactionsThatWent() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.wallet(walletB, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.transaction(txid(0x02), height: above, of: [walletA])
+            // Holds on coins that were never funded: for the one that goes, for
+            // one the store does not record, and another wallet's.
+            seed.tombstone(outpoint(0x61), winner: txid(0x02), of: walletA, minedAt: above)
+            seed.tombstone(outpoint(0x62), winner: txid(0x71), of: walletA, minedAt: above)
+            seed.tombstone(outpoint(0x63), winner: txid(0x72), of: walletA)
+            seed.tombstone(outpoint(0x64), winner: txid(0x02), of: walletB, minedAt: above)
+            // And one the wallet says is free.
+            seed.tombstone(outpoint(0x65), winner: txid(0x71), of: walletA, minedAt: 90)
+            seed.coin(txid(0x01), 0, of: walletA, isSpent: true).supersededByTxid = txid(0x02)
+            seed.coin(txid(0x01), 1, of: walletA, isSpent: true).supersededByTxid = txid(0x71)
+        }
+
+        follow(
+            store, ChainTruncation(height: fork, restoredOutpoints: [outpoint(0x65)]), wallet: walletA
+        )
+
+        let holds = try store.context.fetch(FetchDescriptor<PersistentPendingInput>())
+        XCTAssertEqual(
+            Set(holds.map(\.outpoint)), [outpoint(0x62), outpoint(0x63), outpoint(0x64)]
+        )
+        // A coin that is there stays spent: only the wallet can give it back.
+        XCTAssertEqual(try coin(store, 0x01, 0)?.isSpent, true)
+        XCTAssertNil(try coin(store, 0x01, 0)?.supersededByTxid)
+        XCTAssertEqual(try coin(store, 0x01, 1)?.isSpent, true)
+        XCTAssertEqual(try coin(store, 0x01, 1)?.supersededByTxid, txid(0x71))
+    }
+
+    // MARK: - Payments
+
+    func testShouldMakeOnlySentPaymentsOfRemovedTransactionsPendingAgain() throws {
+        let store = try open()
+        let ours = Data(repeating: 0xD1, count: 32)
+        let theirs = Data(repeating: 0xD2, count: 32)
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.wallet(walletB, synced: above)
+            for byte: UInt8 in 0x02...0x05 {
+                seed.transaction(txid(byte), height: byte == 0x05 ? 90 : above, of: [walletA])
+            }
+            let owner = seed.identity(ours, of: walletA)
+            seed.payment(txid(0x02), owner: owner, .sent, .confirmed)
+            seed.payment(txid(0x03), owner: owner, .sent, .failed)
+            seed.payment(txid(0x04), owner: owner, .received, .confirmed)
+            seed.payment(txid(0x05), owner: owner, .sent, .confirmed)
+            // Named by the wallet, and not in the store.
+            seed.payment(txid(0x7F), owner: owner, .sent, .confirmed)
+            seed.payment(txid(0x02), owner: seed.identity(theirs, of: walletB), .sent, .confirmed)
+        }
+
+        follow(store, ChainTruncation(height: fork, txids: [txid(0x7F)]), wallet: walletA)
+
+        XCTAssertEqual(try paymentStatus(store, 0x02, owner: ours), .pending)
+        XCTAssertEqual(try paymentStatus(store, 0x03, owner: ours), .failed)
+        XCTAssertEqual(try paymentStatus(store, 0x04, owner: ours), .confirmed)
+        XCTAssertEqual(try paymentStatus(store, 0x05, owner: ours), .confirmed)
+        XCTAssertEqual(try paymentStatus(store, 0x7F, owner: ours), .pending)
+        XCTAssertEqual(try paymentStatus(store, 0x02, owner: theirs), .confirmed)
+        XCTAssertEqual(try restored(store, walletA).payments[Seed.hex(txid(0x02))], 0)
+    }
+
+    // MARK: - Heights
+
+    func testShouldLowerTheStoredHeightToTheForkAndNeverRaiseIt() throws {
+        for (stored, after) in [(above, fork), (fork, fork), (40, 40), (0, 0)] as [(UInt32, UInt32)] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: stored)
+                seed.wallet(walletB, synced: above)
+            }
+            XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletA), gone())
+            XCTAssertEqual(try height(store, walletA), after, "stored \(stored)")
+            XCTAssertEqual(try height(store, walletB), above, "stored \(stored)")
+        }
+    }
+
+    // MARK: - Shared transactions
+
+    /// `walletA` pays `walletB` at a height the fork replaced: one row with a
+    /// coin, an involvement and an accounting of each.
+    private func seedShared(_ store: Store, locked: Bool = false, syncedB: UInt32? = nil) throws {
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above)
+            seed.wallet(walletB, synced: syncedB ?? above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA, walletB])
+            seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+            seed.coin(txid(0x02), 0, of: walletA, locked: locked)
+            seed.coin(txid(0x02), 1, of: walletB, locked: locked)
+            seed.pending(outpoint(0x60), spentBy: txid(0x02), of: walletA)
+            seed.pending(outpoint(0x60), spentBy: txid(0x02), of: walletB)
+        }
+    }
+
+    func testShouldTakeOnlyTheForkingWalletsPartOfASharedTransaction() throws {
+        let store = try open()
+        try seedShared(store)
+        let others = try contents(store, of: walletB).filter { !$0.hasPrefix("tx") }
+
+        XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletA), gone(txid(0x02)))
+
+        XCTAssertNil(try coin(store, 0x02, 0))
+        let row = try XCTUnwrap(transaction(store, 0x02), "the other wallet still has a part in it")
+        XCTAssertEqual(row.involvedAccounts.map(\.wallet.walletId), [walletB])
+        XCTAssertEqual(row.walletAccounting.map(\.walletId), [walletB])
+        XCTAssertEqual(row.pendingInputs.map(\.walletId), [walletB])
+        XCTAssertEqual(row.blockHeight, above, "the height the other wallet will find it by")
+        XCTAssertEqual(try contents(store, of: walletB).filter { !$0.hasPrefix("tx") }, others)
+        let once = try contents(store)
+        XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletA), gone())
+        XCTAssertEqual(try contents(store), once)
+
+        // The row goes with the last part.
+        XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletB), gone(txid(0x02)))
+        XCTAssertNil(try transaction(store, 0x02))
+        XCTAssertNil(try coin(store, 0x02, 1))
+        XCTAssertEqual(try store.context.fetchCount(FetchDescriptor<PersistentPendingInput>()), 0)
+    }
+
+    func testShouldKeepASharedLockedTransactionForEachWalletInItsOwnRound() throws {
+        let store = try open()
+        try seedShared(store, locked: true)
+
+        XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletA), gone())
+        XCTAssertEqual(try coin(store, 0x02, 0)?.isConfirmed, false)
+        XCTAssertEqual(try coin(store, 0x02, 1)?.isConfirmed, true, "not this wallet's coin")
+
+        XCTAssertEqual(follow(store, ChainTruncation(height: fork), wallet: walletB), gone())
+        XCTAssertEqual(try coin(store, 0x02, 1)?.isConfirmed, false)
+        XCTAssertEqual(try coin(store, 0x02, 1)?.height, 0)
+        XCTAssertEqual(try transaction(store, 0x02)?.context, 1)
+    }
+
+    /// A wallet that has not scanned the replaced blocks gets no fork, so
+    /// nothing later would take the block off the row the two share, and it
+    /// would confirm the transaction to whoever reads it.
+    func testShouldTakeTheBlockOffASharedRowWhenNoOtherWalletWill() throws {
+        for (locked, context) in [(false, UInt32(0)), (true, UInt32(1))] {
+            let store = try open()
+            try seedShared(store, locked: locked, syncedB: fork)
+
+            follow(store, ChainTruncation(height: fork, txids: [txid(0x02)]), wallet: walletA)
+
+            let row = try XCTUnwrap(transaction(store, 0x02))
+            XCTAssertEqual(row.context, context)
+            XCTAssertEqual(row.blockHeight, 0)
+            XCTAssertNil(row.blockHash)
+        }
+    }
+
+    func testShouldLeaveARowNobodyElseSharesAloneWhenAnotherWalletForks() throws {
+        let store = try open()
+        try seedShared(store)
+        try seed(store) { $0.wallet(Data(repeating: 0x0C, count: 32), synced: above) }
+        let before = try contents(store).filter { !$0.hasPrefix("wallet 0c") }
+
+        let answer = follow(
+            store, ChainTruncation(height: fork, txids: [txid(0x02)]),
+            wallet: Data(repeating: 0x0C, count: 32)
+        )
+
+        XCTAssertEqual(answer, gone(txid(0x02)))
+        XCTAssertEqual(try contents(store).filter { !$0.hasPrefix("wallet 0c") }, before)
+    }
+
+    // MARK: - All or nothing
+
+    /// A store with a row of every kind a fork touches, and the fork that
+    /// touches them all.
+    private func seedEverything(_ store: Store) throws -> ChainTruncation {
+        try seedShared(store)
+        try seed(store) { seed in
+            let context = seed.context
+            let a = walletA
+            let wallet = try XCTUnwrap(context.fetch(
+                FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.walletId == a })
+            ).first)
+            let owner = PersistentIdentity(identityId: Data(repeating: 0xD1, count: 32), network: .testnet)
+            context.insert(owner)
+            owner.wallet = wallet
+            seed.payment(txid(0x02), owner: owner, .sent, .confirmed)
+            seed.tombstone(outpoint(0x61), winner: txid(0x02), of: walletA, minedAt: above)
+        }
+        return ChainTruncation(
+            height: fork, txids: [txid(0x02)], restoredOutpoints: [outpoint(0x01)]
+        )
+    }
+
+    func testShouldRollBackTheWholeForkWhenTheRoundFails() throws {
+        let store = try open(temporaryStore())
+        let truncation = try seedEverything(store)
+        let before = try contents(store)
+
+        store.handler.beginChangeset(walletId: walletA)
+        XCTAssertEqual(callSlot(store, truncation, wallet: walletA).0, 0)
+        XCTAssertFalse(store.handler.endChangeset(walletId: walletA, success: false))
+        XCTAssertEqual(try contents(store), before)
+
+        // The same fork can still be stored.
+        XCTAssertEqual(follow(store, truncation, wallet: walletA), gone(txid(0x02)))
+        XCTAssertNotEqual(try contents(store), before)
+    }
+
+    /// Each kind of read fails once. None is a miss, and none is reported as
+    /// a failure that can pass: Rust would hold back every wallet for it.
+    func testShouldFailTheRoundWhenAReadFails() throws {
+        let reads: [any PersistentModel.Type] = [
+            PersistentAssetLock.self, PersistentTransaction.self, PersistentTxo.self,
+            PersistentDashpayPayment.self, PersistentWallet.self,
+        ]
+        for model in reads {
+            var served = 0
+            var faulted = 0
+            while true {
+                let fetcher = FetchFaultInjector(faulting: model, afterServing: served, faultLimit: 1)
+                let store = try open(fetcher: fetcher)
+                let truncation = try seedEverything(store)
+                let before = try contents(store)
+                let answer = follow(store, truncation, wallet: walletA)
+                if fetcher.readCount(of: model) <= served {
+                    XCTAssertEqual(answer, gone(txid(0x02)), "\(model)")
+                    break
+                }
+                faulted += 1
+                XCTAssertEqual(answer, Answer(rc: 1, removed: [], committed: false), "\(model) \(served)")
+                XCTAssertNotEqual(answer.rc, PlatformWalletPersistRC.transient)
+                XCTAssertEqual(try contents(store), before, "\(model) \(served)")
+                served += 1
+            }
+            XCTAssertGreaterThan(faulted, 0, "\(model) is not read")
+        }
+    }
+
+    /// A deleted wallet took its rows along. There is nothing to do, which is
+    /// not a failure.
+    func testShouldAcceptAForkOfAWalletTheStoreNoLongerHas() throws {
+        let store = try open()
+        try seedShared(store)
+        let before = try contents(store)
+
+        let answer = follow(
+            store, ChainTruncation(height: fork, txids: [txid(0x02)]),
+            wallet: Data(repeating: 0x0F, count: 32)
+        )
+
+        XCTAssertEqual(answer, gone(txid(0x02)))
+        XCTAssertEqual(try contents(store), before)
+    }
+}

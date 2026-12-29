@@ -3375,7 +3375,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         record.height = utxo.height
         record.isCoinbase = utxo.is_coinbase
         record.isConfirmed = utxo.is_confirmed
-        record.isInstantLocked = utxo.is_instantlocked
+        // A lock is final for its transaction, but Rust names it only until the
+        // transaction is mined. Kept, it says after a fork that the transaction
+        // is mined again (see `followChainFork`).
+        record.isInstantLocked = record.isInstantLocked || utxo.is_instantlocked
         record.isLocked = utxo.is_locked
         record.lastUpdated = Date()
 
@@ -3891,6 +3894,18 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         extensionCallbacks.on_load_core_history_for_accounting_free_fn =
             loadCoreHistoryForAccountingFreeCallback
         extensionCallbacks.on_persist_core_history_accounted_fn = persistCoreHistoryAccountedCallback
+        // Wiring it is what tells Rust that this store follows chain forks.
+        // A closure, because Swift cannot spell the type of `onRemoved`, a C
+        // function that takes a pointer to a C array.
+        extensionCallbacks.on_persist_chain_truncation_fn = {
+            context, walletId, truncation, removedContext, onRemoved in
+            guard let onRemoved else { return 1 }
+            return persistChainTruncationCallback(
+                context: context, walletIdPtr: walletId, truncationPtr: truncation
+            ) { txids in
+                onRemoved(removedContext, txids.baseAddress, UInt(txids.count))
+            }
+        }
         return extensionCallbacks
     }
 
@@ -13725,6 +13740,390 @@ extension PlatformWalletPersistenceHandler {
             )
             return false
         }
+    }
+}
+
+// MARK: - Chain forks
+
+/// A chain fork for the store to follow, copied out of `ChainTruncationFFI`.
+struct ChainTruncation {
+    /// The last block the fork keeps.
+    var height: UInt32
+    /// Transactions the wallet dropped with their blocks.
+    var txids: [Data] = []
+    /// InstantSend-locked transactions the wallet kept as unconfirmed.
+    var unconfirmedTxids: [Data] = []
+    /// Coins the wallet holds again, as `PersistentTxo.outpoint` keys.
+    var restoredOutpoints: [Data] = []
+}
+
+extension ChainTruncation {
+    init(_ ffi: ChainTruncationFFI) {
+        height = ffi.height
+        txids = UnsafeBufferPointer(start: ffi.txids, count: Int(ffi.txids_count)).map(hashData)
+        unconfirmedTxids = UnsafeBufferPointer(
+            start: ffi.unconfirmed_txids, count: Int(ffi.unconfirmed_txids_count)
+        ).map(hashData)
+        restoredOutpoints = UnsafeBufferPointer(
+            start: ffi.restored_outpoints, count: Int(ffi.restored_outpoints_count)
+        ).map { PersistentTxo.makeOutpoint(txid: hashData($0.txid), vout: $0.vout) }
+    }
+}
+
+extension PlatformWalletPersistenceHandler {
+    /// Everything `followChainFork` reads. All of it is read before the first
+    /// write: a failed read then finds nothing staged, and a store fetch
+    /// cannot refresh a staged write away (see `roundIndex`).
+    private struct ForkRows {
+        /// The rows of the transactions the wallet named and of those the
+        /// store has above the fork, by txid.
+        var transactions: [Data: PersistentTransaction] = [:]
+        /// The transactions that go, stored or not.
+        var removed: Set<Data> = []
+        /// The transactions that stay as unconfirmed.
+        var unconfirmed: [PersistentTransaction] = []
+        /// This wallet's holds on coins that were never funded.
+        var tombstones: [PersistentPendingInput] = []
+        /// This wallet's coins a sweep holds as spent.
+        var heldCoins: [PersistentTxo] = []
+        /// The coins to make unspent, without those a kept transaction spends.
+        var restored: Set<Data> = []
+        var restoredCoins: [PersistentTxo] = []
+        /// The payments this wallet's identities have stored for `removed`.
+        var payments: [PersistentDashpayPayment] = []
+        /// The wallets that have yet to follow the fork, or never will.
+        var walletsAboveFork: Set<Data> = []
+    }
+
+    /// Take the blocks above `truncation.height` out of what the store holds
+    /// of `walletId`: the counterpart of the SQLite store's
+    /// `apply_truncation`, with the contract of `PersistChainTruncationFn`.
+    /// Returns every transaction that went, the wallet's own list included.
+    ///
+    /// The replaced transactions are found by their height: after a restart
+    /// the wallet holds its coins without the transactions behind them, and
+    /// names none.
+    ///
+    /// Several wallets can share a transaction's row, and each follows the
+    /// fork in a round of its own. So only this wallet's part in it goes: its
+    /// coins, spend links, pending inputs, accounting and the involvement of
+    /// its accounts. The row goes with the last part.
+    ///
+    /// Stages only; the round's `endChangeset` commits or rolls back.
+    func followChainFork(walletId: Data, truncation: ChainTruncation) throws -> [Data] {
+        try onQueue {
+            // A deleted wallet took its rows along.
+            guard let wallet = try fetchWalletRecord(walletId: walletId) else {
+                return truncation.txids
+            }
+            let rows = try readForkRows(walletId: walletId, truncation: truncation)
+
+            for txid in rows.removed {
+                guard let row = rows.transactions[txid] else { continue }
+                removePart(of: walletId, in: row, fork: truncation.height, rows: rows)
+            }
+            for row in rows.unconfirmed {
+                Self.takeOutOfItsBlock(row, context: .instantSend)
+                for coin in row.outputs where Self.resolvedWalletId(of: coin) == walletId {
+                    coin.isConfirmed = false
+                    coin.isInstantLocked = true
+                    coin.height = 0
+                    coin.lastUpdated = Date()
+                }
+            }
+
+            // A hold goes with the transaction it was held for. A coin that is
+            // there stays spent without it, unless the wallet has it back.
+            for tombstone in rows.tombstones where rows.removed.contains(tombstone.spendingTxid) {
+                backgroundContext.delete(tombstone)
+            }
+            for coin in rows.heldCoins where !coin.isDeleted {
+                guard let winner = coin.supersededByTxid, rows.removed.contains(winner) else { continue }
+                coin.supersededByTxid = nil
+                coin.lastUpdated = Date()
+            }
+
+            for coin in rows.restoredCoins where !coin.isDeleted && coin.isSpent {
+                coin.isSpent = false
+                coin.supersededByTxid = nil
+                coin.lastUpdated = Date()
+            }
+            for tombstone in rows.tombstones
+            where !tombstone.isDeleted && rows.restored.contains(tombstone.outpoint) {
+                backgroundContext.delete(tombstone)
+            }
+
+            for payment in rows.payments {
+                let status = platform_wallet_dashpay_payment_status_after_fork(
+                    payment.directionRaw, payment.statusRaw
+                )
+                guard status != payment.statusRaw else { continue }
+                payment.statusRaw = status
+                payment.lastUpdated = Date()
+            }
+
+            // Zero is a height that was never stored, and stays one.
+            if wallet.syncedHeight > truncation.height {
+                wallet.syncedHeight = truncation.height
+                wallet.lastUpdated = Date()
+            }
+            return Array(rows.removed)
+        }
+    }
+
+    private func readForkRows(walletId: Data, truncation: ChainTruncation) throws -> ForkRows {
+        let fork = truncation.height
+        let named = Set(truncation.txids)
+        let kept = Set(truncation.unconfirmedTxids)
+        let finalizedLocks = try finalizedAssetLockFundingTxids()
+
+        var rows = ForkRows()
+        rows.removed = named
+        for row in try transactions(of: walletId, above: fork) {
+            rows.transactions[row.txid] = row
+            // The wallet's own word comes first: it has the coins back that a
+            // transaction it dropped had spent, locked or not.
+            if !named.contains(row.txid),
+               kept.contains(row.txid) || Self.isInstantSendLocked(row, finalizedLocks: finalizedLocks) {
+                rows.unconfirmed.append(row)
+            } else {
+                rows.removed.insert(row.txid)
+            }
+        }
+        for txids in Self.chunked(truncation.txids) {
+            let descriptor = FetchDescriptor<PersistentTransaction>(
+                predicate: #Predicate { txids.contains($0.txid) }
+            )
+            for row in try modelFetcher.fetch(descriptor, in: backgroundContext) {
+                rows.transactions[row.txid] = row
+            }
+        }
+
+        rows.tombstones = try fetchSweptTombstones(walletId: walletId)
+        let held = FetchDescriptor<PersistentTxo>(predicate: #Predicate { $0.supersededByTxid != nil })
+        rows.heldCoins = try modelFetcher.fetch(held, in: backgroundContext)
+            .filter { Self.resolvedWalletId(of: $0) == walletId }
+
+        rows.restored = try outpointsWithoutASettledSpender(
+            truncation.restoredOutpoints, removed: rows.removed
+        )
+        for outpoints in Self.chunked(Array(rows.restored)) {
+            let descriptor = FetchDescriptor<PersistentTxo>(
+                predicate: #Predicate { outpoints.contains($0.outpoint) }
+            )
+            rows.restoredCoins += try modelFetcher.fetch(descriptor, in: backgroundContext)
+                .filter { coin in
+                    guard Self.resolvedWalletId(of: coin) == walletId else { return false }
+                    // The link speaks for a spender whose bytes the store lacks.
+                    guard let spender = coin.spendingTransaction,
+                          !rows.removed.contains(spender.txid)
+                    else { return true }
+                    return !Self.isSettled(spender, finalizedLocks: finalizedLocks)
+                }
+        }
+
+        // `PersistentDashpayPayment.txid` is the display hex Rust keys them by.
+        let removedHex = rows.removed.map { Data($0.reversed()).toHexString() }
+        for txids in Self.chunked(removedHex) {
+            let descriptor = FetchDescriptor<PersistentDashpayPayment>(
+                predicate: #Predicate { txids.contains($0.txid) }
+            )
+            rows.payments += try modelFetcher.fetch(descriptor, in: backgroundContext)
+                .filter { $0.owner.wallet?.walletId == walletId }
+        }
+
+        let above = FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.syncedHeight > fork })
+        rows.walletsAboveFork = Set(
+            try modelFetcher.fetch(above, in: backgroundContext).map(\.walletId)
+        ).subtracting([walletId])
+        return rows
+    }
+
+    /// The transactions the store has above `fork` for `walletId`.
+    private func transactions(of walletId: Data, above fork: UInt32) throws -> [PersistentTransaction] {
+        let mined = FetchDescriptor<PersistentTransaction>(predicate: #Predicate { $0.blockHeight > fork })
+        var rows = try modelFetcher.fetch(mined, in: backgroundContext)
+            .filter { Self.wallets(withAPartIn: $0).contains(walletId) }
+        // A row without a block can have coins of this wallet in one: a stub
+        // whose transaction never followed, or a shared row another wallet's
+        // fork took out of its block first.
+        var seen = Set(rows.map(\.txid))
+        let coins = FetchDescriptor<PersistentTxo>(predicate: #Predicate { $0.height > fork })
+        for coin in try modelFetcher.fetch(coins, in: backgroundContext)
+        where Self.resolvedWalletId(of: coin) == walletId {
+            guard let row = coin.transaction, row.blockHeight == 0,
+                  seen.insert(row.txid).inserted
+            else { continue }
+            rows.append(row)
+        }
+        return rows
+    }
+
+    /// The `outpoints` that no settled transaction outside `removed` spends.
+    /// The wallet can have forgotten such a spender, the store has not: the
+    /// rule of `releaseIsVetoed`, over every stored transaction, because a
+    /// coin links only one of its spenders.
+    private func outpointsWithoutASettledSpender(
+        _ outpoints: [Data], removed: Set<Data>
+    ) throws -> Set<Data> {
+        var free = Set(outpoints)
+        guard !free.isEmpty else { return free }
+        let instantSend = TransactionContextType.instantSend.rawValue
+        let settled = FetchDescriptor<PersistentTransaction>(
+            predicate: #Predicate { $0.context >= instantSend }
+        )
+        var round = SweepRound(sweptTxids: removed)
+        for row in try modelFetcher.fetch(settled, in: backgroundContext) where !removed.contains(row.txid) {
+            // A key is the outpoint as a transaction serializes it, so only a
+            // row that contains one is worth decoding.
+            let candidates = free.filter { row.transactionData.range(of: $0) != nil }
+            guard !candidates.isEmpty else { continue }
+            // Undecodable bytes keep the coin spent.
+            free.subtract(decodedInputOutpoints(of: row, round: &round) ?? Array(candidates))
+        }
+        return free
+    }
+
+    /// The wallets with a part in the shared `row`. `nil` stands for one the
+    /// store cannot name.
+    private static func wallets(withAPartIn row: PersistentTransaction) -> Set<Data?> {
+        var wallets = Set<Data?>()
+        for coin in row.outputs + row.inputs where !coin.isDeleted {
+            wallets.insert(resolvedWalletId(of: coin))
+        }
+        for pending in row.pendingInputs where !pending.isDeleted {
+            wallets.insert(pending.walletId)
+        }
+        for account in row.involvedAccounts {
+            wallets.insert(walletId(of: account))
+        }
+        for accounting in row.walletAccounting where !accounting.isDeleted {
+            wallets.insert(accounting.walletId)
+        }
+        return wallets
+    }
+
+    /// Read through an Optional, as in `resolvedWalletId(of:)`.
+    private static func walletId(of account: PersistentAccount) -> Data? {
+        let wallet: PersistentWallet? = account.wallet
+        return wallet?.walletId
+    }
+
+    /// Whether the store knows of an InstantSend lock of `row`: from the row
+    /// itself while it is unconfirmed, and once it is mined from its coins or
+    /// from the asset lock it funds.
+    private static func isInstantSendLocked(
+        _ row: PersistentTransaction, finalizedLocks: Set<Data>
+    ) -> Bool {
+        row.context == TransactionContextType.instantSend.rawValue
+            || row.outputs.contains(where: \.isInstantLocked)
+            || finalizedLocks.contains(row.txid)
+    }
+
+    /// Whether what `row` spends is gone for good, by the signals
+    /// `upsertUtxo` trusts.
+    private static func isSettled(_ row: PersistentTransaction, finalizedLocks: Set<Data>) -> Bool {
+        row.context >= TransactionContextType.instantSend.rawValue || finalizedLocks.contains(row.txid)
+    }
+
+    /// Take `walletId`'s part out of the removed transaction `row`, and the
+    /// row with it when no other wallet has a part in it.
+    private func removePart(
+        of walletId: Data, in row: PersistentTransaction, fork: UInt32, rows: ForkRows
+    ) {
+        let others = Self.wallets(withAPartIn: row).subtracting([walletId])
+
+        for coin in Array(row.outputs) where Self.resolvedWalletId(of: coin) == walletId {
+            // A kept transaction that spends the coin still does when the coin
+            // is mined again. Without a coin to link, a pending input says so.
+            if let spender = coin.spendingTransaction, !rows.removed.contains(spender.txid) {
+                backgroundContext.insert(PersistentPendingInput(
+                    outpoint: coin.outpoint,
+                    inputIndex: coin.spendingInputIndex ?? 0,
+                    spendingTxid: spender.txid,
+                    spendingTransaction: spender,
+                    walletId: walletId
+                ))
+            }
+            backgroundContext.delete(coin)
+        }
+        for coin in Array(row.inputs)
+        where !coin.isDeleted && Self.resolvedWalletId(of: coin) == walletId {
+            coin.spendingTransaction = nil
+            coin.spendingInputIndex = nil
+            // An unconfirmed spend is only a link. Without the link the coin
+            // would read unspent, which only the wallet can say.
+            coin.isSpent = true
+            coin.lastUpdated = Date()
+        }
+        for pending in Array(row.pendingInputs) where pending.walletId == walletId {
+            backgroundContext.delete(pending)
+        }
+        for accounting in Array(row.walletAccounting) where accounting.walletId == walletId {
+            backgroundContext.delete(accounting)
+        }
+        row.involvedAccounts.removeAll { Self.walletId(of: $0) == walletId }
+
+        if others.isEmpty {
+            backgroundContext.delete(row)
+        } else if row.blockHeight > fork, rows.walletsAboveFork.isDisjoint(with: others.compactMap { $0 }) {
+            // The others follow the fork by this height, so it stays while one
+            // of them has yet to. The last one takes it: a replaced block left
+            // on the row would confirm the transaction to whoever reads it.
+            let locked = row.outputs.contains { !$0.isDeleted && $0.isInstantLocked }
+            Self.takeOutOfItsBlock(row, context: locked ? .instantSend : .mempool)
+        }
+    }
+
+    /// Store `row` as unconfirmed in `context`.
+    private static func takeOutOfItsBlock(_ row: PersistentTransaction, context: TransactionContextType) {
+        row.context = context.rawValue
+        row.blockHeight = 0
+        row.blockHash = nil
+        row.blockTimestamp = 0
+        row.blockPosition = 0
+        row.hasBlockPosition = false
+        row.lastUpdated = Date()
+    }
+}
+
+/// C shim for the extension's `on_persist_chain_truncation_fn`.
+///
+/// Every failure is reported as one that will not pass. Rust offers a fork it
+/// may still place every second and holds back every later wallet event until
+/// then, and nothing SwiftData throws says that the next try can succeed.
+private func persistChainTruncationCallback(
+    context: UnsafeMutableRawPointer?,
+    walletIdPtr: UnsafePointer<UInt8>?,
+    truncationPtr: UnsafePointer<ChainTruncationFFI>?,
+    handBackRemoved: (UnsafeBufferPointer<FFIByteTuple32>) -> Void
+) -> Int32 {
+    guard let context, let walletIdPtr, let truncationPtr else { return 1 }
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    let walletId = Data(bytes: walletIdPtr, count: 32)
+    let truncation = ChainTruncation(truncationPtr.pointee)
+    do {
+        let removed = try handler.followChainFork(walletId: walletId, truncation: truncation)
+        let txids: [FFIByteTuple32] = removed.map { txid in
+            var raw: FFIByteTuple32 =
+                (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+            copyBytes(txid, into: &raw)
+            return raw
+        }
+        txids.withUnsafeBufferPointer(handBackRemoved)
+        return 0
+    } catch {
+        SDKLogger.event(
+            "persistence_chain_truncation_failed",
+            category: .persistence,
+            severity: .error,
+            fields: [
+                "height": .integer(Int64(truncation.height)),
+                "wallet_reference": .reference(walletId),
+            ],
+            error: error
+        )
+        return 1
     }
 }
 
