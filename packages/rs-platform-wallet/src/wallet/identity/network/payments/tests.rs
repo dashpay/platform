@@ -11175,6 +11175,8 @@ async fn should_store_the_payment_history_again_as_the_wallet_holds_it() {
     let payment = &round.dashpay_payments_overlay.as_ref().unwrap()[&owner][&txid.to_string()];
     assert_eq!(payment.status, PaymentStatus::Confirmed);
     assert_eq!(payment.memo.as_deref(), Some("rent"));
+    let identities = &round.identities.as_ref().unwrap().identities;
+    assert!(identities.contains_key(&owner), "the host may lack its row");
 
     assert_matches!(
         identity

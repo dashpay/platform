@@ -835,21 +835,19 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// [`PlatformWalletError::PersisterStore`] when the store refused the write.
     pub async fn store_payments_again(&self, identity_id: &Identifier) -> WalletResult<()> {
         let info = self.core.ledger().read().await?;
-        let payments = info
+        let managed = info
             .identity_manager
             .managed_identity(identity_id)
-            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-            .dashpay()
-            .payments
-            .clone();
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        let payments = &managed.dashpay().payments;
         if payments.is_empty() {
             return Ok(());
         }
+        // With the identity, which a host keeps its payments under and may lack.
+        let mut changeset: PlatformWalletChangeSet = managed.snapshot_changeset().into();
+        changeset.dashpay_payments_overlay = Some([(*identity_id, payments.clone())].into());
         self.persister
-            .store(PlatformWalletChangeSet {
-                dashpay_payments_overlay: Some([(*identity_id, payments)].into()),
-                ..Default::default()
-            })
+            .store(changeset)
             .map_err(PlatformWalletError::from_store_failure)
     }
 }

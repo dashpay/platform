@@ -414,12 +414,23 @@ pub unsafe fn effective_persistence_capabilities(
     declared: &PersistenceCapabilitiesFFI,
     extension: *const PersistenceCallbacksExtension,
 ) -> PersistenceCapabilities {
+    host_persister(persistence, declared, extension).persistence_capabilities()
+}
+
+/// The persister a manager created from these callbacks would write through.
+///
+/// # Safety
+/// As for [`effective_persistence_capabilities`].
+pub(crate) unsafe fn host_persister(
+    persistence: PersistenceCallbacks,
+    declared: &PersistenceCapabilitiesFFI,
+    extension: *const PersistenceCallbacksExtension,
+) -> FFIPersister {
     FFIPersister::new_with_persistence_capabilities_and_extensions(
         persistence,
         persistence_capabilities_declaration(declared),
         persistence_extension_callbacks(extension),
     )
-    .persistence_capabilities()
 }
 
 /// Read one negotiated slot out of a size/version-tagged extension struct

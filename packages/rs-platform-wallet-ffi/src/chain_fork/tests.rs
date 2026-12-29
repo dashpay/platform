@@ -250,3 +250,83 @@ fn should_keep_the_layout_hosts_were_built_against() {
     );
     assert_eq!(size_of::<ChainForkPlanFFI>(), 48);
 }
+
+#[test]
+fn should_run_a_hosts_fork_round_for_its_tests() {
+    use std::os::raw::c_void;
+
+    #[derive(Default)]
+    struct Host {
+        rc: i32,
+        ends: Vec<bool>,
+        released: usize,
+    }
+    unsafe extern "C" fn begin(_: *mut c_void, _: *const u8) -> i32 {
+        0
+    }
+    unsafe extern "C" fn end(ctx: *mut c_void, _: *const u8, success: bool) -> i32 {
+        (*ctx.cast::<Host>()).ends.push(success);
+        0
+    }
+    unsafe extern "C" fn release(ctx: *mut c_void) {
+        (*ctx.cast::<Host>()).released += 1;
+    }
+    unsafe extern "C" fn follow(
+        ctx: *mut c_void,
+        _: *const u8,
+        _: *const ChainTruncationFFI,
+        planner: *mut ChainForkPlannerFFI,
+    ) -> i32 {
+        plan(&mut *planner, &[replaced(5)], &[]);
+        (*ctx.cast::<Host>()).rc
+    }
+    let run = |host: &mut Host, follows: bool| {
+        let persistence = PersistenceCallbacks {
+            context: std::ptr::from_mut(host).cast(),
+            release_fn: Some(release),
+            on_changeset_begin_fn: Some(begin),
+            on_changeset_end_fn: Some(end),
+            ..Default::default()
+        };
+        let extension = PersistenceCallbacksExtension {
+            on_persist_chain_truncation_fn: follows.then_some(follow),
+            ..Default::default()
+        };
+        let declared = PersistenceCapabilitiesFFI::from(
+            platform_wallet::changeset::PersistenceCapabilities::ATOMIC_CHANGESETS,
+        );
+        let mut answer = false;
+        let mut removed = IdentifierArray::empty();
+        let named = [[1u8; 32]];
+        let rc = unsafe {
+            platform_wallet_test_host_chain_fork(
+                &persistence,
+                &declared,
+                &extension,
+                [42u8; 32].as_ptr(),
+                100,
+                named.as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                &mut answer,
+                &mut removed,
+            )
+        };
+        let gone = txids(removed.items, removed.count);
+        unsafe { crate::types::platform_wallet_identifier_array_free(&mut removed) };
+        (rc, answer, gone)
+    };
+
+    let mut host = Host::default();
+    assert_eq!(run(&mut host, true), (0, true, vec![1, 5]));
+    assert_eq!(run(&mut host, false), (0, false, vec![]));
+    host.rc = PLATFORM_WALLET_PERSIST_RC_TRANSIENT;
+    assert_eq!(run(&mut host, true), (host.rc, false, vec![]));
+    host.rc = 7;
+    assert_eq!(run(&mut host, true), (1, false, vec![]));
+    assert_eq!(host.ends, [true, false, false]);
+    assert_eq!(host.released, 4);
+}

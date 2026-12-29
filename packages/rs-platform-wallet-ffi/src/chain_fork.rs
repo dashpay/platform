@@ -8,13 +8,19 @@ use std::slice;
 
 use dashcore::{OutPoint, Txid};
 use platform_wallet::changeset::{
-    ChainForkPlan, ChainForkPlanner, ChainTruncation, ReplacedTransaction, SpenderTransaction,
-    StoredLock, StoredSpender,
+    ChainForkPlan, ChainForkPlanner, ChainTruncation, PersistenceErrorKind,
+    PlatformWalletPersistence, ReplacedTransaction, SpenderTransaction, StoredLock, StoredSpender,
 };
 
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use crate::manager::host_persister;
+use crate::persistence::{
+    PersistenceCallbacks, PersistenceCallbacksExtension, PersistenceCapabilitiesFFI,
+    PLATFORM_WALLET_PERSIST_RC_CONSTRAINT, PLATFORM_WALLET_PERSIST_RC_TRANSIENT,
+};
+use crate::types::IdentifierArray;
 
 /// What a host needs of a fork to read its rows, delivered through
 /// `PersistenceCallbacksExtension::on_persist_chain_truncation_fn`.
@@ -43,8 +49,7 @@ pub struct ReplacedTransactionFFI {
 }
 
 /// A stored transaction that may spend a restored coin, whichever wallet it
-/// is of. The host leaves out the ones without any of: a block, a lock, a
-/// locked asset lock they fund.
+/// is of.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct StoredSpenderFFI {
@@ -181,8 +186,9 @@ fn null_list(name: &str) -> PlatformWalletFFIResult {
 ///
 /// - `replaced`: every transaction of the wallet the host stores above the
 ///   fork's height.
-/// - `spenders`: the stored transactions that may still spend one of the
-///   fork's `restored_outpoints`. None when the fork has none.
+/// - `spenders`: every transaction the host stores, when the fork has
+///   `restored_outpoints`, and none when it has none. Which of them still
+///   spend such a coin is not for the host to say.
 ///
 /// A host that stores nothing of the wallet, because it was deleted, passes no
 /// rows and still asks: the plan then holds what the wallet named.
@@ -270,6 +276,93 @@ pub unsafe extern "C" fn platform_wallet_plan_chain_fork(
         unspent_outpoints_count,
     });
     PlatformWalletFFIResult::ok()
+}
+
+/// Have a host's store follow a chain fork, as a wallet that runs on it does,
+/// without a wallet. For the tests of a host's store: they reach its rows the
+/// way Rust does, with the plan Rust makes.
+///
+/// Returns 0 when the round is stored, with the transactions that went in
+/// `out_removed`, to be released with `platform_wallet_identifier_array_free`.
+/// `out_follows` is false when the callbacks cannot follow forks, which
+/// returns 0 as well. A failed round returns
+/// `PLATFORM_WALLET_PERSIST_RC_TRANSIENT` or
+/// `PLATFORM_WALLET_PERSIST_RC_CONSTRAINT` when it is classified so, and 1
+/// otherwise.
+///
+/// `persistence` is consumed: its `release_fn` runs before this returns.
+///
+/// # Safety
+/// The callback tables are as for
+/// `platform_wallet_manager_create_with_persistence_extensions`. `wallet_id`
+/// holds 32 readable bytes, each list its count of items, and the out pointers
+/// are writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_test_host_chain_fork(
+    persistence: *const PersistenceCallbacks,
+    declared: *const PersistenceCapabilitiesFFI,
+    extension: *const PersistenceCallbacksExtension,
+    wallet_id: *const u8,
+    height: u32,
+    txids: *const [u8; 32],
+    txids_count: usize,
+    unconfirmed_txids: *const [u8; 32],
+    unconfirmed_txids_count: usize,
+    restored_outpoints: *const OutPointFFI,
+    restored_outpoints_count: usize,
+    out_follows: *mut bool,
+    out_removed: *mut IdentifierArray,
+) -> i32 {
+    const FAILED: i32 = 1;
+    if persistence.is_null()
+        || declared.is_null()
+        || extension.is_null()
+        || wallet_id.is_null()
+        || out_follows.is_null()
+        || out_removed.is_null()
+    {
+        return FAILED;
+    }
+    out_follows.write(false);
+    out_removed.write(IdentifierArray::empty());
+    let persister = host_persister(std::ptr::read(persistence), &*declared, extension);
+    let (Some(txids), Some(unconfirmed_txids), Some(restored_outpoints)) = (
+        items(txids, txids_count),
+        items(unconfirmed_txids, unconfirmed_txids_count),
+        items(restored_outpoints, restored_outpoints_count),
+    ) else {
+        return FAILED;
+    };
+    let parse = |raw: &[[u8; 32]]| {
+        raw.iter()
+            .map(|txid| Txid::from_byte_array(*txid))
+            .collect()
+    };
+    let truncation = ChainTruncation {
+        height,
+        txids: parse(txids),
+        unconfirmed_txids: parse(unconfirmed_txids),
+        restored_outpoints: restored_outpoints.iter().map(OutPoint::from).collect(),
+    };
+    match persister.store_chain_truncation(wallet_id.cast::<[u8; 32]>().read(), &truncation) {
+        Ok(removed) => {
+            out_follows.write(removed.is_some());
+            out_removed.write(IdentifierArray::from_hashes(
+                removed
+                    .iter()
+                    .flatten()
+                    .map(|txid| txid.to_byte_array())
+                    .collect(),
+            ));
+            0
+        }
+        Err(error) => match error.kind() {
+            Some(PersistenceErrorKind::Transient) => PLATFORM_WALLET_PERSIST_RC_TRANSIENT,
+            Some(PersistenceErrorKind::Constraint) => PLATFORM_WALLET_PERSIST_RC_CONSTRAINT,
+            _ => FAILED,
+        },
+    }
 }
 
 #[cfg(test)]
