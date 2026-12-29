@@ -219,13 +219,22 @@ impl PlatformWallet {
 /// The error of a spend proved not to have moved anything, as `proved` words it.
 ///
 /// A consensus refusal a node answered, on arrival or to the result wait, names the reason,
-/// and is returned as it is, so a host still gets its typed error. Any other wait error says
-/// less than the proof does and is kept only as a detail.
+/// and is returned as it is, so a host still gets its typed error. The SDK marks one the wait
+/// reported as unconfirmed, which the proof settles. Any other wait error says less than the
+/// proof does and is kept only as a detail.
 fn proved_failure(
     spend: &CreditSpend,
     answered: Option<dash_sdk::Error>,
     proved: String,
 ) -> PlatformWalletError {
+    let answered = answered.map(|error| match error {
+        dash_sdk::Error::StateTransitionResultUnconfirmed(reported)
+            if carries_consensus_rejection(&reported) =>
+        {
+            *reported
+        }
+        error => error,
+    });
     spend.failure(match answered {
         Some(refusal) if carries_consensus_rejection(&refusal) => refusal,
         Some(error) => {

@@ -361,6 +361,31 @@ async fn should_not_take_a_refusal_the_result_wait_reports_for_one_met_on_arriva
     }
 }
 
+/// The result wait reports a refusal, and a proved read shows the spend in a block with an error.
+/// The spend failed then, so the refusal is its reason, and the caller gets it typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_name_the_refusal_the_result_wait_reported_once_a_block_proves_the_failure() {
+    for transfer in [true, false] {
+        let mut fixture = Fixture::new().await;
+        fixture.expect_balance_on_platform().await;
+        let node = RefusingNode {
+            lost: 1,
+            refuses_waits: true,
+            ..Default::default()
+        };
+        let reads = ScriptedReads::in_block(insufficient_balance_refusal().code(), 0);
+
+        let error = spend_through(&fixture, &node, &reads, transfer)
+            .await
+            .unwrap_err();
+
+        let case = format!("transfer {transfer}: {error:?}");
+        assert_eq!(node.asked(), (2, 1), "{case}");
+        assert!(names_platforms_reason(&error), "{case}");
+        assert!(fixture.wallet.open_operations().is_empty(), "{case}");
+    }
+}
+
 /// The nonce of such a spend is left alone for as long as that of any other spend no node is
 /// known to have admitted: the node that took the first dispatch may still execute it. The look
 /// that finds it unused long enough after gives it away.
