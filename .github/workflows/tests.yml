@@ -377,15 +377,11 @@ jobs:
             --alone test_dashmate_apt_hook.AptHookFrontEndTests.test_should_answer_a_run_without_dashmate_quickly
 
   dashmate-debian-installer:
-    name: Dashmate Debian installer (${{ matrix.distro }})
+    name: Dashmate Debian installer
     needs: changes
     if: ${{ needs.changes.outputs.release-scripts == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        distro: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -398,11 +394,7 @@ jobs:
         with:
           node-version: '24.14.1'
       - name: Exercise gpgv and install the verified archive alongside a signed repository
-        env:
-          DISTRO: ${{ matrix.distro }}
-        run: |
-          docker run --rm -v "$PWD:/source:ro" -v "$(command -v node):/usr/local/bin/node:ro" \
-            "$DISTRO" bash /source/scripts/release/test_dashmate_deb.sh
+        run: bash scripts/release/test_dashmate_installers.sh
 
   # Apart from `changes`, because every Rust, JS and E2E job waits for that one.
   # Same trigger and runner policy as that job.
