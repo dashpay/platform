@@ -125,6 +125,20 @@ impl<'a> WaitParts<'a> {
         }
     }
 
+    /// Refuses `state_after_block` beside anything but a refusal, whether or not the answer
+    /// carries a receipt: a success has the state after its block as its own proof, and an
+    /// answer without a result has no block to be after. The pair of a refusal is checked beside
+    /// its receipt ([`Self::state_of_receipt_block`]), and without one it is refused as a pair
+    /// without a receipt ([`verify_wait_inclusion`]).
+    fn check_state_after_block_is_a_refusals(&self) -> Result<(), Error> {
+        match self.reported {
+            Reported::Proof(_) | Reported::Unproved if self.state_after_block.is_some() => {
+                Err(BlockProofError::RefusalStateIncomplete.into())
+            }
+            Reported::Refusal(_) | Reported::Proof(_) | Reported::Unproved => Ok(()),
+        }
+    }
+
     /// Whether the answer carries a state proof that says something of the transition only
     /// beside a receipt: the state before the block, or a refusal's state after it.
     fn carries_state_around_block(&self) -> bool {
@@ -200,6 +214,52 @@ pub(super) fn check_refusal_state_of_receipt_block(
     check_state_of_receipt_block(block, header, &state)
 }
 
+/// Check that `inclusion`, a receipt a caller verified before (over the exact bytes it
+/// submitted), is the receipt `response` carries: the same chain, height and block time, and
+/// the same result code, result data and fee. Two transactions of one block share the first
+/// three, so a receipt of another transaction of the block is refused by the last three
+/// ([`BlockProofError::InclusionNotOfAnswer`]). It verifies no signature: the caller verified
+/// `inclusion`, and this ties it to what the answer says.
+pub(super) fn check_inclusion_is_the_answers_receipt(
+    response: &WaitForStateTransitionResultResponse,
+    inclusion: &VerifiedTransactionReceipt,
+) -> Result<(), Error> {
+    let wait = wait_parts(response).ok_or(Error::EmptyVersion)?;
+    let receipt = wait
+        .receipt
+        .ok_or(BlockProofError::StateBeforeBlockWithoutReceipt)?;
+    let block = receipt
+        .block_proof
+        .as_ref()
+        .ok_or(BlockProofError::IncompleteReceipt)?;
+    let (header, _) = proof_parts(block)?;
+    if header.chain_id != inclusion.chain_id {
+        return Err(BlockProofError::ReceiptChainMismatch.into());
+    }
+    if header.height != inclusion.height {
+        return Err(BlockProofError::ReceiptHeightMismatch {
+            state: header.height,
+            receipt: inclusion.height,
+        }
+        .into());
+    }
+    let differing = [
+        ("result code", receipt.code != inclusion.code),
+        ("result data", receipt.result_data != inclusion.result_data),
+        ("fee", receipt.gas_used != inclusion.gas_used),
+        (
+            "block time",
+            header_time_ms(header)? != inclusion.block_time_ms,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(field, differs)| differs.then_some(field));
+    match differing {
+        Some(field) => Err(BlockProofError::InclusionNotOfAnswer { field }.into()),
+        None => Ok(()),
+    }
+}
+
 fn wait_parts(response: &WaitForStateTransitionResultResponse) -> Option<WaitParts<'_>> {
     match response.version.as_ref()? {
         Version::V0(wait) => Some(WaitParts {
@@ -260,6 +320,8 @@ pub fn verify_wait_transaction_receipt(
     let Some(wait) = wait_parts(response) else {
         return Ok(None);
     };
+    // A field the answer has no place for is refused with or without a receipt
+    wait.check_state_after_block_is_a_refusals()?;
     let Some(receipt) = wait.receipt else {
         return Ok(None);
     };
@@ -868,6 +930,31 @@ mod tests {
         assert!(inclusion(bare.clone()).unwrap().is_some());
         bare.transaction_receipt = None;
         assert_eq!(inclusion(bare).unwrap(), None);
+    }
+
+    /// A success has the state after its block as its own proof, so `state_after_block` beside
+    /// one is refused whether or not the answer carries a receipt; an ordinary success without a
+    /// receipt is still read as carrying none.
+    #[test]
+    fn should_refuse_a_state_after_the_block_beside_a_success_with_or_without_a_receipt() {
+        let tx = b"submitted";
+        let with_state_after = |mut wait: Wait| {
+            let after = refusal_pair_answer(tx).state_after_block;
+            wait.state_after_block = after;
+            wait
+        };
+        let mut receipt_less = answer(tx, 0);
+        receipt_less.transaction_receipt = None;
+
+        assert!(refusal_state_incomplete(verify(
+            tx,
+            with_state_after(answer(tx, 0))
+        )));
+        assert!(refusal_state_incomplete(verify(
+            tx,
+            with_state_after(receipt_less.clone())
+        )));
+        assert!(matches!(verify(tx, receipt_less), Ok(None)));
     }
 
     /// Without the state before the block, a proof of the receipt's own height is still the

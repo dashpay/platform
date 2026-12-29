@@ -29,7 +29,10 @@
 //! ([`verify_state_transition_refusal_around_verified_inclusion`]). The receipt ties that
 //! pair to the refusal's block as it ties a success's.
 
-use super::wait_receipt::{check_refusal_state_of_receipt_block, VerifiedTransactionReceipt};
+use super::wait_receipt::{
+    check_inclusion_is_the_answers_receipt, check_refusal_state_of_receipt_block,
+    VerifiedTransactionReceipt,
+};
 use super::{
     proof_block_info, proof_query_platform_version, verify_state_transition_proof_outcome,
     verify_wait_transaction_receipt, with_contract_lookup,
@@ -373,6 +376,10 @@ pub struct StateTransitionRefusalAroundBlock {
 /// - a receipt with code 0 ([`BlockProofError::ReceiptResultMismatch`]): that transition
 ///   executed, and its answer is read by
 ///   [`verify_state_transition_result_around_verified_inclusion`];
+/// - an `inclusion` that is not the receipt `response` carries: of another chain, height or
+///   block time, or with another result code, result data or fee, as the receipt of another
+///   transaction of the same block is ([`BlockProofError::ReceiptChainMismatch`],
+///   [`BlockProofError::ReceiptHeightMismatch`], [`BlockProofError::InclusionNotOfAnswer`]);
 /// - one side without the other, or either beside an answer that reports no refusal
 ///   ([`BlockProofError::RefusalStateIncomplete`]);
 /// - a side that does not verify, which fails the pair as a whole.
@@ -433,6 +440,8 @@ where
     // The receipt in the answer is of the block between the two proofs, by block id, as a
     // success's is
     check_refusal_state_of_receipt_block(&response)?;
+    // And the receipt passed in is that receipt, not the one of another transaction of the block
+    check_inclusion_is_the_answers_receipt(&response, &receipt)?;
 
     let Some(Version::V1(wait)) = response.version else {
         // A version 0 answer carries no pair, and was answered above
@@ -974,6 +983,113 @@ mod tests {
         assert!(matches!(
             verification,
             StateBeforeBlockVerification::NotReadable
+        ));
+    }
+
+    /// Two refusals of one block share its chain, height and time. The receipt a caller verified
+    /// for one of them, passed in beside the answer of the other, is not that answer's receipt,
+    /// and the pair is not read beside it; the answer's own receipt is.
+    #[test]
+    fn should_refuse_the_pair_of_one_refusal_beside_the_receipt_of_another_refusal_of_its_block() {
+        use crate::block_proof::fixtures::{owner_answer, state_proofs_around, TestQuorum, CHAIN_ID};
+        use crate::verify_wait_inclusion;
+        use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::TransactionReceipt;
+
+        const HEIGHT: u64 = 42;
+        let first = b"refused first".to_vec();
+        let second = b"refused second".to_vec();
+        let mut block = owner_answer(
+            HEIGHT,
+            &[
+                (first.clone(), 40_001, vec![1], 5),
+                (second.clone(), 40_002, vec![2], 7),
+            ],
+            &[0, 1],
+        );
+        let block_proof = block.proof.take().unwrap();
+        let (before_proof, after_proof) = state_proofs_around(&block_proof);
+        let metadata = |height| ResponseMetadata {
+            height,
+            chain_id: CHAIN_ID.into(),
+            protocol_version: PlatformVersion::latest().protocol_version,
+            ..Default::default()
+        };
+        let answer = |index: usize| {
+            let transaction = &block.transactions[index];
+            let mut answer = refusal(
+                Some(StateBeforeBlockInResponse {
+                    proof: Some(before_proof.clone()),
+                    metadata: Some(metadata(HEIGHT - 1)),
+                }),
+                Some(StateAfterBlockInResponse {
+                    proof: Some(after_proof.clone()),
+                    metadata: Some(metadata(HEIGHT)),
+                }),
+            );
+            let Some(Version::V1(wait)) = &mut answer.version else {
+                unreachable!()
+            };
+            wait.result = Some(WaitV1Result::Error(WaitV1Error {
+                code: transaction.code,
+                ..Default::default()
+            }));
+            wait.transaction_receipt = Some(TransactionReceipt {
+                code: transaction.code,
+                result_data: transaction.result_data.clone(),
+                gas_used: transaction.gas_used,
+                block_proof: Some(block_proof.clone()),
+                transaction_proof: transaction.proof.clone(),
+            });
+            answer
+        };
+        let verified = |bytes: &[u8], index| {
+            verify_wait_inclusion(bytes, &answer(index), &TestQuorum::new())
+                .expect("expected the receipt to verify")
+                .expect("expected the answer to carry the receipt")
+        };
+        let first_inclusion = verified(&first, 0);
+        let second_inclusion = verified(&second, 1);
+        assert_eq!(
+            (first_inclusion.height, &first_inclusion.chain_id),
+            (second_inclusion.height, &second_inclusion.chain_id)
+        );
+
+        // The first refusal's receipt beside the second refusal's answer
+        let result = read_refusal(answer(1), Some(first_inclusion.clone()));
+        assert!(
+            matches!(
+                result,
+                Err(Error::InvalidBlockProof(
+                    BlockProofError::InclusionNotOfAnswer {
+                        field: "result code"
+                    }
+                ))
+            ),
+            "{result:?}"
+        );
+        // Each answer's own receipt is its receipt
+        check_inclusion_is_the_answers_receipt(&answer(1), &second_inclusion)
+            .expect("expected the answer's own receipt to be its receipt");
+        check_inclusion_is_the_answers_receipt(&answer(0), &first_inclusion)
+            .expect("expected the answer's own receipt to be its receipt");
+        // And a receipt that differs in a field the code does not tell apart
+        let mut other_fee = second_inclusion.clone();
+        other_fee.gas_used += 1;
+        assert!(matches!(
+            check_inclusion_is_the_answers_receipt(&answer(1), &other_fee),
+            Err(Error::InvalidBlockProof(
+                BlockProofError::InclusionNotOfAnswer { field: "fee" }
+            ))
+        ));
+        let mut other_time = second_inclusion;
+        other_time.block_time_ms += 1;
+        assert!(matches!(
+            check_inclusion_is_the_answers_receipt(&answer(1), &other_time),
+            Err(Error::InvalidBlockProof(
+                BlockProofError::InclusionNotOfAnswer {
+                    field: "block time"
+                }
+            ))
         ));
     }
 }
