@@ -38,8 +38,9 @@ pub(crate) const UNADMITTED_SETTLE_TIME: Duration = Duration::from_secs(60);
 /// may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastSend {
-    /// It is over: a node answered it with a consensus refusal, or the nonce was already found
-    /// free.
+    /// It is over: a node answered it with a consensus refusal and no dispatch before that one
+    /// may have been delivered ([`SpendAnswer::RefusedOnArrival`]), or the nonce was already
+    /// found free.
     Over,
     /// Whatever the record says of it, judged at this time, in seconds since the Unix epoch.
     AsRecordedAt(u64),
@@ -142,8 +143,8 @@ impl IdentityWallet {
         self.free_nonce_of(operation, LastSend::AsRecordedAt(now))
     }
 
-    /// [`Self::unadmitted_nonce`], right after a node's consensus refusal of `operation` came
-    /// back: its last send is known to be over.
+    /// [`Self::unadmitted_nonce`], right after `operation` was refused on arrival
+    /// ([`SpendAnswer::RefusedOnArrival`]): its last send is known to be over.
     pub(crate) fn refused_nonce(&self, operation: OperationId) -> Option<UnadmittedNonce> {
         self.free_nonce_of(operation, LastSend::Over)
     }

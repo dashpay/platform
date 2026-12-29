@@ -49,6 +49,8 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -75,6 +77,10 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.shielded.UNKNOWN_CONTACT_NOTE
+import org.dashfoundation.example.ui.shielded.fromContactsText
+import org.dashfoundation.example.ui.shielded.leavesPaymentsOut
+import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
@@ -332,8 +338,7 @@ fun DashPayTabScreen(navController: NavHostController) {
 
                         BalanceRow(
                             manager = manager,
-                            walletId = identity.walletId,
-                            identityId = identity.identityId,
+                            identity = identity,
                         )
 
                         UnlockBanner(
@@ -538,9 +543,11 @@ fun DashPayActiveIdentityPicker(
 @Composable
 private fun BalanceRow(
     manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager?,
-    walletId: ByteArray?,
-    identityId: ByteArray,
+    identity: IdentityEntity,
 ) {
+    val walletId = identity.walletId
+    val identityId = identity.identityId
+    val scope = rememberCoroutineScope()
     var receivedDuffs by remember(walletId, identityId) { mutableStateOf(0L) }
     // Re-read after each completed sweep so received funds appear without a
     // screen reopen (the balance is an in-memory Rust snapshot pull-refresh
@@ -557,12 +564,55 @@ private fun BalanceRow(
             0L
         }
     }
+    val container = LocalAppContainer.current
+    val syncPasses by remember {
+        container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
+    val requestsRead = reads.of(ContactRequestReads.Key.of(identity))
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    val received = rememberReceivedPayments(
+        manager.takeIf { container.shieldedService.isAvailable }, walletId, identityId.toHex(), syncPasses, isSyncing,
+        requestsRead, isShieldedBound,
+    )
     FormSection {
         LabeledContent(
             label = "Received from contacts",
             value = formatDuffs(receivedDuffs),
             modifier = Modifier.testTag("dashpay.receivedBalance"),
         )
+        // Credits in the identity's own shielded account, never coins: they
+        // stand on their own and are not added to the line above.
+        val payments = received.received
+        if (payments != null) {
+            LabeledContent(
+                label = "Received privately from contacts",
+                value = fromContactsText(payments),
+                modifier = Modifier.testTag("dashpay.receivedPrivately"),
+            )
+            if (payments.leavesPaymentsOut) {
+                Text(
+                    UNKNOWN_CONTACT_NOTE,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.receivedPrivately.note"),
+                )
+                ReadRequestsButton(
+                    requestsRead,
+                    onRead = { scope.launch { container.refreshContactRequests(identity, manager) } },
+                    testTag = "dashpay.receivedPrivately.readRequests",
+                )
+            }
+        }
+        // Before the wallet is bound there is nothing to read yet, which is no failure
+        received.note?.takeIf { received.failure != null && isShieldedBound }?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("dashpay.receivedPrivately.notRead"),
+            )
+        }
     }
 }
 

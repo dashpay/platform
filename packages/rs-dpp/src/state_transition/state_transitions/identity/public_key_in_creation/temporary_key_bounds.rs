@@ -87,8 +87,10 @@ mod tests {
     fn should_apply_temporary_bounds_only_to_expiring_classical_keys_that_need_an_expiry() {
         let latest = PlatformVersion::latest();
         for (key_type, security_level, applies) in [
-            (KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH, true),
+            (KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH, false),
+            (KeyType::ECDSA_SECP256K1, SecurityLevel::CRITICAL, false),
             (KeyType::ECDSA_P384, SecurityLevel::HIGH, true),
+            (KeyType::ECDSA_P384, SecurityLevel::CRITICAL, true),
             (KeyType::ECDSA_P384, SecurityLevel::MEDIUM, false),
             (KeyType::ML_DSA_65, SecurityLevel::HIGH, false),
         ] {

@@ -114,11 +114,12 @@ async fn should_wait_for_the_result_when_a_refusal_follows_a_dispatch_that_may_h
 
             assert_eq!(waited, first_times_out, "{case}");
             match answer {
-                Ok(answer) => {
+                SpendAnswer::Waited(result) => {
                     assert!(first_times_out, "{case}");
-                    assert_eq!(answer.payer_balance(), Some(BALANCE_AFTER), "{case}");
+                    let balance = result.expect("a result").payer_balance();
+                    assert_eq!(balance, Some(BALANCE_AFTER), "{case}");
                 }
-                Err(error) => {
+                SpendAnswer::RefusedOnArrival(error) => {
                     assert!(!first_times_out, "{case}: {error:?}");
                     assert!(error.is_definite_consensus_refusal(), "{case}: {error:?}");
                 }

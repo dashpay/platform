@@ -30,9 +30,9 @@ mod wallet_accounting;
 pub(crate) use changeset::account_address_pool_entries;
 pub use changeset::{
     upsert_pending_contact_crypto, AccountAddressPoolEntry, AccountRegistrationEntry,
-    AssetLockChangeSet, AssetLockEntry, AssetLockRecipient, ContactChangeSet, ContactRequestEntry,
-    CoreChangeSet, DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry,
-    DpnsNameStateKey, HighestUsedIndexes, IdentityChangeSet, IdentityEntry,
+    AssetLockChangeSet, AssetLockEntry, AssetLockRecipient, ChainTruncation, ContactChangeSet,
+    ContactRequestEntry, CoreChangeSet, DpnsNameSaleStatus, DpnsNameStateChangeSet,
+    DpnsNameStateEntry, DpnsNameStateKey, HighestUsedIndexes, IdentityChangeSet, IdentityEntry,
     IdentityKeyDerivationIndices, IdentityKeyEntry, IdentityKeysChangeSet, InvitationChangeSet,
     InvitationEntry, InvitationStatus, KeyDerivationBreadcrumb, KeyWithBreadcrumb,
     PendingContactCrypto, PendingContactCryptoKey, PendingContactCryptoKind,

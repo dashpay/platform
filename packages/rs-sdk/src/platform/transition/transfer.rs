@@ -214,8 +214,8 @@ impl TransferToIdentityWithWaitResult for Identity {
 mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
-        PutFixture, StateBefore,
+        assert_answered_wait, assert_refused_with_receipt, expect_executed, expect_refused,
+        verify_receipts_of_test_quorum, CountingSigner, PutFixture, StateBefore,
     };
     use crate::SdkBuilder;
     use dpp::identity::accessors::IdentitySettersV0;
@@ -388,5 +388,70 @@ mod wait_result_tests {
 
         assert_eq!(waited.value, (SENDER_AFTER, RECIPIENT_BEFORE + AMOUNT));
         assert_answered_wait(&waited, None);
+    }
+
+    /// An SDK whose transfer is answered as a node that saw Platform refuse it in its block,
+    /// charging for it, answers ([`expect_refused`]).
+    async fn refused_transfer(identity: &Identity, key: &IdentityPublicKey) -> Sdk {
+        let nonce = sdk(identity)
+            .await
+            .get_identity_nonce(identity.id(), true, PutFixture::settings())
+            .await
+            .expect("a nonce");
+        let prepared = IdentityCreditTransferTransition::try_from_identity(
+            identity,
+            recipient_id(),
+            AMOUNT,
+            0,
+            CountingSigner::default(),
+            Some(key),
+            nonce,
+            PlatformVersion::latest(),
+            None,
+        )
+        .await
+        .expect("the transfer is signed");
+        let mut sdk = sdk(identity).await;
+        expect_refused(&mut sdk, &prepared).await;
+        sdk
+    }
+
+    /// A payment out of an identity's credits is not among the kinds whose paid refusal
+    /// settles: the plain transfer and its `_with_wait_result` twin both stay unconfirmed, and
+    /// keep the receipt the answer carried inside that error.
+    #[tokio::test]
+    async fn should_keep_the_receipt_of_a_refused_transfer_in_its_unconfirmed_error() {
+        let (identity, key) = sender_with_transfer_key();
+        for with_wait_result in [true, false] {
+            let sdk = refused_transfer(&identity, &key).await;
+            let error = if with_wait_result {
+                identity
+                    .transfer_credits_with_wait_result(
+                        &sdk,
+                        recipient_id(),
+                        AMOUNT,
+                        Some(&key),
+                        CountingSigner::default(),
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                identity
+                    .transfer_credits(
+                        &sdk,
+                        recipient_id(),
+                        AMOUNT,
+                        Some(&key),
+                        CountingSigner::default(),
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            }
+            .expect_err("the transfer is refused in its block");
+
+            assert_refused_with_receipt(&error, false);
+        }
     }
 }

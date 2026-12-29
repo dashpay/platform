@@ -5,18 +5,15 @@ use dash_sdk::dapi_client::{
     DapiClientError, DumpData, ExecutionError, ExecutionResponse, ExecutionResult,
 };
 use dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse;
-use dash_sdk::dapi_grpc::tonic::metadata::{MetadataMap, MetadataValue};
-use dash_sdk::dapi_grpc::tonic::{Code, Status};
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::outcome::TransitionOutcome;
 use dpp::consensus::ConsensusError;
-use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::v15::PROTOCOL_VERSION_15;
-use dpp::version::PlatformVersion;
 
+use crate::broadcast_outcome::test_sdks::refusal_status;
 use crate::outbox::now;
 use crate::outbox::record::{Attempt, DispatchState, NewOperation, OperationId, PendingOperation};
 use crate::outbox::resolve::OutcomeSource;
@@ -161,17 +158,8 @@ type BroadcastAnswer = ExecutionResult<BroadcastStateTransitionResponse, DapiCli
 
 /// A node's answer to a broadcast it refuses with `refusal`, as it arrives.
 pub(crate) fn consensus_refusal(refusal: &ConsensusError) -> BroadcastAnswer {
-    let bytes = refusal
-        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
-        .expect("a serialized refusal");
-    let mut metadata = MetadataMap::new();
-    metadata.insert_bin(
-        "dash-serialized-consensus-error-bin",
-        MetadataValue::from_bytes(&bytes),
-    );
-    let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
     Err(ExecutionError {
-        inner: DapiClientError::Transport(TransportError::Grpc(status)),
+        inner: DapiClientError::Transport(TransportError::Grpc(refusal_status(refusal))),
         possibly_accepted: false,
         retries: 0,
         address: None,

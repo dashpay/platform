@@ -2,24 +2,16 @@
 //! and scripted proved reads.
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::platform::documents::document_query::DocumentQuery;
-use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
-use dash_sdk::platform::{DataContract, Document};
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::address_funds::AddressWitness;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
-use dpp::document::DocumentV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES;
 use dpp::identity::signer::Signer;
 use dpp::identity::PartialIdentity;
-use dpp::platform_value::{platform_value, Value};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::system_data_contracts::withdrawals_contract;
-use dpp::system_data_contracts::withdrawals_contract::v1::document_types::withdrawal;
-use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 
@@ -32,8 +24,8 @@ use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::{transfer_public_key, MismatchedStoredKeys};
-use crate::wallet::identity::network::{CreditSpend, SentCreditSpend, WaitedResult};
-use crate::wallet::platform_wallet::identity_withdrawal::withdrawal_document_id;
+use crate::wallet::identity::network::{CreditSpend, SentCreditSpend, SpendAnswer, WaitedResult};
+use crate::wallet::platform_wallet::identity_withdrawal::tests::expect_withdrawal_document;
 
 pub(crate) const AMOUNT: u64 = 30_000_000;
 /// The nonce Platform holds for the identity; its next transition signs the next one.
@@ -162,6 +154,23 @@ impl Fixture {
         reads: &ScriptedReads,
         waited: Result<Option<(u64, ResponseMetadata)>, dash_sdk::Error>,
     ) -> WalletResult<()> {
+        let waited = waited.map(|proved| self.waited_for_withdrawal(proved));
+        self.withdraw_answered(reads, SpendAnswer::Waited(waited))
+            .await
+    }
+
+    /// The withdrawal with its real steps, the first node it reaches refusing it for the
+    /// identity's balance and the proved reads answering as `reads`.
+    pub(crate) async fn withdraw_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+        let refusal = SpendAnswer::RefusedOnArrival(insufficient_balance());
+        self.withdraw_answered(reads, refusal).await
+    }
+
+    async fn withdraw_answered(
+        &self,
+        reads: &ScriptedReads,
+        answer: SpendAnswer,
+    ) -> WalletResult<()> {
         let identity = self.wallet.identity();
         self.wallet
             .spend_identity_credits_with(
@@ -180,7 +189,7 @@ impl Fixture {
                         .await?;
                     Ok(SentCreditSpend {
                         operation: sent.operation,
-                        waited: waited.map(|proved| self.waited_for_withdrawal(proved)),
+                        answer,
                     })
                 },
             )
@@ -215,6 +224,22 @@ impl Fixture {
         reads: &ScriptedReads,
         waited: Result<WaitedResult, dash_sdk::Error>,
     ) -> WalletResult<()> {
+        self.transfer_answered(reads, SpendAnswer::Waited(waited))
+            .await
+    }
+
+    /// The credit transfer with its real steps, the first node it reaches refusing it for the
+    /// identity's balance and the proved reads answering as `reads`.
+    pub(crate) async fn transfer_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+        let refusal = SpendAnswer::RefusedOnArrival(insufficient_balance());
+        self.transfer_answered(reads, refusal).await
+    }
+
+    async fn transfer_answered(
+        &self,
+        reads: &ScriptedReads,
+        answer: SpendAnswer,
+    ) -> WalletResult<()> {
         let identity = self.wallet.identity();
         self.wallet
             .spend_identity_credits_with(
@@ -233,7 +258,7 @@ impl Fixture {
                         .await?;
                     Ok(SentCreditSpend {
                         operation: sent.operation,
-                        waited,
+                        answer,
                     })
                 },
             )
@@ -252,47 +277,16 @@ impl Fixture {
             .expect("resolved")
     }
 
-    /// Platform proves the withdrawal's document as `document`, or that there is none.
+    /// Platform proves the withdrawal's document, with `amount`, or that there is none.
     pub(crate) async fn expect_withdrawal_document(&mut self, amount: Option<u64>) {
-        let contract =
-            load_system_data_contract(SystemDataContract::Withdrawals, PlatformVersion::latest())
-                .unwrap();
-        self.sdk
-            .mock()
-            .expect_fetch::<DataContract, Identifier>(
-                withdrawals_contract::ID,
-                Some(contract.clone()),
-            )
-            .await
-            .unwrap();
-        let id = withdrawal_document_id(&self.identity_id, NONCE_ON_PLATFORM + 1, &output_script());
-        let document = amount.map(|amount| {
-            Document::from(DocumentV0 {
-                id,
-                owner_id: self.identity_id,
-                properties: platform_value!({
-                    "amount": amount,
-                    "coreFeePerByte": DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
-                    "pooling": 0u8,
-                    "outputScript": Value::Bytes(output_script().to_bytes()),
-                    "status": 0u8,
-                })
-                .into_btree_string_map()
-                .expect("a map"),
-                revision: Some(1),
-                created_at: Some(1_700_000_000_000),
-                updated_at: Some(1_700_000_000_000),
-                ..Default::default()
-            })
-        });
-        let query = DocumentQuery::new(contract, withdrawal::NAME)
-            .unwrap()
-            .with_document_id(&id);
-        self.sdk
-            .mock()
-            .expect_fetch::<Document, DocumentQuery>(query, document)
-            .await
-            .unwrap();
+        expect_withdrawal_document(
+            &mut self.sdk,
+            self.identity_id,
+            NONCE_ON_PLATFORM + 1,
+            &output_script(),
+            amount,
+        )
+        .await;
     }
 
     /// Platform proves the identity's balance after the withdrawal.

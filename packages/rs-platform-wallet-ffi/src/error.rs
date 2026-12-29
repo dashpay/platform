@@ -735,12 +735,14 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::AssetLockNotChainLocked`. The asset lock
     /// cannot be used yet: its transaction has not reached the queried node,
     /// or it needs a ChainLock proof and is not chain-locked yet. Produced
-    /// today by the DashPay invitation claim. The result's class says when:
-    /// `NotSent` and retryable before the claim was built (retry once the lock
-    /// propagates or is chain-locked), `MaybeSent` and not retryable when the
-    /// claim was submitted with its islock proof and refused (stale islock,
-    /// input cap, or a size verdict that may be a node's): it may have been
-    /// sent, so check the invitation's identity before claiming again.
+    /// today by the DashPay invitation claim and by
+    /// `platform_wallet_invitation_link`. The result's class says when:
+    /// `NotSent` and retryable before the claim was built, and always for the
+    /// link (retry once the lock propagates or is chain-locked), `MaybeSent`
+    /// and not retryable when the claim was submitted with its islock proof
+    /// and refused (stale islock, input cap, or a size verdict that may be a
+    /// node's): it may have been sent, so check the invitation's identity
+    /// before claiming again.
     ErrorAssetLockNotChainLocked = 66,
 
     /// Maps `PlatformWalletError::PrivateContactRequestNeedsPrivateReply`:
@@ -1507,9 +1509,10 @@ pub enum PlatformWalletFFIResultCode {
     /// with what takes it further. The host shows them and lets the user
     /// resume one, or pay with a new lock after a warning that both may be
     /// paid: it then passes each lock to
-    /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again.
-    /// That call is a new payment. It is refused again for a lock that became
-    /// unfinished meanwhile.
+    /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again,
+    /// unless a lock turns out to be used (24): see there. That call is a new
+    /// payment. It is refused again for a lock that became unfinished
+    /// meanwhile.
     ///
     /// Returned by `platform_wallet_register_identity_with_funding_signer`,
     /// `platform_wallet_top_up_identity_with_funding_signer` and
@@ -4622,6 +4625,7 @@ mod tests {
                 code: 40706,
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             })
         };
         for error in [
@@ -4674,6 +4678,7 @@ mod tests {
                 code: 40706,
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             })
         };
         let cases = [
@@ -6026,6 +6031,7 @@ mod tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 

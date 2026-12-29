@@ -5693,11 +5693,11 @@ extension ManagedPlatformWallet {
 
     /// The bounds the network holds a temporary classical key to, as
     /// `temporaryClassicalKeyBounds()` reports them (a temporary classical
-    /// key as dpp defines one, such as a login key shared with another
-    /// device). Both values come from Rust, which reads them from the
-    /// tables of the protocol version the network runs; `nil` means the
-    /// network holds such a key to no bound of that kind (before protocol
-    /// version 16).
+    /// key as dpp defines one: an ECDSA P-384 key above MEDIUM with an
+    /// expiry; an ECDSA secp256k1 key with an expiry is not one). Both values
+    /// come from Rust, which reads them from the tables of the protocol
+    /// version the network runs; `nil` means the network holds such a key to
+    /// no bound of that kind (before protocol version 16).
     public struct TemporaryClassicalKeyBounds: Equatable, Sendable {
         /// Longest the key may last, in milliseconds, counted from the time
         /// of the block that adds the key or moves its expiry.

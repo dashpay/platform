@@ -394,10 +394,7 @@ async fn should_close_a_refused_transfer_whose_nonce_the_wallets_withdrawal_used
     for code in [0, 40_000] {
         let mut fixture = Fixture::new().await;
         fixture
-            .transfer_with(
-                &ScriptedReads::answering(still_possible()),
-                Err(insufficient_balance()),
-            )
+            .transfer_refused(&ScriptedReads::answering(still_possible()))
             .await
             .unwrap_err();
         let refused = fixture.wallet.pending_operation();

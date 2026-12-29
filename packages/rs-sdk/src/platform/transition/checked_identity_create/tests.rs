@@ -131,12 +131,16 @@ async fn should_check_temporary_bounds_before_creating_an_identity() {
             .unwrap();
     sdk.mock_verified_block_time(now).unwrap();
     let mut identity = identity_with_master_key(KeyType::SLH_DSA_SHA2_128S);
+    // An ECDSA_P384 key above MEDIUM may be added only with an expiry, so it is a temporary
+    // classical key. An ECDSA_SECP256K1 key may be added without one and is not.
     let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 1,
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::HIGH,
-        key_type: KeyType::ECDSA_SECP256K1,
-        data: vec![2; 33].into(),
+        key_type: KeyType::ECDSA_P384,
+        data: ecdsa_p384::public_key_from_private_key(&[3; 48])
+            .unwrap()
+            .into(),
         ..Default::default()
     });
     identity.add_public_key(key.clone().with_limits(Some(10), Some(latest)));
@@ -211,6 +215,7 @@ async fn should_refuse_an_expiring_key_before_protocol_version_14() {
 
 #[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
 #[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "secp256k1 high")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
 #[tokio::test]
@@ -248,6 +253,7 @@ async fn should_check_expiry_on_create_even_without_temporary_bounds(
 
 #[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
 #[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "secp256k1 high")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
 #[tokio::test]

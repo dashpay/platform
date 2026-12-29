@@ -12,7 +12,7 @@ use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::kind::{ApplyError, DurablyApplied};
 use crate::outbox::record::OperationState;
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
-use crate::wallet::identity::network::{unconfirmed, CreditSpend, SentCreditSpend};
+use crate::wallet::identity::network::{unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer};
 use crate::WalletResult;
 
 impl PlatformWallet {
@@ -46,16 +46,19 @@ impl PlatformWallet {
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
-        let SentCreditSpend { operation, waited } = send(signed).await?;
+        let SentCreditSpend { operation, answer } = send(signed).await?;
 
         // The same proved reads a restart resolves the record from. The proof of the result
         // wait decides nothing: it shows the identity's balance, not that this transition
         // executed. The receipt that can come with it does show that.
-        let proof = waited.as_ref().ok().map(|waited| WaitProof {
-            result: &waited.result,
-            metadata: &waited.metadata,
-            receipt: waited.receipt,
-        });
+        let proof = match &answer {
+            SpendAnswer::Waited(Ok(waited)) => Some(WaitProof {
+                result: &waited.result,
+                metadata: &waited.metadata,
+                receipt: waited.receipt,
+            }),
+            SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => None,
+        };
         let resolved = self.outbox().resolve(source, self, operation, proof).await;
         let nonce_proved_unused = matches!(resolved, Ok(Resolution::StillPossible));
         let noun = spend.noun();
@@ -80,7 +83,7 @@ impl PlatformWallet {
             ) => {
                 return Err(proved_failure(
                     &spend,
-                    waited.err(),
+                    answer.into_error(),
                     format!(
                         "the {noun} was included in block {height} with error code {code}; \
                          its fee was paid and {}",
@@ -91,7 +94,7 @@ impl PlatformWallet {
             Ok(Resolution::Closed(OperationState::CannotLand { .. })) => {
                 return Err(proved_failure(
                     &spend,
-                    waited.err(),
+                    answer.into_error(),
                     format!("the {noun} did not execute and no longer can"),
                 ));
             }
@@ -115,11 +118,11 @@ impl PlatformWallet {
                 tracing::warn!(%operation, %error, "a {noun} could not be resolved yet");
             }
         }
-        match waited {
+        match answer {
             // The node answered the wait, and no proved read shows the transition yet (a node
             // behind the block). The wait's proof shows the identity's balance, which is
             // stored, not that this transition executed: the outcome is still unconfirmed.
-            Ok(waited) => {
+            SpendAnswer::Waited(Ok(waited)) => {
                 if let Some(balance) = waited.payer_balance() {
                     let lifecycle = self.core().generation_payment_guard().await;
                     if self.core().is_current_generation().await {
@@ -138,7 +141,7 @@ impl PlatformWallet {
                      executed"
                 ))))
             }
-            Err(refusal) if carries_consensus_rejection(&refusal) => {
+            SpendAnswer::RefusedOnArrival(refusal) => {
                 // The node's word is no proof, so the record keeps its hold. What ends the hold
                 // is the nonce being used, and the identity's next transition is offered it.
                 if nonce_proved_unused {
@@ -148,7 +151,9 @@ impl PlatformWallet {
                 }
                 Err(spend.failure(refusal))
             }
-            Err(error) => Err(unconfirmed(error)),
+            // A refusal the wait reported is unconfirmed like any other failed wait: another
+            // node may hold the spend.
+            SpendAnswer::Waited(Err(error)) => Err(unconfirmed(error)),
         }
     }
 
@@ -213,15 +218,15 @@ impl PlatformWallet {
 
 /// The error of a spend proved not to have moved anything, as `proved` words it.
 ///
-/// A consensus refusal the result wait answered names the reason, and is returned as it is,
-/// so a host still gets its typed error. Any other wait error says less than the proof does
-/// and is kept only as a detail.
+/// A consensus refusal a node answered, on arrival or to the result wait, names the reason,
+/// and is returned as it is, so a host still gets its typed error. Any other wait error says
+/// less than the proof does and is kept only as a detail.
 fn proved_failure(
     spend: &CreditSpend,
-    waited: Option<dash_sdk::Error>,
+    answered: Option<dash_sdk::Error>,
     proved: String,
 ) -> PlatformWalletError {
-    spend.failure(match waited {
+    spend.failure(match answered {
         Some(refusal) if carries_consensus_rejection(&refusal) => refusal,
         Some(error) => {
             dash_sdk::Error::Generic(format!("{proved} (the result wait answered: {error})"))

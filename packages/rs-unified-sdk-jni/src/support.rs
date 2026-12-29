@@ -510,12 +510,24 @@ pub fn throw_sdk_exception(env: &mut JNIEnv, code: i32, message: &str) {
     });
 }
 
-/// Throw `DashSDKException(code, message, consensusCode, consensusKind, consensusDetail)` for
-/// a failure that is a consensus rejection. `consensus_kind` is the
+/// The JNI descriptor of the Kotlin `DashSDKException` constructor an
+/// rs-sdk-ffi error with a consensus rejection or a refusal receipt is thrown
+/// through: code, message, consensus code, consensus kind, optional consensus
+/// detail and optional refusal receipt JSON. Kotlin's constructor
+/// `(Int, String, Int, Int, String?, String?)` must keep this order; a
+/// mismatch fails only at runtime, in `FfiSmokeTest`.
+pub(crate) const CONSENSUS_EXCEPTION_SIGNATURE: &str =
+    "(ILjava/lang/String;IILjava/lang/String;Ljava/lang/String;)V";
+
+/// Throw `DashSDKException(code, message, consensusCode, consensusKind, consensusDetail,
+/// refusalReceipt)` for a failure that is a consensus rejection or carries the
+/// verified receipt of a refusal (`consensus_code` 0 when it carries only the
+/// receipt). `consensus_kind` is the
 /// discriminant of either FFI's kind (`PlatformWalletFFIConsensusErrorKind`
 /// or rs-sdk-ffi's `DashSDKConsensusErrorKind`, held equal by the drift guard
 /// at the top of this module), which Kotlin's `ConsensusErrorKind.fromNative`
-/// decodes. Same `RuntimeException` fallback as [`throw_sdk_exception`].
+/// decodes. `refusal_receipt` is rs-sdk-ffi's receipt JSON, passed as it is.
+/// Same `RuntimeException` fallback as [`throw_sdk_exception`].
 pub fn throw_sdk_consensus_exception(
     env: &mut JNIEnv,
     code: i32,
@@ -523,6 +535,7 @@ pub fn throw_sdk_consensus_exception(
     consensus_code: u32,
     consensus_kind: jint,
     detail: Option<&str>,
+    refusal_receipt: Option<&str>,
 ) {
     // Consensus codes top out in the 40000s, far inside a `jint`; one that
     // somehow is not goes out as `jint::MAX` rather than wrapping negative.
@@ -530,15 +543,17 @@ pub fn throw_sdk_consensus_exception(
     throw_built_sdk_exception(env, message, |env| {
         let jmsg = env.new_string(message)?;
         let detail = java_detail(env, detail)?;
+        let receipt = java_detail(env, refusal_receipt)?;
         env.new_object(
             SDK_EXCEPTION_CLASS,
-            "(ILjava/lang/String;IILjava/lang/String;)V",
+            CONSENSUS_EXCEPTION_SIGNATURE,
             &[
                 code.into(),
                 (&jmsg).into(),
                 consensus_code.into(),
                 consensus_kind.into(),
                 (&detail).into(),
+                (&receipt).into(),
             ],
         )
     });

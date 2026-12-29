@@ -1,6 +1,6 @@
 //! FFI bindings for DashPay invitations (DIP-13 sub-feature 3').
 //!
-//! Two entry points wrap
+//! Three entry points wrap
 //! [`IdentityWallet`](platform_wallet::IdentityWallet)'s invitation flow:
 //!
 //! - [`platform_wallet_create_invitation`] (inviter) — fund a one-time
@@ -11,13 +11,15 @@
 //!   twice — as the asset-lock signer (funding-input + credit-output
 //!   signatures) and, wrapped as a [`ContactCryptoProvider`], to export the
 //!   voucher private key at the path-gated invitation sub-feature.
+//! - [`platform_wallet_invitation_link`] (inviter) — make that link again from
+//!   the tracked voucher lock, with the same resolver handle.
 //! - [`platform_wallet_claim_invitation`] (invitee) — parse the link and
 //!   register a NEW identity for the invitee funded by the imported voucher.
 //!   The invitee's own identity keys are signed by the supplied `SignerHandle`;
 //!   the asset-lock's outer signature uses the imported raw voucher key, so no
 //!   Core-side resolver signer is needed here.
 //!
-//! The link returned by create **contains the plaintext voucher key** — it is a
+//! The link the inviter's two return **contains the plaintext voucher key** — it is a
 //! bearer credential. Callers MUST NOT log or persist it (mirrors the treatment
 //! of the auto-accept `dapk` URI in [`crate::dashpay`]).
 //!
@@ -25,7 +27,7 @@
 //! [`crate::identity_registration_funded_with_signer`] (signer-handle `usize`
 //! round-trip, `block_on_worker`, `MANAGED_IDENTITY_STORAGE` insert).
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
 use dpp::identity::accessors::IdentityGettersV0;
@@ -215,6 +217,12 @@ unsafe fn invitation_amount_check_inner(
 /// [`crate::platform_wallet_string_free`]) and the funding outpoint to
 /// `*out_outpoint`. **The URI embeds the bearer voucher key — never log it.**
 ///
+/// The invitation is stored with its voucher lock before the funding transaction is sent, so an
+/// invitation that was paid for is among the stored ones. A `LockHeld` failure names the voucher
+/// lock: make its link with [`platform_wallet_invitation_link`]. After a `MaybeSent` one, look for
+/// the invitation among the stored ones before creating another: it may be there. `NotSent`, and
+/// an argument or a handle refused here (`Unknown`), left nothing stored and sent nothing.
+///
 /// # Safety
 /// - `inviter_identity_id` is either null or points to 32 readable bytes (the
 ///   `*const u8` identity-id convention shared with `read_identifier` /
@@ -383,30 +391,153 @@ unsafe fn platform_wallet_create_invitation_inner(
         *out_outpoint = OutPointFFI::from(&invitation.out_point);
     }
 
-    // The URI is a secret (embeds the voucher key). Do NOT log it — the error
-    // path below only reports the fixed interior-NUL message, never the URI.
-    let c_uri = match std::ffi::CString::new(invitation.uri) {
-        Ok(c) => c,
-        Err(_) => {
-            return voucher_handoff_failure(
-                &asset_locks,
-                invitation.out_point,
-                PlatformWalletFFIResult::from(
-                    "invitation URI contained an interior NUL".to_string(),
-                ),
-            )
+    hand_back_link(&asset_locks, invitation.out_point, invitation.uri, out_uri)
+}
+
+/// Write `uri`, the link of the voucher at `out_point`, to `*out_uri`.
+///
+/// The URI is a secret (it embeds the voucher key): never logged, and the failure here reports
+/// only a fixed message, not the URI.
+///
+/// # Safety
+/// `out_uri` must be valid for writes.
+unsafe fn hand_back_link(
+    asset_locks: &AssetLockManager<SpvBroadcaster>,
+    out_point: dashcore::OutPoint,
+    uri: String,
+    out_uri: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    match CString::new(uri) {
+        Ok(uri) => {
+            *out_uri = uri.into_raw();
+            PlatformWalletFFIResult::ok()
         }
-    };
-    unsafe {
-        *out_uri = c_uri.into_raw();
+        Err(_) => voucher_handoff_failure(
+            asset_locks,
+            out_point,
+            PlatformWalletFFIResult::from("invitation URI contained an interior NUL".to_string()),
+        ),
     }
-    PlatformWalletFFIResult::ok()
+}
+
+/// Make the link of an invitation this wallet funded again, from its voucher lock at `out_point`
+/// (`IdentityWallet::invitation_link`), for a host that lost the link
+/// [`platform_wallet_create_invitation`] returned or never got it. Nothing of the link is stored,
+/// so every call derives it anew, with `core_signer_handle`. It carries no inviter, and may carry
+/// a ChainLock proof instead of the InstantSend lock.
+///
+/// A voucher whose funding transaction was never sent, or has no proof yet, is resumed first: the
+/// transaction is sent and the call waits for its proof, for minutes at most, so call it off the
+/// main thread.
+///
+/// On success writes the link to `*out_uri` (heap C string; release with
+/// [`crate::platform_wallet_string_free`]) and to `*out_state_checked` whether Platform proved
+/// that the voucher is not used up, so that it can still be claimed. A claim Platform refused may
+/// have taken part of it: it then holds less than the invitation's amount. `false` means that
+/// Platform did not say (it was not reached, or does not serve the question yet): the voucher may
+/// already be used, so tell the user.
+/// **The URI embeds the bearer voucher key — never log it.**
+///
+/// Errors, none of which makes a link: `ErrorNullPointer`, `NotFound` for an unknown wallet
+/// handle, `ErrorWalletOperation` inside a Tokio runtime, `ErrorAssetLockAlreadyConsumed` for a
+/// voucher that was claimed or reclaimed, `ErrorAssetLockNotTracked` for a lock the wallet does
+/// not track (a used one may no longer be), `ErrorAssetLockFundingMismatch` for a lock that is no
+/// voucher, `ErrorAssetLockNotChainLocked` for a voucher rebuilt from the chain whose funding
+/// transaction is not ChainLocked yet (ask again later), and `ErrorUnknown` where
+/// [`platform_wallet_create_invitation`] would refuse too: a voucher above
+/// [`platform_wallet_invitation_max_duffs`], or a host whose persistence lacks what it requires
+/// (the message names it), which could hand out the same voucher key twice.
+///
+/// # Safety
+/// - `out_point` must point to a readable `OutPointFFI`; the caller retains ownership.
+/// - `core_signer_handle` must be a valid, non-destroyed `*mut MnemonicResolverHandle` produced
+///   by [`crate::dash_sdk_mnemonic_resolver_create`]. The caller retains ownership.
+/// - `out_uri` and `out_state_checked` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_invitation_link(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_uri: *mut *mut c_char,
+    out_state_checked: *mut bool,
+) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after a resumed
+    // voucher reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("invitation link", || {
+        platform_wallet_invitation_link_inner(
+            wallet_handle,
+            out_point,
+            core_signer_handle,
+            out_uri,
+            out_state_checked,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_invitation_link`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+unsafe fn platform_wallet_invitation_link_inner(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_uri: *mut *mut c_char,
+    out_state_checked: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_uri);
+    check_ptr!(out_state_checked);
+    // FFI-safe sentinels before any fallible work.
+    *out_uri = std::ptr::null_mut();
+    *out_state_checked = false;
+    check_ptr!(out_point);
+    check_ptr!(core_signer_handle);
+    if let Err(result) = ensure_not_on_runtime("invitation link") {
+        return result;
+    }
+
+    let out_point = dashcore::OutPoint {
+        txid: dashcore::Txid::from_byte_array((*out_point).txid),
+        vout: (*out_point).vout,
+    };
+    // Through `usize`, so that the future is `Send`.
+    let core_signer_addr = core_signer_handle as usize;
+    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
+        (
+            wallet.identity().clone(),
+            wallet.asset_locks().clone(),
+            wallet.wallet_id(),
+            wallet.network(),
+        )
+    });
+    let (identity_wallet, asset_locks, wallet_id, network) = unwrap_option_or_return!(option);
+    let result = block_on_worker(async move {
+        // SAFETY: see the fn-level safety doc — the caller keeps the handle alive for the
+        // duration of this call.
+        let provider = unsafe {
+            resolver_contact_crypto_provider(
+                core_signer_addr as *mut MnemonicResolverHandle,
+                wallet_id,
+                network,
+            )
+        };
+        identity_wallet.invitation_link(&out_point, &provider).await
+    });
+    let link = unwrap_result_or_return!(result);
+    let handed_back = hand_back_link(&asset_locks, out_point, link.uri, out_uri);
+    if handed_back.code == PlatformWalletFFIResultCode::Success {
+        *out_state_checked = link.state_checked;
+    }
+    handed_back
 }
 
 /// Stamp `failure`, an invitation whose voucher was funded and recorded but
 /// whose link could not be handed back, with the class the wallet gives that
 /// failure ([`AssetLockManager::handoff_failure`]): `MaybeSent`, naming no
-/// lock, never retryable, so the host reclaims that voucher from its Sent
+/// lock, never retryable, so the host goes to that voucher in its Sent
 /// invitations instead of funding a new one. Code and message stay
 /// `failure`'s.
 fn voucher_handoff_failure(
@@ -967,10 +1098,22 @@ pub unsafe extern "C" fn platform_wallet_parse_invitation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
     use dashcore::ecdsa::EcdsaSecretKey;
     use dashcore::{Network, PrivateKey};
+    use dpp::asset_lock::StoredAssetLockInfo;
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+    use dpp::prelude::AssetLockProof;
     use dpp::version::PlatformVersion;
-    use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+    use platform_wallet::changeset::PersistenceCapabilities;
+    use platform_wallet::test_support::{
+        test_platform_wallet_manager_on, NoopTestPersister, RecordingPersister,
+    };
+    use platform_wallet::{
+        AssetLockFundingType, AssetLockStatus, PlatformWallet, TrackedAssetLock,
+    };
     use std::sync::Arc;
 
     // Marshalling-boundary coverage. The invitation codec and claim semantics
@@ -985,7 +1128,6 @@ mod tests {
     #[test]
     fn should_name_no_voucher_lock_when_the_link_cannot_be_handed_back() {
         use platform_wallet::test_support::test_platform_wallet_manager;
-        use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
 
         let tracked = dashcore::OutPoint {
             txid: dashcore::Txid::from_byte_array([5; 32]),
@@ -1055,6 +1197,207 @@ mod tests {
             crate::error::platform_wallet_ffi_result_free(&mut held);
             crate::error::platform_wallet_ffi_result_free(&mut gone);
         }
+    }
+
+    /// The lock at `[funding_type; 32]:0` in `wallet`, paid to the first address of the wallet's
+    /// invitation account and proved by a ChainLock.
+    async fn track_voucher_like_lock(
+        wallet: &PlatformWallet,
+        funding_type: AssetLockFundingType,
+    ) -> dashcore::OutPoint {
+        let out_point = dashcore::OutPoint {
+            txid: dashcore::Txid::from_byte_array([funding_type as u8; 32]),
+            vout: 0,
+        };
+        let mut wallets = wallet.wallet_manager().write().await;
+        let info = wallets
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .expect("wallet registered");
+        let voucher_address = info
+            .core_wallet
+            .accounts
+            .identity_invitation
+            .as_ref()
+            .expect("the invitation account")
+            .managed_account_type()
+            .address_pools()[0]
+            .address_at_index(0)
+            .expect("the first voucher address");
+        let transaction = dashcore::Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: Some(TransactionPayload::AssetLockPayloadType(
+                AssetLockPayload::new(vec![dashcore::TxOut {
+                    value: 1_000_000,
+                    script_pubkey: voucher_address.script_pubkey(),
+                }]),
+            )),
+        };
+        info.tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: None,
+                out_point,
+                transaction,
+                account_index: 0,
+                funding_type,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: AssetLockStatus::ChainLocked,
+                proof: Some(AssetLockProof::Chain(ChainAssetLockProof {
+                    core_chain_locked_height: 42,
+                    out_point,
+                })),
+            },
+        );
+        out_point
+    }
+
+    /// The export hands back the link of a tracked voucher and says whether Platform proved it
+    /// unused; for a lock that is no voucher, or not tracked, it hands back nothing.
+    #[test]
+    fn should_hand_back_the_link_of_a_tracked_voucher_only() {
+        let store =
+            RecordingPersister::new().attesting(PersistenceCapabilities::INVITATION_CREATION);
+        let (sdk, _manager, wallet) = runtime().block_on(async {
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .with_version(PlatformVersion::latest())
+                .build()
+                .expect("a mock SDK");
+            let (manager, wallet_id) =
+                test_platform_wallet_manager_on(sdk.clone(), Arc::new(store)).await;
+            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+            (sdk, manager, wallet)
+        });
+        let (voucher, registration) = runtime().block_on(async {
+            (
+                track_voucher_like_lock(&wallet, AssetLockFundingType::IdentityInvitation).await,
+                track_voucher_like_lock(&wallet, AssetLockFundingType::IdentityRegistration).await,
+            )
+        });
+        let untracked = dashcore::OutPoint { vout: 9, ..voucher };
+        let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+        let resolver = crate::test_fixtures::test_mnemonic_resolver();
+        // The outputs start as garbage: a failure must leave the sentinels.
+        let link = |out_point: &dashcore::OutPoint| {
+            let out_point = OutPointFFI::from(out_point);
+            let mut uri = std::ptr::dangling_mut::<c_char>();
+            let mut state_checked = true;
+            let result = unsafe {
+                platform_wallet_invitation_link(
+                    handle,
+                    &out_point,
+                    resolver,
+                    &mut uri,
+                    &mut state_checked,
+                )
+            };
+            (result, uri, state_checked)
+        };
+
+        for proved_unused in [false, true] {
+            if proved_unused {
+                runtime().block_on(async {
+                    sdk.clone()
+                        .mock()
+                        .expect_fetch(voucher, Some(StoredAssetLockInfo::NotPresent))
+                        .await
+                        .expect("the state of the outpoint");
+                });
+            }
+            let (result, uri, state_checked) = link(&voucher);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(state_checked, proved_unused);
+            let parsed = parse_invitation_uri(unsafe { CStr::from_ptr(uri) }.to_str().unwrap())
+                .expect("a link the claim reads");
+            unsafe { crate::platform_wallet_string_free(uri) };
+            assert_eq!(parsed.funding_txid, voucher.txid.to_string());
+        }
+
+        for (out_point, code) in [
+            (
+                registration,
+                PlatformWalletFFIResultCode::ErrorAssetLockFundingMismatch,
+            ),
+            (
+                untracked,
+                PlatformWalletFFIResultCode::ErrorAssetLockNotTracked,
+            ),
+        ] {
+            let (mut result, uri, state_checked) = link(&out_point);
+            assert_eq!(result.code, code);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(uri.is_null());
+            assert!(!state_checked);
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
+
+        PLATFORM_WALLET_STORAGE.remove(handle);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    #[test]
+    fn should_refuse_an_invitation_link_without_its_arguments_or_wallet() {
+        let resolver = std::ptr::dangling_mut::<MnemonicResolverHandle>();
+        let out_point = OutPointFFI {
+            txid: [1; 32],
+            vout: 0,
+        };
+        let mut uri: *mut c_char = std::ptr::null_mut();
+        let mut checked = false;
+        let null = std::ptr::null_mut::<MnemonicResolverHandle>();
+        let calls = unsafe {
+            [
+                platform_wallet_invitation_link(
+                    1,
+                    std::ptr::null(),
+                    resolver,
+                    &mut uri,
+                    &mut checked,
+                ),
+                platform_wallet_invitation_link(1, &out_point, null, &mut uri, &mut checked),
+                platform_wallet_invitation_link(
+                    1,
+                    &out_point,
+                    resolver,
+                    std::ptr::null_mut(),
+                    &mut checked,
+                ),
+                platform_wallet_invitation_link(
+                    1,
+                    &out_point,
+                    resolver,
+                    &mut uri,
+                    std::ptr::null_mut(),
+                ),
+            ]
+        };
+        for mut result in calls {
+            assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
+
+        let mut unknown = unsafe {
+            platform_wallet_invitation_link(
+                Handle::MAX,
+                &out_point,
+                resolver,
+                &mut uri,
+                &mut checked,
+            )
+        };
+        assert_eq!(unknown.code, PlatformWalletFFIResultCode::NotFound);
+        unsafe { platform_wallet_ffi_result_free(&mut unknown) };
     }
 
     /// A null `core_signer_handle` is rejected with `ErrorNullPointer` before

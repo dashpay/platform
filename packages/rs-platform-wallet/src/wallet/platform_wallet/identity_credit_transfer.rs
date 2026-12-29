@@ -32,8 +32,10 @@ impl PlatformWallet {
     ///   transfer was sent and no proof shows its outcome yet, whatever the node answered the
     ///   result wait. Its record stays open and the wallet keeps looking; the host hears of it
     ///   when it is resolved.
-    /// - A node's own refusal of the transition is returned as it is. It is not proved, so the
-    ///   record stays open until proved reads settle it or the user gives up on it. The
+    /// - A node's own refusal of the transition as it arrived is returned as it is, unless an
+    ///   earlier dispatch of the same bytes may have been delivered: the result is then waited
+    ///   for, and is unconfirmed as above when nothing proves it. The refusal is not proved, so
+    ///   the record stays open until proved reads settle it or the user gives up on it. The
     ///   identity's next transition signs over the refused transfer's nonce
     ///   ([`IdentityWallet::unadmitted_nonce`]).
     ///

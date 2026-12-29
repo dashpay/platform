@@ -13,6 +13,7 @@ use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysFetchMethodVersions,
     DriveIdentityKeysInsertMethodVersions, DriveIdentityKeysMethodVersions,
     DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
+    DriveIdentityUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_token_method_versions::{
@@ -128,6 +129,9 @@ use crate::version::drive_versions::{
 ///   and payout keys, where generation 0 listed none of the keys such an identity is created
 ///   with. The upgrade to protocol v16 adds the entries of those created before
 ///   (`Drive::add_missing_non_unique_key_hash_references`).
+/// * **Removing nothing from a balance** (protocol v16 note 60): `remove_from_identity_balance`
+///   1 estimates a removal of 0 credits as one of 1 credit, where generation 0 failed to
+///   estimate a removal it applies. Applying, and every other amount, is as in generation 0.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -215,6 +219,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             prove: DriveIdentityProveMethodVersions {
                 prove_identity_with_keys: Some(0), // changed in v11: an identity with the keys a request selects
                 ..DRIVE_VERSION_V10.methods.identity.prove
+            },
+            update: DriveIdentityUpdateMethodVersions {
+                remove_from_identity_balance: 1, // changed in v11: an estimate of removing nothing is that of removing one credit (protocol v16 note 60)
+                ..DRIVE_VERSION_V10.methods.identity.update
             },
             ..DRIVE_VERSION_V10.methods.identity
         },

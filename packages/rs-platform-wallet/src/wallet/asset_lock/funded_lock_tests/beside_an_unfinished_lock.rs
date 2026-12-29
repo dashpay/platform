@@ -90,7 +90,7 @@ struct Payer {
     _manager: Arc<PlatformWalletManager<RecordingPersister>>,
     wallet: Arc<PlatformWallet>,
     store: Arc<RecordingPersister>,
-    identity: IdentityWallet<SpvBroadcaster>,
+    relaying: PlatformWallet,
     signer: WalletSigner,
     channel: Arc<CountingSpvChannel>,
 }
@@ -143,7 +143,7 @@ impl Payer {
             .unwrap();
         let channel = Arc::new(channel);
         Self {
-            identity: identity_relaying_to(&wallet, &channel),
+            relaying: relaying_to(&wallet, &channel),
             _manager: manager,
             wallet,
             store,
@@ -231,7 +231,7 @@ impl Payer {
                     .into_iter()
                     .map(|key| (key.key.id(), key.key))
                     .collect();
-                self.identity
+                self.relaying
                     .register_identity_with_funding(
                         funding,
                         slot,
@@ -245,12 +245,14 @@ impl Payer {
                     .map(drop)
             }
             Payment::TopUpOfHeld => self
-                .identity
+                .relaying
+                .identity()
                 .top_up_identity_with_funding(&held().id(), funding, &self.signer, None)
                 .await
                 .map(drop),
             Payment::TopUpOfForeign => self
-                .identity
+                .relaying
+                .identity()
                 .top_up_external_identity_with_funding(
                     &foreign().id(),
                     funding,
@@ -319,7 +321,8 @@ async fn should_build_nothing_beside_an_unfinished_lock_until_the_user_acknowled
             assert_eq!(payer.tracked().await.len(), 1);
 
             payer
-                .identity
+                .relaying
+                .identity()
                 .acknowledge_unfinished_lock(&earlier)
                 .await
                 .unwrap();
@@ -348,16 +351,17 @@ async fn should_refuse_one_of_two_payments_started_at_once() {
         [Payment::TopUpOfForeign; 2],
     ] {
         for funding in [exact_amount, whole_account] {
-            let payer = Payer::sending_to(CountingSpvChannel {
-                accepts: true,
-                ..Default::default()
-            })
-            .await;
+            let payer = Payer::sending_to(CountingSpvChannel::accepting()).await;
             for slot in 0..2 {
-                let reserved = payer.identity.reserve_next_identity_slot().await.unwrap();
+                let reserved = payer
+                    .relaying
+                    .identity()
+                    .reserve_next_identity_slot()
+                    .await
+                    .unwrap();
                 assert_eq!(reserved.keep(), slot);
             }
-            let operations = &payer.identity.asset_locks.operations;
+            let operations = &payer.relaying.identity().asset_locks.operations;
             let building = Arc::clone(&operations.build_persist_serial)
                 .lock_owned()
                 .await;
@@ -386,7 +390,7 @@ async fn should_refuse_one_of_two_payments_started_at_once() {
             assert!(payer.sends() <= 1);
             if payments[0] != payments[1] {
                 assert_eq!(
-                    payer.identity.held_identity_slots(),
+                    payer.relaying.identity().held_identity_slots(),
                     [tracked[0].identity_index]
                 );
             }
@@ -403,7 +407,12 @@ async fn should_give_back_the_slot_of_a_registration_refused_beside_an_unfinishe
             .left_unfinished(Payment::Registration { slot: 0 }, 0x71, status)
             .await;
         let reserve = || async {
-            let reserved = payer.identity.reserve_next_identity_slot().await.unwrap();
+            let reserved = payer
+                .relaying
+                .identity()
+                .reserve_next_identity_slot()
+                .await
+                .unwrap();
             reserved.keep()
         };
         let slot = reserve().await;
@@ -412,7 +421,10 @@ async fn should_give_back_the_slot_of_a_registration_refused_beside_an_unfinishe
         let refused = payer.pay(payment, exact_amount()).await;
 
         payer.assert_refused(&refused, payment, &[earlier]);
-        assert_eq!(payer.identity.held_identity_slots(), Vec::<u32>::new());
+        assert_eq!(
+            payer.relaying.identity().held_identity_slots(),
+            Vec::<u32>::new()
+        );
         assert_eq!(reserve().await, slot);
     }
 }
@@ -420,11 +432,7 @@ async fn should_give_back_the_slot_of_a_registration_refused_beside_an_unfinishe
 #[tokio::test]
 async fn should_resume_a_lock_beside_another_unfinished_one() {
     for payment in PAYMENTS {
-        let payer = Payer::sending_to(CountingSpvChannel {
-            accepts: true,
-            ..Default::default()
-        })
-        .await;
+        let payer = Payer::sending_to(CountingSpvChannel::accepting()).await;
         let resumed = payer.interrupted(payment).await;
         payer.left_unfinished(payment, 0x71, ChainLocked).await;
 
@@ -476,7 +484,8 @@ async fn should_not_apply_the_rule_to_a_low_level_build() {
         }
 
         let error = payer
-            .identity
+            .relaying
+            .identity()
             .asset_locks
             .create_funded_asset_lock_proof(AMOUNT_DUFFS, 0, funding_type, HELD_SLOT, &payer.signer)
             .await

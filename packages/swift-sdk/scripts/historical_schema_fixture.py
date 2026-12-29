@@ -61,7 +61,7 @@ def render_graph(root, manifest):
         "platform_sha": PLATFORM_SHA,
         "namespace": "DashSchemaSnapshotV1",
         "schema": manifest["schema"],
-    }, inventory=inventory)
+    }, inventory=inventory, slim=False)
 
 
 def verify(root, manifest=None):

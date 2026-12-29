@@ -151,9 +151,30 @@ pub(crate) struct SignedCreditSpend {
 pub(crate) struct SentCreditSpend {
     /// Its pending operation, dispatched.
     pub(crate) operation: OperationId,
+    pub(crate) answer: SpendAnswer,
+}
+
+/// What the network answered a spend it was handed. No answer closes the record.
+pub(crate) enum SpendAnswer {
+    /// Platform's rules refused it at the first node it reached, and no dispatch before that
+    /// one may have been delivered ([`Sent::refusal`]). Its result was not waited for.
+    RefusedOnArrival(dash_sdk::Error),
     /// What the result wait answered, or why there is no result. What its proof tells of the
     /// spend is for the operation's kind to say.
-    pub(crate) waited: Result<WaitedResult, dash_sdk::Error>,
+    ///
+    /// The error can be a consensus refusal too, as the node that answered the wait reports
+    /// it. Another node may hold the spend, so without a proof its outcome is not known.
+    Waited(Result<WaitedResult, dash_sdk::Error>),
+}
+
+impl SpendAnswer {
+    /// Why the spend has no result, when that is what was answered.
+    pub(crate) fn into_error(self) -> Option<dash_sdk::Error> {
+        match self {
+            SpendAnswer::RefusedOnArrival(error) => Some(error),
+            SpendAnswer::Waited(waited) => waited.err(),
+        }
+    }
 }
 
 /// The proved answer of a result wait.
@@ -390,7 +411,7 @@ impl IdentityWallet {
                 None,
             ),
         };
-        let waited = result_unless_refused(operation, noun, delivery, refusal, || async {
+        let answer = result_unless_refused(operation, noun, delivery, refusal, || async {
             self.core
                 .sdk
                 .wait_for_raw_outcome_in_version(
@@ -407,11 +428,11 @@ impl IdentityWallet {
                 })
         })
         .await;
-        Ok(SentCreditSpend { operation, waited })
+        Ok(SentCreditSpend { operation, answer })
     }
 }
 
-/// The result of a sent spend, from `wait`, or the refusal its send ended with.
+/// What a sent spend was answered: its result, from `wait`, or the refusal its send ended with.
 ///
 /// `wait` does not run when `refusal` is the reason the send ended ([`Sent::refusal`]): the only
 /// node the bytes reached answered with it, so no node holds a result to wait for. The answer is
@@ -425,19 +446,21 @@ async fn result_unless_refused<Fut>(
     delivery: SentDelivery,
     refusal: Option<Box<ConsensusError>>,
     wait: impl FnOnce() -> Fut,
-) -> Result<WaitedResult, dash_sdk::Error>
+) -> SpendAnswer
 where
     Fut: Future<Output = Result<WaitedResult, dash_sdk::Error>>,
 {
     match delivery {
         SentDelivery::Admitted => {}
-        SentDelivery::MaybeDelivered(error) if refusal.is_some() => return Err(error),
+        SentDelivery::MaybeDelivered(error) if refusal.is_some() => {
+            return SpendAnswer::RefusedOnArrival(error)
+        }
         SentDelivery::MaybeDelivered(error) => {
             tracing::warn!(%operation, %error,
                 "the broadcast of a {noun} may have been delivered; waiting for its result");
         }
     }
-    wait().await
+    SpendAnswer::Waited(wait().await)
 }
 
 /// The bytes to send of `signed`, which carries its signature in its body, checked as a node at

@@ -13,7 +13,7 @@ use wasm_dpp2::state_transitions::proof_result::{
 };
 
 #[wasm_bindgen(js_name = VerifiedTransactionReceipt)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifiedTransactionReceiptWasm {
     #[wasm_bindgen(readonly, js_name = blockHeight)]
     pub block_height: u64,
@@ -536,6 +536,7 @@ mod tests {
         let error = WasmSdkError::broadcast_and_wait(
             StateTransitionBroadcastError {
                 cause: Some(BatchDocumentEraseError::new(1).into()),
+                receipt: None,
                 code: 10431,
                 message: "node hint".into(),
             }

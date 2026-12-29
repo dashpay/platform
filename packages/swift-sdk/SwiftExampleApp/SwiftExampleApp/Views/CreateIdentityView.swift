@@ -1151,12 +1151,13 @@ struct CreateIdentityView: View {
                 onResumeUnfinished(row)
                 dismiss()
             },
-            payAnyway: {
+            payAnyway: { shownAsFinished in
                 guard let wallet = walletManager.wallet(for: refusal.walletId) else {
                     throw SDKError.invalidState("The wallet of this registration is not loaded.")
                 }
                 try await UnfinishedLockRefusal.acknowledge(
                     refusal.outPoints,
+                    shownAsFinished: shownAsFinished,
                     with: wallet.acknowledgeUnfinishedAssetLock(outPoint:)
                 )
                 dropRefused()

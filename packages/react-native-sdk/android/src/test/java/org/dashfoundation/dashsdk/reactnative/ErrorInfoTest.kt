@@ -179,6 +179,30 @@ class ErrorInfoTest {
     }
 
     /**
+     * The receipt of a refusal crosses as the SDK error carries it, the
+     * 64-bit numbers as decimal strings, on a settled refusal beside its
+     * consensus code and on an unconfirmed one without a code; the module
+     * decides nothing from it.
+     */
+    @Test
+    fun shouldPassTheRefusalReceiptOnAsTheSdkErrorCarriesIt() {
+        val json = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        val receipt = mapOf("blockHeight" to "42", "code" to 41107.0, "gasUsed" to "4321")
+        val settled = ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, json)))
+        assertEquals(receipt, settled.refusalReceipt)
+        assertEquals(receipt, settled.toMap()["refusalReceipt"])
+        assertEquals(41107, settled.consensusCode)
+
+        val unconfirmed = ErrorInfo.of(DashSdkError.fromNative(DashSDKException(11, "unconfirmed", 0, 0, null, json)))
+        assertEquals(receipt, unconfirmed.refusalReceipt)
+        assertNull(unconfirmed.consensusCode)
+        assertEquals(11, unconfirmed.code)
+
+        assertNull(ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4))).refusalReceipt)
+        assertTrue(ErrorInfo.of(IllegalStateException("bridge")).toMap().containsKey("refusalReceipt"))
+    }
+
+    /**
      * A native exception the SDK did not map (the manager's constructor
      * throws a native refusal as it is) goes through the SDK's own mapping
      * first.
@@ -280,6 +304,7 @@ class ErrorInfoTest {
             setOf(
                 "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
                 "platformRefusal", "message", "batchIntent", "batchMayStillExecute", "documentActionNotPermitted",
+                "refusalReceipt",
             ),
             map.keys,
         )
@@ -408,6 +433,33 @@ class ErrorInfoTest {
         assertEquals(false, info.batchMayStillExecute)
         assertEquals(false, info.batchIntent?.get("mayStillExecute"))
         assertEquals(40722, info.consensusCode)
+    }
+
+    /**
+     * The receipt a refused batch carries crosses as `refusalReceipt`, for a
+     * refusal with its consensus detail and for one without; a batch error
+     * without a receipt, and any other batch error, crosses none.
+     */
+    @Test
+    fun shouldPassTheReceiptOfARefusedBatchOn() {
+        val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
+        val crossed = mapOf("blockHeight" to "42", "code" to 40722.0, "gasUsed" to "1200")
+        val hints = BatchRefusal.Hints(40722u, "state", "refused", 1u)
+        val underlying = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, NOT_SENT, false),
+        )
+        fun info(error: BatchError) = ErrorInfo.of(batchException(error, underlying))
+
+        val refused = info(BatchError.Refused(BatchRefusal(receipt, true, hints), unresolved))
+        assertEquals(crossed, refused.refusalReceipt)
+        assertEquals(crossed, refused.toMap()["refusalReceipt"])
+        assertEquals(
+            crossed,
+            info(BatchError.MissingDetail(40722u, "refused", 1u, receipt, true, unresolved)).refusalReceipt,
+        )
+        assertNull(info(BatchError.Refused(BatchRefusal(null, false, hints), unresolved)).refusalReceipt)
+        assertNull(info(BatchError.MissingDetail(40722u, "refused", null, null, false, null)).refusalReceipt)
+        assertNull(info(BatchError.FailedAfterSigning("timeout", unresolved)).refusalReceipt)
     }
 
     /** Every other error says nothing about a batch. */

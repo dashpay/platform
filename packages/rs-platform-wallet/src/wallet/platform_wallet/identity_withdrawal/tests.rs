@@ -1,7 +1,11 @@
 //! A withdrawal of identity credits as a pending operation, against a mock SDK and scripted
 //! proved reads.
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+use dash_sdk::platform::DataContract;
+use dpp::document::DocumentV0;
+use dpp::platform_value::{platform_value, Value};
+use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 
 use super::*;
 use crate::error::PaymentDelivery;
@@ -17,11 +21,59 @@ use crate::test_support::outbox::{
 };
 use crate::test_support::prelude::*;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::network::{SentCreditSpend, UNADMITTED_SETTLE_TIME};
+use crate::wallet::identity::network::{SentCreditSpend, SpendAnswer, UNADMITTED_SETTLE_TIME};
 use crate::wallet::platform_wallet::identity_credit_spend::fixture::*;
 
 /// The nonce the withdrawal of [`Fixture`] signs.
 const WITHDRAWAL_NONCE: u64 = NONCE_ON_PLATFORM + 1;
+
+/// When the block that executed the withdrawal of [`expect_withdrawal_document`] was made.
+pub(crate) const WITHDRAWN_AT_MS: u64 = 1_700_000_000_000;
+
+/// `sdk` proves the document of the withdrawal of `identity_id` with `nonce` that paid
+/// `output_script`, with `amount`, or that there is none.
+pub(crate) async fn expect_withdrawal_document(
+    sdk: &mut dash_sdk::Sdk,
+    identity_id: Identifier,
+    nonce: u64,
+    output_script: &CoreScript,
+    amount: Option<u64>,
+) {
+    let contract =
+        load_system_data_contract(SystemDataContract::Withdrawals, PlatformVersion::latest())
+            .unwrap();
+    sdk.mock()
+        .expect_fetch::<DataContract, Identifier>(withdrawals_contract::ID, Some(contract.clone()))
+        .await
+        .unwrap();
+    let id = withdrawal_document_id(&identity_id, nonce, output_script);
+    let document = amount.map(|amount| {
+        Document::from(DocumentV0 {
+            id,
+            owner_id: identity_id,
+            properties: platform_value!({
+                "amount": amount,
+                "coreFeePerByte": DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+                "pooling": 0u8,
+                "outputScript": Value::Bytes(output_script.to_bytes()),
+                "status": 0u8,
+            })
+            .into_btree_string_map()
+            .expect("a map"),
+            revision: Some(1),
+            created_at: Some(WITHDRAWN_AT_MS),
+            updated_at: Some(WITHDRAWN_AT_MS),
+            ..Default::default()
+        })
+    });
+    let query = DocumentQuery::new(contract, withdrawal::NAME)
+        .unwrap()
+        .with_document_id(&id);
+    sdk.mock()
+        .expect_fetch::<Document, DocumentQuery>(query, document)
+        .await
+        .unwrap();
+}
 
 #[test]
 fn should_store_a_withdrawal_as_its_identity_under_its_own_tag() {
@@ -495,10 +547,7 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
     let fixture = Fixture::new().await;
 
     let error = fixture
-        .withdraw_with(
-            &ScriptedReads::answering(still_possible()),
-            Err(insufficient_balance()),
-        )
+        .withdraw_refused(&ScriptedReads::answering(still_possible()))
         .await
         .unwrap_err();
 
@@ -623,10 +672,7 @@ async fn should_sign_nothing_once_the_wallet_was_removed() {
 async fn should_withdraw_again_once_the_next_transition_took_a_refused_withdrawals_nonce() {
     let mut fixture = Fixture::new().await;
     fixture
-        .withdraw_with(
-            &ScriptedReads::answering(still_possible()),
-            Err(insufficient_balance()),
-        )
+        .withdraw_refused(&ScriptedReads::answering(still_possible()))
         .await
         .unwrap_err();
     let refused = fixture.wallet.pending_operation();
@@ -678,7 +724,7 @@ async fn should_keep_a_refused_withdrawals_nonce_when_no_read_shows_it_unused() 
     let fixture = Fixture::new().await;
 
     fixture
-        .withdraw_with(&ScriptedReads::unreachable(), Err(insufficient_balance()))
+        .withdraw_refused(&ScriptedReads::unreachable())
         .await
         .unwrap_err();
 
@@ -693,7 +739,7 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
     let identity = fixture.wallet.identity();
     let reads = ScriptedReads::answering(still_possible());
 
-    fixture
+    let error = fixture
         .wallet
         .spend_identity_credits_with(
             &reads,
@@ -717,12 +763,13 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
                     .expect("noted");
                 Ok(SentCreditSpend {
                     operation: sent.operation,
-                    waited: Err(insufficient_balance()),
+                    answer: SpendAnswer::Waited(Err(insufficient_balance())),
                 })
             },
         )
         .await
         .unwrap_err();
+    assert!(!error.is_platform_refusal(), "{error:?}");
     fixture.look_at(&reads, now() + 3_600).await;
 
     assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
