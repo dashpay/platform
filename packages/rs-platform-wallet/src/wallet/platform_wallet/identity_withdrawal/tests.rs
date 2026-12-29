@@ -182,6 +182,54 @@ fn output_script() -> CoreScript {
     CoreScript::new(core_address().script_pubkey())
 }
 
+/// When the block that executed the withdrawal of [`expect_withdrawal_document`] was made.
+pub(crate) const WITHDRAWN_AT_MS: u64 = 1_700_000_000_000;
+
+/// `sdk` proves the document of the withdrawal of `identity_id` with `nonce` that paid
+/// `output_script`, with `amount`, or that there is none.
+pub(crate) async fn expect_withdrawal_document(
+    sdk: &mut dash_sdk::Sdk,
+    identity_id: Identifier,
+    nonce: u64,
+    output_script: &CoreScript,
+    amount: Option<u64>,
+) {
+    let contract =
+        load_system_data_contract(SystemDataContract::Withdrawals, PlatformVersion::latest())
+            .unwrap();
+    sdk.mock()
+        .expect_fetch::<DataContract, Identifier>(withdrawals_contract::ID, Some(contract.clone()))
+        .await
+        .unwrap();
+    let id = withdrawal_document_id(&identity_id, nonce, output_script);
+    let document = amount.map(|amount| {
+        Document::from(DocumentV0 {
+            id,
+            owner_id: identity_id,
+            properties: platform_value!({
+                "amount": amount,
+                "coreFeePerByte": DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+                "pooling": 0u8,
+                "outputScript": Value::Bytes(output_script.to_bytes()),
+                "status": 0u8,
+            })
+            .into_btree_string_map()
+            .expect("a map"),
+            revision: Some(1),
+            created_at: Some(WITHDRAWN_AT_MS),
+            updated_at: Some(WITHDRAWN_AT_MS),
+            ..Default::default()
+        })
+    });
+    let query = DocumentQuery::new(contract, withdrawal::NAME)
+        .unwrap()
+        .with_document_id(&id);
+    sdk.mock()
+        .expect_fetch::<Document, DocumentQuery>(query, document)
+        .await
+        .unwrap();
+}
+
 /// A wallet managing one identity with a transfer key, on a mock SDK that answers the
 /// identity's nonce.
 struct Fixture {
@@ -340,47 +388,16 @@ impl Fixture {
             .expect("resolved")
     }
 
-    /// Platform proves the withdrawal's document as `document`, or that there is none.
+    /// Platform proves the withdrawal's document, with `amount`, or that there is none.
     async fn expect_withdrawal_document(&mut self, amount: Option<u64>) {
-        let contract =
-            load_system_data_contract(SystemDataContract::Withdrawals, PlatformVersion::latest())
-                .unwrap();
-        self.sdk
-            .mock()
-            .expect_fetch::<DataContract, Identifier>(
-                withdrawals_contract::ID,
-                Some(contract.clone()),
-            )
-            .await
-            .unwrap();
-        let id = withdrawal_document_id(&self.identity_id, NONCE_ON_PLATFORM + 1, &output_script());
-        let document = amount.map(|amount| {
-            Document::from(DocumentV0 {
-                id,
-                owner_id: self.identity_id,
-                properties: platform_value!({
-                    "amount": amount,
-                    "coreFeePerByte": DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
-                    "pooling": 0u8,
-                    "outputScript": Value::Bytes(output_script().to_bytes()),
-                    "status": 0u8,
-                })
-                .into_btree_string_map()
-                .expect("a map"),
-                revision: Some(1),
-                created_at: Some(1_700_000_000_000),
-                updated_at: Some(1_700_000_000_000),
-                ..Default::default()
-            })
-        });
-        let query = DocumentQuery::new(contract, withdrawal::NAME)
-            .unwrap()
-            .with_document_id(&id);
-        self.sdk
-            .mock()
-            .expect_fetch::<Document, DocumentQuery>(query, document)
-            .await
-            .unwrap();
+        expect_withdrawal_document(
+            &mut self.sdk,
+            self.identity_id,
+            NONCE_ON_PLATFORM + 1,
+            &output_script(),
+            amount,
+        )
+        .await;
     }
 
     /// Platform proves the identity's balance after the withdrawal.

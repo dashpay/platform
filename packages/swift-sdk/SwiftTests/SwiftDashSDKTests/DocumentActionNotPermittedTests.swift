@@ -29,7 +29,7 @@ final class DocumentActionNotPermittedTests: XCTestCase {
         defer { free(detail) }
         let sdk = DashSDKError(
             code: DashSDKErrorCode(rawValue: 5), message: nil, consensus_code: code,
-            consensus_kind: ConsensusErrorKindState, consensus_detail: detail)
+            consensus_kind: ConsensusErrorKindState, consensus_detail: detail, refusal_receipt: nil)
         let wallet = PlatformWalletFFIResult(
             code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN, message: nil,
             consensus_code: code, consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
@@ -87,7 +87,7 @@ final class DocumentActionNotPermittedTests: XCTestCase {
             let detail = try XCTUnwrap(strdup(text))
             let error = DashSDKError(
                 code: DashSDKErrorCode(rawValue: 5), message: message, consensus_code: 40156,
-                consensus_kind: ConsensusErrorKindState, consensus_detail: detail)
+                consensus_kind: ConsensusErrorKindState, consensus_detail: detail, refusal_receipt: nil)
             let saved = transition
                 ? SDKError.stateTransitionFailure(String(cString: message), ffiError: error, otherwise: SDKError.protocolError)
                 : SDKError.fromDashSDKError(error)

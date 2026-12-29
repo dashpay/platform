@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use dpp::util::ecdsa_p384;
 use dpp::{address_funds::AddressWitness, ProtocolError};
 use tokio::sync::Notify;
 
@@ -52,13 +53,27 @@ fn authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPubli
     })
 }
 
+/// [`authentication_key`] as an `ECDSA_P384` key: above MEDIUM, with an expiry, a temporary
+/// classical key from protocol version 16. An `ECDSA_SECP256K1` key is none: Platform still
+/// takes one without an expiry.
+fn p384_authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPublicKey {
+    let mut key = authentication_key(id, security_level);
+    key.set_key_type(KeyType::ECDSA_P384);
+    key.set_data(
+        ecdsa_p384::public_key_from_private_key(&[id as u8 + 1; 48])
+            .expect("a public key")
+            .into(),
+    );
+    key
+}
+
 fn identity() -> Identity {
     let keys = [
         authentication_key(0, SecurityLevel::MASTER),
         authentication_key(1, SecurityLevel::HIGH),
         authentication_key(2, SecurityLevel::HIGH).with_limits(Some(1_000), None),
-        authentication_key(3, SecurityLevel::HIGH).with_limits(None, Some(EXPIRES_AT)),
-        authentication_key(4, SecurityLevel::HIGH).with_limits(Some(1_000), Some(EXPIRES_AT)),
+        p384_authentication_key(3, SecurityLevel::HIGH).with_limits(None, Some(EXPIRES_AT)),
+        p384_authentication_key(4, SecurityLevel::HIGH).with_limits(Some(1_000), Some(EXPIRES_AT)),
     ];
     IdentityV0 {
         id: Identifier::from([1; 32]),
@@ -829,7 +844,7 @@ fn should_refuse_to_raise_a_temporary_key_stored_without_a_budget_or_far_from_ex
 
     // A key whose stored expiry is already too far cannot have its budget raised.
     let mut far = identity();
-    let key = authentication_key(4, SecurityLevel::HIGH)
+    let key = p384_authentication_key(4, SecurityLevel::HIGH)
         .with_limits(Some(1_000), Some(NOW + longest + DAY));
     far.public_keys_mut().insert(4, key);
     let result = previewed(&far, 4, Some(10), None, proved, &signer);
@@ -865,10 +880,12 @@ fn should_hold_only_a_temporary_classical_key_to_the_bounds() {
 }
 
 #[test]
-fn should_skip_temporary_bounds_for_post_quantum_and_medium_p384_keys() {
+fn should_skip_temporary_bounds_for_post_quantum_secp256k1_and_medium_p384_keys() {
     let (most, _) = temporary_key_bounds();
     for (key_type, level) in [
         (KeyType::ML_DSA_65, SecurityLevel::HIGH),
+        (KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH),
+        (KeyType::ECDSA_SECP256K1, SecurityLevel::CRITICAL),
         (KeyType::ECDSA_P384, SecurityLevel::MEDIUM),
     ] {
         let mut identity = identity();
@@ -909,7 +926,7 @@ async fn should_preview_temporary_bounds_at_the_proved_version_and_latest_proved
             .unwrap()
             .identity
             .add_public_key(
-                authentication_key(4, SecurityLevel::HIGH)
+                p384_authentication_key(4, SecurityLevel::HIGH)
                     .with_limits(Some(1_000), Some(EXPIRES_AT)),
             );
     }

@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.ffi
 
+import org.dashfoundation.dashsdk.batch.BatchJson
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.errors.PlatformConsensusError
@@ -8,7 +10,7 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOut
 /**
  * Exception thrown by the native layer (`rs-unified-sdk-jni`) when an FFI call
  * returns an error. Constructed from Rust via JNI: the `(Int, String)`,
- * `(Int, String, Int, Int, String?)` and
+ * `(Int, String, Int, Int, String?, String?)` and
  * `(Int, String, Int, Int, Int, Boolean, ByteArray?, Boolean, String?)`
  * constructor signatures must stay in sync with
  * `rs-unified-sdk-jni/src/support.rs::throw_sdk_exception`,
@@ -31,6 +33,9 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOut
  * [platformRefusal] is whether hosts show the failure as Platform's refusal,
  * as the platform-wallet result marked it (`platform_refusal`); `false` for
  * an rs-sdk-ffi error and for every failure Rust did not mark.
+ * [refusalReceipt] is the verified receipt of the refusal an rs-sdk-ffi error
+ * reports (`DashSDKError.refusal_receipt`), `null` when it carries none: see
+ * [DashSdkError.refusalReceipt].
  *
  * Internal: the public API maps this into the
  * [org.dashfoundation.dashsdk.errors.DashSdkError] hierarchy.
@@ -43,6 +48,7 @@ class DashSDKException(
     val heldAssetLock: AssetLockBuiltOutPoint? = null,
     val retryable: Boolean = false,
     val platformRefusal: Boolean = false,
+    val refusalReceipt: VerifiedTransactionReceipt? = null,
 ) : Exception(message) {
     constructor(code: Int, message: String) : this(code, message, null)
 
@@ -55,10 +61,17 @@ class DashSDKException(
         private set
 
     /**
-     * JNI entry for a failure that is a consensus rejection. [consensusKind]
-     * is the discriminant of the native kind: `PlatformWalletFFIConsensusErrorKind`
-     * for a platform-wallet result, `DashSDKConsensusErrorKind` for an
-     * rs-sdk-ffi error. The two share their values.
+     * JNI entry for an rs-sdk-ffi error that is a consensus rejection, or that
+     * carries the verified receipt of a refusal ([consensusCode] `0` when it
+     * carries only the receipt, as an unconfirmed refusal does).
+     * [consensusKind] is the discriminant of the native kind:
+     * `PlatformWalletFFIConsensusErrorKind` for a platform-wallet result,
+     * `DashSDKConsensusErrorKind` for an rs-sdk-ffi error. The two share their
+     * values. [refusalReceipt] is the receipt's JSON as rs-sdk-ffi wrote it
+     * (`{"block_height", "code", "gas_used"}`); one that does not decode is
+     * dropped, never the error. JNI calls it through the descriptor
+     * `(ILjava/lang/String;IILjava/lang/String;Ljava/lang/String;)V`
+     * (`support::CONSENSUS_EXCEPTION_SIGNATURE`).
      */
     constructor(
         code: Int,
@@ -66,10 +79,12 @@ class DashSDKException(
         consensusCode: Int,
         consensusKind: Int,
         consensusDetail: String? = null,
+        refusalReceipt: String? = null,
     ) : this(
         code,
         message,
         PlatformConsensusError.fromNative(consensusCode, consensusKind, consensusDetail),
+        refusalReceipt = BatchJson.receiptOrNull(refusalReceipt),
     )
 
     /**
