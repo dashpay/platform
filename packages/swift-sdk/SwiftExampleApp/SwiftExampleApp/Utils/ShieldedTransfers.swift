@@ -48,6 +48,27 @@ struct ShieldedTransferNotRecorded: LocalizedError {
     }
 }
 
+/// The transfer was refused before the wallet was asked for it, so nothing was sent and
+/// nothing is to be checked.
+struct ShieldedTransferNotStarted: LocalizedError {
+    let errorDescription: String?
+
+    /// Nil for any failure that can come from the wallet. It classes each of its own, so
+    /// of these two cases one without a class comes from before the spend: the manager is
+    /// closing or closed, or an argument cannot be passed on. No other case tells that,
+    /// and without a class it may have gone through.
+    init?(_ error: Error) {
+        switch error {
+        case PlatformWalletError.invalidHandle(_, payment: nil):
+            errorDescription = ContactRequestSubmissionOutcome.walletClosingMessage
+        case PlatformWalletError.invalidParameter(let reason, payment: nil):
+            errorDescription = "Nothing was sent. \(reason)"
+        default:
+            return nil
+        }
+    }
+}
+
 /// Each wallet's shielded transfer that runs, or that may have gone through.
 ///
 /// Not state of the Send form: after an uncertain transfer the user closes the
@@ -154,7 +175,7 @@ final class ShieldedTransfers: ObservableObject {
     /// Runs `transfer`, described by `record`, as the only one of `walletId`. Returns
     /// false, without running it, while another one runs or may have gone through.
     /// Throws `ShieldedTransferNotRecorded`, without running it, where the record
-    /// cannot be kept.
+    /// cannot be kept, and `ShieldedTransferNotStarted` where the wallet was not asked.
     func run(
         _ record: ShieldedTransferRecord, from walletId: Data, _ transfer: () async throws -> Void
     ) async throws -> Bool {
@@ -175,6 +196,10 @@ final class ShieldedTransfers: ObservableObject {
         do {
             try await transfer()
         } catch {
+            if let notStarted = ShieldedTransferNotStarted(error) {
+                forget(walletId)
+                throw notStarted
+            }
             guard let failure = PaymentFailure.ofPayment(error), failure.holdsSlot else {
                 forget(walletId)
                 throw error

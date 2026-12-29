@@ -391,6 +391,20 @@ final class LatestRequestsReadTests: XCTestCase {
         XCTAssertNotNil(activity.lastCheck(of: other), "no attempt for this one")
     }
 
+    /// Two refreshes can overlap, and the one that started first can end last.
+    func testShouldNotLetAnOlderReadUndoANewerOne() {
+        let activity = ContactRequestActivity()
+        let older = activity.moment
+        XCTAssertTrue(activity.begin(pair, .preparing))
+        activity.end(pair)
+        let asked = LatestRequestsRead.answer(.notReadYet, of: pair, activity)
+        activity.noteRead(of: pair.identityId, readAt: activity.moment, isComplete: true)
+        XCTAssertNil(asked.current(of: pair, activity))
+        activity.noteRead(of: pair.identityId, readAt: older, isComplete: true)
+        XCTAssertNil(asked.current(of: pair, activity), "said before the newer read")
+        XCTAssertNotNil(LatestRequestsRead.answer(.possible, of: pair, activity).current(of: pair, activity))
+    }
+
     /// The scan of a contact's code is an attempt of its own, and asks the wallet before
     /// it looks for an earlier request. A rotation that is settled does not stop it: the
     /// requests were read to the end since. Without that it does.

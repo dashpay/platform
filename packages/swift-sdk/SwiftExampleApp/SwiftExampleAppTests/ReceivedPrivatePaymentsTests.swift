@@ -205,6 +205,16 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         }
     }
 
+    /// Another device with the same phrase can give a contact a new address after the
+    /// requests were read to the end here.
+    func testShouldOfferToReadTheRequestsWheneverAContactIsNotKnown() {
+        XCTAssertEqual(ReadRequestsButton.title(for: .notRead), "Read now")
+        for state in [ContactRequestReads.State.complete, .incomplete("x"), .failed("x")] {
+            XCTAssertEqual(ReadRequestsButton.title(for: state), "Read again")
+        }
+        XCTAssertNil(ReadRequestsButton.title(for: .reading))
+    }
+
     // MARK: - The move
 
     private func planned(balance: UInt64 = 1_000_000_007) throws -> PrivateBalanceMove.Planned {
@@ -237,10 +247,12 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
     func testShouldHoldTheWalletAfterAMoveThatMayHaveBeenSent() async throws {
         let planned = try planned()
         let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: true)
-        for (payment, isHeld) in [(PlatformPaymentClass.maybeSent, true), (notSent, false)] {
+        for (error, isHeld) in [
+            (PlatformWalletError.walletOperation("x", payment: .maybeSent), true), (.walletOperation("x"), true),
+            (.walletOperation("x", payment: notSent), false), (.invalidHandle("closing"), false),
+        ] {
             let transfers = ShieldedTransfers()
-            let actions = PrivateBalanceMove.Actions(
-                plan: { planned }, send: { _ in throw PlatformWalletError.walletOperation("x", payment: payment) })
+            let actions = PrivateBalanceMove.Actions(plan: { planned }, send: { _ in throw error })
             let move = PrivateBalanceMove(walletId: walletId, transfers: transfers)
             await move.plan(actions)
             await move.confirm(actions)

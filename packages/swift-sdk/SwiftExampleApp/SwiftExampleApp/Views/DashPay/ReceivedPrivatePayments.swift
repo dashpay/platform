@@ -166,8 +166,7 @@ extension ReceivedShieldedPayments {
     var leavesPaymentsOut: Bool { isEstablished && !isAccountProved && !isEveryContactKnown }
 }
 
-/// Offers the read of the contact requests, where it was not made or did not go to
-/// the end.
+/// Offers the read of the contact requests where a payment has no known contact.
 struct ReadRequestsButton: View {
     let identity: PersistentIdentity
     let identifier: String
@@ -176,13 +175,19 @@ struct ReadRequestsButton: View {
     @ObservedObject private var reads = ContactRequestReads.shared
 
     var body: some View {
-        if let read = reads.state(of: identity.persistentModelID).control(isListEmpty: true) {
+        if let read = Self.title(for: reads.state(of: identity.persistentModelID)) {
             Button(read) {
                 Task { await refreshContactRequests(of: identity, walletManager: walletManager) }
             }
             .font(.caption)
             .accessibilityIdentifier(identifier)
         }
+    }
+
+    /// Also after a read that went to the end: another device can have given the contact
+    /// a new address since. Nil while one runs.
+    static func title(for state: ContactRequestReads.State) -> String? {
+        state == .complete ? "Read again" : state.control(isListEmpty: true)
     }
 }
 
