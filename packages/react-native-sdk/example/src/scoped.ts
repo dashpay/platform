@@ -29,3 +29,26 @@ export function useScoped<T>(
   );
   return [state.scope === scope ? state.value : null, set];
 }
+
+/**
+ * {@link useScoped} for a read that can be started again before it ended. Call the
+ * function when one starts: it returns the setter of that read, which does nothing
+ * once another one for the same scope started. So an older answer does not replace
+ * a newer one, and a read for another scope does not count.
+ */
+export function useScopedRead<T>(
+  scope: string,
+): [T | null, () => (value: T | null) => void] {
+  const [value, set] = useScoped<T>(scope);
+  const started = useRef(new Map<string, number>());
+  const start = useCallback(() => {
+    const read = (started.current.get(scope) ?? 0) + 1;
+    started.current.set(scope, read);
+    return (answer: T | null) => {
+      if (started.current.get(scope) === read) {
+        set(answer);
+      }
+    };
+  }, [scope, set]);
+  return [value, start];
+}
