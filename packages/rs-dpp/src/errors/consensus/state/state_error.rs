@@ -20,7 +20,8 @@ use crate::consensus::state::contract_moderation::{
     DocumentTypeNotDeletableOnceSettledError, SettledDeletionNotRestorableError,
     ModerationCharterAddedModeratorLimitReachedError, ModerationReasonNotListedError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
-    ContractFeeClaimNotAllowedError, ContractFeesAlreadyClaimedThisEpochError,
+    ContractFeeClaimNotAllowedError, ContractFeeShareIdentityNotFoundError,
+    ContractFeesAlreadyClaimedThisEpochError,
     ContractFeesNothingToClaimError, ContractModerationCounterpartyBarredError,
     ContractModerationTargetNotFoundError,
     ContractModeratorIdentityNotFoundError,
@@ -845,6 +846,11 @@ pub enum StateError {
     // (protocol version 16).
     #[error(transparent)]
     DocumentReferencesTooManyContractsError(DocumentReferencesTooManyContractsError),
+
+    // A contract's fee shares declaration (`config.feeShares`) allocating shares to an
+    // identity that does not exist. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    ContractFeeShareIdentityNotFoundError(ContractFeeShareIdentityNotFoundError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1917,6 +1923,13 @@ mod tests {
                 )
             )),
             195
+        );
+        // A fee shares declaration allocating shares to an identity that does not exist.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeShareIdentityNotFoundError(
+                ContractFeeShareIdentityNotFoundError::new(group_id, identity_id)
+            )),
+            196
         );
     }
 }

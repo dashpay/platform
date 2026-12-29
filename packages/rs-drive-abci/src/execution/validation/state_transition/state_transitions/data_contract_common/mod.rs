@@ -20,6 +20,11 @@ pub(in crate::execution) mod contract_structure_test_harness;
 #[cfg(test)]
 mod description_measure_tests;
 
+/// A contract's fee shares declaration at contract create and update, through `check_tx` and
+/// block processing.
+#[cfg(test)]
+mod fee_shares_tests;
+
 /// Contract transitions carrying typed definitions (protocol version 16) through `check_tx` and
 /// block processing.
 #[cfg(test)]

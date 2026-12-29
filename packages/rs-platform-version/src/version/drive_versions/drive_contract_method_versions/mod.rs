@@ -16,6 +16,7 @@ pub struct DriveContractMethodVersions {
     pub get: DriveContractGetMethodVersions,
     pub moderation: DriveContractModerationMethodVersions,
     pub fee_pots: DriveContractFeePotMethodVersions,
+    pub fee_shares: DriveContractFeeShareMethodVersions,
 }
 
 /// Drive methods for contract moderation: the banlist and the suspension list a moderated
@@ -77,6 +78,24 @@ pub struct DriveContractFeePotMethodVersions {
     pub set_contract_last_fee_claim: FeatureVersion,
     pub prove_contract_fee_pots: FeatureVersion,
     pub add_estimation_costs_for_contract_fee_pot_update: FeatureVersion,
+}
+
+/// Drive methods for the fee shares a contract declares (`config.feeShares`): the tree under
+/// key `80` of the contract's other tree (`[64, id, 2]`) holding who holds how many shares, the
+/// offers and what the shareholders were paid out. `None` before protocol version 16, whose
+/// configs cannot declare fee shares, so nothing asks. `Some(0)` from 16, where no contract
+/// that declares fee shares is admitted yet (the contract tables' `validate_fee_shares` is
+/// `None`), so nothing reaches these methods on a network.
+#[derive(Clone, Debug, Default)]
+pub struct DriveContractFeeShareMethodVersions {
+    /// Creates the fee shares tree of a contract with one holding per allocation of its
+    /// declaration
+    pub insert_contract_fee_shares: OptionalFeatureVersion,
+    /// Reads one identity's holding of a contract's fee shares
+    pub fetch_contract_fee_share_holding: OptionalFeatureVersion,
+    /// Reads what the shareholders of a contract were paid out of its owner fee pot
+    pub fetch_contract_fee_shares_paid_out: OptionalFeatureVersion,
+    pub add_estimation_costs_for_contract_fee_shares: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
