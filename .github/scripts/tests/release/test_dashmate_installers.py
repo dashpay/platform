@@ -28,7 +28,9 @@ test "${9}" = /source/scripts/release/test_dashmate_deb.sh
 touch "$TMPDIR/$7.ready"
 for attempt in {1..400}; do
     ready=("$TMPDIR"/*.ready)
-    if [ "${#ready[@]}" = 4 ]; then
+    if [ "${#ready[@]}" = 4 ] && {
+        [ "$7" != ubuntu:22.04 ] || grep -q 'debian:13 finished' "$TMPDIR/report"
+    }; then
         echo "$7 finished" >&2
         test "$7" != "$FAIL"
         exit 0
@@ -39,20 +41,25 @@ exit 2
 """)
             docker.chmod(0o755)
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", TMPDIR=tmp, FAIL=fail)
-            result = subprocess.run(
-                ["bash", SCRIPT], cwd=ROOT, env=env, timeout=10,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            )
+            report = Path(tmp, "report")
+            with report.open("w") as log:
+                result = subprocess.run(
+                    ["bash", SCRIPT], cwd=ROOT, env=env, timeout=10,
+                    stdout=log, stderr=subprocess.STDOUT,
+                )
+            output = report.read_text()
             for distro in DISTROS:
-                self.assertEqual(result.stdout.count(f"{distro} finished"), 1, result.stdout)
-            self.assertEqual(result.stdout.count("::endgroup::"), len(DISTROS))
-            return result
+                self.assertEqual(output.count(f"{distro} finished"), 1, output)
+            self.assertEqual(output.count("::endgroup::"), len(DISTROS))
+            annotations = [line for line in output.splitlines() if line.startswith("::error::")]
+            expected = [f"::error::Dashmate Debian installer failed on {fail}"] if fail else []
+            self.assertEqual(annotations, expected, output)
+            self.assertEqual(result.returncode, 1 if fail else 0, output)
 
     def test_should_run_and_wait_for_all_four_distributions_in_parallel(self):
-        result = self.run_installers()
-        self.assertEqual(result.returncode, 0, result.stdout)
+        self.run_installers()
 
-    def test_should_report_an_early_failure_and_still_show_all_results(self):
-        result = self.run_installers(fail="ubuntu:22.04")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("::error::Dashmate Debian installer failed on ubuntu:22.04", result.stdout)
+    def test_should_report_only_the_failed_distribution_and_still_show_all_results(self):
+        for distro in ("ubuntu:22.04", "debian:13"):
+            with self.subTest(distro=distro):
+                self.run_installers(fail=distro)
