@@ -573,8 +573,8 @@ jobs:
       - name: Check out repo
         uses: actions/checkout@v4
         with:
-          # The generator rebuilds every frozen SwiftData model from the
-          # commits its FREEZES table names, so the check needs history.
+          # Keep the commits the generator reads. checkout@v4 uses a
+          # blobless fetch when sparse-checkout is set.
           fetch-depth: 0
           sparse-checkout: |
             .github/scripts
@@ -587,7 +587,7 @@ jobs:
         shell: bash
         run: |
           git rev-list --objects --all --missing=print -- \
-            packages/swift-sdk/Sources/SwiftDashSDK/Persistence packages/swift-sdk/schema-models.json |
+            packages/swift-sdk/Sources/SwiftDashSDK packages/swift-sdk/schema-models.json |
             sed -n 's/^?//p' |
             xargs -r git -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags --no-write-fetch-head --filter=blob:none origin
 

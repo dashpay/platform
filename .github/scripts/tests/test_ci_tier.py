@@ -356,6 +356,8 @@ class WiringTest(unittest.TestCase):
         schema = block(WORKFLOW, "swift-sdk-frozen-schema")
         self.assertIn(f"python3 {runner} packages/swift-sdk/scripts", schema)
         self.assertIn("fetch-depth: 0", schema)
+        self.assertIn("sparse-checkout:", schema)
+        self.assertIn("packages/swift-sdk/Sources/SwiftDashSDK packages/swift-sdk/schema-models.json", schema)
         self.assertIn("freeze_schema_models.py --check", schema)
         self.assertIn("historical_schema_fixture.py --check", schema)
 
