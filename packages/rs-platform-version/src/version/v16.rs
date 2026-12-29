@@ -1361,8 +1361,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds it already, and a write that creates a tree
 ///       under such an index, or a queue entry, pays what its removal will cost as
 ///       processing (`add_time_range_ttl_write_operations` `Some(0)`, `DRIVE_VERSION_V11`;
-///       the `time_range_ttl` group of `FEE_VERSION5`: 1,750,000 credits, 50,000 for
-///       every tree on the path to where it is created, and 6,000,000 more for a group of a
+///       the `time_range_ttl` group of `FEE_VERSION5`: 1,800,000 credits, 50,000 for
+///       every tree on the path to where it is created, and 6,400,000 more for a group of a
 ///       ranked index). A write into trees that exist pays nothing more than before. An
 ///       estimate counts every tree the write could create.
 ///     - After a block's state transitions and its expired documents,

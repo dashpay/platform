@@ -139,10 +139,10 @@ declares no `ttl`, is removed without a drain.
 that creates a tree under a TTL'd grid, or a queue entry, pays its removal
 as processing when it creates it
 (`Drive::add_time_range_ttl_write_operations`):
-`FeeTimeRangeTtlVersion::cleanup_processing_cost_per_tree` (1,750,000
+`FeeTimeRangeTtlVersion::cleanup_processing_cost_per_tree` (1,800,000
 credits), plus `cleanup_processing_cost_per_tree_path_level` (50,000) for
 every tree on the path from the root of the state to where it is created,
-plus `cleanup_processing_cost_per_ranked_tree` (6,000,000) for a group of a
+plus `cleanup_processing_cost_per_ranked_tree` (6,400,000) for a group of a
 ranked index. The numbers come from what the fee schedule prices a removal
 at: taking the tree's element out of its parent, the hashes of every tree
 above it, and under a ranked index the rewrite of the ordering. A write
