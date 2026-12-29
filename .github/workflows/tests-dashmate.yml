@@ -62,12 +62,23 @@ jobs:
           # Pin the GHCR digests built for this commit in the runner-local lock.
           lock=packages/dashmate/image-lock.json
           version="$(jq -er '.version' packages/dashmate/package.json)"
-          for pair in drive_abci:drive rs_dapi:rs-dapi dashmate_helper:dashmate-helper; do
+          images=(drive_abci:drive rs_dapi:rs-dapi dashmate_helper:dashmate-helper)
+          pulls=()
+          for pair in "${images[@]}"; do
+            docker pull "$REGISTRY/${pair#*:}:sha-$GITHUB_SHA" &
+            pulls+=("$!")
+          done
+          status=0
+          for pid in "${pulls[@]}"; do
+            wait "$pid" || status=$?
+          done
+          if (( status != 0 )); then exit "$status"; fi
+
+          for pair in "${images[@]}"; do
             service="${pair%:*}"
             name="${pair#*:}"
             repo="$REGISTRY/$name"
             ref="$repo:sha-$GITHUB_SHA"
-            docker pull "$ref"
             digest="$(docker image inspect --format '{{json .RepoDigests}}' "$ref" | jq -er --arg repo "$repo@" \
               '[.[] | select(startswith($repo)) | ltrimstr($repo)] | unique | select(length==1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))')"
             jq --arg service "$service" --arg ref "$ref" --arg digest "$digest" --arg stock "dashpay/$name:$version" \
