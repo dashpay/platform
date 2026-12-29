@@ -203,6 +203,58 @@ class ErrorInfoTest {
     }
 
     /**
+     * The state around a refusal's block crosses as the SDK error carries it,
+     * each side as the state before a block crosses, on a settled refusal and
+     * on an unconfirmed one; the module decides nothing from it.
+     */
+    @Test
+    fun shouldPassTheStateAroundTheRefusalsBlockOnAsTheSdkErrorCarriesIt() {
+        val idHex = "bb".repeat(32)
+        val id = TokensBase58.encode(Marshal.bytes(idHex, "id"))
+        val receiptJson = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        fun side(height: Int, balance: Int) = "{\"type\":\"verified_identity\",\"tag\":4," +
+            "\"identity\":{\"identity_id\":\"$id\",\"balance\":$balance,\"revision\":null}," +
+            "\"owner_balance\":null,\"metadata\":{\"height\":$height,\"core_chain_locked_height\":7," +
+            "\"epoch\":3,\"time_ms\":1,\"protocol_version\":16,\"chain_id\":\"c\"}}"
+        val pairJson = "{\"before\":${side(41, 10000)},\"after\":${side(42, 5679)}}"
+        fun crossed(height: Int, balance: Int): Map<String, Any?> = mapOf(
+            "type" to "verifiedIdentity",
+            "identity" to mapOf("identityId" to idHex, "balance" to balance.toString(), "revision" to null),
+            "ownerBalance" to null,
+            "metadata" to mapOf(
+                "height" to height.toString(),
+                "coreChainLockedHeight" to 7.0,
+                "epoch" to 3.0,
+                "timeMs" to "1",
+                "protocolVersion" to 16.0,
+                "chainId" to "c",
+            ),
+        )
+        val pair = mapOf("before" to crossed(41, 10000), "after" to crossed(42, 5679))
+
+        val settled = ErrorInfo.of(
+            DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, receiptJson, pairJson)),
+        )
+        assertEquals(pair, settled.refusalStateAroundBlock)
+        assertEquals(pair, settled.toMap()["refusalStateAroundBlock"])
+        assertEquals(41107, settled.consensusCode)
+
+        val unconfirmed = ErrorInfo.of(
+            DashSdkError.fromNative(DashSDKException(11, "unconfirmed", 0, 0, null, receiptJson, pairJson)),
+        )
+        assertEquals(pair, unconfirmed.refusalStateAroundBlock)
+        assertNull(unconfirmed.consensusCode)
+        assertEquals(11, unconfirmed.code)
+
+        assertNull(
+            ErrorInfo.of(
+                DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, receiptJson)),
+            ).refusalStateAroundBlock,
+        )
+        assertTrue(ErrorInfo.of(IllegalStateException("bridge")).toMap().containsKey("refusalStateAroundBlock"))
+    }
+
+    /**
      * A native exception the SDK did not map (the manager's constructor
      * throws a native refusal as it is) goes through the SDK's own mapping
      * first.
@@ -304,7 +356,7 @@ class ErrorInfoTest {
             setOf(
                 "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
                 "platformRefusal", "message", "batchIntent", "batchMayStillExecute", "documentActionNotPermitted",
-                "refusalReceipt",
+                "refusalReceipt", "refusalStateAroundBlock",
             ),
             map.keys,
         )

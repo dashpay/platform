@@ -16,6 +16,8 @@
  * SDKs do, and their errors reach JavaScript as {@link DashSdkErrorInfo}.
  */
 
+import type { BatchStateBeforeBlock } from './tokens';
+
 /**
  * The networks this version supports. Which devnet a manager opens is said by
  * {@link OpenManagerOptions.devnet}; the calls that take a network for an
@@ -642,6 +644,22 @@ export interface RefusalReceipt {
   gasUsed: string;
 }
 
+/**
+ * The verified state of a refused transition's keys around the block that
+ * refused it, as the SDK error carries it beside its `RefusalReceipt`:
+ * `before` is what those keys held at the block before the receipt's block,
+ * `after` what they held at the receipt's block, each one of the verified
+ * shapes of `BatchStateBeforeBlock` with its own block's `metadata`. The pair
+ * shows what the block changed in those keys, the other transitions of that
+ * block included; the cost of the refusal alone is the receipt's `gasUsed`.
+ * iOS `PlatformConsensusError.stateAroundBlock`, Android
+ * `DashSdkError.refusalStateAroundBlock`.
+ */
+export interface RefusalStateAroundBlock {
+  before: BatchStateBeforeBlock;
+  after: BatchStateBeforeBlock;
+}
+
 export type DocumentActionRefusal = 'FieldsNotGranted' | 'NotPermitted';
 
 /** The document permission refusal behind consensus code 40156. Both ids are lowercase hex. */
@@ -730,6 +748,17 @@ export interface DashSdkErrorInfo {
    * `null`. `DashSdkError.refusalReceipt` is never missing.
    */
   refusalReceipt?: RefusalReceipt | null;
+  /**
+   * The verified state around the refusal's block, forwarded unchanged from
+   * the SDK error, `null` when it carries none. It comes only with
+   * `refusalReceipt`, and settles nothing either: an unconfirmed outcome
+   * stays unconfirmed (Android only: the Swift SDK carries neither for one).
+   * `null` when the node sent no pair, which is an ordinary answer. Optional
+   * here only so that an error object built without it still type-checks:
+   * read a missing value as `null`. `DashSdkError.refusalStateAroundBlock` is
+   * never missing.
+   */
+  refusalStateAroundBlock?: RefusalStateAroundBlock | null;
   message: string;
   /**
    * The signed batch a failed batch call names (`executeBatch`,

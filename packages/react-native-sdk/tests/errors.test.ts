@@ -50,6 +50,58 @@ describe('errors', () => {
     expect(error.batchMayStillExecute).toBeNull();
     expect(error.platformRefusal).toBe(false);
     expect(error.refusalReceipt).toBeNull();
+    expect(error.refusalStateAroundBlock).toBeNull();
+  });
+
+  it('should copy the state around the refusal\'s block as native sent it, on a settled refusal and an unconfirmed one', async () => {
+    const side = (height: string, balance: string): api.BatchStateBeforeBlock => ({
+      type: 'verifiedIdentity',
+      identity: { identityId: 'bb'.repeat(32), balance, revision: null },
+      ownerBalance: null,
+      metadata: {
+        height, coreChainLockedHeight: 7, epoch: 3, timeMs: '1', protocolVersion: 16, chainId: 'c',
+      },
+    });
+    const state: api.RefusalStateAroundBlock = {
+      before: side('41', '10000'),
+      after: side('42', '5679'),
+    };
+    const settled: api.DashSdkErrorInfo = {
+      domain: 'sdk',
+      code: 5,
+      consensusCode: 41107,
+      consensusKind: 'state',
+      delivery: null,
+      retryable: false,
+      refusalReceipt: { blockHeight: '42', code: 41107, gasUsed: '4321' },
+      refusalStateAroundBlock: state,
+      message: 'refused',
+    };
+    const unconfirmed: api.DashSdkErrorInfo = {
+      ...settled,
+      code: 11,
+      consensusCode: null,
+      consensusKind: null,
+    };
+    for (const userInfo of [settled, unconfirmed]) {
+      nativeModule.closeManager.mockRejectedValueOnce({
+        code: api.NATIVE_ERROR_CODE, message: 'refused', userInfo,
+      });
+
+      const error = await api.closeManager('manager-1').catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(api.DashSdkError);
+      expect(error).toMatchObject({
+        code: userInfo.code,
+        consensusCode: userInfo.consensusCode,
+        refusalStateAroundBlock: state,
+      });
+    }
+    const read = api.DashSdkError.fromNative({
+      code: api.NATIVE_ERROR_CODE, userInfo: { ...settled, refusalStateAroundBlock: null },
+    });
+    expect(read?.refusalStateAroundBlock).toBeNull();
+    expect(read?.refusalReceipt).toEqual(settled.refusalReceipt);
   });
 
   it('should copy the refusal receipt as native sent it, on a settled refusal and an unconfirmed one', async () => {

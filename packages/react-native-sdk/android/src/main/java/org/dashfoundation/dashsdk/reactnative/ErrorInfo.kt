@@ -46,6 +46,12 @@ internal data class ErrorInfo(
      * ([DashSdkError.refusalReceipt]), `null` when the error carries none.
      */
     val refusalReceipt: Map<String, Any?>? = null,
+    /**
+     * `RefusalStateAroundBlock`: the verified state around the refusal's
+     * block ([DashSdkError.refusalStateAroundBlock]), `null` when the error
+     * carries none.
+     */
+    val refusalStateAroundBlock: Map<String, Any?>? = null,
 ) {
     /** The fields as the map the promise rejects with. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -59,6 +65,7 @@ internal data class ErrorInfo(
         "retryable" to retryable,
         "platformRefusal" to platformRefusal,
         "refusalReceipt" to refusalReceipt,
+        "refusalStateAroundBlock" to refusalStateAroundBlock,
         "message" to message,
         "batchIntent" to batchIntent,
         "batchMayStillExecute" to batchMayStillExecute,
@@ -195,6 +202,10 @@ internal data class ErrorInfo(
                 heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
                 platformRefusal = error.isPlatformRefusal,
                 refusalReceipt = error.refusalReceipt?.let(::refusalReceipt),
+                // An identifier that does not convert drops the pair, never the error
+                refusalStateAroundBlock = error.refusalStateAroundBlock?.let {
+                    runCatching { BatchMarshal.refusalStateAroundBlock(it) }.getOrNull()
+                },
             )
         }
 

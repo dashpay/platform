@@ -196,6 +196,9 @@ enum DashSdkErrors {
             "retryable": retryable,
             "platformRefusal": platformRefusal,
             "refusalReceipt": DashSdkMarshal.orNull(refusalReceipt(consensus?.receipt)),
+            // The Swift SDK carries the pair, as the receipt, only with a settled refusal
+            "refusalStateAroundBlock": DashSdkMarshal.orNull(
+                consensus?.stateAroundBlock.map(DashSdkBatchMarshal.refusalStateAroundBlock)),
             "message": message,
             "batchIntent": NSNull(),
             "batchMayStillExecute": NSNull(),
