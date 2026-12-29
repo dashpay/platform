@@ -117,18 +117,36 @@ struct UnfinishedLockWarning: Equatable, Identifiable {
         return explanation + " This app is paying with it right now: wait for that to finish."
     }
 
-    static func title(for refusal: UnfinishedLockRefusal) -> String {
-        let one = refusal.outPoints.count == 1
-        switch refusal.payment {
-        case .registration:
-            return one ? "An earlier registration is unfinished" : "Earlier registrations are unfinished"
-        case .topUp:
-            return one
-                ? "An earlier top-up of this identity is unfinished"
-                : "Earlier top-ups of this identity are unfinished"
-        }
+    /// Whether every lock of the warning is finished, so that nothing is left
+    /// to wait for or to resume.
+    static func allFinished(_ warnings: [UnfinishedLockWarning]) -> Bool {
+        !warnings.isEmpty && warnings.allSatisfy(\.saysFinished)
     }
 
-    static let consequence = "Nothing was sent. An unfinished payment may still go through, and then a new one "
-        + "pays a second time."
+    /// `finished`: see `allFinished`, here and below.
+    static func title(for refusal: UnfinishedLockRefusal, finished: Bool) -> String {
+        let one = refusal.outPoints.count == 1
+        let payments: String
+        switch refusal.payment {
+        case .registration: payments = one ? "An earlier registration" : "Earlier registrations"
+        case .topUp:
+            payments = one ? "An earlier top-up of this identity" : "Earlier top-ups of this identity"
+        }
+        guard !finished else { return payments + " may have gone through" }
+        return payments + (one ? " is unfinished" : " are unfinished")
+    }
+
+    static func consequence(finished: Bool) -> String {
+        finished
+            ? "This payment was not sent. If the earlier one went through, a new one pays a second time."
+            : "Nothing was sent. An unfinished payment may still go through, and then a new one pays a second time."
+    }
+
+    /// What to do where the refused registration can only be looked at.
+    static func guidance(finished: Bool) -> String {
+        finished
+            ? "If the identity is still missing, create it again."
+            : "Resume it under Resumable Registrations on the Identities tab. To pay anyway, create the "
+                + "identity again: this warning then offers it."
+    }
 }
