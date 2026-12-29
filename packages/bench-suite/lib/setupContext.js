@@ -25,7 +25,7 @@ function setupContext(mocha, benchmarks, options) {
 
     mocha.suite.beforeAll('Create and connect client', async () => {
       context.dash = await createClientWithFundedWallet(
-        satoshis + 5000,
+        satoshis + 100000,
         options.client,
       );
     });
