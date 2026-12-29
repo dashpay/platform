@@ -571,6 +571,24 @@ pub enum ContractFeeSharesErrorCodeWasm {
     /// An amount of the contract's fee shares accounting does not fit in 64
     /// bits. Refused, with a fee, when a holder claims.
     FeeSharesAmountOverflow = 41126,
+    /// A fee share transition names no shares, or more than a contract can
+    /// have. Refused without a fee.
+    InvalidFeeShareAmount = 10907,
+    /// A transfer of fee shares names its signer as the recipient. Refused
+    /// without a fee.
+    FeeShareTransferToOurself = 10908,
+    /// A fee share transition names a contract that declares no fee shares.
+    /// Refused with a fee.
+    FeeSharesNotDeclared = 41127,
+    /// A fee share transition moves more shares than its signer holds.
+    /// Refused with a fee.
+    FeeShareHoldingInsufficient = 41128,
+    /// A fee share transition moves shares before the time the contract
+    /// locks every share until. Refused with a fee.
+    FeeSharesLocked = 41129,
+    /// A fee share transition moves shares the release rule of the signer's
+    /// original allocation still locks. Refused with a fee.
+    FeeSharesNotReleased = 41130,
 }
 
 impl ContractFeeSharesErrorCodeWasm {
@@ -580,6 +598,12 @@ impl ContractFeeSharesErrorCodeWasm {
             10906 => Some(Self::InvalidFeeShares),
             41125 => Some(Self::FeeShareIdentityNotFound),
             41126 => Some(Self::FeeSharesAmountOverflow),
+            10907 => Some(Self::InvalidFeeShareAmount),
+            10908 => Some(Self::FeeShareTransferToOurself),
+            41127 => Some(Self::FeeSharesNotDeclared),
+            41128 => Some(Self::FeeShareHoldingInsufficient),
+            41129 => Some(Self::FeeSharesLocked),
+            41130 => Some(Self::FeeSharesNotReleased),
             _ => None,
         }
     }
@@ -925,7 +949,55 @@ mod tests {
 
         assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10905), None);
         assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41124), None);
-        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41127), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10909), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41131), None);
+    }
+
+    /// The codes of a transfer of fee shares, built from the real DPP errors.
+    #[test]
+    fn should_mirror_the_fee_share_transfer_error_codes() {
+        use dpp::consensus::basic::contract_moderation::{
+            FeeShareTransferToOurselfError, InvalidFeeShareAmountError,
+        };
+        use dpp::consensus::state::contract_moderation::{
+            ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+            FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+        };
+
+        let other = Identifier::from([2u8; 32]);
+        let cases: [(ConsensusError, ContractFeeSharesErrorCodeWasm); 6] = [
+            (
+                InvalidFeeShareAmountError::new(id(), 0, 1_000_000).into(),
+                ContractFeeSharesErrorCodeWasm::InvalidFeeShareAmount,
+            ),
+            (
+                FeeShareTransferToOurselfError::new(id(), other).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareTransferToOurself,
+            ),
+            (
+                ContractFeeSharesNotDeclaredError::new(id()).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharesNotDeclared,
+            ),
+            (
+                FeeShareHoldingInsufficientError::new(id(), other, 1, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareHoldingInsufficient,
+            ),
+            (
+                ContractFeeSharesLockedError::new(id(), 2, 1).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharesLocked,
+            ),
+            (
+                FeeSharesNotReleasedError::new(id(), other, 3, 2, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharesNotReleased,
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(expected as u32, error.code());
+            assert_eq!(
+                ConsensusErrorWasm(error).contract_fee_shares_error_code(),
+                Some(expected)
+            );
+        }
     }
 
     /// Built from the real DPP error, for the same reason as the test above.

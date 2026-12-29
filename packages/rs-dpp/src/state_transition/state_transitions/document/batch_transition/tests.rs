@@ -685,6 +685,7 @@ mod batch_transition_tests {
                     use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
                     assert_eq!(tok.identity_contract_nonce(), 99);
                 }
+                BatchedTransition::Share(_) => unreachable!("the batch holds no fee share item"),
             }
         }
     }

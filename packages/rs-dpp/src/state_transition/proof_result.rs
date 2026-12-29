@@ -301,6 +301,21 @@ pub enum StateTransitionProofResult {
         Credits,
         Option<ContractFeeShareHolding>,
     ),
+    /// Returned by a batch of one transfer of fee shares: the contract, the sender (the
+    /// batch's signer) and its holding of the contract's fee shares, the recipient and its
+    /// holding. A holding is `None` when the proof shows the identity holds none: a sender
+    /// left with no shares and nothing unclaimed is removed. The transfer leaves both holdings
+    /// settled at the same index; a later change of either verifies just the same, so this is
+    /// the affected state. No credits move, so no balance but the signer's is proved.
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeShareTransfer(
+        Identifier,
+        Identifier,
+        Option<ContractFeeShareHolding>,
+        Identifier,
+        Option<ContractFeeShareHolding>,
+    ),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -777,6 +792,39 @@ mod json_convertible_tests {
         assert_eq!(
             StateTransitionProofResult::from_json(json).expect("from_json"),
             removed
+        );
+    }
+
+    /// The transfer of fee shares carries two holdings, one of which may be gone.
+    #[test]
+    fn should_round_trip_a_fee_share_transfer_through_json() {
+        use crate::data_contract::config::fee_shares::ContractFeeShareHolding;
+        use crate::serialization::JsonConvertible;
+
+        let original = StateTransitionProofResult::VerifiedContractFeeShareTransfer(
+            Identifier::new([0xab; 32]),
+            Identifier::new([0xcd; 32]),
+            None,
+            Identifier::new([0xef; 32]),
+            Some(ContractFeeShareHolding {
+                shares: 250_000,
+                settled_index: 9_007_199_254_740_993,
+                unclaimed: 7,
+            }),
+        );
+        let json = original.to_json().expect("to_json");
+        assert_eq!(json["VerifiedContractFeeShareTransfer"][2], json!(null));
+        assert_eq!(
+            json["VerifiedContractFeeShareTransfer"][4],
+            json!({
+                "shares": 250_000,
+                "settledIndex": "9007199254740993",
+                "unclaimed": 7,
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
         );
     }
 

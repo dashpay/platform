@@ -303,6 +303,8 @@ impl ErrorWithCode for BasicError {
             Self::InvalidContractModerationReasonDocumentsError(_) => 10904,
             Self::InvalidContractModerationDocumentFieldsError(_) => 10905,
             Self::InvalidContractFeeSharesError(_) => 10906,
+            Self::InvalidFeeShareAmountError(_) => 10907,
+            Self::FeeShareTransferToOurselfError(_) => 10908,
 
             // Moderation Team Errors: 11000-11099
             Self::ModerationCharterMalformedFieldError(_) => 11000,
@@ -556,6 +558,10 @@ impl ErrorWithCode for StateError {
             Self::DocumentModeratorFieldNotWritableError(_) => 41124,
             Self::ContractFeeShareIdentityNotFoundError(_) => 41125,
             Self::ContractFeeSharesAmountOverflowError(_) => 41126,
+            Self::ContractFeeSharesNotDeclaredError(_) => 41127,
+            Self::FeeShareHoldingInsufficientError(_) => 41128,
+            Self::ContractFeeSharesLockedError(_) => 41129,
+            Self::FeeSharesNotReleasedError(_) => 41130,
 
             // Contract moderation team errors: 41200-41299
             Self::ContractModeratedDocumentTypeNotYetUsableError(_) => 41200,

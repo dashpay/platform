@@ -9,6 +9,7 @@ use dpp::identity::{PartialIdentity, Purpose};
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::BatchTransition;
@@ -109,6 +110,7 @@ impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
                 .map(|member| match member {
                     BatchedTransitionRef::Document(document) => document.data_contract_id(),
                     BatchedTransitionRef::Token(token) => token.data_contract_id(),
+                    BatchedTransitionRef::Share(share) => share.data_contract_id(),
                 })
                 .collect();
             for contract_id in contract_ids {

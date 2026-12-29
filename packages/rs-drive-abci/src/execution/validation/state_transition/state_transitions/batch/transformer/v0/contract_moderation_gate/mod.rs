@@ -378,7 +378,7 @@ mod tests {
             })
             .filter_map(|transition| match transition {
                 BatchedTransitionRef::Document(document_transition) => Some(document_transition),
-                BatchedTransitionRef::Token(_) => None,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
             })
             .collect();
         let document_type_name = transitions[0].base().document_type_name();
@@ -567,7 +567,7 @@ mod tests {
             })
             .filter_map(|transition| match transition {
                 BatchedTransitionRef::Document(document_transition) => Some(document_transition),
-                BatchedTransitionRef::Token(_) => None,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
             })
             .collect();
         fn by_type<'a>(
@@ -749,7 +749,7 @@ mod tests {
             })
             .filter_map(|transition| match transition {
                 BatchedTransitionRef::Document(document_transition) => Some(document_transition),
-                BatchedTransitionRef::Token(_) => None,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
             })
             .collect();
         fn by_type<'a>(

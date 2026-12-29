@@ -45,7 +45,11 @@ use dpp::state_transition::data_contract_create_transition::accessors::DataContr
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::batch_transition::share_base_transition::share_base_transition_accessors::ShareBaseTransitionAccessors;
+use dpp::state_transition::batch_transition::share_base_transition::v0::v0_methods::ShareBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::share_transfer_transition::v0::v0_methods::ShareTransferTransitionV0Methods;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
@@ -85,7 +89,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
-use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractFeeShareClaim, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
+use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractFeeShareClaim, VerifiedContractFeeShareTransfer, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dpp::voting::vote_polls::VotePoll;
@@ -1557,6 +1561,57 @@ impl Drive {
                                 }
                             }
                         }
+                    }
+                    // A transfer of fee shares writes the signer's holding and the
+                    // recipient's, and moves no credits: the proof holds both holdings, or
+                    // shows that an identity holds none (a sender left with no shares and
+                    // nothing unclaimed is removed), each verified as a subset of it, and
+                    // they must agree on the state they are read from. The keys follow from
+                    // the transition and its signer alone, so the same keys are read whatever
+                    // the contract the verifier holds declares. Every generation of this
+                    // verifier runs this body, and decoding refuses a batch carrying a fee
+                    // share item as not active on every protocol version, so no earlier
+                    // verification changes.
+                    BatchedTransitionRef::Share(ShareTransition::Transfer(transfer)) => {
+                        let contract_id = transfer.base().data_contract_id();
+                        let recipient_id = transfer.recipient_id();
+                        known_contracts_provider_fn(&contract_id)?.ok_or(Error::Proof(
+                            ProofError::UnknownContract(format!(
+                                "unknown contract with id {} in fee share verification",
+                                contract_id
+                            )),
+                        ))?;
+                        let (root_hash, sender_holding) = Drive::verify_contract_fee_share_holding(
+                            proof,
+                            contract_id,
+                            owner_id,
+                            true,
+                            platform_version,
+                        )?;
+                        let (recipient_root_hash, recipient_holding) =
+                            Drive::verify_contract_fee_share_holding(
+                                proof,
+                                contract_id,
+                                recipient_id,
+                                true,
+                                platform_version,
+                            )?;
+                        if recipient_root_hash != root_hash {
+                            return Err(Error::Proof(ProofError::CorruptedProof(
+                                "the two holdings of a fee share transfer proof are read from different states"
+                                    .to_string(),
+                            )));
+                        }
+                        Ok((
+                            root_hash,
+                            VerifiedContractFeeShareTransfer(
+                                contract_id,
+                                owner_id,
+                                sender_holding,
+                                recipient_id,
+                                recipient_holding,
+                            ),
+                        ))
                     }
                 }
             }
@@ -3438,7 +3493,9 @@ impl Drive {
         let subset_owner = match state_transition {
             StateTransition::Batch(batch) => match batch.first_transition() {
                 Some(BatchedTransitionRef::Document(_)) => return Ok(document_owner_balance),
-                Some(BatchedTransitionRef::Token(_)) => state_transition.owner_id(),
+                Some(BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_)) => {
+                    state_transition.owner_id()
+                }
                 None => None,
             },
             StateTransition::DataContractCreate(_)
@@ -3686,6 +3743,10 @@ impl Drive {
                         TokenTransition::BurnFromPool(_) => grouped,
                     }
                 }
+                // The two holdings a transfer of fee shares leaves name neither its nonce nor
+                // how many shares moved, and a later transfer or claim changes them again:
+                // only the affected state is proven.
+                Some(BatchedTransitionRef::Share(_)) => false,
             },
             // A producer that proves every key the identity holds shows it holding exactly
             // the transition's declared key set, which cannot exist without this create

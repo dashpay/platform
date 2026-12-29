@@ -21,7 +21,9 @@ use crate::consensus::state::contract_moderation::{
     ModerationCharterAddedModeratorLimitReachedError, ModerationReasonNotListedError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
     ContractFeeClaimNotAllowedError, ContractFeeShareIdentityNotFoundError,
-    ContractFeeSharesAmountOverflowError,
+    ContractFeeSharesAmountOverflowError, ContractFeeSharesLockedError,
+    ContractFeeSharesNotDeclaredError, FeeShareHoldingInsufficientError,
+    FeeSharesNotReleasedError,
     ContractFeesAlreadyClaimedThisEpochError,
     ContractFeesNothingToClaimError, ContractModerationCounterpartyBarredError,
     ContractModerationTargetNotFoundError,
@@ -857,6 +859,26 @@ pub enum StateError {
     // claim of a holding. No protocol version selects fee shares yet.
     #[error(transparent)]
     ContractFeeSharesAmountOverflowError(ContractFeeSharesAmountOverflowError),
+
+    // A fee share transition (the `share` kind of a batch) on a contract that declares no fee
+    // shares. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    ContractFeeSharesNotDeclaredError(ContractFeeSharesNotDeclaredError),
+
+    // A fee share transition moving more shares than the signer holds. No protocol version
+    // selects fee shares yet.
+    #[error(transparent)]
+    FeeShareHoldingInsufficientError(FeeShareHoldingInsufficientError),
+
+    // A fee share transition before the time the contract locks every share until. No protocol
+    // version selects fee shares yet.
+    #[error(transparent)]
+    ContractFeeSharesLockedError(ContractFeeSharesLockedError),
+
+    // A fee share transition moving shares the release rule of the signer's original
+    // allocation still locks. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    FeeSharesNotReleasedError(FeeSharesNotReleasedError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1943,6 +1965,34 @@ mod tests {
                 ContractFeeSharesAmountOverflowError::new(group_id, identity_id)
             )),
             197
+        );
+        // A fee share transition on a contract that declares no fee shares.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeSharesNotDeclaredError(
+                ContractFeeSharesNotDeclaredError::new(group_id)
+            )),
+            198
+        );
+        // A fee share transition moving more shares than the signer holds.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareHoldingInsufficientError(
+                FeeShareHoldingInsufficientError::new(group_id, identity_id, 1, 2)
+            )),
+            199
+        );
+        // A fee share transition before the contract's lock has passed.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeSharesLockedError(
+                ContractFeeSharesLockedError::new(group_id, 2, 1)
+            )),
+            200
+        );
+        // A fee share transition moving shares a release rule still locks.
+        assert_eq!(
+            discriminant_of(StateError::FeeSharesNotReleasedError(
+                FeeSharesNotReleasedError::new(group_id, identity_id, 3, 2, 2)
+            )),
+            201
         );
     }
 }

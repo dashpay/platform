@@ -464,7 +464,7 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
             .into_iter()
             .filter_map(|batched_transition| match batched_transition {
                 BatchedTransition::Document(document) => Some(document),
-                BatchedTransition::Token(_) => None,
+                BatchedTransition::Token(_) | BatchedTransition::Share(_) => None,
             })
             .collect();
     }

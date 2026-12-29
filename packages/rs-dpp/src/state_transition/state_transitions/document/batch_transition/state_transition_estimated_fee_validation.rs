@@ -118,7 +118,7 @@ impl BatchTransition {
                             document_transition.document_type_name(),
                         )
                 }
-                BatchedTransitionRef::Token(_) => false,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => false,
             })
             .count();
         multiple_choice_proposal_processing_fee(platform_version)

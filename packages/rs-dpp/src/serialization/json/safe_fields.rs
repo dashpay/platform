@@ -12,6 +12,7 @@ use crate::state_transition::batch_transition::batched_transition::{
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 #[cfg(feature = "state-transitions")]
+use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
 use crate::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use crate::tokens::emergency_action::TokenEmergencyAction;
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
@@ -139,6 +140,9 @@ impl JsonSafeFields for ContractGroupMembership {}
 // `#[json_safe_fields]`-annotated, so the wrapper is safe by induction.
 #[cfg(feature = "state-transitions")]
 impl JsonSafeFields for TokenBaseTransition {}
+// `ShareBaseTransition` wraps `ShareBaseTransitionV0`, annotated the same way.
+#[cfg(feature = "state-transitions")]
+impl JsonSafeFields for ShareBaseTransition {}
 // BatchTransition family wrappers — each variant's outer enum is itself
 // safe by induction (every V0 inner is `#[json_safe_fields]`-annotated;
 // the outer-enum manual `impl JsonConvertible` doesn't auto-impl

@@ -136,6 +136,7 @@ use crate::state_transition::address_funds_transfer_transition::{
 };
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
@@ -1370,8 +1371,15 @@ fn batch_carries_a_version_2_document_base(batch_transition: &BatchTransition) -
             BatchedTransitionRef::Document(document_transition) => {
                 document_transition.base().feature_version() >= 2
             }
-            BatchedTransitionRef::Token(_) => false,
+            BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => false,
         })
+}
+
+/// Whether `batch` carries a fee share item, the `share` kind of batched transition.
+fn batch_carries_a_share_transition(batch: &BatchTransition) -> bool {
+    batch
+        .transitions_iter()
+        .any(|transition| matches!(transition, BatchedTransitionRef::Share(_)))
 }
 
 impl StateTransition {
@@ -1442,6 +1450,9 @@ impl StateTransition {
         // A nested version 1 claim to pool did not decode in earlier binaries. Even without
         // `validation`, refuse it below protocol version 16 and leave version 0 unchanged.
         //
+        // A fee share item of a batch did not decode in earlier binaries either. Even without
+        // `validation`, refuse a batch carrying one wherever fee shares are not selected.
+        //
         // dpp's own tests always build with `validation` (its dev-dependency on itself enables
         // it), so this branch is tested from `packages/rs-dpp-default-features-tests`, which CI
         // builds on its own, without the feature: at every protocol version, the contract
@@ -1476,6 +1487,7 @@ impl StateTransition {
                 && !names_a_later_address_type
                 && !is_a_later_private_create_version
                 && !matches!(&state_transition, StateTransition::Batch(batch) if batch_carries_a_version_1_claim_to_pool(batch))
+                && !state_transition.carries_a_share_transition()
             {
                 return Ok(state_transition);
             }
@@ -1506,7 +1518,14 @@ impl StateTransition {
         // protocol version 16: only a version 3 config holds fee shares, and the range above
         // has already refused every transition carrying one there (format 3 starts at 16,
         // formats 0 and 1 carry a version 3 config at no version).
-        if self.declares_fee_shares() && !ContractFeeShares::is_active_at(platform_version) {
+        //
+        // So is a batch carrying a fee share item. The range above has already refused it on
+        // every protocol version a network runs, with the outcome of software that cannot
+        // decode the item; this refuses it under a mock version, which the range does not
+        // bind, that does not select fee shares.
+        if (self.declares_fee_shares() || self.carries_a_share_transition())
+            && !ContractFeeShares::is_active_at(platform_version)
+        {
             return Err(ProtocolError::StateTransitionError(
                 StateTransitionIsNotActiveError {
                     state_transition_type: CONTRACT_FEE_SHARES_FEATURE_NAME.to_string(),
@@ -1524,6 +1543,11 @@ impl StateTransition {
     fn declares_fee_shares(&self) -> bool {
         self.carried_contract()
             .is_some_and(|contract| contract.config().fee_shares().is_some())
+    }
+
+    /// Whether this is a batch carrying a fee share item.
+    fn carries_a_share_transition(&self) -> bool {
+        matches!(self, StateTransition::Batch(batch) if batch_carries_a_share_transition(batch))
     }
 
     /// The contract a create or update transition carries, `None` for every other transition.
@@ -1587,6 +1611,14 @@ impl StateTransition {
                 // Version 2 of the document base (the action fee agreement) exists from
                 // protocol version 14. Binaries from before it cannot decode one, so an
                 // earlier version rejects the batch without charging, exactly as they do.
+                // A fee share item (the `share` kind) exists where the version tables select fee
+                // shares, which is from the version named here once one does. Binaries from
+                // before the kind cannot decode it, so an earlier version rejects the batch
+                // without charging, exactly as they do. Until a protocol version selects fee
+                // shares the range holds no version at all.
+                if batch_carries_a_share_transition(batch_transition) {
+                    return CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION;
+                }
                 if batch_carries_a_version_2_document_base(batch_transition) {
                     return 14..=LATEST_VERSION;
                 }
@@ -1805,6 +1837,9 @@ impl StateTransition {
                         }
                         BatchedTransitionRef::Token(TokenTransition::DirectPurchaseToPool(_)) => {
                             "TokenDirectPurchaseToPool"
+                        }
+                        BatchedTransitionRef::Share(ShareTransition::Transfer(_)) => {
+                            "ShareTransfer"
                         }
                     };
                     document_transition_types.push(document_transition_name);

@@ -95,6 +95,8 @@ fn witness(item: &mut BatchedTransition) -> Result<Witness<'_>, Error> {
             TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(t)) => fields!(t),
             _ => return Err(missing()),
         },
+        // A fee share transition carries no bundle
+        BatchedTransition::Share(_) => return Err(missing()),
     })
 }
 

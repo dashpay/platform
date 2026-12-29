@@ -696,7 +696,9 @@ impl BatchTransitionAction {
                         highest_security_level = document_security_level
                     }
                 }
-                BatchedTransitionAction::TokenAction(_) => {
+                // A fee share transition is signed for as a token transition is
+                BatchedTransitionAction::TokenAction(_)
+                | BatchedTransitionAction::ShareAction(_) => {
                     // lower enum representation means higher in security
                     if highest_security_level != SecurityLevel::MASTER {
                         highest_security_level = SecurityLevel::CRITICAL

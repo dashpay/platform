@@ -42,12 +42,16 @@ pub mod accessors;
 pub mod accounting;
 mod allocation;
 mod release;
+pub mod transfer;
 pub mod v0;
 mod validate;
 
 pub use accounting::{ContractFeeShareHolding, FeeSharesAccountingError};
 pub use allocation::ContractFeeShareAllocation;
 pub use release::{FeeShareReleaseRule, GradualFeeShareRelease};
+pub use transfer::{
+    FeeShareHoldingAfterTransfer, FeeShareTransferError, FeeShareTransferSettlement,
+};
 
 /// The name a refusal of fee shares as not active carries where a state transition type is
 /// named (`StateTransitionNotActiveError`).

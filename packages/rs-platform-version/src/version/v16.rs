@@ -1423,6 +1423,31 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `DRIVE_VERIFY_METHOD_VERSIONS_V5`). On such a contract the contract owner pays the owner
 ///       part of a document action fee in full, as the signer and as the gas sponsor. The
 ///       moderators pot, and the owner pot and action fees of every other contract, are as before.
+///     - A batch may carry a third kind of item, `share`, beside `document` and `token`, whose
+///       first action is `transfer`: the signer hands shares of a contract's fee shares to another
+///       identity. Decoding refuses a batch carrying one as not active wherever
+///       `validate_fee_shares` is not selected, so on every protocol version, and on protocol
+///       versions up to 15 that is the outcome of software that cannot decode the item: unpaid,
+///       and never in a block. The batch `share_transfer_transition_structure_validation` `Some(0)`
+///       holds a transfer to at least one share, at most `max_contract_fee_shares`, and not to
+///       the signer, without a fee. `share_transfer_transition_state_validation` `Some(0)` reads,
+///       while the action is built, the signer's holding, the owner pot, what was paid out, the
+///       recipient's holding and whether the recipient is an identity, and refuses with a fee
+///       and a nonce bump: a contract that does not exist or declares no fee shares (41127), a
+///       signer holding fewer shares (41128), a transfer before the contract's `lockedUntil`
+///       (41129), a transfer of shares the release rule of the signer's original allocation
+///       still locks (41130: locked is the allocation less what the rule frees at the block time,
+///       and 0 for an identity without an original allocation, so shares that changed hands are
+///       free) and a recipient that is no identity. Both holdings are settled at the index, so
+///       what the shares earned before the transfer stays with the sender, then the shares
+///       move. A sender left with no shares and nothing unclaimed is removed. No credits move,
+///       no action fee and no token cost applies, and the sender pays the storage of a holding
+///       the recipient did not have. The conversion `share_transfer_transition` `Some(0)`
+///       (`DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`) writes the nonce and the two holdings. In
+///       a batch of several items each item is its own Drive batch against the state the items
+///       before it left (`process_batch`, note 34), so one holding is written once per Drive
+///       batch whatever the items do. Check tx reads no holding and reserves the block's reads.
+///       The proof of a transfer shows both holdings, or that the sender has none left.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)

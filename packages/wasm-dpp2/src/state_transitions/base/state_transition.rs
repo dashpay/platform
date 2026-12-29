@@ -22,6 +22,7 @@ use dpp::state_transition::StateTransition::{
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
@@ -464,6 +465,9 @@ impl StateTransitionWasm {
                     }
                     BatchedTransition::Token(token_batch) => {
                         Some(token_batch.identity_contract_nonce())
+                    }
+                    BatchedTransition::Share(share_batch) => {
+                        Some(share_batch.identity_contract_nonce())
                     }
                 },
             },
