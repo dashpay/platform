@@ -267,12 +267,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if let Ok(info) = state.as_mut() {
             let out_point = lock.out_point;
             // A build can recreate the outpoint of a lock that rejection cleanup removed, for
-            // another recipient. The user agreed to pay beside that one, not beside this one.
-            self.operations
-                .acknowledged_locks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&out_point);
+            // another recipient. The user was warned about that one, and may have agreed to pay
+            // beside it, not beside this one.
+            for of_the_earlier in [
+                &self.operations.acknowledged_locks,
+                &self.operations.refused_beside,
+            ] {
+                of_the_earlier
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&out_point);
+            }
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
         }

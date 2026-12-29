@@ -20,6 +20,19 @@ public struct AssetLockBuiltOutPoint: Hashable, Sendable {
         self.init(reportedBytes: rawBytes)
     }
 
+    /// Reads `<txid display hex>:<vout>`, the form of `outPointHex` and of the
+    /// outpoints `PlatformWalletError` names. `nil` for any other text.
+    public init?(outPointHex: String) {
+        let parts = outPointHex.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let displayedTxid = Data(hexString: String(parts[0])), displayedTxid.count == 32,
+              let vout = UInt32(parts[1])
+        else { return nil }
+        self.init(
+            reportedBytes: Data(displayedTxid.reversed()) + withUnsafeBytes(of: vout.littleEndian) { Data($0) }
+        )
+    }
+
     /// Decodes the 36 bytes the FFI reports.
     init(reportedBytes rawBytes: Data) {
         precondition(rawBytes.count == 36, "outpoint must be 36 bytes")

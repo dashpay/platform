@@ -36,8 +36,10 @@ final class IdentityTopUpCoordinator: ObservableObject {
         var errorDescription: String? { "This asset lock is being resumed already. Wait for that to finish." }
     }
 
-    /// The running top-ups. The same identity can be topped up twice at once,
-    /// so a `newLock` flow can be in it twice.
+    /// The running top-ups. A `newLock` flow can be in it twice: Rust refuses
+    /// a second top-up of an identity while the first one's lock is
+    /// unfinished, but only once it was asked, and not after the user chose to
+    /// pay anyway.
     @Published private(set) var running: [Flow] = []
     /// How many top-ups have ended. Counted, because one that ends while
     /// another starts can leave `running` as it was.

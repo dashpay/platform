@@ -13,6 +13,7 @@ use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysFetchMethodVersions,
     DriveIdentityKeysInsertMethodVersions, DriveIdentityKeysMethodVersions,
     DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
+    DriveIdentityUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_token_method_versions::{
@@ -39,11 +40,13 @@ use crate::version::drive_versions::{
 ///   `get_epoch_total_credits_for_distribution` includes the epoch's archive share.
 /// * **Epoch query bounds**. In `CREDIT_POOL_METHOD_VERSIONS_V2`, generation 1 of
 ///   `add_update_epoch_storage_fee_pools_sequence_operations` matches balances by two-byte
-///   epoch key. Generation 1 of `get_epochs_infos`, `prove_epochs_infos`,
-///   `get_epochs_protocol_versions`, `get_first_epoch_start_block_info_between_epochs`,
-///   `get_finalized_epoch_infos` and `prove_finalized_epoch_infos` excludes pool root keys
-///   before applying query limits. In `DRIVE_VERIFY_METHOD_VERSIONS_V5`, generation 1 of
-///   `verify_epoch_infos` and `verify_finalized_epoch_infos` uses the same bounds.
+///   epoch key. Generation 1 of `get_epochs_infos`, `get_epochs_protocol_versions`,
+///   `get_first_epoch_start_block_info_between_epochs`, `get_finalized_epoch_infos` and
+///   `prove_finalized_epoch_infos` excludes pool root keys before applying query limits. In
+///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`, generation 1 of `verify_finalized_epoch_infos` uses
+///   the same bounds. `prove_epochs_infos` and `verify_epoch_infos` stay at generation 0:
+///   released clients verify `getEpochsInfo` proofs with its query and refuse many proofs made
+///   with another one.
 /// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
 ///   definitions is stored in format version 3, its typed definitions alone, with no compiled
 ///   document type, and one held as JSON schemas in format version 2, as before.
@@ -126,11 +129,14 @@ use crate::version::drive_versions::{
 ///   and payout keys, where generation 0 listed none of the keys such an identity is created
 ///   with. The upgrade to protocol v16 adds the entries of those created before
 ///   (`Drive::add_missing_non_unique_key_hash_references`).
+/// * **Removing nothing from a balance** (protocol v16 note 60): `remove_from_identity_balance`
+///   1 estimates a removal of 0 credits as one of 1 credit, where generation 0 failed to
+///   estimate a removal it applies. Applying, and every other amount, is as in generation 0.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
-        credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates and bounded epoch reads and proofs
+        credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates, bounded epoch reads and bounded finalized epoch proofs
         prove: DriveProveMethodVersions {
             prove_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
             prove_state_transition: 2, // changed in v11: a transition that creates, updates or tops up an identity proves the keys it names (protocol v16 note 37)
@@ -141,7 +147,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         },
         vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
         address_funds: DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3, // changed in v11: the stored public keys of P2pqkh addresses; for_address_balance_update 2 describes their 33 byte keys and the stored keys tree in the layer above
-        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: emergency switch proofs and generation 1 of verify_epoch_infos and verify_finalized_epoch_infos; verify_state_transition_prior_state_with_proof Some(0) reads the state before a block (protocol v16 note 36); verify_token_pre_programmed_distributions 1 leaves a token's last claims out of its schedule (protocol v16 note 38)
+        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: emergency switch proofs and generation 1 of verify_finalized_epoch_infos; verify_state_transition_prior_state_with_proof Some(0) reads the state before a block (protocol v16 note 36); verify_token_pre_programmed_distributions 1 leaves a token's last claims out of its schedule (protocol v16 note 38)
         token: DriveTokenMethodVersions {
             fetch: DriveTokenFetchMethodVersions {
                 pre_programmed_distributions: 1, // changed in v11: a token's last claims are left out of its schedule (protocol v16 note 38)
@@ -213,6 +219,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             prove: DriveIdentityProveMethodVersions {
                 prove_identity_with_keys: Some(0), // changed in v11: an identity with the keys a request selects
                 ..DRIVE_VERSION_V10.methods.identity.prove
+            },
+            update: DriveIdentityUpdateMethodVersions {
+                remove_from_identity_balance: 1, // changed in v11: an estimate of removing nothing is that of removing one credit (protocol v16 note 60)
+                ..DRIVE_VERSION_V10.methods.identity.update
             },
             ..DRIVE_VERSION_V10.methods.identity
         },

@@ -15,9 +15,10 @@ class ReceivedShieldedPaymentsTest {
     private val commitment = ByteArray(32) { 0xC1.toByte() }
     private val contact = ByteArray(32) { 0x22 }
 
-    private fun header(established: Int, proved: Int, fee: Long, count: Int): ByteArray =
-        ByteBuffer.allocate(30)
-            .put(established.toByte()).put(proved.toByte()).putLong(fee).putLong(6).putLong(7).putInt(count)
+    private fun header(established: Int, proved: Int, fee: Long, count: Int, contactsKnown: Int = 1): ByteArray =
+        ByteBuffer.allocate(31)
+            .put(established.toByte()).put(proved.toByte()).put(contactsKnown.toByte())
+            .putLong(fee).putLong(6).putLong(7).putInt(count)
             .array()
 
     private fun row(
@@ -50,6 +51,7 @@ class ReceivedShieldedPaymentsTest {
             ReceivedShieldedPayments(
                 isEstablished = true,
                 isAccountProved = true,
+                isEveryContactKnown = true,
                 loneTransferFee = 5,
                 movableCredits = 6,
                 unspentFromContacts = 7,
@@ -66,8 +68,13 @@ class ReceivedShieldedPaymentsTest {
     @Test
     fun shouldTellAnAccountThatWasNotReadFromAnEmptyOne() {
         assertEquals(
-            ReceivedShieldedPayments(isEstablished = false, isAccountProved = false, 5, 6, 7, payments = emptyList()),
-            decodeReceivedShieldedPayments(header(established = 0, proved = 0, fee = 5, count = 0)),
+            ReceivedShieldedPayments(
+                isEstablished = false, isAccountProved = false, isEveryContactKnown = false, 5, 6, 7,
+                payments = emptyList(),
+            ),
+            decodeReceivedShieldedPayments(
+                header(established = 0, proved = 0, fee = 5, count = 0, contactsKnown = 0),
+            ),
         )
     }
 
@@ -79,6 +86,7 @@ class ReceivedShieldedPaymentsTest {
             one + row(paidTo = 3),
             one + row(paidTo = 0, spent = 2),
             header(established = 2, proved = 0, fee = 5, count = 0),
+            header(established = 1, proved = 0, fee = 5, count = 0, contactsKnown = 2),
             // Credits past what a Long carries.
             one + row(paidTo = 0, credits = -1),
             one,

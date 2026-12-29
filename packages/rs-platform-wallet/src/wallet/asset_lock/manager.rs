@@ -56,6 +56,9 @@ pub(super) struct AssetLockOperations {
     /// [`IdentityWallet::acknowledge_unfinished_lock`](crate::IdentityWallet::acknowledge_unfinished_lock).
     /// In memory only: a wallet loaded again asks again.
     pub(super) acknowledged_locks: std::sync::Mutex<BTreeSet<OutPoint>>,
+    /// Locks a refusal has named since they were built: the ones the user can agree to pay beside.
+    /// In memory only, as the agreement is.
+    pub(super) refused_beside: std::sync::Mutex<BTreeSet<OutPoint>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,
     /// Outpoints whose resume gave up on the broadcast transport and now has a readiness-deferred
