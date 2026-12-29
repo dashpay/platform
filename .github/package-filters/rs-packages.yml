@@ -301,9 +301,9 @@ sdk-address-scan-tests:
   - packages/rs-sdk-address-scan-tests/**
   - *sdk
 
-platform-e2e:
+platform-test-suite:
   - .github/workflows/tests*
-  - packages/rs-platform-e2e/**
+  - packages/rs-test-suite/**
   - *sdk
 
 platform-wallet-admission-tests:

@@ -568,6 +568,7 @@ mod tests {
                 code: 41111,
                 message: cause.to_string(),
                 cause: Some(cause),
+                receipt: None,
             }),
         )
         .into();

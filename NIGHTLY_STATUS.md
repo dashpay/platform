@@ -4,7 +4,7 @@
 
 > **Note:** This page is manually maintained. For live results, check the [latest nightly run](https://github.com/dashpay/platform/actions/workflows/tests.yml?query=event%3Aschedule+branch%3Av4.1-dev) directly.
 
-Nightly tests run every day at **23:00 UTC** on the `v4.1-dev` branch via the [Tests workflow](https://github.com/dashpay/platform/actions/workflows/tests.yml?query=event%3Aschedule). They exercise the full CI pipeline including Docker image builds, Dashmate tests and Platform E2E.
+Nightly tests run every day at **23:00 UTC** on the `v4.1-dev` branch via the [Tests workflow](https://github.com/dashpay/platform/actions/workflows/tests.yml?query=event%3Aschedule). They exercise the full CI pipeline including Docker image builds, Dashmate tests and Platform Test Suite.
 
 ## Nightly Jobs
 
@@ -15,10 +15,10 @@ These jobs have `github.event_name == 'schedule'` in their conditions and run ev
 | Job | Status | Notes |
 |-----|--------|-------|
 | [Build JS packages](https://github.com/dashpay/platform/actions/workflows/tests-build-js.yml) | Passing | |
-| [Build Docker images](https://github.com/dashpay/platform/actions/workflows/tests-build-image.yml) (Drive, RS-DAPI, Dashmate helper, Platform E2E) | Unverified | Platform E2E adds a fourth image. |
+| [Build Docker images](https://github.com/dashpay/platform/actions/workflows/tests-build-image.yml) (Drive, RS-DAPI, Dashmate helper, Platform Test Suite) | Unverified | The Platform Test Suite adds a fourth image. |
 | [JS dependency versions](https://github.com/dashpay/platform/actions/workflows/tests.yml) | Passing | `yarn constraints` check |
 | [Dashmate E2E tests](https://github.com/dashpay/platform/actions/workflows/tests-dashmate.yml) | Passing | Local network, Testnet fullnode, Testnet Evonode |
-| [Platform E2E](https://github.com/dashpay/platform/actions/workflows/tests-platform-e2e.yml) | Unverified | Full Rust suite with `--strict`. |
+| [Platform Test Suite](https://github.com/dashpay/platform/actions/workflows/tests-platform-test-suite.yml) | Unverified | Full Rust suite with `--strict`. |
 | [Packages functional tests](https://github.com/dashpay/platform/actions/workflows/tests-packges-functional.yml) | **Failing** | Long-standing flaky failure. See [known issues](#functional-tests-long-standing-flakiness). |
 
 ### Conditional (run when changes detected)

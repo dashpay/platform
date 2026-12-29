@@ -1,6 +1,6 @@
 # End-to-end tests
 
-`platform-e2e` is a Rust executable that drives a running Dash Platform network
+`platform-test-suite` is a Rust executable that drives a running Dash Platform network
 through the Rust SDK. Use it to check what a client can observe across Core,
 Tenderdash, DAPI and Drive. The SDK verifies Platform state proofs using quorum
 keys from Core RPC or a trusted provider. Node status and Core RPC answers are
@@ -22,7 +22,7 @@ work offline. Use `--list` with the same filters as the intended run to see
 requirements, steps, funding slots and cost before spending test coins.
 
 ```sh
-cargo test -p platform-e2e
+cargo test -p platform-test-suite
 yarn test:suite --list
 yarn test:suite --tier smoke --list
 ```
@@ -34,20 +34,20 @@ nightly and manual runs, and on pull requests that set a new platform version or
 carry the `full-ci` label. Both jobs use `--strict`. The deadlines include the
 runner's preflight checks and funding. The network starts before the clock runs.
 
-Run Platform E2E separately from `yarn test`. The recursive JS tests include
+Run the Platform Test Suite separately from `yarn test`. The recursive JS tests include
 dashmate tests that build images and start local and testnet nodes in Docker.
 
 For a fresh local development network, `yarn setup` builds the packages and
 configures the network, including a separate regtest faucet. Start it with
 `yarn start`. To refresh an existing setup, `scripts/configure_e2e.sh` reads
 the local miner and DAPI gateway in the dashmate configuration and preserves
-the faucet in `packages/rs-platform-e2e/.env`. Use `--mint` only when
+the faucet in `packages/rs-test-suite/.env`. Use `--mint` only when
 provisioning a local faucet with the network stopped. The default mint is
 50 DASH, adjustable with `E2E_FAUCET_MINT_DASH`.
 
 ```sh
 yarn test:suite --tier smoke --strict --deadline 600
-yarn test:suite --strict --junit logs/platform-e2e.xml
+yarn test:suite --strict --junit logs/platform-test-suite.xml
 yarn test:suite core:: platform:: --skip unknown
 yarn test:suite --exact contracts::should_update_a_data_contract_and_keep_its_history
 ```
@@ -73,7 +73,7 @@ yarn configure:tests:network devnet-example ../dash-network-configs
 yarn test:suite --env-file ~/.config/platform-e2e/devnet-example.env --tier smoke
 ```
 
-The `dashpay/platform-e2e` image accepts the same runner arguments. Supply
+The `dashpay/platform-test-suite` image accepts the same runner arguments. Supply
 configuration at runtime. For `--env-file`, mount the file read-only and pass
 the path visible inside the container.
 
@@ -93,7 +93,7 @@ All keys in the table have the prefix `DASH_E2E_`.
 ## Adding a case
 
 1. Define an async function taking `Arc<CaseContext>` and returning
-   `anyhow::Result<()>` in `packages/rs-platform-e2e/src/cases`. Register it in
+   `anyhow::Result<()>` in `packages/rs-test-suite/src/cases`. Register it in
    the domain's `cases()`, for example
    `case!("core::should_return_blockchain_status", Smoke, status)`.
    Include new domains in `cases/all.rs` and the runner's registry test.
@@ -143,7 +143,7 @@ Remove the expectation when the issue is fixed.
 
 ## What replaced the JavaScript suite
 
-The former `packages/platform-test-suite` had 126 Mocha declarations. Of 109
+The former JavaScript package, `packages/platform-test-suite`, had 126 Mocha declarations. Of 109
 active tests, 93 moved to Rust cases or steps, three client checks became
 network checks, two already had equivalent coverage and 11 were dropped.
 Six of 13 skipped tests gained coverage. Seven skipped and four pending

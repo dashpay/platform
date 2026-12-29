@@ -187,8 +187,9 @@ impl<S: Signer<PlatformAddress>> TransferAddressFundsWithWaitResult<S> for Sdk {
 mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
-        FixedAddressWitnesses, PutFixture, StateBefore,
+        assert_answered_wait, assert_refused_with_receipt, entries_before, expect_executed,
+        expect_refused, verify_receipts_of_test_quorum, FixedAddressWitnesses, PutFixture,
+        StateBefore,
     };
     use crate::SdkBuilder;
     use dpp::address_funds::AddressFundsFeeStrategyStep;
@@ -345,5 +346,54 @@ mod wait_result_tests {
 
         assert_eq!(waited.value.len(), 2);
         assert_answered_wait(&waited, None);
+    }
+
+    /// An address-funded flow reads a returned refusal as one that charged nothing, so its
+    /// refusal stays unconfirmed whatever receipt proves it: the plain transfer and its
+    /// `_with_wait_result` twin both keep the receipt the answer carried inside that error.
+    #[tokio::test]
+    async fn should_keep_the_receipt_of_a_refused_address_transfer_in_its_unconfirmed_error() {
+        for with_wait_result in [true, false] {
+            let prepared = AddressFundsTransferTransition::try_from_inputs_with_signer(
+                inputs(),
+                outputs(),
+                fee_strategy(),
+                &FixedAddressWitnesses,
+                0,
+                PlatformVersion::latest(),
+            )
+            .await
+            .expect("the transfer is signed");
+            let mut sdk = SdkBuilder::new_mock()
+                .with_version(PlatformVersion::latest())
+                .build()
+                .expect("a mock sdk");
+            verify_receipts_of_test_quorum(&sdk);
+            expect_refused(&mut sdk, &prepared).await;
+            let error = if with_wait_result {
+                sdk.transfer_address_funds_with_nonce_with_wait_result(
+                    inputs(),
+                    outputs(),
+                    fee_strategy(),
+                    &FixedAddressWitnesses,
+                    PutFixture::settings(),
+                )
+                .await
+                .map(|_| ())
+            } else {
+                sdk.transfer_address_funds_with_nonce(
+                    inputs(),
+                    outputs(),
+                    fee_strategy(),
+                    &FixedAddressWitnesses,
+                    PutFixture::settings(),
+                )
+                .await
+                .map(|_| ())
+            }
+            .expect_err("the transfer is refused in its block");
+
+            assert_refused_with_receipt(&error, false);
+        }
     }
 }

@@ -2922,6 +2922,7 @@ mod platform_verdict_tests {
                 code: cause.code(),
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             }),
             dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
         ];
@@ -2956,6 +2957,7 @@ mod platform_verdict_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 
@@ -3023,6 +3025,7 @@ mod token_operation_failed_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 
@@ -3230,6 +3233,7 @@ mod identity_insufficient_balance_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         });
         assert_promoted(promote_identity_insufficient_balance_or(err, |_| {
             panic!("a balance refusal must not reach the fallback")

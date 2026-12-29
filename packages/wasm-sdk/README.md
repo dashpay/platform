@@ -356,6 +356,23 @@ that reports it could not build the proof is a node failure: the wait asks
 another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
 `broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
 
+A refused write's `WasmSdkError` carries the verified receipt of the refusal
+as `refusalReceipt` when the SDK verified one: a quorum-signed block at
+`blockHeight` holds the exact transition sent, refused with the nonzero
+`code`, and `gasUsed` is the fee in credits that block's result records for
+it, what Platform charged for the refusal (storage, processing and archive
+fee, before storage refunds; any part of the processing fee the payer's
+balance could not cover is left out). The receipt settles nothing on its own:
+read `isResultUnconfirmed` first. When it is `true` the outcome is still
+unconfirmed, receipt or not, and the original operation has to be
+reconciled; when it is `false` the refusal is Platform's verdict. Kinds whose
+refusal stays unconfirmed get a receipt only when the wait's answer carried
+one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
+`waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
+a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
+kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
+`true`).
+
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can
 provide the reserve once by funding the identity or sending credits. The

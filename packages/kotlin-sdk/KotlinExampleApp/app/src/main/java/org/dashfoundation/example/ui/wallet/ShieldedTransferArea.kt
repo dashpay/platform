@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.dp
 import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator.State
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
-import org.dashfoundation.example.util.formatCredits
 
 /** Whether the Send form of [walletIdHex] may start a shielded transfer. Not while [states] is not read. */
 internal fun shieldedTransferPermitted(states: Map<String, State>?, walletIdHex: String): Boolean =
@@ -58,7 +57,7 @@ internal fun ShieldedTransferHold(state: State?, onRelease: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(held.failure.title, style = MaterialTheme.typography.titleSmall)
             Text(
-                "${formatCredits(held.transfer.amount)} to ${held.transfer.recipient}. ${held.failure.message}",
+                "${formatCreditsExact(held.transfer.amount)} to ${held.transfer.recipient}. ${held.failure.message}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.testTag("send.shieldedTransfer.hold"),
