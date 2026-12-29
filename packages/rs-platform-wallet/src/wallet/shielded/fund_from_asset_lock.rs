@@ -66,7 +66,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> WalletResult<Option<T>> {
         if let (Err(error), Some(operation_id)) = (&result, drain_operation_id) {
             if is_asset_lock_already_consumed(error, out_point) {
-                self.complete_wallet_drain(*out_point, operation_id)
+                self.settle_reported_drain_consumption(out_point, operation_id)
                     .await
                     .map_err(|e| e.after_dispatch().without_held_lock())?;
                 return Ok(None);
@@ -556,7 +556,7 @@ impl PlatformWallet {
                 else {
                     tracing::info!(
                         outpoint = %proof_out_point,
-                        "wallet drain completed: Platform reports its asset lock already consumed by an earlier attempt"
+                        "wallet drain completed: its asset lock is proved consumed by an earlier attempt"
                     );
                     return Ok(None);
                 };
@@ -564,8 +564,8 @@ impl PlatformWallet {
                 // A drain completes only when the verified proof attests the lock
                 // was consumed in full. Checked before any history is written: a
                 // drain left pending must not carry a Confirmed row for a bundle a
-                // later resume may replace. The next resume completes it from
-                // Platform's verdict.
+                // later resume may replace. A later resume completes it once
+                // Platform proves the lock used up.
                 if drain_operation_id.is_some() && !landed.fully_consumed {
                     tracing::warn!(
                         outpoint = %proof_out_point,
