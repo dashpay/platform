@@ -6,6 +6,7 @@
 use crate::drive::contract::fee_pots::types::ContractFeeShareHolding;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
+use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::util::batch::drive_op_batch::{ContractFeePotOperationType, IdentityOperationType};
 use crate::util::batch::DriveOperation;
@@ -20,6 +21,7 @@ use dpp::data_contract::DataContract;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
+use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
@@ -673,6 +675,52 @@ fn should_prove_and_verify_a_holding_and_its_absence() {
         platform_version,
     )
     .is_err());
+}
+
+/// The standalone verifier refuses a V0 proof envelope itself, on both ways it reads a proof:
+/// a caller that reaches it without the SDK's own check is still protected.
+#[test]
+fn should_refuse_a_v0_proof_envelope_of_a_holding() {
+    let platform_version = fee_shares_version();
+    let v0_envelope =
+        bincode::encode_to_vec(0u32, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    for subset in [false, true] {
+        let error = Drive::verify_contract_fee_share_holding(
+            &v0_envelope,
+            holder(0x40),
+            holder(0x41),
+            subset,
+            platform_version,
+        )
+        .expect_err("a V0 envelope must be refused");
+        assert!(
+            matches!(
+                error,
+                Error::Proof(ProofError::UnsupportedGroveDBProofEnvelopeVersion {
+                    proof: "fee share holding proof",
+                    version: 0,
+                    ..
+                })
+            ),
+            "{error}"
+        );
+    }
+    // Bytes that are no envelope at all are refused as such, before GroveDB reads them.
+    let error = Drive::verify_contract_fee_share_holding(
+        &[],
+        holder(0x40),
+        holder(0x41),
+        false,
+        platform_version,
+    )
+    .expect_err("an empty proof must be refused");
+    assert!(
+        matches!(
+            error,
+            Error::Proof(ProofError::InvalidGroveDBProofEnvelope { .. })
+        ),
+        "{error}"
+    );
 }
 
 #[test]

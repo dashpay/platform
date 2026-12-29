@@ -2,6 +2,7 @@ use crate::drive::contract::fee_pots::types::{decode_fee_share_holding, Contract
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
+use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::RootHash;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
@@ -15,6 +16,9 @@ impl Drive {
         verify_subset_of_proof: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, Option<ContractFeeShareHolding>), Error> {
+        // A quorum signature on the root does not make a V0 envelope's item values
+        // trustworthy, and a caller of this verifier may not have checked the envelope
+        require_supported_grovedb_proof_envelope(proof, "fee share holding proof")?;
         let path_query = Self::contract_fee_share_holding_query(
             contract_id.to_buffer(),
             identity_id.to_buffer(),
