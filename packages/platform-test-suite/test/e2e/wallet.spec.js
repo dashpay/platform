@@ -54,7 +54,7 @@ describe('e2e', function e2eTest() {
           + ' properly and we have too many streams open.');
       }
 
-      fundedWallet = await createClientWithFundedWallet(10000);
+      fundedWallet = await createClientWithFundedWallet(1000000);
       const network = process.env.NETWORK;
       emptyWallet = new Dash.Client({
         seeds: getDAPISeeds(),

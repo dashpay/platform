@@ -10,6 +10,7 @@ const {
   N_LOCKTIME_BYTES,
   TXIN_OUTPOINT_TXID_BYTES,
   TXIN_OUTPOINT_INDEX_BYTES,
+  TXIN_P2PKH_SCRIPT_SIG_BYTES,
   TXIN_SEQUENCE_BYTES,
 } = require('../../CONSTANTS');
 const is = require('../is');
@@ -20,13 +21,12 @@ const calculateInputsSize = (inputs) => {
   let inputsSize = 0;
   inputs.forEach(() => {
     // eslint-disable-next-line new-cap
-    const scriptPubKeyBytes = 100;// On average it's ~80
-    const scriptPubKeyLengthBytes = varIntSizeBytesFromLength(scriptPubKeyBytes);
+    const scriptSigLengthBytes = varIntSizeBytesFromLength(TXIN_P2PKH_SCRIPT_SIG_BYTES);
 
     const inputBytes = TXIN_OUTPOINT_TXID_BYTES
       + TXIN_OUTPOINT_INDEX_BYTES
-      + scriptPubKeyLengthBytes
-      + scriptPubKeyBytes
+      + scriptSigLengthBytes
+      + TXIN_P2PKH_SCRIPT_SIG_BYTES
       + TXIN_SEQUENCE_BYTES;
 
     inputsSize += inputBytes;
@@ -152,12 +152,8 @@ class TransactionEstimator {
   }
 
   estimateFees() {
-    const bytesSize = this.getSize();
-    if (this.feeCategory === 'instant') {
-      const inputNb = this.getInputs().length;
-      return (inputNb * FEES.INSTANT_FEE_PER_INPUTS);
-    }
-    return ((bytesSize / 1000) * FEES[this.feeCategory.toUpperCase()]);
+    const feePerKb = Math.max(FEES.NORMAL, FEES[this.feeCategory.toUpperCase()] || 0);
+    return Math.ceil((this.getSize() * feePerKb) / 1000);
   }
 
   debug() {
