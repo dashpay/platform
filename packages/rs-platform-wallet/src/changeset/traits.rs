@@ -2,7 +2,7 @@
 
 use std::error::Error as StdError;
 
-use crate::changeset::changeset::{DpnsNameStateEntry, PlatformWalletChangeSet};
+use crate::changeset::changeset::{ChainTruncation, DpnsNameStateEntry, PlatformWalletChangeSet};
 use crate::changeset::client_start_state::ClientStartState;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
 use crate::changeset::wallet_accounting::{UnaccountedHistory, WalletAccounting};
@@ -369,6 +369,43 @@ pub trait PlatformWalletPersistence: Send + Sync {
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError>;
+
+    /// Follow a fork: take the blocks above `truncation.height` out of what the store holds of
+    /// `wallet_id`, in one step that either happens whole or not at all.
+    ///
+    /// - A transaction stored above the height goes, with every coin it created. It stays as
+    ///   unconfirmed, with its coins, when [`ChainTruncation::unconfirmed_txids`] names it, or when
+    ///   the wallet does not name it at all and the store holds its InstantSend lock. The wallet's
+    ///   own word comes first: one in [`ChainTruncation::txids`] goes even if the store holds a
+    ///   lock of it, because the wallet has taken back the coins it spent.
+    /// - [`ChainTruncation::restored_outpoints`] become unspent. No other coin does: the wallet
+    ///   does not hold it, so it would not see it spent again.
+    /// - A sent DashPay payment stored as confirmed is pending again when its transaction goes
+    ///   ([`PaymentEntry::unconfirm`](crate::wallet::identity::PaymentEntry::unconfirm)): nothing
+    ///   later would tell that its confirmation is gone.
+    /// - The stored `synced_height` and `last_processed_height` come down to the height when they
+    ///   are above it.
+    ///
+    /// A fork is a write of its own and is never merged into a changeset: what is stored before it
+    /// belongs to the replaced blocks and what is stored after it to the new ones. Applying the
+    /// same truncation twice in a row changes nothing more.
+    ///
+    /// The wallet may have been removed from the manager since. The fork comes all the same, for
+    /// whoever loads its rows next.
+    ///
+    /// `Ok(Some(removed))` means the store follows the fork, and names every transaction it
+    /// removed, the wallet's own list included: after a restart the wallet cannot name them.
+    /// `Ok(None)` means this backend cannot follow forks and keeps the replaced blocks until a
+    /// rescan, which is the default. Otherwise the contract of [`store`](Self::store) holds: for
+    /// `Err` and its kinds, for the order of a wallet's writes and for reentrancy.
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        let _ = (wallet_id, truncation);
+        Ok(None)
+    }
 
     /// Drop what the store holds of `wallet_id`'s platform address state, in one step that either
     /// happens whole or not at all: the wallet's `P2pkh` balance rows, its sync watermark, and the

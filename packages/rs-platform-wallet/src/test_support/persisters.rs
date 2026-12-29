@@ -2,7 +2,7 @@
 //! it commits, and one that holds another
 //! persister's writes at a gate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{Network, Txid};
@@ -12,7 +12,8 @@ use key_wallet::managed_account::transaction_record::TransactionRecord;
 use crate::changeset::changeset::DpnsNameStateEntry;
 use crate::changeset::traits::{ListedCoreTxid, PersistenceError, PersistenceErrorKind};
 use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ChainTruncation, ClientStartState, PersistenceCapabilities, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use crate::masternode::TrackedMasternode;
 use crate::wallet::platform_wallet::WalletId;
@@ -44,6 +45,15 @@ impl RecordingStore {
     }
 }
 
+/// One write a [`RecordingPersister`] took.
+#[derive(Clone, Debug)]
+pub enum RecordedWrite {
+    /// A `store`.
+    Changes(Box<PlatformWalletChangeSet>),
+    /// A `store_chain_truncation`.
+    Truncation(ChainTruncation),
+}
+
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 
 /// A persister that records every changeset it is handed and commits the ones it was not told to
@@ -52,11 +62,14 @@ pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     capabilities: PersistenceCapabilities,
     read_only: bool,
+    removed_by_forks: Option<Vec<Txid>>,
     start_state: Option<StartStateFactory>,
     tracked_masternodes: Vec<TrackedMasternode>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
-    next_store_failure: Mutex<Option<PersistenceErrorKind>>,
+    writes: Mutex<Vec<RecordedWrite>>,
+    next_answers: Mutex<VecDeque<Option<PersistenceErrorKind>>>,
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
+    panics_next: Mutex<bool>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
 }
 
@@ -78,11 +91,14 @@ impl RecordingPersister {
             store,
             capabilities: PersistenceCapabilities::NONE,
             read_only: false,
+            removed_by_forks: None,
             start_state: None,
             tracked_masternodes: Vec::new(),
             stored: Mutex::default(),
-            next_store_failure: Mutex::default(),
+            writes: Mutex::default(),
+            next_answers: Mutex::default(),
             store_refusal: Mutex::default(),
+            panics_next: Mutex::default(),
             next_load_failure: Mutex::default(),
         }
     }
@@ -98,6 +114,27 @@ impl RecordingPersister {
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
         self
+    }
+
+    /// Follow chain forks, and answer that `removed` went with each.
+    pub fn following_forks(mut self, removed: Vec<Txid>) -> Self {
+        self.removed_by_forks = Some(removed);
+        self
+    }
+
+    /// Every write that was taken, truncations included, in order.
+    pub fn writes(&self) -> Vec<RecordedWrite> {
+        locked(&self.writes).clone()
+    }
+
+    fn refusal(&self) -> Option<PersistenceErrorKind> {
+        if std::mem::take(&mut *locked(&self.panics_next)) {
+            panic!("the store panicked");
+        }
+        match locked(&self.next_answers).pop_front() {
+            Some(answer) => answer,
+            None => *locked(&self.store_refusal),
+        }
     }
 
     /// Hand back what `start_state` builds from every `load`.
@@ -146,7 +183,21 @@ impl RecordingPersister {
 
     /// Refuse the next `store` with `kind`.
     pub fn fail_next_store(&self, kind: PersistenceErrorKind) {
-        *locked(&self.next_store_failure) = Some(kind);
+        self.answer_next_writes([Some(kind)]);
+    }
+
+    /// Answer the next writes, truncations included, in this order: refuse one with the kind given,
+    /// or take it when given `None`.
+    pub fn answer_next_writes(
+        &self,
+        answers: impl IntoIterator<Item = Option<PersistenceErrorKind>>,
+    ) {
+        *locked(&self.next_answers) = answers.into_iter().collect();
+    }
+
+    /// Panic in the next write, truncations included.
+    pub fn panic_in_next_write(&self) {
+        *locked(&self.panics_next) = true;
     }
 
     /// Refuse every `store` from now on with the kind given, or take them
@@ -176,17 +227,30 @@ impl PlatformWalletPersistence for RecordingPersister {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         locked(&self.stored).push((wallet_id, changeset.clone()));
-        let refusal = locked(&self.next_store_failure)
-            .take()
-            .or(*locked(&self.store_refusal));
-        if let Some(kind) = refusal {
+        if let Some(kind) = self.refusal() {
             return Err(refused(kind, "the store was refused"));
         }
+        locked(&self.writes).push(RecordedWrite::Changes(Box::new(changeset.clone())));
         locked(&self.store.committed)
             .entry(wallet_id)
             .or_default()
             .push(changeset);
         Ok(())
+    }
+
+    fn store_chain_truncation(
+        &self,
+        _wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        let Some(removed) = &self.removed_by_forks else {
+            return Ok(None);
+        };
+        if let Some(kind) = self.refusal() {
+            return Err(refused(kind, "the truncation was refused"));
+        }
+        locked(&self.writes).push(RecordedWrite::Truncation(truncation.clone()));
+        Ok(Some(removed.clone()))
     }
 
     fn load_tracked_masternodes(
@@ -297,6 +361,15 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
 
     fn stores_dashpay_backfill(&self) -> bool {
         self.inner.stores_dashpay_backfill()
+    }
+
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        self.gate.pass();
+        self.inner.store_chain_truncation(wallet_id, truncation)
     }
 
     fn persists_durably(&self) -> bool {
