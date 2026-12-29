@@ -1,5 +1,6 @@
 //! Delta-based changesets for the platform wallet.
 
+pub mod chain_fork_plan;
 #[allow(clippy::module_inception)]
 pub mod changeset;
 pub mod client_start_state;
@@ -27,6 +28,10 @@ pub mod shielded_sync_start_state;
 pub mod traits;
 mod wallet_accounting;
 
+pub use chain_fork_plan::{
+    ChainForkPlan, ChainForkPlanner, ReplacedTransaction, SpenderTransaction, StoredLock,
+    StoredSpender,
+};
 pub(crate) use changeset::account_address_pool_entries;
 pub use changeset::{
     upsert_pending_contact_crypto, AccountAddressPoolEntry, AccountRegistrationEntry,
