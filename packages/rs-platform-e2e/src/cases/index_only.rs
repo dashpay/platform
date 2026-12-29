@@ -16,9 +16,11 @@ use dapi_grpc::tonic::{Code, Status};
 use dash_sdk::{
     drive::query::{OrderClause, WhereClause, WhereOperator},
     platform::{
-        documents::transitions::DocumentDeleteTransitionBuilder, ChainedDocumentQuery,
-        ChainedDocuments, CompositeDocuments, CompositeSubQuery, CompositeSubQueryResult,
-        DocumentQuery, Fetch, FetchMany,
+        documents::transitions::{
+            DocumentDeleteTransitionBuilder, DocumentReplaceTransitionBuilder,
+        },
+        ChainedDocumentQuery, ChainedDocuments, CompositeDocuments, CompositeSubQuery,
+        CompositeSubQueryResult, DocumentQuery, Fetch, FetchMany,
     },
     RequestSettings, Sdk,
 };
@@ -59,6 +61,7 @@ pub fn cases() -> Vec<Case> {
                 "composite query",
                 "refuse an unproved subset projection",
                 "refuse a fetch by id",
+                "refuse a replace",
                 "delete by values",
                 "second identity",
             ],
@@ -321,6 +324,28 @@ async fn delete_like(
     Ok(result.metadata.height)
 }
 
+async fn refuse_replace(
+    ctx: &CaseContext,
+    contract: &Arc<DataContract>,
+    owner: &TestIdentity,
+    doc: &Document,
+) -> Result<()> {
+    let sdk = &ctx.e2e().sdk;
+    // The builder needs a revision, which a document of this type does not carry.
+    let mut changed = doc.clone();
+    changed.set("hashtag", Value::Text(OTHER.into()));
+    changed.set_revision(Some(2));
+    let transition =
+        DocumentReplaceTransitionBuilder::new(contract.clone(), "like".into(), changed)
+            .sign(sdk, &owner.keys[1].0, &owner.signer, sdk.version())
+            .await?;
+    submit_expecting_refusal(ctx, &transition, RefusalStage::Admission)
+        .await?
+        .expect_code(10404)?
+        .expect_message_containing("indexOnly")?;
+    Ok(())
+}
+
 async fn tagged(ctx: Arc<CaseContext>) -> Result<()> {
     ctx.step("publish")?;
     let sdk = &ctx.e2e().sdk;
@@ -387,6 +412,12 @@ async fn tagged(ctx: Arc<CaseContext>) -> Result<()> {
         "indexOnly documents cannot be fetched by id",
     )
     .await?;
+
+    ctx.step("refuse a replace")?;
+    // Before protocol version 16 the node fails to read the document and gives no consensus error.
+    if ctx.e2e().facts.protocol_version >= 16 {
+        refuse_replace(&ctx, &contract, &owner, fetched).await?;
+    }
 
     ctx.step("delete by values")?;
     let height = delete_like(&ctx, &contract, &owner, fetched).await?;

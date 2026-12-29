@@ -19,9 +19,10 @@
 //!   derivation breadcrumb by type alone (`ML_DSA_65` among them) takes one
 //!   when the wallet derives it from that seed at its slot. A registration
 //!   from wallet balance reads the seed then, only when such a key was
-//!   registered; a resume from a tracked lock reads it once before
-//!   submitting, to refuse keys not derived at the lock's slot. It is wiped
-//!   after.
+//!   registered, and before the lock is built for each earlier registration
+//!   lock Platform proves used, to take its identity into the wallet; a
+//!   resume from a tracked lock reads it once before submitting, to refuse
+//!   keys not derived at the lock's slot. It is wiped after.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
@@ -59,6 +60,14 @@ fn existing_asset_lock_funding(
 /// contribute, so the UI must not present it as an account-scoped
 /// funding or privacy choice. CoinJoin funding remains drain-only and
 /// is not reachable here.
+///
+/// Refused with `ErrorUnfinishedAssetLocks` (132) while any registration lock
+/// of the wallet is unfinished, whatever its slot, before anything is built:
+/// the earlier registration may still execute, and then both pay. The slot
+/// `identity_index` names is free again then. To pay anyway, after the user
+/// agreed to a warning that names those locks, pass each to
+/// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`], provision a slot and its
+/// keys again, and call with those: a new payment.
 ///
 /// # Safety
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`
@@ -148,46 +157,45 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     let signer_addr = signer_handle as usize;
     let core_signer_addr = core_signer_handle as usize;
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        let wallet_id = wallet.wallet_id();
-        // Capture the network the asset-lock signer should derive
-        // under. Pulled from the wallet itself rather than threaded
-        // as an extra FFI parameter — it would be ambiguous if the
-        // two disagreed.
-        let network = wallet.sdk().network;
-        block_on_worker(async move {
-            // SAFETY: see the fn-level safety doc — both handles are
-            // pinned alive for the duration of this FFI call.
-            let identity_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-            let asset_lock_signer = unsafe {
-                MnemonicResolverCoreSigner::new(
-                    core_signer_addr as *mut MnemonicResolverHandle,
-                    wallet_id,
-                    network,
-                )
-            };
-            // SAFETY: the same resolver, pinned alive for this call.
-            let key_seed =
-                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
-            identity_wallet
-                .register_identity_with_funding(
-                    AssetLockFunding::FromWalletBalance {
-                        amount_duffs,
-                        account_index,
-                        max_fee_duffs: None,
-                    },
-                    identity_index,
-                    keys_map,
-                    identity_signer,
-                    &asset_lock_signer,
-                    Some(&key_seed),
-                    None,
-                )
-                .await
-        })
+    // Cloned, so that no other call that takes a wallet waits for this one: it may wait minutes for
+    // the lock's proof.
+    let wallet =
+        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
+    let wallet_id = wallet.wallet_id();
+    // Capture the network the asset-lock signer should derive
+    // under. Pulled from the wallet itself rather than threaded
+    // as an extra FFI parameter — it would be ambiguous if the
+    // two disagreed.
+    let network = wallet.sdk().network;
+    let result = block_on_worker(async move {
+        // SAFETY: see the fn-level safety doc — both handles are
+        // pinned alive for the duration of this FFI call.
+        let identity_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
+        let asset_lock_signer = unsafe {
+            MnemonicResolverCoreSigner::new(
+                core_signer_addr as *mut MnemonicResolverHandle,
+                wallet_id,
+                network,
+            )
+        };
+        // SAFETY: the same resolver, pinned alive for this call.
+        let key_seed = move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
+        wallet
+            .register_identity_with_funding(
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs,
+                    account_index,
+                    max_fee_duffs: None,
+                },
+                identity_index,
+                keys_map,
+                identity_signer,
+                &asset_lock_signer,
+                Some(&key_seed),
+                None,
+            )
+            .await
     });
-    let result = unwrap_option_or_return!(option);
     let identity = unwrap_result_or_return!(result);
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
@@ -211,7 +219,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// "Fund from unused Asset Lock" picker in `CreateIdentityView`.
 ///
 /// The Rust side dispatches via [`AssetLockFunding::FromExistingAssetLock`]
-/// inside the same `register_identity_with_funding` helper used by the
+/// inside the same `register_identity_with_funding` used by the
 /// wallet-balance path — the resume logic and IS→CL fallback live
 /// there, not here. This FFI is a thin marshaler.
 ///
@@ -249,8 +257,8 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// identity, this call returns that identity and relays and signs nothing. The
 /// identity then has the keys of that attempt: the keys given here are not
 /// checked or used. Its handle reports the slot the wallet holds it at, which is
-/// not `identity_index` when the lock was rebuilt from the chain (slot 0 is
-/// recorded then) and the wallet had already found the identity elsewhere. When
+/// not `identity_index` when the lock was rebuilt from the chain (its slot is
+/// not known then) and the wallet had already found the identity elsewhere. When
 /// the lock is proved used but the identity could not be read, this call fails
 /// with `ErrorIdentityLookupFailed` (80), the lock named as held (`LockHeld`):
 /// resume it again to take the identity in.
@@ -365,38 +373,35 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     let signer_addr = signer_handle as usize;
     let core_signer_addr = core_signer_handle as usize;
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        let wallet_id = wallet.wallet_id();
-        let network = wallet.sdk().network;
-        block_on_worker(async move {
-            // SAFETY: see the fn-level safety doc — both handles are
-            // pinned alive for the duration of this FFI call.
-            let identity_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-            let asset_lock_signer = unsafe {
-                MnemonicResolverCoreSigner::new(
-                    core_signer_addr as *mut MnemonicResolverHandle,
-                    wallet_id,
-                    network,
-                )
-            };
-            // SAFETY: the same resolver, pinned alive for this call.
-            let key_seed =
-                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
-            identity_wallet
-                .register_identity_with_funding_and_slot(
-                    existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
-                    identity_index,
-                    keys_map,
-                    identity_signer,
-                    &asset_lock_signer,
-                    Some(&key_seed),
-                    None,
-                )
-                .await
-        })
+    let wallet =
+        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
+    let wallet_id = wallet.wallet_id();
+    let network = wallet.sdk().network;
+    let result = block_on_worker(async move {
+        // SAFETY: see the fn-level safety doc — both handles are
+        // pinned alive for the duration of this FFI call.
+        let identity_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
+        let asset_lock_signer = unsafe {
+            MnemonicResolverCoreSigner::new(
+                core_signer_addr as *mut MnemonicResolverHandle,
+                wallet_id,
+                network,
+            )
+        };
+        // SAFETY: the same resolver, pinned alive for this call.
+        let key_seed = move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
+        wallet
+            .register_identity_with_funding_and_slot(
+                existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
+                identity_index,
+                keys_map,
+                identity_signer,
+                &asset_lock_signer,
+                Some(&key_seed),
+                None,
+            )
+            .await
     });
-    let result = unwrap_option_or_return!(option);
     let RegisteredAtSlot {
         identity,
         identity_index,
@@ -1102,5 +1107,143 @@ mod topup_existing_lock_guard_tests {
                 consume_invitation_voucher: true,
             } if actual == out_point
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{c_char, c_void};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
+
+    use super::*;
+    use crate::runtime::runtime;
+    use crate::test_fixtures::{refusing_signer, stored_wallet};
+
+    const SLOT: u32 = 3;
+
+    fn out_point() -> dashcore::OutPoint {
+        dashcore::OutPoint::new(dashcore::Txid::from_byte_array([7; 32]), 0)
+    }
+
+    /// Track an unfinished registration lock for [`SLOT`] in the wallet at `handle`.
+    fn track_lock(handle: Handle) {
+        let wallet = PLATFORM_WALLET_STORAGE
+            .with_item(handle, |wallet| wallet.clone())
+            .expect("the wallet");
+        let row = TrackedAssetLock {
+            operation_id: None,
+            out_point: out_point(),
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: Vec::new(),
+                output: Vec::new(),
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::IdentityRegistration,
+            identity_index: SLOT,
+            amount: 1_000_000,
+            status: AssetLockStatus::ChainLocked,
+            proof: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
+        };
+        runtime().block_on(async {
+            let mut wallets = wallet.wallet_manager().write().await;
+            wallets
+                .get_wallet_info_mut(&wallet.wallet_id())
+                .expect("the wallet's info")
+                .tracked_asset_locks
+                .insert(row.out_point, row);
+        });
+    }
+
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    static ASKED_WITH_THE_REGISTRY_HELD: AtomicUsize = AtomicUsize::new(0);
+
+    /// A resolver without a phrase that looks whether the wallet registry is held while it is
+    /// asked, which is in the middle of a registration.
+    unsafe extern "C" fn look_at_the_registry(
+        _: *const c_void,
+        _: *const u8,
+        _: *mut c_char,
+        _: usize,
+        _: *mut usize,
+    ) -> i32 {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        if PLATFORM_WALLET_STORAGE.write_refused_for(Duration::from_secs(5)) {
+            ASKED_WITH_THE_REGISTRY_HELD.fetch_add(1, Ordering::SeqCst);
+        }
+        rs_sdk_ffi::mnemonic_resolver_result::NOT_FOUND
+    }
+
+    unsafe extern "C" fn nothing_to_free(_: *mut c_void) {}
+
+    /// A registration can wait minutes for its lock's proof. A call that destroys a wallet handle
+    /// meanwhile, and every call after it, must not wait for that.
+    #[test]
+    fn should_let_other_calls_change_the_wallet_registry_while_a_registration_runs() {
+        let (_manager, handle) = stored_wallet(None);
+        track_lock(handle);
+        let public_key = [2u8; 33];
+        let key = IdentityPubkeyFFI {
+            key_id: 0,
+            key_type: KeyType::ECDSA_SECP256K1 as u8,
+            purpose: Purpose::AUTHENTICATION as u8,
+            security_level: SecurityLevel::MASTER as u8,
+            pubkey_bytes: public_key.as_ptr(),
+            pubkey_len: public_key.len(),
+            read_only: false,
+            contract_bounds_kind: 0,
+            contract_bounds_id: std::ptr::null(),
+            contract_bounds_document_type: std::ptr::null(),
+            has_total_budget: false,
+            total_budget: 0,
+            has_expires_at: false,
+            expires_at: 0,
+        };
+        let lock = OutPointFFI {
+            txid: out_point().txid.to_byte_array(),
+            vout: out_point().vout,
+        };
+        let signer = refusing_signer();
+        let mut identity_id = [0; 32];
+        let mut identity = NULL_HANDLE;
+
+        let result = unsafe {
+            let resolver = rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                std::ptr::null_mut(),
+                look_at_the_registry,
+                nothing_to_free,
+            );
+            let result = platform_wallet_resume_identity_with_existing_asset_lock_signer(
+                handle,
+                &lock,
+                SLOT,
+                &key,
+                1,
+                signer,
+                resolver,
+                false,
+                &mut identity_id,
+                &mut identity,
+            );
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
+            rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+            result
+        };
+
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(identity, NULL_HANDLE);
+        assert!(ASKED.load(Ordering::SeqCst) > 0);
+        assert_eq!(ASKED_WITH_THE_REGISTRY_HELD.load(Ordering::SeqCst), 0);
+        PLATFORM_WALLET_STORAGE.remove(handle);
     }
 }

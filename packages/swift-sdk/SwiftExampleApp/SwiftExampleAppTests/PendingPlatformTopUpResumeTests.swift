@@ -6,9 +6,9 @@ import SwiftDashSDK
 /// detail screen's "Pending Platform Top Ups" surface.
 ///
 /// This is the only surface in the app that can recover an orphaned
-/// TOP-UP asset lock. The identity-side
-/// `IdentitiesContentView.crossWalletResumableLocks` admits only
-/// funding types `0...2`, and `3` (IdentityInvitation) is a bearer
+/// lock that funds platform addresses or the shielded pool. The
+/// Identities tab lists the identity locks Rust names (funding types
+/// `0...2`), and `3` (IdentityInvitation) is a bearer
 /// voucher owned by the reclaim flow — so a lock at funding type `4`
 /// or `5` that this filter rejects is unreachable from anywhere in the
 /// app, and reads to the user as lost funds.
@@ -30,7 +30,6 @@ final class PendingPlatformTopUpResumeTests: XCTestCase {
     private struct FakeAssetLockRow: AssetLockResumeRow, Equatable {
         let walletId: Data
         let statusRaw: Int
-        var identityIndexRaw: Int32 = 0
         let fundingTypeRaw: Int
     }
 

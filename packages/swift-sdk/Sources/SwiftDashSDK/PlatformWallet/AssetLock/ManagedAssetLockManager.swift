@@ -29,7 +29,7 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     // MARK: - Types
 
     /// Funding type for asset lock transactions.
-    public enum FundingType: UInt32 {
+    public enum FundingType: UInt32, Sendable {
         case identityRegistration = 0
         case identityTopUp = 1
         case identityTopUpNotBound = 2
@@ -42,7 +42,7 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// `AssetLockStatus` enum in `rs-platform-wallet`; any new case
     /// added here must land in lockstep with the Rust variant so the
     /// FFI round-trip stays unambiguous.
-    public enum AssetLockStatus: UInt32 {
+    public enum AssetLockStatus: UInt32, Sendable {
         case built = 0
         case broadcast = 1
         case instantSendLocked = 2
@@ -80,6 +80,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         public let vout: UInt32
         public let accountIndex: UInt32
         public let fundingType: FundingType
+        /// The identity slot as the lock records it: `UInt32.max` on a
+        /// registration lock rebuilt from the chain that no resume took a slot
+        /// for. `PlatformWalletManager.trackedAssetLocks(for:)` gives the slot
+        /// to resume it at.
         public let identityIndex: UInt32
         public let amount: UInt64
         public let status: AssetLockStatus
@@ -184,6 +188,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// `MnemonicResolver` whose vtable backs every per-input Core
     /// ECDSA signature; the credit-output private key is never
     /// exposed across the FFI. The resolver must outlive this call.
+    ///
+    /// Never throws `PlatformWalletError.unfinishedAssetLocks`: the caller
+    /// decides itself whether an unfinished lock of the wallet may still pay
+    /// for the same.
     public func buildTransaction(
         amountDuffs: UInt64,
         accountIndex: UInt32 = 0,
@@ -229,6 +237,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// Build, broadcast, and wait for an asset lock proof. Signing
     /// happens through the supplied `MnemonicResolver` — the
     /// credit-output private key never crosses the FFI boundary.
+    ///
+    /// Never throws `PlatformWalletError.unfinishedAssetLocks`, as a
+    /// registration and a top-up do: the caller decides itself whether an
+    /// unfinished lock of the wallet may still pay for the same.
     public func createFundedProof(
         amountDuffs: UInt64,
         accountIndex: UInt32 = 0,

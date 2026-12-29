@@ -34,8 +34,9 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::registration_slot::{refuse_a_used_slot, registration_slot};
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
-use crate::wallet::asset_lock::unfinished::LockReconciliation;
+use crate::wallet::asset_lock::unfinished::{LockReconciliation, NewLockAdmission};
 use crate::wallet::asset_lock::AssetLockOperationContext;
 use crate::PaymentDelivery;
 
@@ -151,6 +152,16 @@ impl AssetLockFunding {
             | Self::DrainWalletBalance { .. }
             | Self::DrainAccountBalance { .. } => error.before_dispatch(),
             Self::FromExistingAssetLock { .. } => error.after_dispatch(),
+        }
+    }
+
+    /// Whether this funding builds and pays for a new lock.
+    pub(crate) fn funds_a_new_lock(&self) -> bool {
+        match self {
+            Self::FromWalletBalance { .. }
+            | Self::DrainWalletBalance { .. }
+            | Self::DrainAccountBalance { .. } => true,
+            Self::FromExistingAssetLock { .. } => false,
         }
     }
 }
@@ -573,20 +584,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// registration of another slot
     /// ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]) are refused before the
     /// registration reads the wallet's seed or asks the network anything. An invitation lock
-    /// reclaimed with `consume_invitation_voucher` registers at any slot. The resolver checks the
-    /// row it claims again.
+    /// reclaimed with `consume_invitation_voucher` registers at any slot, and a registration lock
+    /// whose slot is not known ([`registration_slot`]) at any slot that no other identity and no
+    /// other registration lock of this wallet has. The resolver checks the row it claims again.
     pub(crate) async fn refuse_a_lock_another_registration_holds(
         &self,
         out_point: &OutPoint,
         identity_index: u32,
         consume_invitation_voucher: bool,
     ) -> WalletResult<()> {
-        let lock = self
-            .tracked_resume_metadata(out_point)
-            .await
+        let info = self.core.read_info().await?;
+        let tracked = info
+            .tracked_asset_locks
+            .get(out_point)
             .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+        let lock = TrackedResumeMetadata::of(tracked);
         if lock.status.is_consumed() {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+        }
+        if lock.funding_type == AssetLockFundingType::IdentityRegistration
+            && registration_slot(tracked, &info.identity_manager, &self.core.wallet_id).is_none()
+        {
+            return refuse_a_used_slot(&info, &self.core.wallet_id, tracked, identity_index);
         }
         if authorized_invitation_reclaim(
             lock.funding_type,
@@ -888,14 +907,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// none included, is
     /// [`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`].
     ///
+    /// `admission` is what the rule about unfinished locks let through: a new
+    /// lock is refused beside one built since. An existing lock, and a flow
+    /// the rule does not cover, have none.
+    ///
     /// `on_built` receives the outpoint of a newly built lock; see
     /// [`AssetLockBuiltObserver`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_funding_with_is_timeout_fallback<AS>(
         &self,
         funding: AssetLockFunding,
         funding_type: AssetLockFundingType,
         destination_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
     ) -> WalletResult<FundingResolution>
@@ -907,6 +932,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_type,
             destination_index,
             recipient,
+            admission,
             asset_lock_signer,
             on_built,
             |_| {},
@@ -921,6 +947,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         destination_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
@@ -934,6 +961,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             destination_index,
             recipient,
             ExistingLockAuthority::RoleMatch,
+            admission,
             asset_lock_signer,
             on_built,
             on_out_point,
@@ -988,6 +1016,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         destination_index: u32,
         recipient: Option<AssetLockRecipient>,
         authority: ExistingLockAuthority,
+        admission: Option<&NewLockAdmission<'_>>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
@@ -1015,6 +1044,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         funding_type,
                         destination_index,
                         recipient,
+                        admission,
                         asset_lock_signer,
                         on_built,
                         on_out_point,
@@ -1084,6 +1114,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         funding_type,
                         destination_index,
                         recipient,
+                        admission,
                         asset_lock_signer,
                         on_built,
                         on_out_point,

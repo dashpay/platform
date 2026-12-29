@@ -99,6 +99,8 @@ pub mod private_contact_request;
 pub mod private_document_create;
 pub mod private_documents;
 pub mod provider_key_at_index;
+#[cfg(feature = "shielded")]
+pub mod received_shielded_payments;
 mod runtime;
 pub mod secp256k1_primitives;
 #[cfg(feature = "shielded")]

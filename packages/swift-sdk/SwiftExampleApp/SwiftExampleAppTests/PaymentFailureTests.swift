@@ -590,6 +590,43 @@ final class PaymentFailureTests: XCTestCase {
         return PlatformWalletError.walletOperation("refused", payment: payment)
     }
 
+    /// Rust offers a lock rebuilt from the chain another slot when Platform
+    /// has an identity at the first. The resume there replaces the refused
+    /// attempt, which nothing else could take off the list; a resume that does
+    /// not run, and the hold of another lock, leave every entry.
+    @MainActor
+    func testShouldDropARefusedAttemptOnceItsLockIsResumedAtAnotherSlot() async throws {
+        let coordinator = RegistrationCoordinator()
+        let walletId = Data(repeating: 0xA6, count: 32)
+        let otherLockHeld = PlatformPaymentClass(delivery: .lockHeld(Self.other), isRetryable: false)
+        for (index, lock, payment) in [(0, Self.held, Self.lockHeld), (5, Self.other, otherLockHeld)] as [
+            (UInt32, AssetLockBuiltOutPoint, PlatformPaymentClass)
+        ] {
+            let refused = coordinator.startRegistration(
+                walletId: walletId, identityIndex: index, resuming: lock
+            ) {
+                throw Self.failure(payment)
+            }
+            try await Self.waitUntil { if case .failed = refused.phase { return true }; return false }
+        }
+        func slots() -> Set<UInt32> { Set(coordinator.controllers.keys.map(\.identityIndex)) }
+
+        _ = coordinator.startRegistration(walletId: walletId, identityIndex: 5, resuming: Self.held) {
+            XCTFail("another lock holds the slot")
+            return Data()
+        }
+        XCTAssertEqual(slots(), [0, 5])
+
+        let identityId = Data(repeating: 0x5B, count: 32)
+        let resumed = coordinator.startRegistration(
+            walletId: walletId, identityIndex: 1, resuming: Self.held
+        ) {
+            identityId
+        }
+        XCTAssertEqual(slots(), [1, 5])
+        try await Self.waitUntil { resumed.phase == .completed(identityId: identityId) }
+    }
+
     /// A resume on a slot whose registration may have left runs nothing, so
     /// the form must be able to say why before it submits: the hold names the
     /// slot and the release, and is gone after it.

@@ -1,30 +1,55 @@
 //! A withdrawal of identity credits as a pending operation, against a mock SDK and scripted
 //! proved reads.
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use std::convert::Infallible;
+use std::future::{ready, Ready};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+
+use dash_sdk::dapi_grpc::platform::v0::{
+    wait_for_state_transition_result_response::{
+        wait_for_state_transition_result_response_v1::{Error as WaitError, Result as WaitResult},
+        Version as WaitVersion, WaitForStateTransitionResultResponseV1,
+    },
+    ResponseMetadata, WaitForStateTransitionResultResponse,
+};
+use dash_sdk::dapi_grpc::tonic::{
+    body::Body,
+    codec::{Codec, EncodeBody, SingleMessageCompressionOverride},
+    codegen::{http, Service},
+    transport::server::{Server, TcpIncoming},
+    Status,
+};
+use dash_sdk::dapi_grpc::tonic_prost::ProstCodec;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::DataContract;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::document::DocumentV0;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES;
 use dpp::platform_value::{platform_value, Value};
+use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 
 use super::*;
+use crate::broadcast_outcome::test_sdks;
 use crate::error::PaymentDelivery;
 use crate::outbox::kind::OperationKind;
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{CannotLandReason, DispatchState, OperationSummary};
+use crate::outbox::resolve::ATTRIBUTION_WINDOW;
 use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
 use crate::test_support::fixtures::core_address;
-use crate::test_support::outbox::{consumed_by, still_possible, ScriptedReads};
+use crate::test_support::outbox::{
+    admit_broadcasts_of, consumed_by, still_possible, ScriptedReads,
+};
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::MismatchedStoredKeys;
@@ -53,6 +78,103 @@ impl Signer<IdentityPublicKey> for DecliningSigner {
     }
     fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
         true
+    }
+}
+
+/// A loopback node that refuses every withdrawal sent to it for the identity's balance, once
+/// it took `lost` broadcasts whose answers never came back. A result wait it answers with that
+/// refusal too when `refuses_waits`, and otherwise has no result for. It knows no other method.
+#[derive(Clone, Default)]
+struct RefusingNode {
+    lost: usize,
+    refuses_waits: bool,
+    broadcasts: Arc<AtomicUsize>,
+    waits: Arc<AtomicUsize>,
+}
+
+impl Service<http::Request<Body>> for RefusingNode {
+    type Response = http::Response<Body>;
+    type Error = Infallible;
+    type Future = Ready<Result<Self::Response, Infallible>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<Body>) -> Self::Future {
+        let method = request.uri().path().rsplit('/').next();
+        let answer = match method {
+            Some("broadcastStateTransition") => {
+                if self.broadcasts.fetch_add(1, Ordering::SeqCst) < self.lost {
+                    Status::deadline_exceeded("the answer was lost")
+                } else {
+                    test_sdks::refusal_status(&balance_too_low())
+                }
+            }
+            Some("waitForStateTransitionResult") => {
+                self.waits.fetch_add(1, Ordering::SeqCst);
+                if self.refuses_waits {
+                    return ready(Ok(wait_refusal(&balance_too_low())));
+                }
+                Status::not_found("no result")
+            }
+            _ => Status::unimplemented("no such method"),
+        };
+        ready(Ok(answer.into_http()))
+    }
+}
+
+/// The answer to a result wait that reports `refusal`, with no receipt to prove it.
+fn wait_refusal(refusal: &ConsensusError) -> http::Response<Body> {
+    let answer = WaitForStateTransitionResultResponse {
+        version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(WaitResult::Error(WaitError {
+                code: refusal.code(),
+                message: refusal.to_string(),
+                data: refusal
+                    .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+                    .unwrap(),
+                item_index: None,
+            })),
+            ..Default::default()
+        })),
+    };
+    let encoder = ProstCodec::<_, WaitForStateTransitionResultResponse>::default().encoder();
+    let body = EncodeBody::new_server(
+        encoder,
+        futures::stream::iter([Ok(answer)]),
+        None,
+        SingleMessageCompressionOverride::default(),
+        None,
+    );
+    http::Response::builder()
+        .header(http::header::CONTENT_TYPE, "application/grpc")
+        .body(Body::new(body))
+        .unwrap()
+}
+
+impl RefusingNode {
+    /// An SDK that reaches the node at two addresses, so that one is left to ask after an
+    /// answer from the other is lost.
+    async fn sdk(&self) -> dash_sdk::Sdk {
+        let mut addresses = Vec::new();
+        for _ in 0..2 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            addresses.push(address.parse::<dash_sdk::sdk::Address>().unwrap());
+            tokio::spawn(
+                Server::builder().serve_with_incoming(self.clone(), TcpIncoming::from(listener)),
+            );
+        }
+        test_sdks::sdk(addresses.into_iter().collect())
+    }
+
+    /// How many broadcasts and how many result waits reached the node.
+    fn asked(&self) -> (usize, usize) {
+        (
+            self.broadcasts.load(Ordering::SeqCst),
+            self.waits.load(Ordering::SeqCst),
+        )
     }
 }
 
@@ -133,6 +255,22 @@ impl Fixture {
         reads: &ScriptedReads,
         waited: Result<Option<(u64, ResponseMetadata)>, dash_sdk::Error>,
     ) -> WalletResult<()> {
+        self.withdraw_answered(reads, WithdrawalAnswer::Waited(waited))
+            .await
+    }
+
+    /// The withdrawal with its real steps, the first node it reaches refusing it for the
+    /// identity's balance and the proved reads answering as `reads`.
+    async fn withdraw_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+        let refusal = WithdrawalAnswer::RefusedOnArrival(insufficient_balance());
+        self.withdraw_answered(reads, refusal).await
+    }
+
+    async fn withdraw_answered(
+        &self,
+        reads: &ScriptedReads,
+        answer: WithdrawalAnswer,
+    ) -> WalletResult<()> {
         let identity = self.wallet.identity();
         self.wallet
             .withdraw_identity_credits_with(
@@ -151,8 +289,44 @@ impl Fixture {
                         .await?;
                     Ok(SentWithdrawal {
                         operation: sent.operation,
-                        waited,
+                        answer,
                     })
+                },
+            )
+            .await
+    }
+
+    /// The withdrawal with its real steps, sent to `node` and waited for there, the proved
+    /// reads answering as `reads`.
+    ///
+    /// The mock cannot answer one request in two ways, so the same wallet over an SDK of the
+    /// node's sends it, on the same pending operations. The mock still answers the rest: the
+    /// identity's nonces above all.
+    async fn withdraw_through(
+        &self,
+        node: &RefusingNode,
+        reads: &ScriptedReads,
+    ) -> WalletResult<()> {
+        let sender = WalletScenario::on(node.sdk().await)
+            .pending_operations(Arc::clone(self.wallet.outbox().store()))
+            .wallet()
+            .await;
+        self.wallet
+            .withdraw_identity_credits_with(
+                reads,
+                &self.identity_id,
+                self.wallet.identity().sign_withdrawal(
+                    &self.identity_id,
+                    AMOUNT,
+                    &core_address(),
+                    &self.signer,
+                    None,
+                ),
+                async |signed| {
+                    sender
+                        .identity()
+                        .send_signed_withdrawal(&sender, signed)
+                        .await
                 },
             )
             .await
@@ -266,12 +440,15 @@ fn tip_not_having_seen(tip: u64, nonce: u64) -> u64 {
     tip | 1 << (tip - nonce - 1 + IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES)
 }
 
+/// Platform's rules refusing the withdrawal: the identity holds less than it withdraws.
+fn balance_too_low() -> ConsensusError {
+    ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
+        IdentityInsufficientBalanceError::new(Identifier::from([5; 32]), 1, AMOUNT),
+    ))
+}
+
 fn insufficient_balance() -> dash_sdk::Error {
-    dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(
-        ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
-            IdentityInsufficientBalanceError::new(Identifier::from([5; 32]), 1, AMOUNT),
-        )),
-    )))
+    dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(balance_too_low())))
 }
 
 #[test]
@@ -583,6 +760,52 @@ async fn should_keep_a_withdrawal_open_when_its_document_is_read_before_the_nonc
     );
 }
 
+/// The same a day after the withdrawal was recorded, as when the app was closed after sending
+/// and opened the next day: the wait for an attribution is over at the first look. A node one
+/// block behind the block that used the nonce still tells nothing, so that look does not end
+/// the wait. The record stays open, and the next look, answered by a node at the block, finds
+/// the withdrawal's document and closes it as executed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_an_old_withdrawal_open_when_its_document_is_read_one_block_behind() {
+    let mut fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let sent = fixture.wallet.pending_operation();
+    let id = fixture
+        .wallet
+        .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    let record = fixture.wallet.stored_operation(id);
+    // The mock proves at height 0.
+    fixture.expect_withdrawal_document(Some(AMOUNT)).await;
+    fixture.expect_balance_on_platform().await;
+
+    let resolution = fixture
+        .resolve(&record, &ScriptedReads::answering(consumed_by(1)))
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::NotYetAttributed {
+            consumed_by_height: 1
+        }
+    );
+    assert_eq!(
+        fixture.wallet.stored_operation(id).state,
+        OperationState::Dispatched
+    );
+    assert_eq!(fixture.wallet.open_operations().len(), 1);
+
+    let resolution = fixture
+        .resolve(&record, &ScriptedReads::answering(consumed_by(0)))
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::Landed { .. })
+    );
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
 /// A proved block holding the transition with an error closes the record as paid and failed,
 /// once the identity's balance, less the fee, is read again and stored.
 #[tokio::test(flavor = "multi_thread")]
@@ -700,10 +923,7 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
     let fixture = Fixture::new().await;
 
     let error = fixture
-        .withdraw_with(
-            &ScriptedReads::answering(still_possible()),
-            Err(insufficient_balance()),
-        )
+        .withdraw_refused(&ScriptedReads::answering(still_possible()))
         .await
         .unwrap_err();
 
@@ -726,6 +946,111 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
         PlatformWalletError::PendingOperationInProgress { .. }
     );
     assert_eq!(fixture.signer.asked().len(), 1);
+}
+
+/// The first node a withdrawal reaches refuses it as it arrives. No other node was given it,
+/// so there is no result to wait for: the refusal comes back at once, and the identity's next
+/// transition is given the nonce at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_the_refusal_of_a_withdrawals_first_dispatch_without_waiting() {
+    let fixture = Fixture::new().await;
+    let node = RefusingNode::default();
+
+    let error = fixture
+        .withdraw_through(&node, &ScriptedReads::answering(still_possible()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(node.asked(), (1, 0), "{error:?}");
+    assert_matches!(
+        error,
+        PlatformWalletError::InsufficientIdentityCredits { .. }
+    );
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE);
+}
+
+/// The answer to a withdrawal's first dispatch is lost, so a node may hold it, and the next
+/// node asked refuses the same bytes. The refusal can be the effect of the first delivery, so
+/// it is not what the caller is told: the result is waited for, and stays unconfirmed when
+/// nothing proves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_wait_for_a_withdrawals_result_when_a_refusal_follows_a_dispatch_that_may_have_been_delivered(
+) {
+    let fixture = Fixture::new().await;
+    let node = RefusingNode {
+        lost: 1,
+        ..Default::default()
+    };
+
+    let error = fixture
+        .withdraw_through(&node, &ScriptedReads::answering(still_possible()))
+        .await
+        .unwrap_err();
+
+    let (broadcasts, waits) = node.asked();
+    assert_eq!(broadcasts, 2, "{error:?}");
+    assert!(waits > 0, "{error:?}");
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+    );
+    assert!(!error.is_platform_refusal(), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts[0].dispatch, DispatchState::MaybeSent);
+}
+
+/// The first dispatch is lost, the next one refused, and the node then answers the result wait
+/// with the same refusal, unproved. That is still one node's word on a withdrawal another node
+/// may hold: it is not the refusal of a withdrawal no node was given before, so the caller is
+/// not told it was refused, and its nonce is not given out at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_a_refusal_the_result_wait_reports_for_one_met_on_arrival() {
+    let fixture = Fixture::new().await;
+    let node = RefusingNode {
+        lost: 1,
+        refuses_waits: true,
+        ..Default::default()
+    };
+
+    let error = fixture
+        .withdraw_through(&node, &ScriptedReads::answering(still_possible()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(node.asked(), (2, 1), "{error:?}");
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(reported))
+            if reported.is_definite_consensus_refusal()
+    );
+    assert!(!error.is_platform_refusal(), "{error:?}");
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// The nonce of such a withdrawal is left alone for as long as that of any other withdrawal
+/// no node is known to have admitted: the node that took the first dispatch may still execute
+/// it. The look that finds it unused long enough after gives it away.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_free_the_nonce_at_once_when_a_refusal_follows_a_dispatch_that_may_have_been_delivered(
+) {
+    let fixture = Fixture::new().await;
+    let node = RefusingNode {
+        lost: 1,
+        ..Default::default()
+    };
+    let reads = ScriptedReads::answering(still_possible());
+
+    fixture.withdraw_through(&node, &reads).await.unwrap_err();
+
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+
+    let sent = fixture.wallet.pending_operation();
+    let settled_at =
+        sent.last_attempt_at.expect("sent") + UNADMITTED_WITHDRAWAL_SETTLE_TIME.as_secs();
+    fixture.look_at(&reads, settled_at).await;
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE);
 }
 
 /// A proved block holding the withdrawal with an error fails the call with the refusal the
@@ -828,10 +1153,7 @@ async fn should_sign_nothing_once_the_wallet_was_removed() {
 async fn should_withdraw_again_once_the_next_transition_took_a_refused_withdrawals_nonce() {
     let mut fixture = Fixture::new().await;
     fixture
-        .withdraw_with(
-            &ScriptedReads::answering(still_possible()),
-            Err(insufficient_balance()),
-        )
+        .withdraw_refused(&ScriptedReads::answering(still_possible()))
         .await
         .unwrap_err();
     let refused = fixture.wallet.pending_operation();
@@ -883,7 +1205,7 @@ async fn should_keep_a_refused_withdrawals_nonce_when_no_read_shows_it_unused() 
     let fixture = Fixture::new().await;
 
     fixture
-        .withdraw_with(&ScriptedReads::unreachable(), Err(insufficient_balance()))
+        .withdraw_refused(&ScriptedReads::unreachable())
         .await
         .unwrap_err();
 
@@ -898,7 +1220,7 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
     let identity = fixture.wallet.identity();
     let reads = ScriptedReads::answering(still_possible());
 
-    fixture
+    let error = fixture
         .wallet
         .withdraw_identity_credits_with(
             &reads,
@@ -922,15 +1244,98 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
                     .expect("noted");
                 Ok(SentWithdrawal {
                     operation: sent.operation,
-                    waited: Err(insufficient_balance()),
+                    answer: WithdrawalAnswer::Waited(Err(insufficient_balance())),
                 })
             },
         )
         .await
         .unwrap_err();
+    assert!(!error.is_platform_refusal(), "{error:?}");
     fixture.look_at(&reads, now() + 3_600).await;
 
     assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// The first send of a withdrawal ends with no node known to have taken it, and a node admits
+/// the same bytes when the resume loop sends them again. From then on it is a withdrawal a
+/// node admitted: however long ago that was, and whatever a later read shows, no other
+/// transition is signed over its nonce.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted_on_a_rebroadcast() {
+    let mut fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let reads = ScriptedReads::answering(still_possible());
+    let sent = fixture.wallet.pending_operation();
+    assert_eq!(sent.attempts[0].dispatch, DispatchState::MaybeSent);
+    let sent_at = sent.last_attempt_at.expect("sent");
+    admit_broadcasts_of(&mut fixture.sdk, &sent);
+
+    // Due to be sent again, and sent too recently for its nonce to be given away.
+    fixture
+        .look_at(&reads, sent_at + ResumePolicy::DEFAULT.rebroadcast_base)
+        .await;
+    let resent = fixture.wallet.pending_operation();
+    assert_eq!(resent.rebroadcasts, 1);
+    assert_eq!(resent.state, OperationState::Dispatched);
+
+    fixture.look_at(&reads, now() + 3_600).await;
+
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// The first send of a withdrawal ends with no node known to have taken it, and the wallet
+/// next looks at it long after (the app was closed). That pass finds the nonce free by when
+/// the bytes were last sent, sends them again, and a node admits them: the withdrawal is
+/// expected to execute, so the pass gives its nonce to nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_nonce_of_a_withdrawal_whose_resend_in_the_same_pass_was_admitted() {
+    let mut fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let reads = ScriptedReads::answering(still_possible());
+    let sent = fixture.wallet.pending_operation();
+    assert_eq!(sent.attempts[0].dispatch, DispatchState::MaybeSent);
+    let sent_at = sent.last_attempt_at.expect("sent");
+    admit_broadcasts_of(&mut fixture.sdk, &sent);
+
+    fixture
+        .look_at(
+            &reads,
+            sent_at + UNADMITTED_WITHDRAWAL_SETTLE_TIME.as_secs(),
+        )
+        .await;
+
+    let resent = fixture.wallet.pending_operation();
+    assert_eq!(resent.rebroadcasts, 1);
+    assert_eq!(resent.attempts[0].dispatch, DispatchState::Admitted);
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// A pass that sends the bytes again and hears of no node taking them gives the nonce away
+/// all the same. It is judged by when the bytes were last sent before the pass: the pass's
+/// own resend, a moment ago, does not hold the nonce back.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_the_nonce_of_a_withdrawal_whose_resend_in_the_same_pass_no_node_admitted() {
+    let fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let reads = ScriptedReads::answering(still_possible());
+    let id = fixture.wallet.pending_operation().id;
+    // Sent again long enough ago, with no node known to have taken it.
+    let settle_time = UNADMITTED_WITHDRAWAL_SETTLE_TIME.as_secs();
+    fixture
+        .wallet
+        .outbox()
+        .store()
+        .note_rebroadcast(id, now() - 2 * settle_time)
+        .expect("an earlier resend");
+
+    fixture.look_at(&reads, now()).await;
+
+    let resent = fixture.wallet.pending_operation();
+    assert_eq!(resent.rebroadcasts, 2);
+    assert_eq!(resent.attempts[0].dispatch, DispatchState::MaybeSent);
+    // The pass's resend is the last send now, and it was a moment ago.
+    assert!(now() - resent.last_attempt_at.expect("sent") < settle_time);
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE);
 }
 
 /// #7700, a record from before the fix: the withdrawal was refused, the identity went on to

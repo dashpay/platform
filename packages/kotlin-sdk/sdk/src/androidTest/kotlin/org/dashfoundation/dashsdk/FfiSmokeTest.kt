@@ -1564,6 +1564,7 @@ class FfiSmokeTest {
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, shortId, 0, "alice", null) })
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, -1, "alice", null) })
         assertEquals(1, code { FundingNative.shieldedIdentityBalance(1L, id, shortId) })
+        assertEquals(1, code { FundingNative.receivedShieldedPayments(1L, id, shortId) })
         // A contact identity of the wrong size is refused at the boundary too.
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "alice", shortId) })
         assertEquals(1, code {
@@ -1593,6 +1594,7 @@ class FfiSmokeTest {
         // a null resolver, which Rust refuses first.
         assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, id, 0, "alice", id) } >= 1000)
         assertTrue(code { FundingNative.shieldedIdentityBalance(unknownManager, id, id) } >= 1000)
+        assertTrue(code { FundingNative.receivedShieldedPayments(unknownManager, id, id) } >= 1000)
         assertTrue(code {
             FundingNative.sendShieldedTip(
                 unknownManager, id, 0L, id, 0, "alice", id, address, id, 1L, "thanks",

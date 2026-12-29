@@ -25,7 +25,7 @@ pub type ShieldedProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
 pub type ShieldedTreeProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
 use std::time::Instant;
 
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{watch, RwLock, RwLockReadGuard};
 
 use super::activity::{FirstSeen, ShieldedActivityStatus};
 use super::activity_recorder::{
@@ -1172,6 +1172,19 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
     ) -> WalletResult<ShieldedLocalBalanceState> {
+        Ok(self.local_ledger(wallet_id).await?.0)
+    }
+
+    /// [`Self::local_balance_snapshot`] with the store it was read from, still held, for what else
+    /// has to stand for the same moment. No store for a wallet with no account registered. Do not
+    /// wait for anything while holding it.
+    pub(super) async fn local_ledger(
+        &self,
+        wallet_id: WalletId,
+    ) -> WalletResult<(
+        ShieldedLocalBalanceState,
+        Option<RwLockReadGuard<'_, FileBackedShieldedStore>>,
+    )> {
         loop {
             let install = self.begin_install(wallet_id).await;
             let account_ids: Vec<SubwalletId> = self
@@ -1183,7 +1196,7 @@ impl NetworkShieldedCoordinator {
                 .copied()
                 .collect();
             if account_ids.is_empty() {
-                return Ok(ShieldedLocalBalanceState::Unbound);
+                return Ok((ShieldedLocalBalanceState::Unbound, None));
             }
             let Ok(store) = self.store.try_read() else {
                 // The store writer may be busy (a sync pass's append slice or
@@ -1207,13 +1220,12 @@ impl NetworkShieldedCoordinator {
                 // hydration complete here: a later bind must still be able to restore host-only
                 // metadata, and a newly added/unscanned account cannot inherit another's coverage.
                 if !hydrated && balance.source != ShieldedBalanceSource::ScannedThisSession {
-                    return Ok(ShieldedLocalBalanceState::RestoreIncomplete);
+                    return Ok((ShieldedLocalBalanceState::RestoreIncomplete, Some(store)));
                 }
                 accounts.insert(id.account_index, balance);
             }
-            return Ok(ShieldedLocalBalanceState::Ready(
-                ShieldedLocalBalanceSnapshot { accounts },
-            ));
+            let snapshot = ShieldedLocalBalanceSnapshot { accounts };
+            return Ok((ShieldedLocalBalanceState::Ready(snapshot), Some(store)));
         }
     }
 
@@ -3379,7 +3391,7 @@ fn heightless_anchor_floors<S: ShieldedStore>(
 /// the persisters, and the watch the step judged under.
 struct PassDelivery<'a, 'e> {
     _fan_out: tokio::sync::MutexGuard<'a, ()>,
-    persisters: tokio::sync::RwLockReadGuard<'a, BTreeMap<WalletId, WalletPersister>>,
+    persisters: RwLockReadGuard<'a, BTreeMap<WalletId, WalletPersister>>,
     judged: &'a EpochWatch<'e>,
 }
 

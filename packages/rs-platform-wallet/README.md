@@ -16,6 +16,16 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletError::payment_delivery` and `is_retryable`; never derive
   either from a list of variants. `MaybeSent` waits for a sync and is never
   paid again. `LockHeld` resumes the asset lock it names.
+- **No new lock beside an unfinished one.** A registration is refused while any
+  registration lock of the wallet is unfinished, a top-up while an unfinished
+  lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may
+  still execute, and then both pay. The user resumes a lock of
+  `IdentityWallet::unfinished_locks`, or agrees to a warning that names them
+  all; the host then passes each to `IdentityWallet::acknowledge_unfinished_lock`
+  and starts a new payment. An agreement lasts until the wallet is loaded again.
+  A refused registration has given its slot back, so the new one provisions a
+  slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
+  not refused.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
   holds the lowest slot no stored identity, unconsumed registration lock or
   other hold takes and Platform has no identity at, and derives the keys there.
@@ -37,6 +47,11 @@ The contracts are on the types they bind. These rules span more than one type:
   a network whose contract has no field for the address still takes one without.
   A request waits for a first bind that runs. A host that binds in steps, or asks for the
   seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
+- **What an identity is paid privately is in its own shielded account.** The wallet's shielded
+  balance leaves it out, and a spend draws from one account. Finding an identity
+  (`IdentityWallet::discover`, `load_identity_by_index`) binds its account where the wallet is
+  bound, so that the scan finds earlier payments; without a bind the next one does.
+  `PlatformWallet::received_shielded_payments` names whose address was paid, which is not who paid.
 - **A wallet keeps its signed batches in its manager's shielded store.**
   `PlatformWalletManager::configure_shielded` gives the store to every wallet
   of the manager, the ones it holds and the ones created or loaded later, with

@@ -58,6 +58,11 @@ use platform_wallet_ffi::error::{
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::platform_wallet_string_free;
+use platform_wallet_ffi::received_shielded_payments::{
+    platform_wallet_manager_received_shielded_payments,
+    platform_wallet_received_shielded_payments_free, PaidShieldedAddressFFI,
+    ReceivedShieldedPaymentFFI, ReceivedShieldedPaymentsFFI,
+};
 use platform_wallet_ffi::shielded_activity::platform_wallet_shielded_memo_text;
 use platform_wallet_ffi::shielded_tip::{
     platform_wallet_manager_review_shielded_tip, platform_wallet_manager_send_shielded_tip,
@@ -2148,6 +2153,52 @@ fn identity_balance_blob(balance: &ShieldedIdentityBalanceFFI) -> Vec<u8> {
     blob
 }
 
+/// The received payments as one big-endian BLOB: `u8 isEstablished,
+/// u8 isAccountProved, u8 isEveryContactKnown, u64 loneTransferFee,
+/// u64 movableCredits, u64 unspentFromContacts, u32 count`, then for each payment
+/// `u8[32] noteCommitment, u8 paidTo (0 other, 1 a contact, 2 an unknown
+/// contact), u8[32] contactId, u64 credits, u64 seenAtHeight, u64 firstSeenMs
+/// (0 unknown), u8 isSpent, u8 needsOthersToSpend`.
+fn received_payments_blob(
+    received: &ReceivedShieldedPaymentsFFI,
+    payments: &[ReceivedShieldedPaymentFFI],
+) -> Vec<u8> {
+    let mut blob = vec![
+        u8::from(received.is_established),
+        u8::from(received.is_account_proved),
+        u8::from(received.is_every_contact_known),
+    ];
+    for value in [
+        received.lone_transfer_fee,
+        received.movable_credits,
+        received.unspent_from_contacts,
+    ] {
+        blob.extend_from_slice(&value.to_be_bytes());
+    }
+    // An account holds far fewer notes than a u32 counts
+    blob.extend_from_slice(&(payments.len() as u32).to_be_bytes());
+    for payment in payments {
+        blob.extend_from_slice(&payment.note_commitment);
+        // Matched in full, as the review's change is.
+        blob.push(match payment.paid_to {
+            PaidShieldedAddressFFI::Other => 0,
+            PaidShieldedAddressFFI::OfContact => 1,
+            PaidShieldedAddressFFI::OfUnknownContact => 2,
+        });
+        blob.extend_from_slice(&payment.contact_id);
+        for value in [
+            payment.credits,
+            payment.seen_at_height,
+            payment.first_seen_ms,
+        ] {
+            blob.extend_from_slice(&value.to_be_bytes());
+        }
+        blob.push(u8::from(payment.is_spent));
+        blob.push(u8::from(payment.needs_others_to_spend));
+    }
+    blob
+}
+
 /// Parse a tip amount the user typed in DASH into exact credits. Bridges
 /// `platform_wallet_parse_shielded_tip_amount`; a pure parse with no handle.
 /// Throws the wallet's refusal of the text (`ErrorInvalidParameter`, shifted
@@ -2565,6 +2616,53 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     })
 }
 
+/// The shielded payments a wallet identity received in its own account, each
+/// with the contact whose address was paid. Bridges
+/// `platform_wallet_manager_received_shielded_payments`; reads local state
+/// only. Returns the BLOB [`received_payments_blob`] documents. Throws on
+/// failure and returns null.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_receivedShieldedPayments(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    identity_id: JByteArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut received = ReceivedShieldedPaymentsFFI::EMPTY;
+        let result = unsafe {
+            platform_wallet_manager_received_shielded_payments(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                id.as_ptr(),
+                &mut received,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let payments = if received.payments.is_null() {
+            &[]
+        } else {
+            // SAFETY: a non-null `payments` is the array of `count` payments the
+            // call wrote, released right after it is read.
+            unsafe { std::slice::from_raw_parts(received.payments, received.count) }
+        };
+        let blob = received_payments_blob(&received, payments);
+        unsafe { platform_wallet_received_shielded_payments_free(&mut received) };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2697,5 +2795,54 @@ mod tests {
             identity_balance_blob(&ShieldedIdentityBalanceFFI::default()),
             vec![0; IDENTITY_BALANCE_BLOB_LEN],
         );
+    }
+
+    /// The bytes `decodeReceivedShieldedPayments` reads on the Kotlin side
+    /// (`ReceivedShieldedPaymentsTest`).
+    #[test]
+    fn should_lay_out_received_payments_as_the_jvm_reads_them() {
+        let received = ReceivedShieldedPaymentsFFI {
+            lone_transfer_fee: 5,
+            movable_credits: 6,
+            unspent_from_contacts: 7,
+            is_established: true,
+            is_every_contact_known: true,
+            ..ReceivedShieldedPaymentsFFI::EMPTY
+        };
+        let payment = ReceivedShieldedPaymentFFI {
+            note_commitment: [0xC1; 32],
+            paid_to: PaidShieldedAddressFFI::OfContact,
+            contact_id: [0x22; 32],
+            credits: 123_000_000,
+            seen_at_height: 77,
+            first_seen_ms: 1_700,
+            is_spent: true,
+            needs_others_to_spend: false,
+        };
+        let mut expected = vec![1, 0, 1];
+        for value in [5u64, 6, 7] {
+            expected.extend_from_slice(&value.to_be_bytes());
+        }
+        expected.extend_from_slice(&1u32.to_be_bytes());
+        expected.extend_from_slice(&[0xC1; 32]);
+        expected.push(1);
+        expected.extend_from_slice(&[0x22; 32]);
+        for value in [123_000_000u64, 77, 1_700] {
+            expected.extend_from_slice(&value.to_be_bytes());
+        }
+        expected.extend_from_slice(&[1, 0]);
+        assert_eq!(received_payments_blob(&received, &[payment]), expected);
+
+        assert_eq!(received_payments_blob(&received, &[]).len(), 31);
+        for (paid_to, tag) in [
+            (PaidShieldedAddressFFI::Other, 0),
+            (PaidShieldedAddressFFI::OfUnknownContact, 2),
+        ] {
+            let blob = received_payments_blob(
+                &received,
+                &[ReceivedShieldedPaymentFFI { paid_to, ..payment }],
+            );
+            assert_eq!(blob[31 + 32], tag);
+        }
     }
 }

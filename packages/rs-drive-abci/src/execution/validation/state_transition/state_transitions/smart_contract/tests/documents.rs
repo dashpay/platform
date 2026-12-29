@@ -555,64 +555,66 @@ async fn should_write_a_document_that_keeps_its_history_twice_in_a_call() {
     assert_eq!(stored.properties["text"], Value::Text("table".to_string()));
 }
 
+/// At a price of 0, too, for which it gets nothing.
 #[tokio::test]
 async fn should_be_paid_for_a_document_of_its_own() {
-    const PRICE: Credits = 7_000_000;
     let platform_version = PlatformVersion::latest();
-    let world = World::new().await;
-    let id = world.create_ware().await;
-    let ware = |revision| {
-        NativeDocument::V0(DocumentV0 {
-            id: id.into(),
-            owner_id: world.id(),
-            revision: Some(revision),
-            ..Default::default()
-        })
-    };
-    let document_type = world
-        .contract
-        .document_type_for_name(WARE)
-        .expect("expected the document type");
-    let offer = BatchTransition::new_document_update_price_transition_from_document(
-        ware(2),
-        document_type,
-        PRICE,
-        &world.owner.key,
-        world.owner.contract_nonce(),
-        0,
-        None,
-        &world.owner.signer,
-        platform_version,
-        Some(StateTransitionCreationOptions {
-            signer_identity_id: Some(world.owner.id()),
-            ..Default::default()
-        }),
-    )
-    .await
-    .expect("expected to build the offer of a ware");
-    world.succeed(vec![offer]);
+    for price in [7_000_000, 0] {
+        let world = World::new().await;
+        let id = world.create_ware().await;
+        let ware = |revision| {
+            NativeDocument::V0(DocumentV0 {
+                id: id.into(),
+                owner_id: world.id(),
+                revision: Some(revision),
+                ..Default::default()
+            })
+        };
+        let document_type = world
+            .contract
+            .document_type_for_name(WARE)
+            .expect("expected the document type");
+        let offer = BatchTransition::new_document_update_price_transition_from_document(
+            ware(2),
+            document_type,
+            price,
+            &world.owner.key,
+            world.owner.contract_nonce(),
+            0,
+            None,
+            &world.owner.signer,
+            platform_version,
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(world.owner.id()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("expected to build the offer of a ware");
+        world.succeed(vec![offer]);
 
-    let purchase = BatchTransition::new_document_purchase_transition_from_document(
-        ware(3),
-        document_type,
-        world.user.id(),
-        PRICE,
-        &world.user.key,
-        world.user.contract_nonce(),
-        0,
-        None,
-        &world.user.signer,
-        platform_version,
-        None,
-    )
-    .await
-    .expect("expected to build the purchase of a ware");
-    let (paid_before, held_before) = (world.bucket(MAIN), world.balance(&world.user));
-    world.succeed(vec![purchase]);
-    assert_eq!(world.bucket(MAIN), paid_before + PRICE);
-    assert!(world.balance(&world.user) < held_before - PRICE);
+        let purchase = BatchTransition::new_document_purchase_transition_from_document(
+            ware(3),
+            document_type,
+            world.user.id(),
+            price,
+            &world.user.key,
+            world.user.contract_nonce(),
+            0,
+            None,
+            &world.user.signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("expected to build the purchase of a ware");
+        let (paid_before, held_before) = (world.bucket(MAIN), world.balance(&world.user));
+        world.succeed(vec![purchase]);
+        assert_eq!(world.bucket(MAIN), paid_before + price);
+        assert!(world.balance(&world.user) < held_before - price);
 
-    assert_eq!(world.ware(id).await.owner_id, world.user.id().to_buffer());
+        assert_eq!(world.ware(id).await.owner_id, world.user.id().to_buffer());
+    }
 }
 
 #[tokio::test]
