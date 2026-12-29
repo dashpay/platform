@@ -680,18 +680,6 @@ impl IdentityPublicKey {
         }
     }
 
-    /// Whether `platform_version` refuses a new key of a classical type, one a quantum computer
-    /// breaks, outside the exceptions of key structure validation 2 (from protocol version 16).
-    /// The `random_addable_*` helpers read it to give a key the version lets a transition add.
-    pub fn new_classical_keys_are_refused(platform_version: &PlatformVersion) -> bool {
-        platform_version
-            .dpp
-            .state_transition_method_versions
-            .public_key_in_creation_methods
-            .validate_identity_public_keys_structure
-            >= 2
-    }
-
     /// [`Self::random_key_with_known_attributes`] for a key of any type, its private key being of
     /// the size the type has ([`KeyType::private_key_size`]).
     ///
@@ -762,9 +750,11 @@ impl IdentityPublicKey {
     }
 
     /// A random authentication key at `security_level` that a transition may add at
-    /// `platform_version`, and its private key: an ECDSA_SECP256K1 key where that version lets one
-    /// be added. Where it does not, an ML_DSA_65_ECDSA_P384 key at MASTER, whose private key is 80
-    /// bytes, and an ML_DSA_65 key at every other level, whose private key is its 32 byte seed.
+    /// `platform_version`, and its private key: an ECDSA_SECP256K1 key before the version holds
+    /// new classical keys to exceptions ([`Self::new_classical_keys_are_refused`]). From it, a
+    /// post-quantum key, as a wallet registers: an ML_DSA_65_ECDSA_P384 key at MASTER, whose
+    /// private key is 80 bytes, and an ML_DSA_65 key at every other level, whose private key is
+    /// its 32 byte seed.
     pub fn random_addable_authentication_key_with_rng(
         id: KeyID,
         rng: &mut StdRng,

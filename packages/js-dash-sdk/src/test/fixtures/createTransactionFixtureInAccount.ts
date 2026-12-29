@@ -10,7 +10,7 @@ export async function createTransactionInAccount(account) {
       outputIndex: 0,
       txid: new Transaction(undefined).hash,
     }])
-    .to(account.getAddress(10).address, 1000000);
+    .to(account.getAddress(10).address, 1200000);
 
   await account.importTransactions([[walletTransaction.serialize(true)]]);
 

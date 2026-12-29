@@ -107,8 +107,9 @@ use crate::version::drive_versions::{
 /// * **An identity's proof names its keys** (protocol v16 note 37): `prove_state_transition`
 ///   2 proves a transition that creates, updates or tops up an identity as the keys the
 ///   transition names, with the identity's balance and revision where it changes them, where
-///   generation 1 proved every key the identity holds. Every other kind is proved as by
-///   generation 1.
+///   generation 1 proved every key the identity holds. It also proves a claim of a contract's
+///   owner fee pot as one set of keys, whatever the contract declares (protocol v16 note 61).
+///   Every other kind is proved as by generation 1.
 /// * **A token's schedule after a claim** (protocol v16 note 38): `token.fetch`
 ///   `pre_programmed_distributions` 1 leaves a token's last pre-programmed claims out of the
 ///   schedule it reads, where generation 0 refused the token once a recipient had claimed.
@@ -150,8 +151,10 @@ use crate::version::drive_versions::{
 ///   `add_to_contract_fee_shares_paid_out` adds to what the shareholders were paid out.
 ///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`'s `contract_fee_claim_transition` 1 builds
 ///   them for the claim of a holding, and `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
-///   `verify_contract_fee_share_holding` `Some(0)` verifies a holding in that claim's proof.
-///   No contract declaring fee shares is admitted, so nothing reaches any of them on a network.
+///   `verify_contract_fee_share_holding` `Some(0)` verifies a holding on its own.
+///   What was paid out is stored in 16 bytes and a holding in 28 (its settled index in 16):
+///   both count the pot's whole life. No contract declaring fee shares is admitted, so nothing
+///   reaches any of them on a network.
 /// * **The fee share queries**: three more `fee_shares` methods are `Some(0)`, `None` in every
 ///   earlier table: `prove_contract_fee_share_holding_state` proves one identity's holding with
 ///   the owner pot and what was paid out of it, and `fetch_contract_fee_share_holders` and
@@ -165,7 +168,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates, bounded epoch reads and bounded finalized epoch proofs
         prove: DriveProveMethodVersions {
             prove_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
-            prove_state_transition: 2, // changed in v11: a transition that creates, updates or tops up an identity proves the keys it names (protocol v16 note 37)
+            prove_state_transition: 2, // changed in v11: a transition that creates, updates or tops up an identity proves the keys it names (protocol v16 note 37), and a claim of an owner fee pot one set of keys whatever the contract declares (note 61)
             ..DRIVE_VERSION_V10.methods.prove
         },
         initialization: DriveInitializationMethodVersions {

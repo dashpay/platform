@@ -86,7 +86,7 @@ describe('Wallet', () => {
       /** Define a scenario */
       const scenario = {
         transactions: {
-          fundingTx: new Transaction().to(addressToFund, 10000),
+          fundingTx: new Transaction().to(addressToFund, 1000000),
         },
       }
 

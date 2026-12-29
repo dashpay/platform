@@ -1286,6 +1286,7 @@ fn should_verify_single_item_proofs_exactly_as_unmodified_generation_2() {
             &lookup,
             true,
             Drive::proof_names_identity_keys(producer).unwrap(),
+            Drive::proof_of_owner_pot_claim_covers_fee_shares(producer).unwrap(),
             Drive::proof_document_history_layout(producer).unwrap(),
             Drive::producer_registers_contracts_from_definitions(producer).unwrap(),
             true,

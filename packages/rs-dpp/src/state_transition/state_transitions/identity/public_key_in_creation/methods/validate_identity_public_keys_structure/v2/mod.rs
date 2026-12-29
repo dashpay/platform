@@ -63,22 +63,29 @@ fn may_be_a_master_key(key_type: KeyType) -> bool {
 /// a quantum computer is one a key added from protocol version 16 may have.
 ///
 /// That of a post-quantum type always is. A key of a classical type, one a quantum computer
-/// breaks, may only where the exposure is bounded or the use has no post-quantum replacement
-/// yet:
-/// - an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry, a temporary key (the limit rule allows
-///   an expiry on AUTHENTICATION keys below MASTER only, and a budget alone bounds no time).
-///   A temporary key is held to two bounds, which this answer does not cover
-///   ([`is_temporary_classical`]): how long it lasts and how much it can spend;
+/// breaks, may only where the exposure is bounded, the use has no post-quantum replacement yet,
+/// or the type is the one identities are moving away from:
+/// - an ECDSA_SECP256K1 key below the MASTER security level, for every purpose and with or
+///   without an expiry. It is the key type of every identity registered before protocol version
+///   16, and it stays addable while wallets and applications move to post-quantum keys: the
+///   move is a transition, not a cut. A later protocol version ends this;
+/// - an ECDSA_P384 key with an expiry, a temporary key (the limit rule allows an expiry on
+///   AUTHENTICATION keys below MASTER only, and a budget alone bounds no time). A temporary key
+///   is held to two bounds, which this answer does not cover ([`is_temporary_classical`]): how
+///   long it lasts and how much it can spend;
 /// - an ECDSA_P384 key at the MEDIUM security level (structure validation 1 holds it to
-///   AUTHENTICATION);
-/// - an ECDSA_SECP256K1 key for ENCRYPTION or DECRYPTION, which DashPay contact requests use for
-///   their key exchange (`ecdh-secp256k1-aes256-cbc`).
+///   AUTHENTICATION).
+///
+/// A classical MASTER key is not accepted: [`may_be_a_master_key`] holds a master key to more.
+///
+/// No answer depends on the purpose while an ECDSA_SECP256K1 key is accepted for all of them
+/// (structure validation 1 still decides which purposes a key type serves).
 ///
 /// The match is exhaustive on purpose: a key type added later does not compile until it says
 /// whether it may be added.
 fn is_quantum_exposure_accepted(
     key_type: KeyType,
-    purpose: Purpose,
+    _purpose: Purpose,
     security_level: SecurityLevel,
     has_expiry: bool,
 ) -> bool {
@@ -94,9 +101,7 @@ fn is_quantum_exposure_accepted(
         | KeyType::ML_DSA_44
         // Post-quantum while its ML-KEM-768 half holds, whatever becomes of its P-384 half.
         | KeyType::ML_KEM_768_ECDH_P384 => true,
-        KeyType::ECDSA_SECP256K1 => {
-            has_expiry || matches!(purpose, Purpose::ENCRYPTION | Purpose::DECRYPTION)
-        }
+        KeyType::ECDSA_SECP256K1 => security_level != SecurityLevel::MASTER,
         KeyType::ECDSA_P384 => has_expiry || security_level == SecurityLevel::MEDIUM,
         KeyType::BLS12_381
         | KeyType::ECDSA_HASH160
@@ -118,9 +123,11 @@ fn is_quantum_exposure_accepted(
 ///   block that adds the key or moves the expiry later (checked by Drive ABCI, which has the
 ///   block time).
 ///
-/// An ECDSA_P384 key at MEDIUM with an expiry is not one: it may be added without the expiry.
-/// A key stored before protocol version 16 can be one of a type that may no longer be added at
-/// all (a BLS12_381 key with an expiry), and a key limits update holds it to the same bounds.
+/// An ECDSA_SECP256K1 key below MASTER with an expiry is not one, and neither is an ECDSA_P384
+/// key at MEDIUM with an expiry: each may be added without the expiry. That leaves an
+/// ECDSA_P384 key above MEDIUM. A key stored before protocol version 16 can be one of a type
+/// that may no longer be added at all (a BLS12_381 key with an expiry), and a key limits update
+/// holds it to the same bounds.
 pub(super) fn is_temporary_classical(
     key_type: KeyType,
     purpose: Purpose,
@@ -363,8 +370,8 @@ mod tests {
     }
 
     /// A key of a classical type without an expiry is refused for every purpose and security
-    /// level a user may add it at, but for the exceptions; every such key of the set is
-    /// reported.
+    /// level a user may add it at, but for the exceptions (an ECDSA_SECP256K1 key below MASTER
+    /// is one); every such key of the set is reported.
     #[test]
     fn should_refuse_a_lasting_classical_key() {
         for (key_type, purpose, security_level) in [
@@ -374,24 +381,14 @@ mod tests {
                 SecurityLevel::MASTER,
             ),
             (
-                KeyType::ECDSA_SECP256K1,
+                KeyType::ECDSA_P384,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::CRITICAL,
             ),
             (
-                KeyType::ECDSA_SECP256K1,
+                KeyType::ECDSA_P384,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::HIGH,
-            ),
-            (
-                KeyType::ECDSA_SECP256K1,
-                Purpose::AUTHENTICATION,
-                SecurityLevel::MEDIUM,
-            ),
-            (
-                KeyType::ECDSA_SECP256K1,
-                Purpose::TRANSFER,
-                SecurityLevel::CRITICAL,
             ),
             (
                 KeyType::BLS12_381,
@@ -450,7 +447,7 @@ mod tests {
             ),
             key(
                 1,
-                KeyType::ECDSA_SECP256K1,
+                KeyType::BLS12_381,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::HIGH,
                 None,
@@ -460,7 +457,7 @@ mod tests {
                 KeyType::ECDSA_SECP256K1,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::HIGH,
-                Some(2_000),
+                None,
             ),
             key(
                 3,
@@ -473,29 +470,122 @@ mod tests {
         assert_eq!(refused_key_ids(&result), vec![1, 3]);
     }
 
-    /// A temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry and a budget, may
-    /// still be added, at every security level below MASTER.
+    /// An ECDSA_SECP256K1 key, the type of every identity from before protocol version 16, may
+    /// still be added below MASTER while identities move to post-quantum keys: for every purpose
+    /// and security level protocol version 15 took one at, with no expiry and no budget, and
+    /// next to a post-quantum master key in the largest set one transition may carry.
     #[test]
-    fn should_accept_a_temporary_secp256k1_or_p384_key() {
-        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_P384] {
-            for security_level in [
-                SecurityLevel::CRITICAL,
-                SecurityLevel::HIGH,
-                SecurityLevel::MEDIUM,
-            ] {
-                let result = validate(&[key(
-                    1,
-                    key_type,
-                    Purpose::AUTHENTICATION,
-                    security_level,
-                    Some(2_000),
-                )]);
+    fn should_accept_a_lasting_secp256k1_key_below_master() {
+        let places = [
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            // DashPay contact requests exchange keys with this pair.
+            (Purpose::ENCRYPTION, SecurityLevel::MEDIUM),
+            (Purpose::DECRYPTION, SecurityLevel::MEDIUM),
+        ];
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for (purpose, security_level) in places {
+            let keys = [key(
+                1,
+                KeyType::ECDSA_SECP256K1,
+                purpose,
+                security_level,
+                None,
+            )];
+            for version in [version_15, PlatformVersion::latest()] {
+                let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+                    &keys, false, version,
+                )
+                .expect("expected validation to run");
                 assert!(
                     result.is_valid(),
-                    "{key_type}/{security_level:?}: {:?}",
+                    "{purpose:?}/{security_level:?} at {}: {:?}",
+                    version.protocol_version,
                     result.errors
                 );
             }
+        }
+
+        let mut keys = vec![key(
+            0,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            None,
+        )];
+        let most = PlatformVersion::latest()
+            .dpp
+            .state_transitions
+            .identities
+            .max_public_keys_in_creation as usize;
+        keys.extend(
+            (1..)
+                .zip(places)
+                .take(most - 1)
+                .map(|(id, (purpose, security_level))| {
+                    key(id, KeyType::ECDSA_SECP256K1, purpose, security_level, None)
+                }),
+        );
+        assert_eq!(keys.len(), most);
+        let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+            &keys,
+            true,
+            PlatformVersion::latest(),
+        )
+        .expect("expected validation to run");
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// An ECDSA_SECP256K1 key at MASTER is still refused, as a classical key, in an identity
+    /// create and in an identity update.
+    #[test]
+    fn should_refuse_a_secp256k1_master_key() {
+        for in_create_identity in [false, true] {
+            let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+                &[
+                    key(
+                        0,
+                        KeyType::ECDSA_SECP256K1,
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::MASTER,
+                        None,
+                    ),
+                    key(
+                        1,
+                        KeyType::ECDSA_SECP256K1,
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::HIGH,
+                        None,
+                    ),
+                ],
+                in_create_identity,
+                PlatformVersion::latest(),
+            )
+            .expect("expected validation to run");
+            assert_eq!(refused_key_ids(&result), vec![0], "{in_create_identity}");
+            assert_eq!(result.errors[0].code(), 10541);
+        }
+    }
+
+    /// A temporary key, an ECDSA_P384 key with an expiry and a budget, may still be added, at
+    /// every security level below MASTER.
+    #[test]
+    fn should_accept_a_temporary_p384_key() {
+        for security_level in [
+            SecurityLevel::CRITICAL,
+            SecurityLevel::HIGH,
+            SecurityLevel::MEDIUM,
+        ] {
+            let result = validate(&[key(
+                1,
+                KeyType::ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                security_level,
+                Some(2_000),
+            )]);
+            assert!(result.is_valid(), "{security_level:?}: {:?}", result.errors);
         }
     }
 
@@ -504,19 +594,20 @@ mod tests {
     /// more and no budget at all are refused, each key of the set by itself.
     #[test]
     fn should_hold_a_temporary_classical_key_to_a_budget() {
-        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_P384] {
+        for security_level in [SecurityLevel::CRITICAL, SecurityLevel::HIGH] {
+            let key_type = KeyType::ECDSA_P384;
             let temporary = |id, total_budget| {
                 key_with_limits(
                     id,
                     key_type,
                     Purpose::AUTHENTICATION,
-                    SecurityLevel::HIGH,
+                    security_level,
                     total_budget,
                     Some(2_000),
                 )
             };
             let result = validate(&[temporary(1, Some(1)), temporary(2, Some(max_budget()))]);
-            assert!(result.is_valid(), "{key_type}: {:?}", result.errors);
+            assert!(result.is_valid(), "{security_level:?}: {:?}", result.errors);
 
             let result = validate(&[
                 temporary(1, Some(max_budget() + 1)),
@@ -540,7 +631,7 @@ mod tests {
             assert_eq!(
                 refused,
                 vec![(1, Some(max_budget() + 1)), (3, None), (4, Some(u64::MAX))],
-                "{key_type}"
+                "{security_level:?}"
             );
             assert_eq!(result.errors[0].code(), 10542);
         }
@@ -548,11 +639,14 @@ mod tests {
 
     /// The budget is the bound of a key that may be added only because it expires. A key that
     /// may be added without an expiry takes any limits the limit rule allows: a post-quantum
-    /// key, and an ECDSA_P384 key at MEDIUM.
+    /// key, an ECDSA_SECP256K1 key, and an ECDSA_P384 key at MEDIUM.
     #[test]
     fn should_not_hold_other_keys_with_an_expiry_to_the_budget() {
         for (key_type, security_level) in [
             (KeyType::ML_DSA_65, SecurityLevel::HIGH),
+            (KeyType::ECDSA_SECP256K1, SecurityLevel::CRITICAL),
+            (KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH),
+            (KeyType::ECDSA_SECP256K1, SecurityLevel::MEDIUM),
             (KeyType::ECDSA_P384, SecurityLevel::MEDIUM),
         ] {
             for total_budget in [None, Some(u64::MAX)] {
@@ -579,7 +673,7 @@ mod tests {
     fn should_refuse_a_classical_key_with_a_budget_and_no_expiry() {
         let result = validate(&[key_with_limits(
             1,
-            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
             SecurityLevel::HIGH,
             Some(BUDGET),
@@ -605,10 +699,19 @@ mod tests {
         let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
         let latest = PlatformVersion::latest();
         for (key_type, security_level, has_expiry, at_latest) in [
-            (KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH, true, true),
-            (KeyType::ECDSA_SECP256K1, SecurityLevel::MEDIUM, true, true),
+            // May be added without the expiry, so the expiry is not what admits it.
+            (
+                KeyType::ECDSA_SECP256K1,
+                SecurityLevel::CRITICAL,
+                true,
+                false,
+            ),
+            (KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH, true, false),
+            (KeyType::ECDSA_SECP256K1, SecurityLevel::MEDIUM, true, false),
             (KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH, false, false),
             (KeyType::ECDSA_P384, SecurityLevel::CRITICAL, true, true),
+            (KeyType::ECDSA_P384, SecurityLevel::HIGH, true, true),
+            (KeyType::ECDSA_P384, SecurityLevel::HIGH, false, false),
             (KeyType::ECDSA_P384, SecurityLevel::MEDIUM, true, false),
             // Stored before protocol version 16, since none may be added from it.
             (KeyType::BLS12_381, SecurityLevel::HIGH, true, true),
@@ -626,7 +729,7 @@ mod tests {
         }
     }
 
-    /// An expiry makes a temporary key of the two ECDSA types only: a BLS12_381 key with one is
+    /// An expiry makes a temporary key of an ECDSA_P384 key only: a BLS12_381 key with one is
     /// still refused.
     #[test]
     fn should_refuse_a_bls_key_with_an_expiry() {
@@ -650,22 +753,6 @@ mod tests {
             None,
         )]);
         assert!(result.is_valid(), "{:?}", result.errors);
-    }
-
-    /// DashPay contact requests exchange keys with ECDSA_SECP256K1 ENCRYPTION and DECRYPTION
-    /// keys, so those may still be added.
-    #[test]
-    fn should_accept_a_secp256k1_encryption_or_decryption_key() {
-        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
-            let result = validate(&[key(
-                1,
-                KeyType::ECDSA_SECP256K1,
-                purpose,
-                SecurityLevel::MEDIUM,
-                None,
-            )]);
-            assert!(result.is_valid(), "{purpose:?}: {:?}", result.errors);
-        }
     }
 
     /// Every post-quantum key type may be added, at every place its type allows.
@@ -826,7 +913,7 @@ mod tests {
         };
         let temporary_without_budget = key_with_limits(
             4,
-            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
             SecurityLevel::HIGH,
             None,
@@ -953,6 +1040,30 @@ mod tests {
                 true,
                 true,
                 true,
+            ),
+            (
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                false,
+                true,
+                true,
+            ),
+            (
+                KeyType::ECDSA_SECP256K1,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
+                false,
+                true,
+                true,
+            ),
+            (
+                KeyType::ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                false,
+                false,
+                false,
             ),
             (
                 KeyType::ECDSA_SECP256K1,

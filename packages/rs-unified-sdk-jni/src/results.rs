@@ -40,7 +40,10 @@ pub unsafe fn take_error(env: &mut JNIEnv, r: &DashSDKResult) -> bool {
 /// An error that carries a consensus rejection (`consensus_code != 0`) hands
 /// its code and kind to the exception as well, so Kotlin can branch on them
 /// instead of on the message (the rs-sdk-ffi counterpart of
-/// `support::throw_pwffi_result`).
+/// `support::throw_pwffi_result`). So does one that carries the verified
+/// receipt of a refusal (`refusal_receipt`), whose JSON goes to the exception
+/// as it is, whether or not a consensus code comes with it: an unconfirmed
+/// refusal carries the receipt with no code.
 ///
 /// # Safety
 /// `err.message`, when non-null, must be a valid C string produced by the
@@ -51,7 +54,8 @@ pub unsafe fn throw_sdk_error(env: &mut JNIEnv, err: &DashSDKError) {
     } else {
         CStr::from_ptr(err.message).to_string_lossy().into_owned()
     };
-    if err.consensus_code == 0 {
+    let refusal_receipt = detail_text(err.refusal_receipt());
+    if err.consensus_code == 0 && refusal_receipt.is_none() {
         throw_sdk_exception(env, err.code as i32, &message);
     } else {
         throw_sdk_consensus_exception(
@@ -61,6 +65,7 @@ pub unsafe fn throw_sdk_error(env: &mut JNIEnv, err: &DashSDKError) {
             err.consensus_code,
             err.consensus_kind as jint,
             detail_text(err.consensus_detail()),
+            refusal_receipt,
         );
     }
 }

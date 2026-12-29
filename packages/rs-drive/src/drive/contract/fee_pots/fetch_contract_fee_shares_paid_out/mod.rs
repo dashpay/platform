@@ -4,8 +4,8 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
-use dpp::balances::credits::Credits;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::config::fee_shares::FeeSharesPaidOut;
 use dpp::fee::fee_result::FeeResult;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
@@ -13,7 +13,9 @@ use grovedb::TransactionArg;
 
 impl Drive {
     /// Reads what the shareholders of a contract were ever paid out of its owner fee pot:
-    /// `None` when the contract declares no fee shares, 0 until the first claim.
+    /// `None` when the contract declares no fee shares, 0 until the first claim. It is 128
+    /// bits wide: the same credits come back into the pot as fees, so over a contract's life
+    /// it passes what credits hold.
     ///
     /// # Parameters
     ///
@@ -23,7 +25,8 @@ impl Drive {
     ///
     /// # Returns
     ///
-    /// * `Ok(Option<Credits>)` with the credits paid out, if the contract has fee shares.
+    /// * `Ok(Option<FeeSharesPaidOut>)` with the credits paid out, if the contract has fee
+    ///   shares.
     /// * `Err(Error)` when the version is unknown or not active, a read fails or the stored
     ///   value is malformed.
     pub fn fetch_contract_fee_shares_paid_out(
@@ -31,7 +34,7 @@ impl Drive {
         contract_id: Identifier,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<Credits>, Error> {
+    ) -> Result<Option<FeeSharesPaidOut>, Error> {
         match platform_version
             .drive
             .methods
@@ -69,8 +72,8 @@ impl Drive {
     ///
     /// # Returns
     ///
-    /// * `Ok((FeeResult, Option<Credits>))` with the fee and the credits paid out, if the
-    ///   contract has fee shares.
+    /// * `Ok((FeeResult, Option<FeeSharesPaidOut>))` with the fee and the credits paid out, if
+    ///   the contract has fee shares.
     /// * `Err(Error)` when the version is unknown or not active, a read fails or the stored
     ///   value is malformed.
     pub fn fetch_contract_fee_shares_paid_out_with_fee(
@@ -79,7 +82,7 @@ impl Drive {
         epoch: &Epoch,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<(FeeResult, Option<Credits>), Error> {
+    ) -> Result<(FeeResult, Option<FeeSharesPaidOut>), Error> {
         match platform_version
             .drive
             .methods

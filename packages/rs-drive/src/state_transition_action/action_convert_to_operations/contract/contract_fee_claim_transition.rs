@@ -134,10 +134,7 @@ impl DriveHighLevelOperationConverter for ContractFeeClaimTransitionAction {
                     })
                 }));
 
-                if let Some(ContractFeeShareClaimSettlement {
-                    holding_after_claim,
-                }) = fee_share_settlement
-                {
+                if let Some(settlement) = fee_share_settlement {
                     // What the pot ever took in, the pot and what was paid out, stays what it
                     // was: the index the other holdings are settled against does not move.
                     operations.push(ContractFeePotOperation(
@@ -146,16 +143,20 @@ impl DriveHighLevelOperationConverter for ContractFeeClaimTransitionAction {
                             amount: paid_out,
                         },
                     ));
-                    operations.push(ContractFeePotOperation(match holding_after_claim {
-                        Some(holding) => ContractFeePotOperationType::SetFeeShareHolding {
-                            contract_id,
-                            identity_id: claimant_id,
-                            holding,
-                        },
-                        None => ContractFeePotOperationType::RemoveFeeShareHolding {
-                            contract_id,
-                            identity_id: claimant_id,
-                        },
+                    operations.push(ContractFeePotOperation(match settlement {
+                        ContractFeeShareClaimSettlement::Updated(holding) => {
+                            ContractFeePotOperationType::SetFeeShareHolding {
+                                contract_id,
+                                identity_id: claimant_id,
+                                holding,
+                            }
+                        }
+                        ContractFeeShareClaimSettlement::Removed => {
+                            ContractFeePotOperationType::RemoveFeeShareHolding {
+                                contract_id,
+                                identity_id: claimant_id,
+                            }
+                        }
                     }));
                     return Ok(operations);
                 }

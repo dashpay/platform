@@ -367,8 +367,8 @@ pub const CONTRACT_LAST_MODERATORS_FEE_CLAIM_KEY: u8 = 96;
 pub const CONTRACT_FEE_SHARES_KEY: u8 = 80;
 
 /// The key, under a contract's fee shares tree, of the holdings: `identity id -> Item(shares,
-/// u32 big-endian, the settled index, u64 big-endian, the unclaimed credits, u64 big-endian)`,
-/// see `encode_fee_share_holding`.
+/// u32 big-endian, the settled index, u128 big-endian, the unclaimed credits, u64 big-endian)`,
+/// 28 bytes, see `encode_fee_share_holding`.
 pub const CONTRACT_FEE_SHARE_HOLDINGS_KEY: &[u8; 1] = b"H";
 
 /// The key, under a contract's fee shares tree, of the offers of shares for sale. Empty until
@@ -376,7 +376,8 @@ pub const CONTRACT_FEE_SHARE_HOLDINGS_KEY: &[u8; 1] = b"H";
 pub const CONTRACT_FEE_SHARE_OFFERS_KEY: &[u8; 1] = b"O";
 
 /// The key, under a contract's fee shares tree, of what the shareholders were ever paid out of
-/// the contract's owner fee pot: an item of credits, u64 big-endian.
+/// the contract's owner fee pot: an item of credits, u128 big-endian, 16 bytes. It counts the
+/// pot's whole life, so it is wider than the credits a pot holds.
 pub const CONTRACT_FEE_SHARES_PAID_OUT_KEY: &[u8; 1] = b"P";
 
 /// `[64, contract id, 2, 80]`: the contract's fee shares tree.

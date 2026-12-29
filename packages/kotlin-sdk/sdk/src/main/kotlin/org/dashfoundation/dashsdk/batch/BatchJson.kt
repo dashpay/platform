@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.batch
 
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNamingStrategy
@@ -30,6 +31,15 @@ internal object BatchJson {
     // Both discriminators must be known. A future tag reusing a familiar
     // name (or the converse) still reaches the app with its full payload.
     private val JsonObject.kind get() = field<Int>("tag") to field<String>("type")
+
+    /**
+     * The receipt JSON rs-sdk-ffi writes for a refusal (`receipt_to_json`), or
+     * `null` for none, or for text that does not decode as one: an unreadable
+     * receipt must not replace the error it came with.
+     */
+    fun receiptOrNull(text: String?): VerifiedTransactionReceipt? = text?.let {
+        runCatching { json.decodeFromString<VerifiedTransactionReceipt>(it) }.getOrNull()
+    }
 
     fun transition(text: String): TransitionPair = with(json.parseToJsonElement(text).jsonObject) {
         TransitionPair(

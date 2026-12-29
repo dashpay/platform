@@ -656,6 +656,23 @@ impl StateTransitionWatch {
         }
     }
 
+    /// Read `own_identities` whole, keys included, at or above the block before `live_from`,
+    /// where a stream started live after blocks no stream delivered. The timed read takes an
+    /// identity's keys only when its revision moved, and a change of a key's limits does not
+    /// move it, so nothing else would notice one made in those blocks.
+    ///
+    /// Marked even when the DashPay sync does not run, as it can stop while the stream opens:
+    /// this is asked once, and the marks wait for the pass it makes when it starts again.
+    fn read_missed(&self, own_identities: &BTreeSet<Identifier>, live_from: u64) {
+        for identity_id in own_identities {
+            self.dashpay_sync
+                .mark_identity_due(*identity_id, true, live_from.saturating_sub(1));
+        }
+        if !own_identities.is_empty() && self.dashpay_sync_runs() {
+            self.dashpay_trigger().wake_for_due();
+        }
+    }
+
     fn runs(&self, worker: WalletWorker) -> bool {
         #[cfg(test)]
         if self.scripted().is_some() {
@@ -753,6 +770,9 @@ impl StateTransitionWatch {
         // The block profile changes have been delivered from without a gap, across streams that
         // each took over at the resume height of the one before.
         let mut profiles_from: Option<u64> = None;
+        // Whether the next stream follows blocks that none delivered. The first one does: what
+        // ran before this watch, if anything did, is not known here.
+        let mut missed_blocks = true;
         // Matches of transitions this client sent itself, waiting for their sender.
         let mut held: Vec<HeldMatch> = Vec::new();
         loop {
@@ -768,6 +788,7 @@ impl StateTransitionWatch {
                 self.stop_streaming();
                 resume_from = None;
                 profiles_from = None;
+                missed_blocks = true;
                 if self.waited_out(cancel, RECHECK_INTERVAL).await {
                     return;
                 }
@@ -811,6 +832,8 @@ impl StateTransitionWatch {
                     tracing::debug!(%error, "cannot subscribe to state transitions; polling");
                     self.stop_streaming();
                     profiles_from = None;
+                    // The next one starts live, not at the height this one was to go on from.
+                    missed_blocks = true;
                     if self.waited_out(cancel, delay).await {
                         return;
                     }
@@ -827,6 +850,9 @@ impl StateTransitionWatch {
                     .filter(|_| from.is_some())
                     .unwrap_or_else(|| subscription.resume_height())
             });
+            if covered.contains(&Covered::OwnIdentities) && std::mem::take(&mut missed_blocks) {
+                self.read_missed(&watched.own_identities, subscription.resume_height());
+            }
             let start = Instant::now() + RECHECK_INTERVAL;
             let mut recheck = tokio::time::interval_at(start, RECHECK_INTERVAL);
             let mut held_check = tokio::time::interval(HELD_MATCH_CHECK_INTERVAL);
@@ -885,9 +911,14 @@ impl StateTransitionWatch {
                             self.stop_streaming();
                         }
                         Err(error) => {
+                            // Not resumed from its height: a subscription retries what may
+                            // pass, so what ends it (a height no node keeps or this client can
+                            // no longer verify, a transition it cannot read) would end one
+                            // resumed there too.
                             tracing::debug!(%error, "state transition subscription ended; polling");
                             self.stop_streaming();
                             profiles_from = None;
+                            missed_blocks = true;
                             if self.waited_out(cancel, delay).await {
                                 return;
                             }

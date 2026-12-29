@@ -41,12 +41,16 @@ use serde::{Deserialize, Serialize};
 pub mod accessors;
 pub mod accounting;
 mod allocation;
+mod claim_state;
 mod release;
 pub mod v0;
 mod validate;
 
-pub use accounting::{ContractFeeShareHolding, FeeSharesAccountingError};
+pub use accounting::{
+    ContractFeeShareHolding, FeeSharesAccountingError, FeeSharesIndex, FeeSharesPaidOut,
+};
 pub use allocation::ContractFeeShareAllocation;
+pub use claim_state::ContractFeeShareClaimState;
 pub use release::{FeeShareReleaseRule, GradualFeeShareRelease};
 
 /// The name a refusal of fee shares as not active carries where a state transition type is

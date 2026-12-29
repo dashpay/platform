@@ -24,7 +24,8 @@ pub use provider::{
 };
 pub use quorum_source::{ContextProviderMode, QuorumKeySource};
 pub use spv::{
-    Readiness, SpvContextProvider, SpvReadiness, SpvSourceLease, SpvSourceSlot, SpvSourceSlotTaken,
+    SpvContextProvider, SpvQuorumRead, SpvQuorumReader, SpvReadiness, SpvSourceLease,
+    SpvSourceSlot, SpvSourceSlotTaken,
 };
 
 #[cfg(feature = "mocks")]

@@ -471,21 +471,31 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       entry of the signature fee table that no earlier version reads.
 ///     - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
 ///
-/// 15. **No new classical identity keys**: from this version a key of a classical type, one a
-///     quantum computer breaks (ECDSA_SECP256K1, BLS12_381, ECDSA_HASH160, BIP13_SCRIPT_HASH,
-///     EDDSA_25519_HASH160 and ECDSA_P384), cannot be added to an identity, and a new identity
-///     cannot be registered with one. Keys already registered keep working: they sign and are
-///     read as before, and their emergency switches are untouched.
-///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses such a key
-///       in every transition that carries keys in creation (`IdentityCreate`,
+/// 15. **No new classical identity keys, but ECDSA_SECP256K1 below MASTER**: from this version
+///     a key of a classical type, one a quantum computer breaks (ECDSA_SECP256K1, BLS12_381,
+///     ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160 and ECDSA_P384), cannot be added
+///     to an identity, and a new identity cannot be registered with one, outside the exceptions
+///     below. Keys already registered keep working: they sign and are read as before, and their
+///     emergency switches are untouched.
+///     - The move away from ECDSA_SECP256K1, the key type of every identity registered before
+///       this version, is a transition and not a cut: an ECDSA_SECP256K1 key may still be
+///       added below the MASTER security level, for every purpose and security level protocol
+///       version 15 took one at, with or without an expiry, in an identity update and in every
+///       identity create. DashPay contact requests use such a key for ENCRYPTION and
+///       DECRYPTION in their key exchange. A later protocol version ends this.
+///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses a
+///       classical key outside the exceptions in every transition that carries keys in
+///       creation (`IdentityCreate`,
 ///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`, `IdentityUpdate`)
 ///       with `ClassicalIdentityPublicKeyNotAllowedError` (10541): unpaid in an identity
 ///       update and in an identity create from the shielded pool (refused before any note is
 ///       spent), charged to the asset lock or the input addresses in the other identity
 ///       creates, as every key structure failure there is.
-///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
-///       (which the limit rule allows for AUTHENTICATION below MASTER only, and an identity
-///       created from the shielded pool not at all). A temporary key lasts at most 14 days
+///     - An ECDSA_P384 key above the MEDIUM security level is allowed as a temporary key, one
+///       with an expiry (which the limit rule allows for AUTHENTICATION below MASTER only, and
+///       an identity created from the shielded pool not at all). An ECDSA_SECP256K1 key with
+///       an expiry is not a temporary key, since it may be added without one, and is held to
+///       neither bound. A temporary key lasts at most 14 days
 ///       (`max_temporary_classical_key_lifetime_ms`, `SYSTEM_LIMITS_V6`) and carries a total
 ///       budget of at most 10 Dash (`max_temporary_classical_key_budget`): key structure
 ///       validation 2 refuses one without a budget or with a larger one
@@ -498,10 +508,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       fee: an update may renew such a key for at most 14 days from its block and may not
 ///       raise its budget above 10 Dash, and a key stored before this version outside a bound
 ///       (no budget, a larger one, a later expiry) cannot have its limits raised at all.
-///       It is also allowed as an ECDSA_P384
-///       key at the MEDIUM security level (note 14); and as an ECDSA_SECP256K1 key for
-///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
-///       until a post-quantum one replaces it.
+///       An ECDSA_P384 key is also allowed at the MEDIUM security level (note 14).
 ///     - A key added at MASTER is held to more: its type must hold even if ML-DSA is broken,
 ///       so it is ML_DSA_65_ECDSA_P384 (note 16), its hash ML_DSA_65_ECDSA_P384_HASH256
 ///       (note 55) or SLH_DSA_SHA2_128S (note 7). Key structure validation 2 refuses a MASTER
@@ -683,10 +690,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `IdentityCreate`, `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool` and
 ///       an `IdentityUpdate` that adds one. The storage fee of a key does not change.
 ///     - Of the classical unique types, a transition of this version registers only the keys
-///       note 15 still allows (a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
-///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
-///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
-///       data) are charged to nobody, as before.
+///       note 15 still allows (an ECDSA_SECP256K1 key below MASTER, a temporary ECDSA_P384
+///       key, an ECDSA_P384 key at the MEDIUM security level), and no BLS12_381 key. Keys the
+///       system writes (a devnet's genesis test data) are charged to nobody, as before.
 ///
 /// 21. **An identity request says which keys it wants**: an identity holds any number of keys,
 ///     and a key of this version is up to 2,001 bytes, so an answer holding every key can be
@@ -1361,9 +1367,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds it already, and a write that creates a tree
 ///       under such an index, or a queue entry, pays what its removal will cost as
 ///       processing (`add_time_range_ttl_write_operations` `Some(0)`, `DRIVE_VERSION_V11`;
-///       the `time_range_ttl` group of `FEE_VERSION5`: 500,000 credits, 50,000 for every
-///       tree on the path to where it is created, and 1,200,000 more for a group of a
-///       ranked index). A write into trees that exist pays nothing more than before. An
+///       the `time_range_ttl` group of `FEE_VERSION5`: 1,800,000 credits, 50,000 for
+///       every tree on the path to where it is created, and 3,200,000 more for every
+///       ranking that holds a row for the group the tree is or is under). A write into trees that exist pays nothing more than before. An
 ///       estimate counts every tree the write could create.
 ///     - After a block's state transitions and its expired documents,
 ///       `drain_expired_time_range_windows` `Some(0)` (`DRIVE_ABCI_METHOD_VERSIONS_V12`)
@@ -1403,8 +1409,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// 61. **Fee shares, not active yet**. A contract's config may declare shares of its owner fee
 ///     pot (`feeShares`), but no protocol version, this one included, selects `validate_fee_shares`
 ///     (dpp): a contract create or update declaring them is refused, unpaid, as not active. The
-///     generations that would judge and store a declaration are selected here and do nothing more
-///     for any other contract, which costs and stores what it did:
+///     generations that would judge and store a declaration are selected here. For any other
+///     contract they bill and write what the generations before them did (a version 3 config, which
+///     the declaration is a field of, is one byte longer, the marker that it declares none):
 ///     - Contract create `basic_structure` 4 and update `basic_structure` 3 hold the declaration to
 ///       its rules, and create `state` 3 and update `state` 2 require the identities it names to
 ///       exist.
@@ -1418,11 +1425,39 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       of what the index gained since it was settled. The claim's conversion 1
 ///       (`contract_fee_claim_transition`, `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`) takes the
 ///       credits from the pot to the signer's balance, adds them to what was paid out and writes
-///       the holding settled, or removes one with no shares left. Its proof shows the signer's
-///       balance and holding (`verify_contract_fee_share_holding` `Some(0)`,
-///       `DRIVE_VERIFY_METHOD_VERSIONS_V5`). On such a contract the contract owner pays the owner
-///       part of a document action fee in full, as the signer and as the gas sponsor. The
-///       moderators pot, and the owner pot and action fees of every other contract, are as before.
+///       the holding settled, or removes one with no shares left. On such a contract the
+///       contract owner pays the owner part of a document action fee in full, as the signer and
+///       as the gas sponsor. The moderators pot, and the owner pot and action fees of every other
+///       contract, are as before.
+///     - What was paid out, and the index a holding is settled at, count everything the pot took
+///       in over the contract's life, and the same credits come back into a pot as fees once
+///       they were claimed. Both are therefore 128 bits wide, stored in 16 bytes each (a holding
+///       is `shares u32 | settled index u128 | unclaimed u64`, 28 bytes), where every amount of
+///       credits is 64: at 64 bits a pot that had turned over about 184 million Dash would have
+///       stopped paying for good. No claim is refused for the size of an amount, and a sum that
+///       does not fit is corrupted state, an internal error.
+///     - The proof of a claim of an owner pot (`prove_state_transition` 2, `DRIVE_VERSION_V11`,
+///       not consensus) is of one set of keys whatever the contract declares: the claimant's
+///       balance, the pot, its last claim, what was paid out and the claimant's holding, each
+///       proved absent where there is none, the fee shares tree as a whole included. The keys
+///       follow from the transition alone, because an update may add fee shares to a contract in
+///       the block that pays its owner pot out: the state before that block and the state after
+///       it are then read with one query, by a client holding either revision of the contract.
+///       A client whose contract declares fee shares reads a state that holds them as the
+///       claim of a holding, with what the holding is owed there, and anything else as the
+///       payout of the whole pot. What is owed is reported, not required to be nothing: a fee
+///       that reaches the pot after the claim, in the same block, is owed again. A producer at
+///       protocol version 15 or lower proves, and is read, as before: the pot, its last claim
+///       and the balances of the recipients the contract names. A claim of the moderators pot is
+///       proved as before at every version.
+///     - `validate_fees_of_event` 2 settles whether a gas sponsor holds the document action fees
+///       it owes before estimating the writes that would charge them. With fee shares a
+///       sponsoring contract owner owes the owner part, which a document type may declare at
+///       the most credits there are, more than any pot takes: Drive refuses that write, also
+///       when it is only estimated, with an internal error. The sponsor is now refused for its
+///       balance when the transition insists on it, and passed over for the signer when it does
+///       not, with the amounts those refusals named. This covers the moderators part too, which
+///       a sponsor owes on every contract and which reached the same error.
 ///     - The queries `getContractFeeShareHolding` and `getContractFeeShareHolders` are answered,
 ///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). Until a
 ///       contract can declare fee shares they answer that there are none.

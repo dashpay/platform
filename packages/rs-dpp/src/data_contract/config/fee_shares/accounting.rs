@@ -17,9 +17,18 @@
 //! soon as more comes in. The owed amounts of all holdings therefore never add up to more
 //! than the pot holds.
 //!
-//! Everything is computed in `u128` and checked back into `u64`. Nothing here panics, whatever
-//! the values are: a value that does not fit, a contract without shares and a holding settled
-//! above the index are errors.
+//! Two of these numbers grow for a contract's whole life and never fall: what was paid out,
+//! and with it the index. The same credits can be paid into the pot, claimed and spent on
+//! fees again, so neither is bounded by the credits that exist, and both are 128 bits wide: a
+//! contract whose owner pot turned over the whole credit supply every block could not fill
+//! them in the lifetime of a chain. What is in the pot, what a holding has unclaimed and what a
+//! holding is owed are credits, 64 bits: none of them ever exceeds the pot.
+//!
+//! Every operation is checked all the same, and nothing here panics, whatever the values
+//! are. An error means the state holds what nothing writes: no transition can make a sum that
+//! does not fit, a contract without shares or a holding settled above the index. A caller on
+//! a block's path treats it as corrupted state, an internal error, never as a refusal of the
+//! transition.
 
 use crate::balances::credits::Credits;
 #[cfg(feature = "json-conversion")]
@@ -27,51 +36,53 @@ use crate::serialization::json_safe_fields;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Why the accounting of a contract's fee shares cannot be computed.
+/// The credits one share of a contract's fee shares has earned so far. It grows for the
+/// contract's whole life, so it is wider than credits.
+pub type FeeSharesIndex = u128;
+
+/// The credits the holders of a contract's fee shares were ever paid out of its owner fee
+/// pot. It grows for the contract's whole life, so it is wider than credits.
+pub type FeeSharesPaidOut = u128;
+
+/// Why the accounting of a contract's fee shares cannot be computed. Every one of these is
+/// state that nothing writes: see the module's documentation.
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeeSharesAccountingError {
     /// The contract has no shares, so nothing can be divided between them. A declaration
     /// always has at least one share.
     #[error("a contract's fee shares cannot be divided between 0 shares")]
     NoShares,
-    /// What one share has earned does not fit in 64 bits.
-    #[error("the credits one fee share has earned do not fit in 64 bits")]
-    IndexOverflow,
+    /// What the pot ever took in, what is in it and what was paid out, does not fit in 128
+    /// bits.
+    #[error("the credits a contract's owner fee pot ever took in do not fit in 128 bits")]
+    ReceivedOverflow,
     /// The holding was settled at an index above the current one. What the pot ever took in
-    /// never falls, so neither does the index: such a holding is corrupted state.
+    /// never falls, so neither does the index.
     #[error("a fee share holding is settled at index {settled_index}, above the index {index}")]
     SettledAboveIndex {
         /// The index the holding was settled at.
-        settled_index: u64,
+        settled_index: FeeSharesIndex,
         /// The current index.
-        index: u64,
+        index: FeeSharesIndex,
     },
-    /// What the holding is owed does not fit in credits.
+    /// What the holding is owed does not fit in credits. The holdings are never owed more
+    /// together than the pot holds, and a pot holds credits.
     #[error("the credits a fee share holding is owed do not fit in 64 bits")]
     OwedOverflow,
-    /// What the shareholders were paid out, with this payout, does not fit in credits.
-    #[error("the credits paid out to a contract's shareholders do not fit in 64 bits")]
+    /// What the shareholders were paid out, with this payout, does not fit in 128 bits.
+    #[error("the credits paid out to a contract's shareholders do not fit in 128 bits")]
     PaidOutOverflow,
 }
 
-impl FeeSharesAccountingError {
-    /// Whether a value did not fit, as opposed to state that holds what nothing writes (no
-    /// shares, a holding settled above the index).
-    pub fn is_overflow(&self) -> bool {
-        match self {
-            FeeSharesAccountingError::IndexOverflow
-            | FeeSharesAccountingError::OwedOverflow
-            | FeeSharesAccountingError::PaidOutOverflow => true,
-            FeeSharesAccountingError::NoShares
-            | FeeSharesAccountingError::SettledAboveIndex { .. } => false,
-        }
-    }
-}
-
 /// Everything a contract's owner fee pot ever took in for its shares: what is in the pot and
-/// what the shareholders were paid out of it. Two `u64` always fit in a `u128`.
-pub fn fee_shares_received(pot_credits: Credits, paid_out: Credits) -> u128 {
-    u128::from(pot_credits) + u128::from(paid_out)
+/// what the shareholders were paid out of it.
+pub fn fee_shares_received(
+    pot_credits: Credits,
+    paid_out: FeeSharesPaidOut,
+) -> Result<u128, FeeSharesAccountingError> {
+    paid_out
+        .checked_add(u128::from(pot_credits))
+        .ok_or(FeeSharesAccountingError::ReceivedOverflow)
 }
 
 /// The credits one share has earned so far: what the pot ever took in divided by the
@@ -81,23 +92,22 @@ pub fn fee_shares_received(pot_credits: Credits, paid_out: Credits) -> u128 {
 /// what was paid out.
 pub fn fee_shares_index(
     pot_credits: Credits,
-    paid_out: Credits,
+    paid_out: FeeSharesPaidOut,
     total_shares: u32,
-) -> Result<u64, FeeSharesAccountingError> {
-    let index = fee_shares_received(pot_credits, paid_out)
+) -> Result<FeeSharesIndex, FeeSharesAccountingError> {
+    fee_shares_received(pot_credits, paid_out)?
         .checked_div(u128::from(total_shares))
-        .ok_or(FeeSharesAccountingError::NoShares)?;
-    u64::try_from(index).map_err(|_| FeeSharesAccountingError::IndexOverflow)
+        .ok_or(FeeSharesAccountingError::NoShares)
 }
 
 /// What the shareholders were paid out once `payout` more credits are: `paid_out + payout`,
 /// checked.
 pub fn fee_shares_paid_out_after(
-    paid_out: Credits,
+    paid_out: FeeSharesPaidOut,
     payout: Credits,
-) -> Result<Credits, FeeSharesAccountingError> {
+) -> Result<FeeSharesPaidOut, FeeSharesAccountingError> {
     paid_out
-        .checked_add(payout)
+        .checked_add(u128::from(payout))
         .ok_or(FeeSharesAccountingError::PaidOutOverflow)
 }
 
@@ -111,8 +121,13 @@ pub struct ContractFeeShareHolding {
     pub shares: u32,
     /// The credits one share had earned when the holding was last settled: what the owner pot
     /// had ever taken in then, divided by the contract's number of shares. 0 for a holding
-    /// that was never settled.
-    pub settled_index: u64,
+    /// that was never settled. 128 bits, like the index it is a past value of. In JSON it is a
+    /// number up to the largest integer JavaScript holds exactly, and a string above it.
+    #[cfg_attr(
+        feature = "json-conversion",
+        serde(with = "crate::serialization::json_safe_u128")
+    )]
+    pub settled_index: FeeSharesIndex,
     /// The credits the holding earned up to its last settle and has not claimed
     pub unclaimed: Credits,
 }
@@ -129,16 +144,17 @@ impl ContractFeeShareHolding {
     }
 
     /// What the holding is owed at `index`: `unclaimed + shares * (index - settled index)`.
-    pub fn owed_at(&self, index: u64) -> Result<Credits, FeeSharesAccountingError> {
+    pub fn owed_at(&self, index: FeeSharesIndex) -> Result<Credits, FeeSharesAccountingError> {
         let earned_per_share = index.checked_sub(self.settled_index).ok_or(
             FeeSharesAccountingError::SettledAboveIndex {
                 settled_index: self.settled_index,
                 index,
             },
         )?;
-        // 32 bits times 64 bits fits in 96, and adding 64 bits to that fits in 97.
-        let owed =
-            u128::from(self.unclaimed) + u128::from(self.shares) * u128::from(earned_per_share);
+        let owed = u128::from(self.shares)
+            .checked_mul(earned_per_share)
+            .and_then(|earned| earned.checked_add(u128::from(self.unclaimed)))
+            .ok_or(FeeSharesAccountingError::OwedOverflow)?;
         Credits::try_from(owed).map_err(|_| FeeSharesAccountingError::OwedOverflow)
     }
 
@@ -148,7 +164,7 @@ impl ContractFeeShareHolding {
     ///
     /// A holding is settled before its number of shares changes, so that what the shares
     /// earned stays with whoever held them then.
-    pub fn settled_at(&self, index: u64) -> Result<Self, FeeSharesAccountingError> {
+    pub fn settled_at(&self, index: FeeSharesIndex) -> Result<Self, FeeSharesAccountingError> {
         Ok(Self {
             shares: self.shares,
             settled_index: index,
@@ -161,7 +177,7 @@ impl ContractFeeShareHolding {
     /// nothing more to earn and is `None`: it is removed.
     pub fn claimed_at(
         &self,
-        index: u64,
+        index: FeeSharesIndex,
     ) -> Result<(Credits, Option<Self>), FeeSharesAccountingError> {
         let owed = self.owed_at(index)?;
         let remaining = (self.shares != 0).then_some(Self {
@@ -178,7 +194,14 @@ mod tests {
     use super::*;
     use crate::balances::credits::MAX_CREDITS;
 
-    fn holding(shares: u32, settled_index: u64, unclaimed: Credits) -> ContractFeeShareHolding {
+    /// The largest value 64 bits hold, as an index: the old limit of the lifetime counters.
+    const OLD_LIMIT: u128 = u64::MAX as u128;
+
+    fn holding(
+        shares: u32,
+        settled_index: FeeSharesIndex,
+        unclaimed: Credits,
+    ) -> ContractFeeShareHolding {
         ContractFeeShareHolding {
             shares,
             settled_index,
@@ -188,11 +211,23 @@ mod tests {
 
     #[test]
     fn should_count_what_was_paid_out_as_received() {
-        assert_eq!(fee_shares_received(0, 0), 0);
-        assert_eq!(fee_shares_received(700, 300), 1_000);
+        assert_eq!(fee_shares_received(0, 0), Ok(0));
+        assert_eq!(fee_shares_received(700, 300), Ok(1_000));
+        assert_eq!(fee_shares_received(u64::MAX, OLD_LIMIT), Ok(2 * OLD_LIMIT));
+        // More was paid out over the contract's life than 64 bits hold.
         assert_eq!(
-            fee_shares_received(u64::MAX, u64::MAX),
-            2 * u128::from(u64::MAX)
+            fee_shares_received(7, OLD_LIMIT * 1_000),
+            Ok(OLD_LIMIT * 1_000 + 7)
+        );
+        // Only state nothing writes does not fit.
+        assert_eq!(fee_shares_received(0, u128::MAX), Ok(u128::MAX));
+        assert_eq!(
+            fee_shares_received(1, u128::MAX),
+            Err(FeeSharesAccountingError::ReceivedOverflow)
+        );
+        assert_eq!(
+            fee_shares_index(1, u128::MAX, 1_000_000),
+            Err(FeeSharesAccountingError::ReceivedOverflow)
         );
     }
 
@@ -213,21 +248,25 @@ mod tests {
             fee_shares_index(1_000, 0, 0),
             Err(FeeSharesAccountingError::NoShares)
         );
-        assert!(!FeeSharesAccountingError::NoShares.is_overflow());
     }
 
+    /// The index of a contract of one share is everything its pot ever took in. That passed
+    /// 64 bits once the pot had turned over about 184 million Dash, and the claim was then
+    /// refused for good: the index is 128 bits, and it goes on.
     #[test]
-    fn should_refuse_an_index_that_does_not_fit() {
-        // One share, and more ever received than 64 bits hold.
+    fn should_give_an_index_above_64_bits() {
+        // The largest the old width held, and one more.
+        assert_eq!(fee_shares_index(u64::MAX, 0, 1), Ok(OLD_LIMIT));
+        assert_eq!(fee_shares_index(u64::MAX, 1, 1), Ok(OLD_LIMIT + 1));
+        assert_eq!(fee_shares_index(1, OLD_LIMIT, 1), Ok(OLD_LIMIT + 1));
+        assert_eq!(fee_shares_index(u64::MAX, OLD_LIMIT, 2), Ok(OLD_LIMIT));
+        // A million shares, after a thousand times what 64 bits hold was paid out.
         assert_eq!(
-            fee_shares_index(u64::MAX, 1, 1),
-            Err(FeeSharesAccountingError::IndexOverflow)
+            fee_shares_index(999_998, OLD_LIMIT * 1_000, 1_000_000),
+            Ok((OLD_LIMIT * 1_000 + 999_998) / 1_000_000)
         );
-        assert!(FeeSharesAccountingError::IndexOverflow.is_overflow());
-        // Two shares halve it back into range.
-        assert_eq!(fee_shares_index(u64::MAX, u64::MAX, 2), Ok(u64::MAX));
-        // The largest that fits with one share.
-        assert_eq!(fee_shares_index(u64::MAX, 0, 1), Ok(u64::MAX));
+        // The largest index there is.
+        assert_eq!(fee_shares_index(0, u128::MAX, 1), Ok(u128::MAX));
     }
 
     #[test]
@@ -239,7 +278,16 @@ mod tests {
         // Settled at the index: only what is unclaimed.
         assert_eq!(holding(600_000, 7, 11).owed_at(7), Ok(11));
         // No shares: only what is unclaimed, whatever the index.
-        assert_eq!(holding(0, 5, 11).owed_at(u64::MAX), Ok(11));
+        assert_eq!(holding(0, 5, 11).owed_at(u128::MAX), Ok(11));
+        // Above 64 bits the difference is what counts, not the index.
+        assert_eq!(
+            holding(600_000, OLD_LIMIT + 5, 11).owed_at(OLD_LIMIT + 7),
+            Ok(1_200_011)
+        );
+        assert_eq!(
+            holding(600_000, OLD_LIMIT - 1, 0).owed_at(OLD_LIMIT + 1),
+            Ok(1_200_000)
+        );
     }
 
     #[test]
@@ -253,35 +301,63 @@ mod tests {
         assert_eq!(holding(1, 8, 0).claimed_at(7), Err(error));
         // Even a holding without shares: its state is not what anything writes.
         assert_eq!(holding(0, 8, 5).owed_at(7), Err(error));
-        assert!(!error.is_overflow());
+        // And above 64 bits.
+        assert_eq!(
+            holding(1, OLD_LIMIT + 2, 0).owed_at(OLD_LIMIT + 1),
+            Err(FeeSharesAccountingError::SettledAboveIndex {
+                settled_index: OLD_LIMIT + 2,
+                index: OLD_LIMIT + 1,
+            })
+        );
     }
 
+    /// A holding is never owed more than the pot holds, so an owed amount that does not fit
+    /// in credits is state nothing writes. It is an error all the same, at every step that
+    /// could exceed its width, and never a panic or a wrapped number.
     #[test]
     fn should_refuse_an_owed_amount_that_does_not_fit() {
+        // The sum does not fit in credits.
         assert_eq!(
-            holding(2, 0, 0).owed_at(u64::MAX),
+            holding(2, 0, 0).owed_at(OLD_LIMIT),
             Err(FeeSharesAccountingError::OwedOverflow)
         );
         assert_eq!(
-            holding(1, 0, 1).owed_at(u64::MAX),
+            holding(1, 0, 1).owed_at(OLD_LIMIT),
             Err(FeeSharesAccountingError::OwedOverflow)
         );
         assert_eq!(
-            holding(u32::MAX, 0, u64::MAX).owed_at(u64::MAX),
+            holding(1, 0, 0).owed_at(OLD_LIMIT + 1),
+            Err(FeeSharesAccountingError::OwedOverflow)
+        );
+        // The product does not fit in 128 bits.
+        assert_eq!(
+            holding(2, 0, 0).owed_at(u128::MAX),
             Err(FeeSharesAccountingError::OwedOverflow)
         );
         assert_eq!(
-            holding(u32::MAX, 0, u64::MAX).settled_at(u64::MAX),
+            holding(u32::MAX, 0, u64::MAX).owed_at(u128::MAX),
+            Err(FeeSharesAccountingError::OwedOverflow)
+        );
+        // The product fits in 128 bits to the last one, and adding what is unclaimed does not.
+        assert_eq!(
+            holding(1, 0, 1).owed_at(u128::MAX),
             Err(FeeSharesAccountingError::OwedOverflow)
         );
         assert_eq!(
-            holding(u32::MAX, 0, u64::MAX).claimed_at(u64::MAX),
+            holding(u32::MAX, 0, u64::MAX).settled_at(u128::MAX),
             Err(FeeSharesAccountingError::OwedOverflow)
         );
-        assert!(FeeSharesAccountingError::OwedOverflow.is_overflow());
+        assert_eq!(
+            holding(u32::MAX, 0, u64::MAX).claimed_at(u128::MAX),
+            Err(FeeSharesAccountingError::OwedOverflow)
+        );
         // The largest that fits.
-        assert_eq!(holding(1, 0, 0).owed_at(u64::MAX), Ok(u64::MAX));
-        assert_eq!(holding(0, 0, u64::MAX).owed_at(u64::MAX), Ok(u64::MAX));
+        assert_eq!(holding(1, 0, 0).owed_at(OLD_LIMIT), Ok(u64::MAX));
+        assert_eq!(holding(0, 0, u64::MAX).owed_at(u128::MAX), Ok(u64::MAX));
+        assert_eq!(
+            holding(1, u128::MAX - OLD_LIMIT, 0).owed_at(u128::MAX),
+            Ok(u64::MAX)
+        );
     }
 
     #[test]
@@ -317,21 +393,76 @@ mod tests {
         assert_eq!(holding(0, 9, 0).claimed_at(9), Ok((0, None)));
     }
 
+    /// What was paid out passed 64 bits once the pot had turned over about 184 million Dash,
+    /// which the same credits do by coming back as fees: it is 128 bits, and it goes on.
     #[test]
-    fn should_refuse_a_paid_out_total_that_does_not_fit() {
+    fn should_add_to_a_paid_out_total_above_64_bits() {
         assert_eq!(fee_shares_paid_out_after(10, 5), Ok(15));
-        assert_eq!(fee_shares_paid_out_after(u64::MAX - 5, 5), Ok(u64::MAX));
+        assert_eq!(fee_shares_paid_out_after(OLD_LIMIT - 5, 5), Ok(OLD_LIMIT));
+        // One credit more than the old width held.
         assert_eq!(
-            fee_shares_paid_out_after(u64::MAX - 5, 6),
+            fee_shares_paid_out_after(OLD_LIMIT - 5, 6),
+            Ok(OLD_LIMIT + 1)
+        );
+        assert_eq!(
+            fee_shares_paid_out_after(OLD_LIMIT, u64::MAX),
+            Ok(2 * OLD_LIMIT)
+        );
+        // Only state nothing writes does not fit.
+        assert_eq!(fee_shares_paid_out_after(u128::MAX - 5, 5), Ok(u128::MAX));
+        assert_eq!(
+            fee_shares_paid_out_after(u128::MAX - 5, 6),
             Err(FeeSharesAccountingError::PaidOutOverflow)
         );
-        assert!(FeeSharesAccountingError::PaidOutOverflow.is_overflow());
+    }
+
+    /// The owner pot of a contract of one share turns over the most credits there can be,
+    /// again and again: every claim pays the whole pot, although the index passes 64 bits at
+    /// the third and what was paid out with it. This is the case that used to end in a refusal
+    /// for good.
+    #[test]
+    fn should_still_pay_a_claim_after_a_lifetime_turnover_above_64_bits() {
+        let mut pot: Credits = 0;
+        let mut paid_out: FeeSharesPaidOut = 0;
+        let mut held = holding(1, 0, 0);
+        for cycle in 1..=5u128 {
+            // The same credits come back into the pot as fees.
+            pot += MAX_CREDITS;
+            let index = fee_shares_index(pot, paid_out, 1).expect("the index fits");
+            assert_eq!(index, cycle * u128::from(MAX_CREDITS));
+            let (owed, remaining) = held.claimed_at(index).expect("the holding claims");
+            assert_eq!(owed, MAX_CREDITS, "cycle {cycle}");
+            held = remaining.expect("a holding with shares is kept");
+            pot -= owed;
+            paid_out = fee_shares_paid_out_after(paid_out, owed).expect("paid out fits");
+        }
+        assert!(paid_out > OLD_LIMIT);
+        assert_eq!(paid_out, 5 * u128::from(MAX_CREDITS));
+        assert_eq!(held, holding(1, paid_out, 0));
+
+        // The same with a million shares between two holders, from a state far above 64
+        // bits: each is paid its part of what came in since, to the credit.
+        const TOTAL: u32 = 1_000_000;
+        let paid_out = OLD_LIMIT * 1_000_000;
+        let settled = fee_shares_index(0, paid_out, TOTAL).expect("the index fits");
+        assert_eq!(settled, OLD_LIMIT);
+        let pot = 12_345_000;
+        let index = fee_shares_index(pot, paid_out, TOTAL).expect("the index fits");
+        assert_eq!(index, OLD_LIMIT + 12);
+        assert_eq!(
+            holding(600_000, settled, 0).claimed_at(index),
+            Ok((7_200_000, Some(holding(600_000, index, 0))))
+        );
+        assert_eq!(
+            holding(400_000, settled, 0).claimed_at(index),
+            Ok((4_800_000, Some(holding(400_000, index, 0))))
+        );
     }
 
     /// The books of a contract of three shares, one per holder, for the test below.
     struct Books {
         pot: Credits,
-        paid_out: Credits,
+        paid_out: FeeSharesPaidOut,
         holdings: [ContractFeeShareHolding; 3],
         paid: [Credits; 3],
     }
@@ -339,7 +470,7 @@ mod tests {
     impl Books {
         const TOTAL: u32 = 3;
 
-        fn index(&self) -> u64 {
+        fn index(&self) -> FeeSharesIndex {
             fee_shares_index(self.pot, self.paid_out, Self::TOTAL).expect("index")
         }
 
@@ -407,18 +538,18 @@ mod tests {
         const TOTAL: u32 = 1_000_000;
         let pot = MAX_CREDITS - 1;
         let index = fee_shares_index(pot, 0, TOTAL).expect("index");
-        assert_eq!(index, (MAX_CREDITS - 1) / 1_000_000);
+        assert_eq!(index, u128::from((MAX_CREDITS - 1) / 1_000_000));
 
         // One holder of every share is owed the pot less the remainder.
         let all = holding(TOTAL, 0, 0).owed_at(index).expect("owed");
-        assert_eq!(all, index * 1_000_000);
+        assert_eq!(u128::from(all), index * 1_000_000);
         assert!(all <= pot);
         assert!(pot - all < u64::from(TOTAL));
 
         // One share is owed the index, and 999,999 shares the rest.
         let one = holding(1, 0, 0).owed_at(index).expect("owed");
         let rest = holding(TOTAL - 1, 0, 0).owed_at(index).expect("owed");
-        assert_eq!(one, index);
+        assert_eq!(u128::from(one), index);
         assert_eq!(one + rest, all);
 
         // A contract of one share: the holder is owed everything, to the credit.
@@ -426,10 +557,11 @@ mod tests {
         assert_eq!(holding(1, 0, 0).owed_at(index), Ok(pot));
 
         // After everything was paid out once and came back in, the totals still fit.
-        let index = fee_shares_index(pot, pot, TOTAL).expect("index");
+        let settled = u128::from((MAX_CREDITS - 1) / 1_000_000);
+        let index = fee_shares_index(pot, u128::from(pot), TOTAL).expect("index");
         assert_eq!(
-            holding(TOTAL, (MAX_CREDITS - 1) / 1_000_000, 0).owed_at(index),
-            Ok((index - (MAX_CREDITS - 1) / 1_000_000) * 1_000_000)
+            holding(TOTAL, settled, 0).owed_at(index).map(u128::from),
+            Ok((index - settled) * 1_000_000)
         );
     }
 }

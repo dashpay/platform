@@ -734,7 +734,8 @@ final class ErrorHandlingTests: XCTestCase {
                 message: message,
                 consensus_code: 10422,
                 consensus_kind: ConsensusErrorKindBasic,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             )
         )
 
@@ -746,6 +747,148 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(error.errorDescription, "Rejected by Platform: \(rendered)")
         // The accessor is what callers branch on, so it must agree.
         XCTAssertEqual(error.consensusError, consensus)
+    }
+
+    /// The receipt rs-sdk-ffi writes beside a settled refusal reaches the
+    /// verdict as it was written. One that does not decode is dropped, never
+    /// the verdict, and an unconfirmed outcome stays unconfirmed whatever
+    /// receipt comes with it.
+    func testShouldReadTheReceiptOfASettledRefusalBesideItsVerdict() {
+        let receipt = VerifiedTransactionReceipt(blockHeight: 42, code: 41107, gasUsed: 4321)
+        func decoded(_ text: String?, code: DashSDKErrorCode = DashSDKErrorCode(rawValue: 5),
+                     consensusCode: UInt32 = 41107) -> SDKError {
+            let json = text.map { strdup($0) } ?? nil
+            defer { free(json) }
+            return SDKError.fromDashSDKError(DashSDKError(
+                code: code,
+                message: nil,
+                consensus_code: consensusCode,
+                consensus_kind: consensusCode == 0 ? ConsensusErrorKindNone : ConsensusErrorKindState,
+                consensus_detail: nil,
+                refusal_receipt: json
+            ))
+        }
+        let valid = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+
+        guard case .consensusRejection(let consensus, _) = decoded(valid) else {
+            return XCTFail("expected consensusRejection")
+        }
+        XCTAssertEqual(consensus.receipt, receipt)
+        XCTAssertEqual(consensus.code, 41107)
+        XCTAssertEqual(decoded(valid).consensusError?.receipt, receipt)
+        XCTAssertEqual(decoded(valid).refusalReceipt, receipt)
+
+        for unreadable in [nil, "", "{", "[]", "{\"block_height\":42}"] as [String?] {
+            let error = decoded(unreadable)
+            XCTAssertEqual(error.consensusError?.code, 41107, "\(String(describing: unreadable))")
+            XCTAssertNil(error.consensusError?.receipt, "\(String(describing: unreadable))")
+            XCTAssertNil(error.refusalReceipt, "\(String(describing: unreadable))")
+        }
+
+        let unconfirmed = decoded(valid, code: StateTransitionResultUnconfirmed, consensusCode: 0)
+        guard case .stateTransitionResultUnconfirmed = unconfirmed else {
+            return XCTFail("expected stateTransitionResultUnconfirmed, got \(unconfirmed)")
+        }
+        XCTAssertNil(unconfirmed.consensusError)
+        XCTAssertEqual(unconfirmed.refusalReceipt, receipt)
+    }
+
+    /// The receipt rs-sdk-ffi writes beside an unconfirmed outcome reaches
+    /// the unconfirmed case through both decoders and settles nothing: the
+    /// case, its result code and the absent verdict stay as they were. A
+    /// receipt that does not decode, or none, leaves the same case without
+    /// one.
+    func testShouldKeepTheReceiptBesideAnUnconfirmedOutcomeWithoutSettlingIt() {
+        let receipt = VerifiedTransactionReceipt(blockHeight: 42, code: 41107, gasUsed: 4321)
+        let contextualMessage = "Transfer result unconfirmed: wait timed out"
+        func decodedByBoth(_ text: String?) -> [(SDKError, String)] {
+            let json = text.map { strdup($0) } ?? nil
+            defer { free(json) }
+            let ffi = DashSDKError(
+                code: StateTransitionResultUnconfirmed,
+                message: nil,
+                consensus_code: 0,
+                consensus_kind: ConsensusErrorKindNone,
+                consensus_detail: nil,
+                refusal_receipt: json
+            )
+            return [
+                (SDKError.fromDashSDKError(ffi), "Unknown error"),
+                (SDKError.stateTransitionFailure(
+                    contextualMessage, ffiError: ffi, otherwise: SDKError.timeout), contextualMessage),
+            ]
+        }
+        let valid = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+
+        for (error, expectedMessage) in decodedByBoth(valid) {
+            guard case .stateTransitionResultUnconfirmed(let message, let carried) = error else {
+                return XCTFail("expected stateTransitionResultUnconfirmed, got \(error)")
+            }
+            XCTAssertEqual(message, expectedMessage)
+            XCTAssertEqual(carried, receipt)
+            XCTAssertEqual(error.refusalReceipt, receipt)
+            XCTAssertEqual(error.resultCode, 11)
+            XCTAssertNil(error.consensusError)
+        }
+
+        for unreadable in [nil, "", "{", "[]", "{\"block_height\":42}"] as [String?] {
+            let label = String(describing: unreadable)
+            for (error, expectedMessage) in decodedByBoth(unreadable) {
+                guard case .stateTransitionResultUnconfirmed(let message, let carried) = error else {
+                    return XCTFail("expected stateTransitionResultUnconfirmed for \(label), got \(error)")
+                }
+                XCTAssertEqual(message, expectedMessage, label)
+                XCTAssertNil(carried, label)
+                XCTAssertNil(error.refusalReceipt, label)
+                XCTAssertEqual(error.resultCode, 11, label)
+                XCTAssertNil(error.consensusError, label)
+            }
+        }
+    }
+
+    /// `refusalReceipt` is the settled refusal's receipt as its verdict holds
+    /// it, from either decoder, the receipt beside an unconfirmed outcome,
+    /// and `nil` for a case that carries none.
+    func testShouldReadTheRefusalReceiptOfOnlyTheCasesThatCarryOne() {
+        let receipt = VerifiedTransactionReceipt(blockHeight: 42, code: 41107, gasUsed: 4321)
+        let json = strdup("{\"block_height\":42,\"code\":41107,\"gas_used\":4321}")
+        defer { free(json) }
+        let settled = DashSDKError(
+            code: DashSDKErrorCode(rawValue: 99), // InternalError
+            message: nil,
+            consensus_code: 41107,
+            consensus_kind: ConsensusErrorKindState,
+            consensus_detail: nil,
+            refusal_receipt: json
+        )
+        for error in [
+            SDKError.fromDashSDKError(settled),
+            SDKError.stateTransitionFailure("Token mint failed: user banned", ffiError: settled),
+        ] {
+            XCTAssertNotNil(error.consensusError)
+            XCTAssertEqual(error.refusalReceipt, error.consensusError?.receipt)
+            XCTAssertEqual(error.refusalReceipt, receipt)
+        }
+
+        XCTAssertEqual(
+            SDKError.consensusRejection(
+                PlatformConsensusError(code: 41107, kind: .state, receipt: receipt), "refused"
+            ).refusalReceipt,
+            receipt)
+        XCTAssertNil(
+            SDKError.consensusRejection(PlatformConsensusError(code: 41107, kind: .state), "refused")
+                .refusalReceipt)
+        XCTAssertEqual(SDKError.stateTransitionResultUnconfirmed("maybe", receipt: receipt).refusalReceipt, receipt)
+        XCTAssertNil(SDKError.stateTransitionResultUnconfirmed("maybe").refusalReceipt)
+
+        let withoutReceipt: [SDKError] = [
+            .invalidParameter("x"), .invalidState("x"), .networkError("x"), .serializationError("x"),
+            .protocolError("x"), .cryptoError("x"), .notFound("x"), .timeout("x"), .notImplemented("x"),
+            .internalError("x"), .identityCreateKeysRefused("x"), .unknown("x"),
+        ]
+        for error in withoutReceipt {
+            XCTAssertNil(error.refusalReceipt, "\(error)")
+        }
     }
 
     /// Without a verdict the coarse code still picks the case.
@@ -760,7 +903,8 @@ final class ErrorHandlingTests: XCTestCase {
                 message: message,
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             )
         )
 
@@ -780,7 +924,8 @@ final class ErrorHandlingTests: XCTestCase {
             message: nil,
             consensus_code: 41107,
             consensus_kind: ConsensusErrorKindState,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil
         )
         let refused = SDKError.stateTransitionFailure(
             "Token mint failed: user banned", ffiError: refusedByPlatform)
@@ -795,7 +940,8 @@ final class ErrorHandlingTests: XCTestCase {
             message: nil,
             consensus_code: 0,
             consensus_kind: ConsensusErrorKindNone,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil
         )
         let failed = SDKError.stateTransitionFailure(
             "Token mint failed: timed out", ffiError: noVerdict)
@@ -2105,7 +2251,8 @@ final class ErrorHandlingTests: XCTestCase {
                 message: message,
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             )
         )
         return KeychainSigner.identityKeySignResult(keyType: keyType) { throw error }

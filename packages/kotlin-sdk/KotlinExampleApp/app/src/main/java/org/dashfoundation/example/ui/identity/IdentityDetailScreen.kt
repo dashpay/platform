@@ -25,6 +25,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -318,6 +319,13 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                         .clickable { navController.navigate(IdentityWithdrawals(identityIdHex)) }
                         .testTag("identity.withdrawals"),
                 )
+            }
+
+            val ownWalletId = identity?.walletId
+            val ownManager = manager
+            if (hasLoadedWallet && ownWalletId != null && ownManager != null && container.shieldedService.isAvailable) {
+                // Under its own key, so that a plan of one network's wallet is never sent by another's
+                key(ownManager) { IdentityPrivateBalance(identityIdHex, ownWalletId, ownManager) }
             }
 
             FormSection(title = "DPNS Names") {

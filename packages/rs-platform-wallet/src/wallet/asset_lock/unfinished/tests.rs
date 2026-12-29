@@ -39,6 +39,8 @@ use AssetLockStatus::{
     Broadcast, Built, ChainLocked, Consumed, InstantSendLocked, RecoveredFromChain,
 };
 
+#[cfg(feature = "shielded")]
+mod drain;
 mod list;
 mod rule;
 
@@ -164,7 +166,16 @@ impl Tracking {
         funding_type: AssetLockFundingType,
         status: AssetLockStatus,
     ) -> Self {
-        let persister = Arc::new(RecordingPersister::new());
+        Self::lock_in(sdk, RecordingPersister::new(), funding_type, status).await
+    }
+
+    async fn lock_in(
+        sdk: dash_sdk::Sdk,
+        persister: RecordingPersister,
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+    ) -> Self {
+        let persister = Arc::new(persister);
         let (manager, wallet_id) =
             test_platform_wallet_manager_on(sdk, Arc::clone(&persister)).await;
         let wallet = manager.registered_wallet(&wallet_id).await;

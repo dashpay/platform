@@ -54,8 +54,10 @@ impl Drive {
         )
     }
 
-    /// The query for what the shareholders of a contract were paid out of its owner fee pot:
-    /// `[64, contract id, 2, 80] -> P`.
+    /// The query for what the holders of a contract's fee shares were ever paid out of its
+    /// owner fee pot: `[64, contract id, 2, 80] -> P`. Its proof shows the total, or that the
+    /// contract has no fee shares: the item is written with the fee shares tree and never
+    /// removed, so it is there exactly when the contract declares fee shares.
     pub fn contract_fee_shares_paid_out_query(contract_id: [u8; 32]) -> PathQuery {
         let mut query = Query::new();
         query.insert_key(CONTRACT_FEE_SHARES_PAID_OUT_KEY.to_vec());
@@ -63,6 +65,52 @@ impl Drive {
             contract_fee_shares_path_vec(&contract_id),
             SizedQuery::new(query, None, None),
         )
+    }
+
+    /// The parts of the query the proof of a claim of a contract's owner fee pot is of, from
+    /// the producers that can hold a contract with fee shares (generation 2 of
+    /// `prove_state_transition`, protocol version 16):
+    ///
+    /// * `[96] -> claimant id`: the claimant's balance;
+    /// * `[40, 64] -> contract id`: the owner pot;
+    /// * `[64, contract id, 2] -> 32`: the pot's last claim;
+    /// * `[64, contract id, 2, 80] -> P`: what the holders of the fee shares were paid out;
+    /// * `[64, contract id, 2, 80, H] -> claimant id`: the claimant's holding.
+    ///
+    /// Every key follows from the transition alone, the contract's id and the claimant, so the
+    /// query is the same whatever the contract declares and whichever revision of it a reader
+    /// holds. That is the point of it: an update may add fee shares to a contract in the very
+    /// block that pays its owner pot out, and a query that depended on the declaration would
+    /// then be one query for the state before that block and another for the state after it.
+    /// A key that does not exist is proved absent, the fee shares tree as a whole included.
+    ///
+    /// It holds what either kind of claim needs. An ordinary claim pays the contract owner,
+    /// who is then the claimant, and records the pot's last claim. The claim of a holding pays
+    /// the claimant what the holding is owed, which the pot, what was paid out and the holding
+    /// say with dpp's accounting. The contract owner's balance is not proved when somebody
+    /// else signs: no claim by another identity pays the owner.
+    pub fn contract_owner_pot_claim_queries(
+        contract_id: [u8; 32],
+        claimant_id: [u8; 32],
+    ) -> Vec<PathQuery> {
+        vec![
+            Self::balances_for_identity_ids_query(&[claimant_id]),
+            Self::contract_fee_pot_query(contract_id, ContractFeePot::Owner),
+            Self::contract_last_fee_claims_query(contract_id, &[ContractFeePot::Owner]),
+            Self::contract_fee_shares_paid_out_query(contract_id),
+            Self::contract_fee_share_holding_query(contract_id, claimant_id),
+        ]
+    }
+
+    /// [`Self::contract_owner_pot_claim_queries`] merged into the one query the prover proves
+    /// and the reader of the state before a block lists the keys of.
+    pub fn contract_owner_pot_claim_query(
+        contract_id: [u8; 32],
+        claimant_id: [u8; 32],
+        grove_version: &GroveVersion,
+    ) -> Result<PathQuery, Error> {
+        let queries = Self::contract_owner_pot_claim_queries(contract_id, claimant_id);
+        Ok(PathQuery::merge(queries.iter().collect(), grove_version)?)
     }
 
     /// The query for everything that says what one identity's holding of a contract's fee shares

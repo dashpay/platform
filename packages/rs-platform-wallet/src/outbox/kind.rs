@@ -309,6 +309,13 @@ pub enum Attribution {
     /// read at or past that block may. The record stays open and the engine
     /// asks again, however old the record is.
     ReadBehind,
+    /// Proved state shows that every attempt that may have reached a node
+    /// failed in a block and paid for it, so none can execute any more. It
+    /// does not show the code of the error.
+    FailedPaid {
+        /// The height by which they failed.
+        by_height: u64,
+    },
 }
 
 /// The proof that an outcome is durably in the wallet's state, without which
@@ -395,6 +402,7 @@ impl OperationKind {
                     Attribution::Unknown => (2, 0),
                     Attribution::InputConsumed { by_height } => (3, by_height),
                     Attribution::ReadBehind => (4, 0),
+                    Attribution::FailedPaid { by_height } => (5, by_height),
                 };
                 let flags = if probe.stores { PROBE_STORES } else { 0 }
                     | if probe.further_attempts {
@@ -437,6 +445,7 @@ impl OperationKind {
                         2 => Attribution::Unknown,
                         3 => Attribution::InputConsumed { by_height: height },
                         4 => Attribution::ReadBehind,
+                        5 => Attribution::FailedPaid { by_height: height },
                         _ => return None,
                     },
                     stores: flags & PROBE_STORES != 0,
@@ -460,6 +469,9 @@ impl OperationKind {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_) => true,
             OperationKind::IdentityCreditWithdrawal(_) => false,
+            // Before this can change, its handler needs an answer for a lock
+            // that shows a paid failure of some of the attempts only: today
+            // it says it cannot tell, and the others would be sent again.
             OperationKind::IdentityCreateFromAssetLock(_) => false,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => probe.further_attempts,
