@@ -1,6 +1,7 @@
 //! Which of a store's unconfirmed transactions can never confirm.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::Duration;
 
 use dashcore::{OutPoint, Transaction, Txid};
 use key_wallet::managed_account::managed_account_ref::ManagedAccountRefMut;
@@ -9,6 +10,13 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 use super::stored_coin::StoredParentState;
 use crate::changeset::ClientWalletStartState;
 use crate::wallet::asset_lock::tracked::TrackedAssetLock;
+
+/// How long after the store first had it a send without an InstantSend lock is still replayed.
+///
+/// Dash Core drops a transaction from its mempool after this time by default (`-mempoolexpiry`,
+/// 336 hours). Later only this wallet would still bring the payment back, and the user may have
+/// paid in another way since.
+const REPLAY_UNLOCKED_SENDS_FOR: Duration = Duration::from_secs(336 * 60 * 60);
 
 /// The spender that a store links to a coin of the wallet, for a coin that an unconfirmed
 /// transaction spends.
@@ -22,17 +30,20 @@ pub struct StoredInputCoin {
     pub spender_state: StoredParentState,
 }
 
-/// Why a transaction can never confirm.
+/// Why a transaction is taken for one that can never confirm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CannotConfirm {
+    /// The network never locked it, and the store has had it for longer than nodes keep one. This
+    /// is no proof, unlike the other reasons: the wallet gives the send up.
+    TooOld,
     /// The final transaction `by` spent `coin`, one of the inputs.
     CoinHeld { coin: OutPoint, by: Txid },
     /// An input is an output of `parent`, which can never confirm.
     BuiltOn { parent: Txid },
 }
 
-/// The transactions among `unconfirmed` that can never confirm: a final transaction has one of
-/// their coins, or they spend an output of such a transaction.
+/// The transactions among `unconfirmed` that can never confirm: they are among `too_old`, a final
+/// transaction has one of their coins, or they spend an output of such a transaction.
 ///
 /// `coins` are the wallet's coins among the inputs, as the store has them. A transaction counts
 /// as final when its row is InstantSend-locked or in a block, or when it funds one of
@@ -49,6 +60,7 @@ pub enum CannotConfirm {
 /// the smaller harm.
 fn transactions_that_cannot_confirm<'a>(
     unconfirmed: impl IntoIterator<Item = &'a Transaction>,
+    too_old: impl IntoIterator<Item = Txid>,
     coins: &[StoredInputCoin],
     asset_locks: impl IntoIterator<Item = &'a TrackedAssetLock>,
 ) -> BTreeMap<Txid, CannotConfirm> {
@@ -66,7 +78,10 @@ fn transactions_that_cannot_confirm<'a>(
         .map(|coin| (coin.outpoint, coin.spender))
         .collect();
 
-    let mut lost = BTreeMap::new();
+    let mut lost: BTreeMap<Txid, CannotConfirm> = too_old
+        .into_iter()
+        .map(|txid| (txid, CannotConfirm::TooOld))
+        .collect();
     let mut children: BTreeMap<Txid, Vec<Txid>> = BTreeMap::new();
     for transaction in unconfirmed {
         let txid = transaction.txid();
@@ -91,13 +106,27 @@ fn transactions_that_cannot_confirm<'a>(
     lost
 }
 
+/// Whether the store has had the unlocked `send` for longer than [`REPLAY_UNLOCKED_SENDS_FOR`].
+///
+/// Only a coin that is linked to the send shows that no lock was seen. Without one, or without a
+/// time, the send counts as recent.
+fn is_too_old(send: Txid, first_seen: Option<u64>, now: u64, coins: &[StoredInputCoin]) -> bool {
+    first_seen.is_some_and(|first_seen| {
+        first_seen != 0 && now.saturating_sub(first_seen) > REPLAY_UNLOCKED_SENDS_FOR.as_secs()
+    }) && coins
+        .iter()
+        .any(|coin| coin.spender == send && coin.spender_state == StoredParentState::Unconfirmed)
+}
+
 /// What [`leave_out_transactions_that_cannot_confirm`] found and left out.
 #[derive(Debug)]
 pub struct LeftOut {
     /// Every transaction that can never confirm, a send to replay or not.
     pub cannot_confirm: BTreeMap<Txid, CannotConfirm>,
-    /// How many of the sends to replay were such a transaction.
+    /// How many of the sends to replay were such a transaction, without those in `too_old`.
     pub sends: usize,
+    /// How many of the sends to replay were given up for their age.
+    pub too_old: usize,
     /// How many of the wallet's coins such a transaction created.
     pub coins: usize,
 }
@@ -109,23 +138,39 @@ pub struct LeftOut {
 /// `related` are the wallet's unconfirmed transactions that are not to be replayed, and `coins`
 /// the wallet's coins that these and the sends spend. Without `coins` nothing changes.
 ///
+/// A send that the network never locked is given up in the same way once the store has had it for
+/// [`REPLAY_UNLOCKED_SENDS_FOR`]: `first_seen` is when the store first had each send and `now` the
+/// current time, both in Unix seconds. Its own coins stay in the wallet and can be spent.
+///
 /// A coin that the store has as confirmed or InstantSend-locked stays. Its row is ahead of the row
 /// of its transaction then, and that transaction is not unconfirmed.
 pub fn leave_out_transactions_that_cannot_confirm(
     state: &mut ClientWalletStartState,
     related: &[Transaction],
     coins: &[StoredInputCoin],
+    first_seen: &BTreeMap<Txid, u64>,
+    now: u64,
 ) -> LeftOut {
     let sends = &mut state.unconfirmed_outgoing_txs;
+    let too_old = sends
+        .iter()
+        .map(Transaction::txid)
+        .filter(|send| is_too_old(*send, first_seen.get(send).copied(), now, coins));
     let cannot_confirm = transactions_that_cannot_confirm(
         sends.iter().chain(related),
+        too_old,
         coins,
         state.unused_asset_locks.values().flat_map(BTreeMap::values),
     );
     let offered = sends.len();
     sends.retain(|send| !cannot_confirm.contains_key(&send.txid()));
+    let too_old = cannot_confirm
+        .values()
+        .filter(|reason| **reason == CannotConfirm::TooOld)
+        .count();
     let mut left_out = LeftOut {
-        sends: offered - sends.len(),
+        sends: offered - sends.len() - too_old,
+        too_old,
         coins: 0,
         cannot_confirm,
     };
@@ -207,7 +252,7 @@ mod tests {
         unconfirmed: &[&Transaction],
         coins: &[StoredInputCoin],
     ) -> BTreeMap<Txid, CannotConfirm> {
-        transactions_that_cannot_confirm(unconfirmed.iter().copied(), coins, [])
+        transactions_that_cannot_confirm(unconfirmed.iter().copied(), [], coins, [])
     }
 
     #[test]
@@ -276,7 +321,7 @@ mod tests {
             (AssetLockStatus::Consumed, true),
         ] {
             let lock = lock_funded_by(txid(9), status.clone());
-            let lost = transactions_that_cannot_confirm([&send], &coins, [&lock]);
+            let lost = transactions_that_cannot_confirm([&send], [], &coins, [&lock]);
             assert_eq!(
                 lost.contains_key(&send.txid()),
                 cannot_confirm,
@@ -320,6 +365,60 @@ mod tests {
                         parent: child.txid()
                     }
                 ),
+            ])
+        );
+    }
+
+    #[test]
+    fn should_give_a_send_up_once_nodes_no_longer_keep_it() {
+        const LIMIT: u64 = 14 * 24 * 60 * 60;
+        let now = 1_800_000_000;
+        let send = txid(9);
+        let unlocked = [linked(coin(1), send, StoredParentState::Unconfirmed)];
+        let locked = [linked(coin(1), send, StoredParentState::InstantLocked)];
+        let anothers = [linked(coin(1), txid(8), StoredParentState::Unconfirmed)];
+        for (case, first_seen, coins, too_old) in [
+            ("past the limit", Some(now - LIMIT - 1), &unlocked[..], true),
+            ("at the limit", Some(now - LIMIT), &unlocked, false),
+            ("a clock set back", Some(now + LIMIT), &unlocked, false),
+            ("no time", Some(0), &unlocked, false),
+            ("no record", None, &unlocked, false),
+            ("locked by the network", Some(1), &locked, false),
+            ("linked to another send", Some(1), &anothers, false),
+            ("a host without coin rows", Some(1), &[], false),
+        ] {
+            assert_eq!(is_too_old(send, first_seen, now, coins), too_old, "{case}");
+        }
+    }
+
+    /// A final rival is proof, so it is the reason given also for an old send.
+    #[test]
+    fn should_give_up_what_is_built_on_a_send_that_is_too_old() {
+        let old = spending(&[coin(1)]);
+        let old_and_lost = spending(&[coin(2)]);
+        let child = spending(&[OutPoint::new(old.txid(), 0)]);
+        let coins = [linked(
+            coin(2),
+            txid(9),
+            StoredParentState::InBlock { height: 101 },
+        )];
+        assert_eq!(
+            transactions_that_cannot_confirm(
+                [&old, &old_and_lost, &child],
+                [old.txid(), old_and_lost.txid()],
+                &coins,
+                [],
+            ),
+            BTreeMap::from([
+                (old.txid(), CannotConfirm::TooOld),
+                (
+                    old_and_lost.txid(),
+                    CannotConfirm::CoinHeld {
+                        coin: coin(2),
+                        by: txid(9)
+                    }
+                ),
+                (child.txid(), CannotConfirm::BuiltOn { parent: old.txid() }),
             ])
         );
     }

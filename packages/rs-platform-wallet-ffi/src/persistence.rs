@@ -23,6 +23,7 @@ use key_wallet::wallet::Wallet;
 use key_wallet::AddressInfo;
 use parking_lot::Mutex;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::types::{FFINetwork, Network};
 use platform_wallet::changeset::provider_key_account::{
@@ -6979,9 +6980,13 @@ fn decode_unconfirmed_outgoing(
 /// a coin another transaction took is missing, like one that never was the
 /// wallet's.
 fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut ClientWalletStartState) {
-    // SAFETY: the host keeps both arrays valid for the callback window.
-    let (related, coins) = unsafe {
+    // SAFETY: the host keeps all three arrays valid for the callback window.
+    let (sends, related, coins) = unsafe {
         (
+            slice_from_raw(
+                entry.unconfirmed_outgoing_tx_records,
+                entry.unconfirmed_outgoing_tx_records_count,
+            ),
             slice_from_raw(
                 entry.unconfirmed_related_tx_records,
                 entry.unconfirmed_related_tx_records_count,
@@ -6997,10 +7002,18 @@ fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut Client
         .map(|(_, tx)| tx)
         .collect();
     let coins: Vec<StoredInputCoin> = coins.iter().map(stored_input_coin).collect();
+    let first_seen = sends
+        .iter()
+        .map(|send| (dashcore::Txid::from_byte_array(send.txid), send.first_seen))
+        .collect();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
 
-    let offered = entry.unconfirmed_outgoing_tx_records_count;
+    let offered = sends.len();
     let unreadable = offered - state.unconfirmed_outgoing_txs.len();
-    let left_out = leave_out_transactions_that_cannot_confirm(state, &related, &coins);
+    let left_out =
+        leave_out_transactions_that_cannot_confirm(state, &related, &coins, &first_seen, now);
     let cannot_confirm = left_out.cannot_confirm.len();
     if offered == 0 && cannot_confirm == 0 {
         return;
@@ -7010,6 +7023,7 @@ fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut Client
         offered,
         unreadable,
         left_off_cannot_confirm = left_out.sends,
+        left_off_too_old = left_out.too_old,
         cannot_confirm,
         coins_left_out = left_out.coins,
         "load: unconfirmed sends"
@@ -7018,8 +7032,10 @@ fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut Client
     // come with every read of the store, several in a session.
     log::info!(
         "load: unconfirmed sends offered={offered} unreadable={unreadable} \
-         left_off_cannot_confirm={} cannot_confirm={cannot_confirm} coins_left_out={}",
+         left_off_cannot_confirm={} left_off_too_old={} cannot_confirm={cannot_confirm} \
+         coins_left_out={}",
         left_out.sends,
+        left_out.too_old,
         left_out.coins
     );
     tracing::debug!(?left_out, "load: what can never confirm, and why");
@@ -17086,9 +17102,10 @@ mod tests {
         assert!(!above_this_wallet.is_confirmed);
     }
 
-    /// A dead send is not replayed, and neither its coins nor those of a send
-    /// built on it are in the restored wallet. The host's coin rows decide
-    /// that: a host that hands over none gets every send and every coin.
+    /// A dead send and one that is too old are not replayed, and neither their
+    /// coins nor those of a send built on one are in the restored wallet. The
+    /// host's coin rows decide that: a host that hands over none gets every
+    /// send and every coin.
     #[test]
     fn should_leave_dead_sends_and_their_coins_out_only_on_the_hosts_rows() {
         let wallet = Wallet::from_seed(
@@ -17128,12 +17145,18 @@ mod tests {
         // Not offered: its only coin is the winner's. An offered send is built on its change.
         let related = spending(&[funding(5)]);
         let child = spending(&[OutPoint::new(related.txid(), 0), funding(6)]);
-        let transactions = [&newer, &older, &lost, &child, &related];
+        // Its coin is its own, but no node keeps it any more.
+        let forgotten = spending(&[funding(8)]);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_secs();
+        let transactions = [&newer, &older, &lost, &child, &forgotten, &related];
         let mut bodies = transactions.map(serialize);
         let records: Vec<_> = transactions
             .iter()
             .zip(&mut bodies)
-            .zip([4, 1, 2, 3, 0])
+            .zip([now, 1, 2, 3, 4, 0])
             .map(|((tx, body), first_seen)| UnconfirmedOutgoingTxRecordFFI {
                 txid: *tx.txid().as_byte_array(),
                 tx_bytes: body.as_mut_ptr(),
@@ -17141,7 +17164,7 @@ mod tests {
                 first_seen,
             })
             .collect();
-        let (offered, related_records) = records.split_at(4);
+        let (offered, related_records) = records.split_at(5);
         let claim = |coin, spending_txid, spender_context| UnconfirmedInputCoinFFI {
             outpoint: outpoint_to_bytes(&coin),
             spending_txid,
@@ -17153,6 +17176,7 @@ mod tests {
             claim(funding(3), *lost.txid().as_byte_array(), 0),
             claim(funding(4), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
             claim(funding(5), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
+            claim(funding(8), *forgotten.txid().as_byte_array(), 0),
         ];
 
         let coin = |(txid, vout): (Txid, u32), value_duffs, is_confirmed| UtxoRestoreEntryFFI {
@@ -17184,6 +17208,7 @@ mod tests {
             coin((child.txid(), 0), 10_000, false),
             // Confirmed by its own row, so its transaction is not dead after all.
             coin((lost.txid(), 1), 100_000, true),
+            coin((forgotten.txid(), 0), 1_000_000, false),
         ];
         let mut entry = WalletRestoreEntryFFI {
             wallet_id: wallet.wallet_id,
@@ -17209,8 +17234,8 @@ mod tests {
         assert_eq!(
             restored(&entry),
             (
-                vec![older.clone(), lost, child, newer.clone()],
-                (100_001, 11_110)
+                vec![older.clone(), lost, child, forgotten, newer.clone()],
+                (100_001, 1_011_110)
             )
         );
 

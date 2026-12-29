@@ -634,7 +634,9 @@ pub struct UnconfirmedOutgoingTxRecordFFI {
     pub tx_bytes_len: usize,
     /// Host's `firstSeen` for the row, in seconds. The load path
     /// replays in ascending order so a parent send is applied before a
-    /// child that spends its change.
+    /// child that spends its change. With the rows of its coins
+    /// (`unconfirmed_input_coins`), it also gives up a send that is past
+    /// its age limit and never got an InstantSend lock.
     pub first_seen: u64,
 }
 
