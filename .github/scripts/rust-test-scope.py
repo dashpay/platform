@@ -34,6 +34,8 @@ INERT = re.compile(
     | \.github/ (?! workflows/tests(-rs-workspace)?\.yml $ | actions/rust/ | runner-requirements
                     | scripts/(?:(?:runner-image|rust-test-scope)\.py|run-tests-of\.sh) $ )
     | [^/]+\.md $
+    | qa-contract/plans/[^/]+\.md \Z
+    | \.gitleaks\.toml \Z
     | (?: package\.json | yarn\.lock | \.pnp\.[a-z.]+ | \.yarnrc\.yml ) $
     """,
     re.VERBOSE,

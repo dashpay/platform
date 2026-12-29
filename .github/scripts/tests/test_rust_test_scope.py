@@ -80,9 +80,16 @@ class RustTestScopeTest(unittest.TestCase):
     def test_should_test_nothing_for_files_no_rust_test_reads(self):
         self.assertEqual(self.affected("packages/js-tool/index.js", "book/src/a.md", "README.md"), (set(), None))
 
+    def test_should_keep_the_affected_crates_when_qa_plans_or_gitleaks_also_change(self):
+        for path in (".gitleaks.toml", "qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.affected(path), (set(), None))
+                self.assertEqual(self.affected(path, "packages/middle/src/lib.rs"), ({"middle", "top"}, None))
+
     def test_should_test_everything_for_a_file_it_cannot_place(self):
         for path in ("Cargo.lock", "Cargo.toml", "packages/base/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml",
                      ".github/workflows/tests-rs-workspace.yml", ".github/scripts/run-tests-of.sh",
+                     ".gitleaks.toml.bak", "qa-contract/plans/fixture.json", "qa-contract/plans/subdir/README.md",
                      "packages/unknown/a.json", "new/a"):
             with self.subTest(path=path):
                 self.assertEqual(self.affected("packages/top/src/lib.rs", path), (None, path))
