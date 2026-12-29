@@ -81,7 +81,9 @@ before each insert.
   version 16): under a `timeRange` index with a `ttl`, the removal of every
   tree the document creates, and of the queue entry of every window it creates,
   prepaid: 1,800,000 credits each, 50,000 for every tree on the path to where it
-  is created, and 6,400,000 more for a group of a ranked index. A document
+  is created, and 3,200,000 more for every ranking (one for each
+  aggregate a ranked property orders its groups by) that holds a row for the
+  group the tree is or is under. A document
   whose windows and values are already stored creates none and pays nothing
   here. See
   [Time-Range Index TTL](../drive/time-range-ttl.md#cleanup).

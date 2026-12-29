@@ -21,9 +21,11 @@ use crate::version::fee::time_range_ttl::FeeTimeRangeTtlVersion;
 ///
 /// A removal takes the tree's element out of its parent and rehashes every tree above it,
 /// so it costs more the deeper the index, the more entries the parent holds and the longer
-/// their values. Under a ranked index a group's removal also rewrites the ordering of its
-/// tree, which grows the same way. Of the other kinds, the count and sum ones cost less than
-/// the average one of the same group.
+/// their values. Under a ranked property each of the two removals also rewrites the group's
+/// row in the ranking, which grows the same way: 6,400,000 of the prepaid for the ranked
+/// index above. An index that ranks by more than one aggregate, or ranks a property that is
+/// not its last, rewrites more rows and prepays each. Of the other kinds, the count and sum
+/// ones cost less than the average one of the same group.
 ///
 /// The same window costs a percent or two more or less by the order it was filled in, so the
 /// prices keep a few percent above the dearest measure.
@@ -33,5 +35,5 @@ use crate::version::fee::time_range_ttl::FeeTimeRangeTtlVersion;
 pub const FEE_TIME_RANGE_TTL_VERSION1: FeeTimeRangeTtlVersion = FeeTimeRangeTtlVersion {
     cleanup_processing_cost_per_tree: 1_800_000,
     cleanup_processing_cost_per_tree_path_level: 50_000,
-    cleanup_processing_cost_per_ranked_tree: 6_400_000,
+    cleanup_processing_cost_per_ranking: 3_200_000,
 };

@@ -590,12 +590,24 @@ fn aggregating_contract(
         .data_contract_owned()
 }
 
+/// Keywords of an index with their values.
+type IndexKeywords = Vec<(&'static str, Value)>;
+
 /// The aggregate keywords of every kind of tree an index keeps its groups in.
-fn aggregate_layouts() -> Vec<(&'static str, Vec<(&'static str, Value)>)> {
+fn aggregate_layouts() -> Vec<(&'static str, IndexKeywords)> {
     let on = Value::Bool(true);
     let counted = ("countable", Value::Text("countable".to_string()));
     let summed = ("summable", Value::Text("amount".to_string()));
     let averaged = ("averageable", Value::Text("amount".to_string()));
+    let ranked_by_all = vec![
+        counted.clone(),
+        summed.clone(),
+        ("rangeCountable", on.clone()),
+        ("rangeSummable", on.clone()),
+        ("rankedCountable", on.clone()),
+        ("rankedSummable", on.clone()),
+        ("rankedAverageable", on.clone()),
+    ];
     vec![
         ("plain", vec![]),
         ("countable", vec![counted.clone()]),
@@ -637,7 +649,29 @@ fn aggregate_layouts() -> Vec<(&'static str, Vec<(&'static str, Value)>)> {
                 ("rankedAverageable", on),
             ],
         ),
+        ("rankedByAll", ranked_by_all),
     ]
+}
+
+/// The aggregate keywords of an index of two properties that ranks the first of them, and of
+/// one that ranks both.
+fn earlier_ranking_layouts() -> Vec<(&'static str, IndexKeywords)> {
+    [
+        ("rankedAtFirst", platform_value!({"at": "g0p0"})),
+        ("rankedAtBoth", platform_value!({"at": ["g0p0", "g0p1"]})),
+    ]
+    .into_iter()
+    .map(|(name, at)| {
+        (
+            name,
+            vec![
+                ("countable", Value::Text("countable".to_string())),
+                ("rangeCountable", Value::Bool(true)),
+                ("rankedCountable", at),
+            ],
+        )
+    })
+    .collect()
 }
 
 /// Fills 24 windows of `contract` with `groups` groups, and returns what the writes prepaid
@@ -686,17 +720,25 @@ fn prepaid_and_priced_removals(
 #[test]
 fn should_prepay_what_the_fee_schedule_prices_the_removals_at_for_every_kind_of_index() {
     let platform_version = PlatformVersion::latest();
-    for (name, aggregates) in aggregate_layouts() {
-        for deep in [false, true] {
-            let contract = aggregating_contract(54, deep, OVERLAP, &aggregates, platform_version);
-            let (prepaid, priced, removals) =
-                prepaid_and_priced_removals(&contract, 40, platform_version);
-            assert!(
-                prepaid >= priced,
-                "{name}, deep {deep}: the {prepaid} prepaid cover the {priced} the fee \
+    let layouts = aggregate_layouts()
+        .into_iter()
+        .flat_map(|(name, aggregates)| {
+            [(name, false, aggregates.clone()), (name, true, aggregates)]
+        })
+        .chain(
+            earlier_ranking_layouts()
+                .into_iter()
+                .map(|(name, aggregates)| (name, true, aggregates)),
+        );
+    for (name, deep, aggregates) in layouts {
+        let contract = aggregating_contract(54, deep, OVERLAP, &aggregates, platform_version);
+        let (prepaid, priced, removals) =
+            prepaid_and_priced_removals(&contract, 40, platform_version);
+        assert!(
+            prepaid >= priced,
+            "{name}, deep {deep}: the {prepaid} prepaid cover the {priced} the fee \
                  schedule prices {removals} removals at"
-            );
-        }
+        );
     }
 }
 
@@ -705,17 +747,22 @@ fn should_prepay_what_the_fee_schedule_prices_the_removals_at_for_every_kind_of_
 ///
 /// The groups have values of 32 bytes, the size of an identifier, and come in no order, with
 /// amounts that differ: a window filled in the order of its values is cheaper to empty.
+///
+/// With `deep` the index has a second property, with one value in each group.
 fn prepaid_and_priced_removal_of_a_group(
     aggregates: &[(&str, Value)],
+    deep: bool,
     groups: u64,
     platform_version: &PlatformVersion,
 ) -> (Credits, Credits) {
-    /// The removals a group takes: its reference tree and its value tree.
-    const REMOVALS_PER_GROUP: u64 = 2;
     const GROUPS_PER_BATCH: u64 = 50;
     const GROUPS_REMOVED: u64 = 200;
 
-    let contract = aggregating_contract(55, false, 1, aggregates, platform_version);
+    // The removals a group takes: its reference tree and its value tree, or with a second
+    // property those of its one value there, then the tree of that property and the value
+    // tree of the group.
+    let removals_per_group: u64 = if deep { 4 } else { 2 };
+    let contract = aggregating_contract(55, deep, 1, aggregates, platform_version);
     let document_type = contract.document_type_for_name("post").expect("post");
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     apply_contract(&drive, &contract, platform_version);
@@ -778,7 +825,7 @@ fn prepaid_and_priced_removal_of_a_group(
         false,
         platform_version,
     );
-    let budget = (groups.min(GROUPS_REMOVED) * REMOVALS_PER_GROUP) as u16;
+    let budget = (groups.min(GROUPS_REMOVED) * removals_per_group) as u16;
     let transaction = drive.grove.start_transaction();
     let (priced, removals) = schedule_cost_of_drops(
         &drive,
@@ -795,23 +842,54 @@ fn prepaid_and_priced_removal_of_a_group(
     );
     (
         prepaid,
-        priced.processing_fee * REMOVALS_PER_GROUP / removals,
+        priced.processing_fee * removals_per_group / removals,
     )
+}
+
+/// The layouts whose removals are checked against the price in a large window, and whether
+/// the index has a second property.
+fn layouts_of_large_windows() -> Vec<(&'static str, bool, IndexKeywords)> {
+    aggregate_layouts()
+        .into_iter()
+        .map(|(name, aggregates)| (name, false, aggregates))
+        .chain(
+            earlier_ranking_layouts()
+                .into_iter()
+                .map(|(name, aggregates)| (name, true, aggregates)),
+        )
+        .collect()
 }
 
 /// A removal costs more the more groups its window holds, which nobody knows when a group is
 /// created, so the price is sized for a large window: at 2,000 groups it covers every kind
 /// of index with room to spare.
+///
+/// What the fee schedule prices these removals at is held to what it was when the prices were
+/// set. When that fails, the price of a large window moved too: run the ignored tests below,
+/// set `FEE_TIME_RANGE_TTL_VERSION1` from them, then the numbers here.
 #[test]
 fn should_prepay_what_the_removals_of_a_window_of_2000_groups_are_priced_at() {
     let platform_version = PlatformVersion::latest();
-    for (name, aggregates) in aggregate_layouts() {
+    for (name, deep, aggregates) in layouts_of_large_windows() {
         let (prepaid, priced) =
-            prepaid_and_priced_removal_of_a_group(&aggregates, 2_000, platform_version);
+            prepaid_and_priced_removal_of_a_group(&aggregates, deep, 2_000, platform_version);
         assert!(
-            prepaid * 2 >= priced * 3,
-            "{name}: the {prepaid} a group prepays are half above the {priced} the fee \
+            prepaid * 3 >= priced * 4,
+            "{name}: the {prepaid} a group prepays are a third above the {priced} the fee \
              schedule prices its removal at"
+        );
+        let calibrated: Credits = match name {
+            "plain" => 2_085_346,
+            "rangeAverageable" => 2_572_998,
+            "rankedAverageable" => 5_973_897,
+            "rankedByAll" => 11_616_396,
+            "rankedAtFirst" => 9_276_096,
+            _ => continue,
+        };
+        assert!(
+            priced.abs_diff(calibrated) * 50 <= calibrated,
+            "{name}: the removal of a group is priced at {priced}, more than 2% from the \
+             {calibrated} it was when the prices were set"
         );
     }
 }
@@ -819,36 +897,53 @@ fn should_prepay_what_the_removals_of_a_window_of_2000_groups_are_priced_at() {
 /// The size `FEE_TIME_RANGE_TTL_VERSION1` is set at: what a group prepays covers the price of
 /// its removal from a window of a million groups, and stays within half above it.
 fn assert_prepays_the_removals_of_a_window_of_a_million_groups(layout: &str) {
-    let (_, aggregates) = aggregate_layouts()
+    let (_, deep, aggregates) = layouts_of_large_windows()
         .into_iter()
-        .find(|(name, _)| *name == layout)
+        .find(|(name, _, _)| *name == layout)
         .expect("the layout exists");
-    let (prepaid, priced) =
-        prepaid_and_priced_removal_of_a_group(&aggregates, 1_000_000, PlatformVersion::latest());
+    let (prepaid, priced) = prepaid_and_priced_removal_of_a_group(
+        &aggregates,
+        deep,
+        1_000_000,
+        PlatformVersion::latest(),
+    );
+    println!("{layout}: a group prepays {prepaid}, its removal is priced at {priced}");
     assert!(
         prepaid >= priced && prepaid * 2 < priced * 3,
         "{layout}: a group prepays {prepaid}, the fee schedule prices its removal at {priced}"
     );
 }
 
-// Run these three when the fee schedule or what a removal does changes.
+// Run these when the fee schedule or what a removal does changes.
 
 #[test]
-#[ignore = "fills a window of a million groups, which takes about ten minutes"]
+#[ignore = "fills a window of a million groups, which takes ten minutes or more"]
 fn should_prepay_the_removals_of_a_window_of_a_million_groups_of_a_plain_index() {
     assert_prepays_the_removals_of_a_window_of_a_million_groups("plain");
 }
 
 #[test]
-#[ignore = "fills a window of a million groups, which takes about ten minutes"]
+#[ignore = "fills a window of a million groups, which takes ten minutes or more"]
 fn should_prepay_the_removals_of_a_window_of_a_million_groups_of_a_range_index() {
     assert_prepays_the_removals_of_a_window_of_a_million_groups("rangeAverageable");
 }
 
 #[test]
-#[ignore = "fills a window of a million groups, which takes about ten minutes"]
+#[ignore = "fills a window of a million groups, which takes ten minutes or more"]
 fn should_prepay_the_removals_of_a_window_of_a_million_groups_of_a_ranked_index() {
     assert_prepays_the_removals_of_a_window_of_a_million_groups("rankedAverageable");
+}
+
+#[test]
+#[ignore = "fills a window of a million groups, which takes ten minutes or more"]
+fn should_prepay_the_removals_of_a_window_of_a_million_groups_ranked_by_every_aggregate() {
+    assert_prepays_the_removals_of_a_window_of_a_million_groups("rankedByAll");
+}
+
+#[test]
+#[ignore = "fills a window of a million groups, which takes ten minutes or more"]
+fn should_prepay_the_removals_of_a_window_of_a_million_groups_ranked_by_an_earlier_property() {
+    assert_prepays_the_removals_of_a_window_of_a_million_groups("rankedAtFirst");
 }
 
 /// The estimate a client is given names the same prepaid removal as the write is charged,
@@ -857,7 +952,10 @@ fn should_prepay_the_removals_of_a_window_of_a_million_groups_of_a_ranked_index(
 fn should_estimate_the_prepaid_removal_a_write_under_a_ranked_index_is_charged() {
     let platform_version = PlatformVersion::latest();
     let schedule = &platform_version.fee_version.time_range_ttl;
-    for (name, aggregates) in aggregate_layouts() {
+    for (name, aggregates) in aggregate_layouts()
+        .into_iter()
+        .chain(earlier_ranking_layouts())
+    {
         let contract = aggregating_contract(56, true, OVERLAP, &aggregates, platform_version);
         let document_type = contract.document_type_for_name("post").expect("post");
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
@@ -886,12 +984,16 @@ fn should_estimate_the_prepaid_removal_a_write_under_a_ranked_index_is_charged()
         let per_tree = schedule.cleanup_processing_cost_per_tree;
         let per_level = schedule.cleanup_processing_cost_per_tree_path_level;
         let unranked = OVERLAP * (7 * per_tree + (5 + 6 + 7 + 8 + 9 + 10 + 2) * per_level);
-        // A ranked index ranks the groups of its last property: one tree a window.
-        let ranked = if name.starts_with("ranked") {
-            OVERLAP * schedule.cleanup_processing_cost_per_ranked_tree
-        } else {
-            0
+        // The trees at or under a group of the first property are four in each window, of
+        // the second two. A ranked index ranks its last property unless it names others.
+        let rewrites = match name {
+            "rankedByAll" => 3 * 2,
+            "rankedAtFirst" => 4,
+            "rankedAtBoth" => 4 + 2,
+            name if name.starts_with("ranked") => 2,
+            _ => 0,
         };
+        let ranked = OVERLAP * rewrites * schedule.cleanup_processing_cost_per_ranking;
         assert_eq!(prepaid, unranked + ranked, "{name}");
     }
 }
@@ -1179,4 +1281,67 @@ fn should_not_remove_expired_windows_after_a_block_before_protocol_version_16() 
         drive.insert_time_range_ttl_windows_tree(None, before),
         Err(Error::Drive(DriveError::VersionNotActive { .. }))
     ));
+}
+
+/// Two indexes share a window and its first property, which one of them ranks. The trees of
+/// the other under a group of that property prepay the ranking too: their removal rewrites the
+/// group's row like the removal of the ranked index's own.
+#[test]
+fn should_prepay_the_rankings_of_a_property_for_the_trees_of_another_index_under_it() {
+    let platform_version = PlatformVersion::latest();
+    let schedule = &platform_version.fee_version.time_range_ttl;
+    let contract = DataContractFactory::new(platform_version.protocol_version)
+        .expect("factory")
+        .create_with_value_config(
+            Identifier::from([59; 32]),
+            0,
+            platform_value!({"post": {
+                "type": "object",
+                "properties": {
+                    "g0p0": {"type": "string", "maxLength": 32, "position": 0},
+                    "g0p1": {"type": "string", "maxLength": 32, "position": 1},
+                },
+                "required": ["$createdAt", "g0p0", "g0p1"],
+                "indices": [
+                    {
+                        "name": "ranked",
+                        "properties": [{"$createdAt": "asc"}, {"g0p0": "asc"}],
+                        "timeRange": {"on": "$createdAt", "range": 1, "step": 1, "ttl": 1},
+                        "countable": "countable",
+                        "rangeCountable": true,
+                        "rankedCountable": true,
+                    },
+                    {
+                        "name": "plain",
+                        "properties": [{"$createdAt": "asc"}, {"g0p0": "asc"}, {"g0p1": "asc"}],
+                        "timeRange": {"on": "$createdAt", "range": 1, "step": 1, "ttl": 1},
+                    },
+                ],
+                "additionalProperties": false,
+            }}),
+            None,
+            None,
+        )
+        .expect("the contract is valid")
+        .data_contract_owned();
+    let (prepaid, priced, _) = prepaid_and_priced_removals(&contract, 40, platform_version);
+    assert!(
+        prepaid >= priced,
+        "the {prepaid} prepaid cover the {priced} the fee schedule prices the removals at"
+    );
+
+    let document_type = contract.document_type_for_name("post").expect("post");
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    apply_contract(&drive, &contract, platform_version);
+    let first = windowed_document(document_type, 1, FILLED_AT, "first");
+    create_document(&drive, &contract, &first, true, None, platform_version);
+    // A new group: its value tree and reference tree, and for the plain index the tree of the
+    // second property, the value tree of its group there and that tree's reference tree.
+    let second = windowed_document(document_type, 1, FILLED_AT, "second");
+    let trees = 5 * schedule.cleanup_processing_cost_per_tree
+        + (7 + 8 + 8 + 9 + 10) * schedule.cleanup_processing_cost_per_tree_path_level;
+    assert_eq!(
+        prepaid_removal(&drive, &contract, &second, false, platform_version),
+        trees + 5 * schedule.cleanup_processing_cost_per_ranking
+    );
 }

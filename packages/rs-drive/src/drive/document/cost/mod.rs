@@ -25,7 +25,7 @@ pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
-use crate::drive::document::cost::writes::{document_writes, Write};
+use crate::drive::document::cost::writes::{document_writes, RankingRow, Write};
 use crate::drive::document::expiration::pricing::{
     document_expiration_cleanup_fee, document_ttl_credit_per_byte,
 };
@@ -494,10 +494,19 @@ fn time_window_queue_entry_bytes(
     )))
 }
 
+/// Whether the element of `write` is the entry `entry_key` of the tree at `entry_path`, or
+/// is under it.
+fn is_at_or_under(write: &Write, entry_path: &[Vec<u8>], entry_key: &[u8]) -> bool {
+    write
+        .path
+        .strip_prefix(entry_path)
+        .is_some_and(|below| below.first().unwrap_or(&write.key) == entry_key)
+}
+
 /// What the insert prepays for the removal of the trees it creates under time windows with
 /// a `ttl` once they expire, and of the queue entry of each window it creates (protocol
 /// version 16, `Drive::add_time_range_ttl_write_operations`): the fee schedule's cost per
-/// tree, per tree on the path to it and per tree created in a ranked tree. Nothing before
+/// tree, per tree on the path to it and per ranking its removal rewrites. Nothing before
 /// protocol version 16, where nobody pays for the removal, nothing for a tree an earlier
 /// document created, and nothing under the entry of documents without the timestamp, which
 /// never expires. The bytes of the queue entries are priced with the windows' other elements
@@ -518,6 +527,10 @@ fn time_window_cleanup(
             .saturating_mul(levels)
             .saturating_add(schedule.cleanup_processing_cost_per_tree)
     };
+    let ranking_rows: Vec<(&Write, &RankingRow)> = writes
+        .iter()
+        .filter_map(|write| write.ranking.as_ref().map(|row| (write, row)))
+        .collect();
     for (write, known) in writes.iter().zip(known.iter().copied()) {
         if !write.ephemeral
             || !matches!(write.element, PricedElement::Tree { .. })
@@ -526,10 +539,19 @@ fn time_window_cleanup(
             continue;
         }
         let mut credits = removal(DOCUMENT_TYPE_PATH_LEVELS + write.path.len() as u64);
-        // A group of a ranked index: its tree is created in the ranked tree.
-        if write.parent.is_indexed_primary() {
-            credits = credits.saturating_add(schedule.cleanup_processing_cost_per_ranked_tree);
-        }
+        // Every ranking that holds a row for the group the tree is or is under.
+        let rankings = ranking_rows
+            .iter()
+            .filter(|(row_write, row)| {
+                row_write.referring_type == write.referring_type
+                    && is_at_or_under(write, &row.entry_path, &row.entry_key)
+            })
+            .count() as u64;
+        credits = credits.saturating_add(
+            schedule
+                .cleanup_processing_cost_per_ranking
+                .saturating_mul(rankings),
+        );
         // A tree right under the level of the index is a window, and joins the queue.
         if write.path.len() == 1 {
             credits = credits.saturating_add(removal(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS));

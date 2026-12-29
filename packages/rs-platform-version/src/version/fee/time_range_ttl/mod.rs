@@ -10,8 +10,8 @@ pub mod v1;
 /// happens, so the write that creates a tree or a queue entry prepays its removal as
 /// processing: `cleanup_processing_cost_per_tree`, plus
 /// `cleanup_processing_cost_per_tree_path_level` for every tree on the path from the root of
-/// the state to the tree it is created in, plus `cleanup_processing_cost_per_ranked_tree`
-/// when that tree is a ranked one. A write into trees that already exist creates none and
+/// the state to the tree it is created in, plus `cleanup_processing_cost_per_ranking` for
+/// every ranking its removal rewrites. A write into trees that already exist creates none and
 /// prepays nothing.
 ///
 /// What a removal costs also grows with how many entries the tree it is removed from holds
@@ -31,8 +31,10 @@ pub struct FeeTimeRangeTtlVersion {
     /// Prepaid processing per tree on the path to the tree the created one is in: a removal
     /// rehashes each of them.
     pub cleanup_processing_cost_per_tree_path_level: u64,
-    /// Prepaid processing added for a tree created in a ranked tree (the tree a `ranked`
-    /// index keeps its groups in, ordered by their aggregate): its removal also takes its
-    /// row out of the ordering, and so does the removal of the entries below it.
-    pub cleanup_processing_cost_per_ranked_tree: u64,
+    /// Prepaid processing per ranking the removal rewrites. A `ranked` index keeps its groups
+    /// ordered by an aggregate, in an ordering for each aggregate it ranks by, and the
+    /// removal of a group or of any tree under it changes the group's row in every one of
+    /// them. So a tree is charged this once for each ranking of each ranked property on its
+    /// path.
+    pub cleanup_processing_cost_per_ranking: u64,
 }
