@@ -361,12 +361,13 @@ pub unsafe extern "C" fn platform_wallet_store_dashpay_payments_again(
     identity_id: *const u8,
 ) -> PlatformWalletFFIResult {
     let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity = wallet.identity().clone();
-        block_on_worker(async move { identity.dashpay().store_payments_again(&identity_id).await })
-    });
-    let result = unwrap_option_or_return!(option);
-    unwrap_result_or_return!(result);
+    // Out of the handle table first: a slow store must not hold it.
+    let option =
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
+    let identity = unwrap_option_or_return!(option);
+    unwrap_result_or_return!(block_on_worker(async move {
+        identity.dashpay().store_payments_again(&identity_id).await
+    }));
     PlatformWalletFFIResult::ok()
 }
 

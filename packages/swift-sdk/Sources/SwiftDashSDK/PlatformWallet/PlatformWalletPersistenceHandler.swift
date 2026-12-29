@@ -5522,12 +5522,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// Stage upserts for one owner's payment rows on
-    /// `backgroundContext` — shared core of the persister callback
+    /// `backgroundContext`: shared core of the persister callback
     /// and the replay of parked rows. No `save()`; the round commits.
-    /// Returns
-    /// `false` (nothing staged) when the owner `PersistentIdentity`
-    /// row doesn't exist — not even as a pending insert in the open
-    /// round. Must run on `serialQueue`.
+    /// Returns `false` (nothing staged) when the owner
+    /// `PersistentIdentity` row doesn't exist, not even as a pending
+    /// insert in the open round. Must run on `serialQueue`.
     ///
     /// Upsert-only: the Rust `dashpay_payments` map is append-only
     /// history (keyed by txid), so this never has to delete rows;
