@@ -19,10 +19,11 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
             ))
             free(message)
 
-            guard case .stateTransitionResultUnconfirmed(let preserved) = decoded else {
+            guard case .stateTransitionResultUnconfirmed(let preserved, let receipt) = decoded else {
                 return XCTFail("Expected unconfirmed result, got \(decoded)")
             }
             XCTAssertEqual(preserved, rendered)
+            XCTAssertNil(receipt)
             XCTAssertNil(decoded.consensusError)
             XCTAssertTrue(decoded.localizedDescription.contains("before submitting again"))
             XCTAssertTrue(decoded.localizedDescription.contains(rendered))
@@ -50,7 +51,7 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
             }
             XCTAssertNil(error.consensusError)
         }
-        guard case .stateTransitionResultUnconfirmed(let message) = contextual else { return }
+        guard case .stateTransitionResultUnconfirmed(let message, _) = contextual else { return }
         XCTAssertEqual(message, "Top-up result unconfirmed: address nonce mismatch")
     }
 
