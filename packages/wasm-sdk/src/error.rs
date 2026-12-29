@@ -1,8 +1,11 @@
-use crate::state_transitions::wait_result::{BatchErrorWasm, VerifiedTransactionReceiptWasm};
+use crate::state_transitions::wait_result::{
+    BatchErrorWasm, RefusalStateAroundBlockWasm, VerifiedTransactionReceiptWasm,
+};
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
 use dash_sdk::platform::identity_keys::IdentityCreateKeysError;
+use dash_sdk::platform::transition::broadcast::RefusalStateAroundBlock;
 use dash_sdk::{error::StateTransitionBroadcastError, Error as SdkError};
 use rs_dapi_client::CanRetry;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -92,6 +95,9 @@ pub struct WasmSdkError {
     document_action_not_permitted: Option<Box<DocumentActionNotPermittedWasm>>,
     /// The verified receipt of the refusal the SDK error reported (`Error::refusal_receipt`).
     refusal_receipt: Option<VerifiedTransactionReceiptWasm>,
+    /// The verified state around that receipt's block (`Error::refusal_state_around_block`),
+    /// kept as the SDK returned it and converted for JavaScript when it is read.
+    refusal_state_around_block: Option<Box<RefusalStateAroundBlock>>,
     /// Whether the SDK left the outcome unconfirmed
     /// (`Error::is_state_transition_result_unconfirmed`).
     result_unconfirmed: bool,
@@ -106,6 +112,7 @@ impl WasmSdkError {
         // Read before the cause is unwrapped, like the verdict below: the cause alone no longer
         // says that the outcome is unconfirmed
         let refusal_receipt = error.refusal_receipt().copied().map(Into::into);
+        let refusal_state_around_block = error.refusal_state_around_block().cloned().map(Box::new);
         let result_unconfirmed = error.is_state_transition_result_unconfirmed();
         // Read before the cause is unwrapped: an unconfirmed result carries no verdict
         // (`SdkError::consensus_error`), whatever its last node reported
@@ -126,6 +133,7 @@ impl WasmSdkError {
         error.witnesses_forbidden = witnesses_forbidden;
         error.document_action_not_permitted = document_action_not_permitted;
         error.refusal_receipt = refusal_receipt;
+        error.refusal_state_around_block = refusal_state_around_block;
         error.result_unconfirmed = result_unconfirmed;
         error
     }
@@ -162,6 +170,7 @@ impl WasmSdkError {
             batch_error: None,
             document_action_not_permitted: None,
             refusal_receipt: None,
+            refusal_state_around_block: None,
             result_unconfirmed: false,
         }
     }
@@ -245,6 +254,7 @@ impl From<SdkError> for WasmSdkError {
         let retriable = err.can_retry() || err.is_quorum_source_unavailable();
         let witnesses_forbidden = err.is_witnesses_forbidden();
         let refusal_receipt = err.refusal_receipt().copied().map(Into::into);
+        let refusal_state_around_block = err.refusal_state_around_block().cloned().map(Box::new);
         let result_unconfirmed = err.is_state_transition_result_unconfirmed();
         let mut error = match err {
             AlreadyExists(msg) => Self::new(WasmSdkErrorKind::AlreadyExists, msg, None, retriable),
@@ -408,6 +418,7 @@ impl From<SdkError> for WasmSdkError {
         };
         error.witnesses_forbidden = witnesses_forbidden;
         error.refusal_receipt = refusal_receipt;
+        error.refusal_state_around_block = refusal_state_around_block;
         error.result_unconfirmed = result_unconfirmed;
         error
     }
@@ -530,6 +541,7 @@ impl From<WasmDppError> for WasmSdkError {
             batch_error: None,
             document_action_not_permitted: None,
             refusal_receipt: None,
+            refusal_state_around_block: None,
             result_unconfirmed: false,
         }
     }
@@ -638,6 +650,27 @@ impl WasmSdkError {
         self.refusal_receipt
     }
 
+    /// The verified state of the refused transition's keys around the block that refused it,
+    /// `undefined` when the SDK verified none: `before` is what those keys held at the block
+    /// before `refusalReceipt.blockHeight`, and `after` what they held at that block, each in the
+    /// shape of a wait's `stateBeforeBlock.verified` with its own block's `metadata`. It comes
+    /// only with `refusalReceipt`.
+    ///
+    /// The pair shows what the block changed in those keys, the other transitions of that block
+    /// included; the cost of the refusal alone is `refusalReceipt.gasUsed`. It settles nothing,
+    /// as the receipt does not: read `isResultUnconfirmed` first. `undefined` when the node sent
+    /// no pair, which is an ordinary answer.
+    #[wasm_bindgen(getter = "refusalStateAroundBlock")]
+    pub fn refusal_state_around_block(
+        &self,
+    ) -> Result<Option<RefusalStateAroundBlockWasm>, WasmSdkError> {
+        self.refusal_state_around_block
+            .as_deref()
+            .cloned()
+            .map(RefusalStateAroundBlockWasm::try_from)
+            .transpose()
+    }
+
     /// Whether the SDK left the outcome of a submission unconfirmed: a node accepted the
     /// transition or may have received it, and nothing proved what became of it. Reconcile the
     /// original operation before sending a replacement. A `refusalReceipt` does not change it.
@@ -669,9 +702,13 @@ mod tests {
     };
     use dash_sdk::dpp::consensus::ConsensusError;
     use dash_sdk::dpp::data_contract::errors::DataContractError;
+    use dash_sdk::dpp::identity::PartialIdentity;
     use dash_sdk::dpp::platform_value::Identifier;
     use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
+    use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
     use dash_sdk::dpp::version::PlatformVersion;
+    use dash_sdk::platform::proto::ResponseMetadata;
+    use dash_sdk::platform::transition::broadcast::StateBeforeBlock;
     use dash_sdk::platform::ContextProvider;
     use rs_dapi_client::transport::TransportError;
     use rs_dapi_client::DapiClientError;
@@ -989,6 +1026,7 @@ mod tests {
                 message: "not permitted".to_string(),
                 cause,
                 receipt: None,
+                state_around_block: None,
             })
         };
 
@@ -1240,6 +1278,7 @@ mod tests {
                 message: "fee agreement not set".to_string(),
                 cause: None,
                 receipt: None,
+                state_around_block: None,
             }),
         );
 
@@ -1263,6 +1302,7 @@ mod tests {
                     gas_used: 4_321,
                 },
             ),
+            state_around_block: None,
         })
     }
 
@@ -1312,5 +1352,107 @@ mod tests {
             assert_eq!(error.refusal_receipt(), None);
             assert!(!error.is_result_unconfirmed());
         }
+    }
+
+    /// The banned user's balance at block `height`, as one side of the pair is read.
+    fn side_at(height: u64, balance: u64) -> StateBeforeBlock {
+        StateBeforeBlock {
+            state: StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+                id: Identifier::from([3; 32]),
+                loaded_public_keys: Default::default(),
+                balance: Some(balance),
+                revision: None,
+                not_found_public_keys: Default::default(),
+            }),
+            owner_balance: None,
+            metadata: ResponseMetadata {
+                height,
+                ..Default::default()
+            },
+            proof: Default::default(),
+        }
+    }
+
+    /// The state around block 42 of [`proved_refusal`].
+    fn pair() -> RefusalStateAroundBlock {
+        RefusalStateAroundBlock {
+            before: side_at(41, 10_000),
+            after: side_at(42, 5_679),
+        }
+    }
+
+    /// [`proved_refusal`] with the state around its block.
+    fn proved_refusal_with_pair() -> SdkError {
+        let SdkError::StateTransitionBroadcastError(refusal) = proved_refusal() else {
+            unreachable!("a refusal")
+        };
+        SdkError::from(StateTransitionBroadcastError {
+            state_around_block: Some(Box::new(pair())),
+            ..refusal
+        })
+    }
+
+    /// The state around a refusal's block is kept beside its receipt however the call converted
+    /// the error, on a settled refusal and on an unconfirmed one, and is absent for an error
+    /// without one. It is converted for JavaScript only when read
+    /// (`should_hand_javascript_both_sides_of_the_state_around_a_refusals_block`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_the_state_around_a_refusals_block_beside_its_receipt() {
+        let unconfirmed =
+            || SdkError::StateTransitionResultUnconfirmed(Box::new(proved_refusal_with_pair()));
+        for (error, unconfirmed) in [
+            (WasmSdkError::from(proved_refusal_with_pair()), false),
+            (
+                WasmSdkError::with_context("Failed to put", proved_refusal_with_pair()),
+                false,
+            ),
+            (
+                WasmSdkError::broadcast_and_wait(proved_refusal_with_pair()),
+                false,
+            ),
+            (WasmSdkError::from(unconfirmed()), true),
+            (WasmSdkError::broadcast_and_wait(unconfirmed()), true),
+            (
+                WasmSdkError::from(SdkError::NoAvailableAddressesToRetry(Box::new(
+                    unconfirmed(),
+                ))),
+                true,
+            ),
+        ] {
+            assert_eq!(error.refusal_state_around_block.as_deref(), Some(&pair()));
+            assert_eq!(error.refusal_receipt(), Some(proved_receipt()));
+            assert_eq!(
+                error.is_result_unconfirmed(),
+                unconfirmed,
+                "{}",
+                error.message()
+            );
+        }
+
+        for error in [
+            WasmSdkError::from(proved_refusal()),
+            WasmSdkError::from(SdkError::Generic("boom".to_string())),
+            WasmSdkError::generic("boom"),
+        ] {
+            assert!(error.refusal_state_around_block.is_none());
+            assert!(error.refusal_state_around_block().unwrap().is_none());
+        }
+    }
+
+    /// Read from JavaScript, the state around a refusal's block has both sides in the shape of
+    /// a wait's `stateBeforeBlock.verified`, each with its own block's metadata.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn should_hand_javascript_both_sides_of_the_state_around_a_refusals_block() {
+        let error = WasmSdkError::from(proved_refusal_with_pair());
+        let state = error
+            .refusal_state_around_block()
+            .unwrap()
+            .expect("the pair");
+        assert_eq!(state.before.metadata.height(), 41);
+        assert_eq!(state.after.metadata.height(), 42);
+        assert!(state.before.result.is_object());
+        assert!(state.after.result.is_object());
     }
 }

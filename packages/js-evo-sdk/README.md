@@ -235,6 +235,19 @@ reconciled; when it is `false` the refusal is Platform's verdict. Kinds whose
 refusal stays unconfirmed get a receipt only when the wait's answer carried
 one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
 
+When the SDK also verified the state of the refused transition's keys around
+the block that refused it, the error carries it as `refusalStateAroundBlock`
+beside `refusalReceipt`: `before` is what those keys held at the block before
+`refusalReceipt.blockHeight` and `after` what they held at that block, each in
+the shape of a wait's `stateBeforeBlock.verified` with its own block's
+`metadata`. The pair shows what the block changed in those keys, the other
+transitions of that block included; the cost of the refusal alone is
+`gasUsed`. It is `undefined` when the node sent no pair (the wait asked for no
+state before the block, the network runs a protocol version before 16, or the
+node did not prove it), which is an ordinary answer; a pair that does not
+verify fails the whole answer instead. Like the receipt, it settles nothing:
+read `isResultUnconfirmed` first.
+
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
 reserve at admission. Fund the difference to preserve atomicity. An app can

@@ -290,6 +290,12 @@ A refused write's error carries that receipt as `refusalReceipt` (`blockHeight`,
 `isResultUnconfirmed` before it: when it is `true` the outcome stays
 unconfirmed whatever receipt comes with it.
 
+When the answer also carried the state of the refused transition's keys around
+that block, the error has it as `refusalStateAroundBlock` (`before` and
+`after`, each with its own block's `metadata`). It shows what the block changed
+in those keys, the other transitions of that block included; the refusal's own
+cost is the receipt's `gasUsed`.
+
 If a snapshot is the intended result, choose the affected-state workflow instead:
 
 ```typescript

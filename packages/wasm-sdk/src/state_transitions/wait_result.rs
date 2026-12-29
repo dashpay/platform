@@ -3,7 +3,8 @@
 use crate::{ResponseMetadataWasm, WasmSdkError};
 use dash_sdk::platform::transition::batch::{BatchError, VerifiedTransactionReceipt};
 use dash_sdk::platform::transition::broadcast::{
-    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult,
+    RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
+    StateTransitionWaitResult,
 };
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -149,20 +150,58 @@ impl TryFrom<StateBeforeBlockVerification> for StateBeforeBlockVerificationWasm 
             StateBeforeBlockVerification::NotInResponse => StateBeforeBlockCase::NotInResponse,
             StateBeforeBlockVerification::NotReadable => StateBeforeBlockCase::NotReadable,
             StateBeforeBlockVerification::Verified(state) => {
-                // The proof stays in Rust, as the proof of the wait's own block does
-                let StateBeforeBlock {
-                    state,
-                    owner_balance,
-                    metadata,
-                    proof: _,
-                } = *state;
-                StateBeforeBlockCase::Verified(StateBeforeBlockWasm {
-                    result: convert_proof_result(state)?,
-                    owner_balance,
-                    metadata: metadata.into(),
-                })
+                StateBeforeBlockCase::Verified((*state).try_into()?)
             }
         }))
+    }
+}
+
+impl TryFrom<StateBeforeBlock> for StateBeforeBlockWasm {
+    type Error = WasmSdkError;
+
+    fn try_from(state: StateBeforeBlock) -> Result<Self, Self::Error> {
+        // The proof stays in Rust, as the proof of the wait's own block does
+        let StateBeforeBlock {
+            state,
+            owner_balance,
+            metadata,
+            proof: _,
+        } = state;
+        Ok(Self {
+            result: convert_proof_result(state)?,
+            owner_balance,
+            metadata: metadata.into(),
+        })
+    }
+}
+
+/// The verified state of a refused transition's keys around the block that refused it after
+/// its signer paid, as the SDK read it beside the refusal's receipt
+/// (`WasmSdkError.refusalStateAroundBlock`).
+#[wasm_bindgen(js_name = RefusalStateAroundBlock, getter_with_clone)]
+#[derive(Clone)]
+pub struct RefusalStateAroundBlockWasm {
+    /// What the transition's keys held at the block before the receipt's block, in the shape of
+    /// a wait's `stateBeforeBlock.verified`, with that block's `metadata`.
+    #[wasm_bindgen(readonly)]
+    pub before: StateBeforeBlockWasm,
+    /// What the same keys held at the receipt's block, the block that refused the transition, in
+    /// the same shape, with that block's `metadata`. The two sides differ by what the block
+    /// changed in those keys: the fee the refusal cost its signer and whatever the other
+    /// transitions of the block did to them. The cost of the refusal alone is the receipt's
+    /// `gasUsed`.
+    #[wasm_bindgen(readonly)]
+    pub after: StateBeforeBlockWasm,
+}
+
+impl TryFrom<RefusalStateAroundBlock> for RefusalStateAroundBlockWasm {
+    type Error = WasmSdkError;
+
+    fn try_from(state: RefusalStateAroundBlock) -> Result<Self, Self::Error> {
+        Ok(Self {
+            before: state.before.try_into()?,
+            after: state.after.try_into()?,
+        })
     }
 }
 
@@ -537,6 +576,7 @@ mod tests {
             StateTransitionBroadcastError {
                 cause: Some(BatchDocumentEraseError::new(1).into()),
                 receipt: None,
+                state_around_block: None,
                 code: 10431,
                 message: "node hint".into(),
             }
