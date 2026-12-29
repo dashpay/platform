@@ -27,8 +27,14 @@ env:
 jobs:
   build-image:
     name: Build ${{ inputs.name }} image
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # A single-use VM with its own Docker (dashpay/dash-ci-pool), so the build
+    # does not wait for one of the organization's GitHub-hosted slots. Forks
+    # get no cache secrets, so their runs never start this job. The pool is
+    # shared by the organization: if it is down or full, set the repository
+    # variable CI_IMAGE_RUNNER to ubuntu-24.04, cancel the run and run it again.
+    runs-on: ${{ vars.CI_IMAGE_RUNNER || 'dash-x64-build' }}
+    # The pool's hosts are slower than GitHub-hosted runners, some by far.
+    timeout-minutes: 60
     # The only job of the Tests workflow that pushes the CI images.
     permissions:
       contents: read
