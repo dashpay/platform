@@ -41,6 +41,24 @@ internal object BatchJson {
         runCatching { json.decodeFromString<VerifiedTransactionReceipt>(it) }.getOrNull()
     }
 
+    /**
+     * The JSON rs-sdk-ffi writes for the state around a refusal's block
+     * (`refusal_state_around_block_to_json`): `before` and `after`, each in a
+     * verified shape of [StateBeforeBlockVerification]. `null` for none, or
+     * for text that does not decode as one: an unreadable pair must not
+     * replace the error it came with.
+     */
+    fun refusalStateAroundBlockOrNull(text: String?): RefusalStateAroundBlock? = text?.let {
+        runCatching {
+            with(json.parseToJsonElement(it).jsonObject) {
+                RefusalStateAroundBlock(
+                    before = field<JsonObject>("before").stateBeforeBlock(),
+                    after = field<JsonObject>("after").stateBeforeBlock(),
+                )
+            }
+        }.getOrNull()
+    }
+
     fun transition(text: String): TransitionPair = with(json.parseToJsonElement(text).jsonObject) {
         TransitionPair(
             transaction = field<String>("transaction").hexToByteArray(),
