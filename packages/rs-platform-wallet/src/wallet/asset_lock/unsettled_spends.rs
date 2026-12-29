@@ -6,7 +6,7 @@
 //! the lock, and count them beside its change. The lock's own row keeps the whole transaction, so
 //! the load applies the spend again from there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dashcore::{OutPoint, Transaction, Txid};
 use key_wallet::account::AccountType;
@@ -61,7 +61,7 @@ pub(crate) async fn replay_unsettled_lock_spends(
     let mut transactions: BTreeMap<Txid, &TrackedAssetLock> = BTreeMap::new();
     for lock in locks.values() {
         let kept = transactions.entry(lock.transaction.txid()).or_insert(lock);
-        if !network_took(kept) {
+        if order(lock) < order(kept) {
             *kept = lock;
         }
     }
@@ -69,48 +69,28 @@ pub(crate) async fn replay_unsettled_lock_spends(
         .into_iter()
         .partition(|(txid, _)| wallet_info.transaction_is_settled(txid));
     outcome.settled = settled.len();
-    // Of two locks built on one coin, the one the network took goes first.
-    waiting.sort_by_key(|(_, lock)| !network_took(lock));
+    waiting.sort_by_key(|(_, lock)| order(lock));
 
     let credit_accounts = credit_accounts(wallet_info);
-    // A lock built on the change of another one has its input only once that one is applied, so
-    // one with only some of its inputs waits until no lock has all of them.
-    let mut some_inputs_do = false;
-    loop {
-        let before = waiting.len();
-        let mut blocked = Vec::new();
-        for (txid, lock) in waiting {
-            let transaction = &lock.transaction;
-            let held = held_inputs(wallet_info, transaction);
-            let applies = held == transaction.input.len() || (some_inputs_do && network_took(lock));
-            if held == 0 || !applies {
-                blocked.push((txid, lock));
-                continue;
-            }
-            forget_restored_record(wallet_info, &txid);
-            let result = wallet_info
-                .check_core_transaction(
-                    transaction,
-                    TransactionContext::Mempool,
-                    wallet,
-                    true,
-                    true,
-                )
-                .await;
-            if result.is_relevant {
-                let own = result
-                    .new_records
-                    .iter()
-                    .filter(|record| !record.account_type.is_contact_owned());
-                outcome.replayed.insert(txid, own.cloned().collect());
-            }
+    while let Some(next) = next_to_apply(wallet_info, &waiting) {
+        let (txid, lock) = waiting.remove(next);
+        forget_restored_record(wallet_info, &txid);
+        let result = wallet_info
+            .check_core_transaction(
+                &lock.transaction,
+                TransactionContext::Mempool,
+                wallet,
+                true,
+                true,
+            )
+            .await;
+        if result.is_relevant {
+            let own = result
+                .new_records
+                .iter()
+                .filter(|record| !record.account_type.is_contact_owned());
+            outcome.replayed.insert(txid, own.cloned().collect());
         }
-        waiting = blocked;
-        let stuck = waiting.len() == before;
-        if stuck && some_inputs_do {
-            break;
-        }
-        some_inputs_do = stuck;
     }
     put_back(wallet_info, credit_accounts);
 
@@ -122,6 +102,45 @@ pub(crate) async fn replay_unsettled_lock_spends(
         }
     }
     outcome
+}
+
+/// The first lock of `waiting` that can be applied. Asked again after each one, because a lock built
+/// on the change of another has that input only once the other is applied.
+///
+/// A lock with only some of its inputs waits until no lock has all of them. One that needs a coin of
+/// a lock the network took is never applied: it can no longer confirm, also while the other one
+/// still waits.
+fn next_to_apply(
+    wallet_info: &ManagedWalletInfo,
+    waiting: &[(Txid, &TrackedAssetLock)],
+) -> Option<usize> {
+    let taken: BTreeSet<OutPoint> = waiting
+        .iter()
+        .filter(|(_, lock)| network_took(lock))
+        .flat_map(|(_, lock)| inputs(&lock.transaction))
+        .collect();
+    let mut with_some_inputs = None;
+    for (index, (_, lock)) in waiting.iter().enumerate() {
+        let held = held_inputs(wallet_info, &lock.transaction);
+        let lost =
+            !network_took(lock) && inputs(&lock.transaction).any(|coin| taken.contains(&coin));
+        if held == 0 || lost {
+            continue;
+        }
+        if held == lock.transaction.input.len() {
+            return Some(index);
+        }
+        if with_some_inputs.is_none() && network_took(lock) {
+            with_some_inputs = Some(index);
+        }
+    }
+    with_some_inputs
+}
+
+/// Which of two locks built on one coin goes first: the one the network took, then one that was
+/// sent. A `Built` lock may have been sent too, but nothing says so.
+fn order(lock: &TrackedAssetLock) -> (bool, bool) {
+    (!network_took(lock), lock.status == AssetLockStatus::Built)
 }
 
 /// Whether the network has the lock's transaction for good. The status says it, not the proof: a
@@ -137,15 +156,17 @@ fn network_took(lock: &TrackedAssetLock) -> bool {
 /// itself: `ManagedWalletInfo::holds_coin` also counts a coin kept aside as spent.
 fn held_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> usize {
     let accounts = wallet_info.accounts.all_funding_accounts();
-    transaction
-        .input
-        .iter()
-        .filter(|input| {
+    inputs(transaction)
+        .filter(|coin| {
             accounts
                 .iter()
-                .any(|account| account.utxos.contains_key(&input.previous_output))
+                .any(|account| account.utxos.contains_key(coin))
         })
         .count()
+}
+
+fn inputs(transaction: &Transaction) -> impl Iterator<Item = OutPoint> + '_ {
+    transaction.input.iter().map(|input| input.previous_output)
 }
 
 /// Drops the record a host put back without its spend. A real one would have taken the inputs, and

@@ -528,6 +528,75 @@ async fn should_give_a_contested_input_to_the_lock_the_network_took() {
     assert_eq!(orders.len(), 2, "both key orders ran");
 }
 
+/// A lock that was never sent loses to one that was, whichever txid is lower.
+#[tokio::test]
+async fn should_give_a_contested_input_to_the_lock_that_was_sent() {
+    let mut orders = BTreeSet::new();
+    for nonce in 0..64 {
+        let (mut host, coins) = Host::holding(2).await;
+        let built = host.lock_spending(&coins[..1], COIN, nonce);
+        let sent = host.lock_spending(&coins, 2 * COIN, 0);
+        if !orders.insert(built.txid() < sent.txid()) {
+            continue;
+        }
+        host.locks = vec![
+            row(&built, AssetLockStatus::Built),
+            row(&sent, AssetLockStatus::Broadcast),
+        ];
+
+        let loaded = host.load().await;
+
+        assert_eq!(loaded.outpoints().await, [change_of(&sent)]);
+        if orders.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(orders.len(), 2, "both key orders ran");
+}
+
+/// A sent or used lock gets its last input only from another lock. It still goes before a worse lock
+/// that has all its inputs from the start: one that was never sent, or any the network did not take
+/// when it took this one.
+#[tokio::test]
+async fn should_keep_a_contested_input_for_a_better_lock_that_waits_for_another() {
+    for (better_status, worse_status) in [
+        (AssetLockStatus::Broadcast, AssetLockStatus::Built),
+        (AssetLockStatus::Consumed, AssetLockStatus::Built),
+        (AssetLockStatus::Consumed, AssetLockStatus::Broadcast),
+    ] {
+        let mut orders = BTreeSet::new();
+        for nonce in 0..256 {
+            let (mut host, coins) = Host::holding(2).await;
+            let parent = host.lock_spending(&coins[1..], COIN, 0);
+            let inputs = [coins[0], change_of(&parent)];
+            let better = host.lock_spending(&inputs, COIN + CHANGE, nonce);
+            let worse = host.lock_spending(&coins[..1], COIN, 0);
+            let ids = [&parent, &better, &worse].map(|lock| lock.txid());
+            let order = [ids[0] < ids[1], ids[1] < ids[2], ids[0] < ids[2]];
+            if !orders.insert(order) {
+                continue;
+            }
+            host.locks = vec![
+                row(&parent, AssetLockStatus::Broadcast),
+                row(&better, better_status.clone()),
+                row(&worse, worse_status.clone()),
+            ];
+
+            let loaded = host.load().await;
+
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&better)],
+                "{better_status:?} {worse_status:?} {order:?}"
+            );
+            if orders.len() == 6 {
+                break;
+            }
+        }
+        assert_eq!(orders.len(), 6, "every order of the three txids ran");
+    }
+}
+
 /// The host has the inputs of a lock the network took as spent, but the load applies the send that
 /// made one of them again, and that credits the coin.
 #[tokio::test]
