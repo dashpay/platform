@@ -478,6 +478,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
                 result: Some(V1Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(unknown_version)),
                 state_before_block: None,
+                state_after_block: None,
             })),
         };
         let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
@@ -537,6 +538,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
                 result: Some(V1Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(LATEST_VERSION + 1)),
                 state_before_block: None,
+                state_after_block: None,
             })),
         },
     ] {
@@ -584,6 +586,7 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
             result: Some(V1Result::Proof(signed_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: None,
+            state_after_block: None,
         })),
     };
 
@@ -751,6 +754,7 @@ fn assert_split_wait_proof(
         result: Some(V1Result::Proof(proof)),
         metadata: Some(metadata),
         state_before_block: None,
+        state_after_block: None,
     }
     .into();
 
@@ -821,6 +825,7 @@ fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
                 result: Some(V1Result::Proof(proof)),
                 metadata: Some(metadata.clone()),
                 state_before_block: None,
+                state_after_block: None,
             }
             .into();
 
@@ -874,6 +879,7 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
             result: Some(V1Result::Proof(signed_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: None,
+            state_after_block: None,
         })),
     };
 
@@ -959,6 +965,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
             result: Some(V1Result::Proof(tampered_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: None,
+            state_after_block: None,
         })),
     };
     let provider = TestProvider::new(contract.clone(), pubkey);
@@ -1037,6 +1044,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
                     proof: Some(Proof::default()),
                     metadata: Some(before_metadata),
                 }),
+                state_after_block: None,
             })),
         };
         let err = verify_state_transition_result_around_block(
@@ -1071,6 +1079,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
                 proof: Some(Proof::default()),
                 metadata: Some(wrong_chain_before),
             }),
+            state_after_block: None,
         })),
     };
     let err = verify_state_transition_result_around_block(
@@ -1096,6 +1105,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
                 proof: Some(Proof::default()),
                 metadata: Some(non_adjacent_before),
             }),
+            state_after_block: None,
         })),
     };
     let err = verify_state_transition_result_around_block(
@@ -1231,6 +1241,7 @@ fn should_verify_the_state_before_and_after_the_block_of_a_multi_item_batch() {
             proof: Some(pair.before.0.clone()),
             metadata: Some(pair.before.1.clone()),
         }),
+        state_after_block: None,
     };
 
     // The response's own proof is read with the state before its block beside it
@@ -1430,6 +1441,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
             result: Some(V1Result::Proof(signed_single_proof)),
             metadata: Some(active_metadata),
             state_before_block: None,
+            state_after_block: None,
         })),
     };
     let err = verify_state_transition_proof_outcome_for_query_version(
@@ -1472,6 +1484,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
             result: Some(V1Result::Proof(signed_merged_for_single)),
             metadata: Some(pv13_metadata),
             state_before_block: None,
+            state_after_block: None,
         })),
     };
     let single_request = BroadcastStateTransitionRequest {

@@ -269,6 +269,21 @@ form the state proofs are read with, so the SDK then reads the state proofs with
 `verify_state_transition_result_around_verified_inclusion`, which takes the
 receipt it verified instead of verifying it again and keeps the other rules.
 
+A transition that a block refused after its signer paid is in that block as an
+executed one is, so a node proves its keys around the block too. A version 1
+answer carries that pair beside the error: `state_before_block`, and
+`state_after_block` for what a success carries as its own proof, which a
+refusal has no place for. A node sends both sides beside the receipt of that
+block, or neither. `verify_wait_inclusion` holds the pair to the receipt's
+block by the same two block id checks, and
+`drive_proof_verifier::verify_state_transition_refusal_around_verified_inclusion`
+reads it beside the verified receipt. Nothing of the transition executed, so
+both sides are read as the state before a block is, each key a value or absent,
+and the two differ by what the block changed: the fee the refusal cost, and
+whatever other transitions of the block did to the same keys. It refuses a pair
+without a receipt, a receipt of another block, a receipt with code 0, and one
+side without the other.
+
 The signature authenticates the state root, protocol version, height, time and
 core-chain-locked height through the state ID, and the vote's chain ID, height,
 round and block ID. The trusted quorum is selected by its type, hash and

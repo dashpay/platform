@@ -122,6 +122,7 @@ pub(super) fn proved(
         metadata: Some(metadata_at(HEIGHT)),
         state_before_block,
         transaction_receipt: Some(receipt),
+        state_after_block: None,
     }
 }
 
