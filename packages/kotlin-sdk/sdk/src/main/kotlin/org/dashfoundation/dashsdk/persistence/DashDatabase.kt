@@ -18,6 +18,7 @@ import org.dashfoundation.dashsdk.persistence.dao.DpnsNameDao
 import org.dashfoundation.dashsdk.persistence.dao.IdentityDao
 import org.dashfoundation.dashsdk.persistence.dao.InvitationDao
 import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
+import org.dashfoundation.dashsdk.persistence.dao.PendingOperationDao
 import org.dashfoundation.dashsdk.persistence.dao.PlatformP2pqkhAddressDao
 import org.dashfoundation.dashsdk.persistence.dao.PrivateContactScanStateDao
 import org.dashfoundation.dashsdk.persistence.dao.WalletDrainOperationDao
@@ -51,6 +52,8 @@ import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PrivateContactRequestsPositionEntity
 import org.dashfoundation.dashsdk.persistence.entities.PrivateShieldedAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.PendingOperationEntity
+import org.dashfoundation.dashsdk.persistence.entities.PendingOperationGateEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletDrainOperationEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PropertyEntity
@@ -324,9 +327,16 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * native writes whole per network through `onPersistTrackedMasternodes` and
  * reads back through `onLoadTrackedMasternodes`. Created empty: before this
  * version a tracked masternode lasted only as long as the process.
+ *
+ * Version 30 (pending operations, dashpay/platform#6308): adds the
+ * `pending_operations` table ([PendingOperationEntity]) and the
+ * `pending_operation_gates` table ([PendingOperationGateEntity]), where Rust
+ * keeps the operations whose outcome it has to learn, so that a restart
+ * still knows them. Written only by [PendingOperationRowStore], on Rust's
+ * request. Created empty.
  */
 @Database(
-    version = 29,
+    version = 30,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -369,6 +379,8 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
         WalletDrainOperationEntity::class,
         PlatformP2pqkhAddressEntity::class,
         TrackedMasternodeEntity::class,
+        PendingOperationEntity::class,
+        PendingOperationGateEntity::class,
     ],
 )
 @TypeConverters(Converters::class)
@@ -396,6 +408,7 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun walletDrainOperationDao(): WalletDrainOperationDao
     abstract fun platformP2pqkhAddressDao(): PlatformP2pqkhAddressDao
     abstract fun trackedMasternodeDao(): TrackedMasternodeDao
+    abstract fun pendingOperationDao(): PendingOperationDao
 
     companion object {
         const val DATABASE_NAME: String = "dash-sdk.db"
@@ -1261,6 +1274,43 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v29 -> v30: the `pending_operations` and `pending_operation_gates`
+         * tables, see the version-30 class doc above. Created empty.
+         */
+        val MIGRATION_29_30: Migration = object : Migration(29, 30) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `pending_operations` (" +
+                        "`operationId` BLOB NOT NULL, `networkRaw` INTEGER NOT NULL, " +
+                        "`walletId` BLOB NOT NULL, `intentKey` TEXT NOT NULL, " +
+                        "`isOpen` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`closedAt` INTEGER, `body` BLOB NOT NULL, " +
+                        "PRIMARY KEY(`operationId`))",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "`index_pending_operations_networkRaw_walletId_isOpen` " +
+                        "ON `pending_operations` (`networkRaw`, `walletId`, `isOpen`)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `pending_operation_gates` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`operationId` BLOB NOT NULL, `key` BLOB NOT NULL, " +
+                        "FOREIGN KEY(`operationId`) REFERENCES `pending_operations`(`operationId`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE )",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_pending_operation_gates_operationId` " +
+                        "ON `pending_operation_gates` (`operationId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_pending_operation_gates_key` " +
+                        "ON `pending_operation_gates` (`key`)",
+                )
+            }
+        }
+
+        /**
          * [createIdentityRecipientTrigger]'s rule for the Platform addresses
          * an external funding pays: the record is a blob of 1 to 8192 bytes,
          * permanent once stored, as the SQLite store's
@@ -1343,6 +1393,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_26_27,
                     MIGRATION_27_28,
                     MIGRATION_28_29,
+                    MIGRATION_29_30,
                 )
                 .addCallback(assetLockRecipientTriggersCallback)
                 .build()

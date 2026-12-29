@@ -806,8 +806,8 @@ impl Sdk {
             }
         };
         let local_now_ms = chrono::Utc::now().timestamp_millis() as u64;
-        // The query reads `hinted` and the epoch above: `hinted` is current when it is the
-        // only one that started.
+        // The query covers `hinted` and the epoch right above it, and may reach one more:
+        // `hinted` is current when it is the only one that started.
         let started: BTreeMap<EpochIndex, ExtendedEpochInfo> = epochs
             .into_iter()
             .filter_map(|(index, epoch)| epoch.map(|epoch| (index, epoch)))

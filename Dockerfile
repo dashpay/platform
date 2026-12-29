@@ -10,7 +10,7 @@
 # - deps - all deps, including wasm-bindgen-cli; built on top of either deps-base or deps-sccache
 # - build-planner - image used to prepare build plan for rs-drive-abci
 # - build-* - actual build process of given image
-# - drive-abci, dashmate-helper, platform-e2e, rs-dapi - final images
+# - drive-abci, dashmate-helper, platform-test-suite, rs-dapi - final images
 #
 # The following build arguments can be provided using --build-arg:
 # - CARGO_BUILD_PROFILE - set to `release` to build final binary, without debugging information
@@ -436,7 +436,7 @@ COPY --parents \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
-    packages/rs-platform-e2e \
+    packages/rs-test-suite \
     packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
@@ -575,7 +575,7 @@ COPY --parents \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
-    packages/rs-platform-e2e \
+    packages/rs-test-suite \
     packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
@@ -902,9 +902,9 @@ ENV DASHMATE_HELPER=1
 ENTRYPOINT ["/platform/packages/dashmate/docker/entrypoint.sh"]
 
 #
-# STAGE: BUILD PLATFORM E2E
+# STAGE: BUILD PLATFORM TEST SUITE
 #
-FROM deps AS build-platform-e2e
+FROM deps AS build-platform-test-suite
 
 SHELL ["/bin/bash", "-o", "pipefail", "-e", "-c"]
 
@@ -929,7 +929,7 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     cargo chef cook \
     --recipe-path recipe.json \
     --profile "$CARGO_BUILD_PROFILE" \
-    --package platform-e2e \
+    --package platform-test-suite \
     --locked && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi
 
@@ -949,25 +949,25 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     fi && \
     # Regenerate the gRPC bindings after cargo-chef's dependency build.
     touch packages/dapi-grpc/build.rs && \
-    cargo build --locked --profile "${CARGO_BUILD_PROFILE}" --package platform-e2e --bin platform-e2e && \
+    cargo build --locked --profile "${CARGO_BUILD_PROFILE}" --package platform-test-suite --bin platform-test-suite && \
     mkdir -p /artifacts && \
-    cp "target/${OUT_DIRECTORY}/platform-e2e" /artifacts/ && \
+    cp "target/${OUT_DIRECTORY}/platform-test-suite" /artifacts/ && \
     rm -rf /platform
 
 #
-# STAGE: PLATFORM E2E RUNTIME
+# STAGE: PLATFORM TEST SUITE RUNTIME
 #
-FROM alpine:${ALPINE_VERSION} AS platform-e2e
+FROM alpine:${ALPINE_VERSION} AS platform-test-suite
 
 LABEL maintainer="Dash Developers <dev@dash.org>"
 LABEL description="Dash Platform end-to-end test runner"
 
 RUN apk add --no-cache ca-certificates libgcc libstdc++ libssl3 libcrypto3
-COPY --from=build-platform-e2e /artifacts/platform-e2e /usr/bin/platform-e2e
-RUN ldd /usr/bin/platform-e2e && /usr/bin/platform-e2e --help
+COPY --from=build-platform-test-suite /artifacts/platform-test-suite /usr/bin/platform-test-suite
+RUN ldd /usr/bin/platform-test-suite && /usr/bin/platform-test-suite --help
 
 WORKDIR /app
-ENTRYPOINT ["/usr/bin/platform-e2e"]
+ENTRYPOINT ["/usr/bin/platform-test-suite"]
 
 #
 # STAGE: BUILD RS-DAPI
@@ -1061,7 +1061,7 @@ COPY --parents \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
-    packages/rs-platform-e2e \
+    packages/rs-test-suite \
     packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \

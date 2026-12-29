@@ -36,6 +36,9 @@ struct IdentitiesContentView: View {
     /// `CreateIdentityView`. Cleared when the sheet dismisses (SwiftUI nils
     /// the binding for us).
     @State private var resumingRegistration: ResumedRegistration?
+    /// The unfinished lock the user chose to resume in Create Identity, taken
+    /// further once that sheet has closed: one sheet is shown at a time.
+    @State private var resumeAfterCreateIdentity: UnfinishedAssetLocksModel.Row?
     /// The top-up lock that records no identity, which the user chooses.
     @State private var assigningTopUp: UnfinishedAssetLocksModel.Row?
     /// Identities vs. Masternodes segment. The segmented control is only
@@ -216,8 +219,15 @@ struct IdentitiesContentView: View {
             LoadIdentityView()
                 .environmentObject(platformState)
         }
-        .sheet(isPresented: $showingCreateIdentity) {
-            CreateIdentityView()
+        .sheet(
+            isPresented: $showingCreateIdentity,
+            onDismiss: {
+                guard let row = resumeAfterCreateIdentity else { return }
+                resumeAfterCreateIdentity = nil
+                continueUnfinished(row)
+            }
+        ) {
+            CreateIdentityView(onResumeUnfinished: { resumeAfterCreateIdentity = $0 })
                 .environmentObject(platformState)
         }
         .sheet(item: $resumingRegistration) { registration in
