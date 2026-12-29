@@ -146,7 +146,13 @@ SIM_SELECTION="$(xcrun simctl list devices available --json \
 read -r SIM_UDID SIM_DEVICE_TYPE SIM_RUNTIME <<< "$SIM_SELECTION"
 echo "Simulator tests use a new simulator like $SIM_UDID ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
 
+framework_start=$SECONDS
 bash build_ios.sh --target tests --profile dev
+framework_seconds=$((SECONDS - framework_start))
+
+if [ -z "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+  swift test
+fi
 
 # Run the app's tests on one simulator of their own, and only once it has booted.
 # Left to itself, xcodebuild boots up to four clones side by side and launches the
@@ -154,32 +160,38 @@ bash build_ios.sh --target tests --profile dev
 # and the app that did start had no window scene, which some tests need. An app
 # launched while SpringBoard still starts can be left in the background like that
 # for as long as it runs.
-run_simulator_tests() (
+(
   # Named after the runner, so a job also removes what a canceled one left there.
   TEST_SIM_NAME="SwiftExampleAppTests ${RUNNER_NAME:-$$}"
   xcrun simctl delete "$TEST_SIM_NAME" >/dev/null 2>&1 || true
   TEST_SIM_UDID="$(xcrun simctl create "$TEST_SIM_NAME" "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
   trap 'xcrun simctl delete "$TEST_SIM_UDID" || true' EXIT
-  xcrun simctl bootstatus "$TEST_SIM_UDID" -b
+  if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+    # Only boot overlaps SwiftPM. Leave Xcode the whole runner for its build.
+    phase_start=$SECONDS
+    swift test &
+    swift_pid=$!
+    boot_status=0
+    xcrun simctl bootstatus "$TEST_SIM_UDID" -b || boot_status=$?
+    boot_seconds=$((SECONDS - phase_start))
+    wait "$swift_pid"
+    if [ "$boot_status" -ne 0 ]; then
+      exit "$boot_status"
+    fi
+    phase_seconds=$((SECONDS - phase_start))
+  else
+    xcrun simctl bootstatus "$TEST_SIM_UDID" -b
+  fi
 
+  xcode_start=$SECONDS
   xcodebuild test \
     -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
     -scheme SwiftExampleApp \
     -skip-testing:SwiftExampleAppUITests \
     -parallel-testing-enabled NO \
     -destination "platform=iOS Simulator,id=$TEST_SIM_UDID"
-)
 
-if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
-  # SwiftPM tests the macOS slice while Xcode uses the simulator slice.
-  # Wait for both before the EXIT trap restores the runner's keychain.
-  run_simulator_tests &
-  simulator_pid=$!
-  status=0
-  swift test || status=$?
-  wait "$simulator_pid" || status=$?
-  exit "$status"
-else
-  swift test
-  run_simulator_tests
-fi
+  if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+    echo "Framework took ${framework_seconds}s, SwiftPM and simulator boot ${phase_seconds}s together (boot ${boot_seconds}s), Xcode tests $((SECONDS - xcode_start))s."
+  fi
+)
