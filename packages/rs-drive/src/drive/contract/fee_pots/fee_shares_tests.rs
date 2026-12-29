@@ -21,7 +21,11 @@ use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
 use dpp::data_contract::config::fee_shares::{
     ContractFeeShareAllocation, ContractFeeShares, FeeShareReleaseRule, GradualFeeShareRelease,
 };
-use dpp::data_contract::config::v3::DataContractConfigGettersV3;
+use dpp::data_contract::config::moderation::{
+    ContractModerationConfig, ContractModerators, ElectedModerators, InterimModerators,
+    DEFAULT_ELECTION_WINDOW_SECONDS,
+};
+use dpp::data_contract::config::v3::{DataContractConfigGettersV3, DataContractConfigV3};
 use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::DataContract;
@@ -33,6 +37,7 @@ use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::QueryResultType;
 use grovedb::{Element, PathQuery, Query};
+use std::collections::BTreeMap;
 
 /// The platform version that selects fee shares. No network runs it.
 fn fee_shares_version() -> &'static PlatformVersion {
@@ -69,6 +74,24 @@ fn declaration() -> ContractFeeShares {
                 release: None,
             },
         ],
+    })
+}
+
+/// One share for each of the most identities a declaration may name.
+fn most_allocations(platform_version: &PlatformVersion) -> ContractFeeShares {
+    let limit = platform_version
+        .system_limits
+        .max_contract_fee_share_allocations;
+    ContractFeeShares::V0(ContractFeeSharesV0 {
+        total: u32::from(limit),
+        locked_until: None,
+        allocations: (0..limit)
+            .map(|index| ContractFeeShareAllocation {
+                identity: Identifier::from([index as u8 + 1; 32]),
+                shares: 1,
+                release: None,
+            })
+            .collect(),
     })
 }
 
@@ -320,20 +343,7 @@ fn should_charge_storage_and_processing_for_the_holdings() {
             }],
         })
     };
-    let limit = platform_version
-        .system_limits
-        .max_contract_fee_share_allocations;
-    let most_allocations = ContractFeeShares::V0(ContractFeeSharesV0 {
-        total: u32::from(limit),
-        locked_until: None,
-        allocations: (0..limit)
-            .map(|index| ContractFeeShareAllocation {
-                identity: Identifier::from([index as u8 + 1; 32]),
-                shares: 1,
-                release: None,
-            })
-            .collect(),
-    });
+    let most_allocations = most_allocations(platform_version);
 
     let none = fee_of(&ordinary_contract(platform_version));
     let one = fee_of(&contract_with(one_allocation(7), platform_version));
@@ -354,6 +364,60 @@ fn should_charge_storage_and_processing_for_the_holdings() {
         "estimated {estimated:?} under the applied {applied:?}"
     );
     assert_holdings_as_declared(&drive, &contract, &most_allocations, platform_version);
+}
+
+#[test]
+fn should_cover_the_holdings_of_an_elected_contract_with_every_list_by_the_estimate() {
+    let platform_version = fee_shares_version();
+    let every_list = |fee_shares: Option<ContractFeeShares>| {
+        let mut contract = ordinary_contract(platform_version);
+        contract.set_config(DataContractConfig::V3(DataContractConfigV3 {
+            moderation: Some(ContractModerationConfig {
+                banlist: true,
+                suspensions: true,
+                warnings: true,
+                moderators: ContractModerators::Elected(Box::new(ElectedModerators {
+                    join_window: DEFAULT_ELECTION_WINDOW_SECONDS,
+                    vote_window: DEFAULT_ELECTION_WINDOW_SECONDS,
+                    challenge_cool_down: Some(1_209_600),
+                    election_delay: None,
+                    max_added_moderators: 0,
+                    moderated_document_types: BTreeMap::new(),
+                    interim: InterimModerators::ContractOwner,
+                    owner_protected: false,
+                })),
+            }),
+            fee_shares,
+            ..Default::default()
+        }));
+        contract
+    };
+    for fee_shares in [declaration(), most_allocations(platform_version)] {
+        // Created with them
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let contract = every_list(Some(fee_shares.clone()));
+        let estimated = apply(&drive, &contract, false, platform_version);
+        let applied = apply(&drive, &contract, true, platform_version);
+        assert!(
+            estimated.storage_fee >= applied.storage_fee
+                && estimated.total_base_fee() >= applied.total_base_fee(),
+            "create: estimated {estimated:?} under the applied {applied:?}"
+        );
+
+        // Added by an update
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        apply(&drive, &every_list(None), true, platform_version);
+        let mut contract = every_list(Some(fee_shares.clone()));
+        contract.increment_version();
+        let estimated = apply(&drive, &contract, false, platform_version);
+        let applied = apply(&drive, &contract, true, platform_version);
+        assert!(
+            estimated.storage_fee >= applied.storage_fee
+                && estimated.total_base_fee() >= applied.total_base_fee(),
+            "update: estimated {estimated:?} under the applied {applied:?}"
+        );
+        assert_holdings_as_declared(&drive, &contract, &fee_shares, platform_version);
+    }
 }
 
 #[test]
@@ -379,9 +443,12 @@ fn should_keep_no_fee_shares_tree_for_a_contract_declaring_none() {
 #[test]
 fn should_write_the_holdings_when_an_update_adds_fee_shares() {
     let platform_version = fee_shares_version();
-    let fee_shares = declaration();
 
-    for stored_as_version_3 in [false, true] {
+    for (fee_shares, stored_as_version_3) in [
+        (declaration(), false),
+        (declaration(), true),
+        (most_allocations(platform_version), false),
+    ] {
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let mut contract = ordinary_contract(platform_version);
         if stored_as_version_3 {

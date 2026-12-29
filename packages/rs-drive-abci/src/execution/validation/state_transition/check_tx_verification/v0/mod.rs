@@ -40,6 +40,7 @@ use crate::execution::validation::state_transition::batch::erase_refund_recipien
 use crate::execution::validation::state_transition::batch::permission_reservation;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
 use crate::execution::validation::state_transition::batch::transfer_recipient_reservation;
+use crate::execution::validation::state_transition::data_contract_common::fee_shares_reservation::fee_shares_reservation;
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
 use crate::execution::validation::state_transition::processor::address_witnesses::{StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0};
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
@@ -1323,6 +1324,8 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// of each of its transfers is an identity (`transfer_recipient_reservation`), and an allowance
 /// for each repeated unique index the write may probe. From protocol version 12, each create
 /// also reserves one allowance for its by-id read or, for an index-only type, its index probes.
+/// A contract create or update reserves the reads that judge the fee shares it declares
+/// (`fee_shares_reservation`).
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
@@ -1418,6 +1421,12 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
         action,
         platform.drive,
         platform.state.last_block_info(),
+        platform_version,
+    )?);
+    reserved.extend(fee_shares_reservation(
+        action,
+        platform.drive,
+        platform.state.last_committed_block_epoch_ref(),
         platform_version,
     )?);
     Ok(reserved)

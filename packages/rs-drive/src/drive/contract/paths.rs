@@ -361,8 +361,9 @@ pub const CONTRACT_LAST_MODERATORS_FEE_CLAIM_KEY: u8 = 96;
 /// contract that declares fee shares, created with the contract or by the update that adds the
 /// declaration. No protocol version admits such a contract yet. Never read by a document
 /// transition (an action fee is charged into the pot without it), so it sits below `128`,
-/// between the version item at `64` and the last moderators claim at `96`, and leaves the
-/// banlist on top of the other tree.
+/// between the version item at `64` and the last moderators claim at `96`. The banlist stays on
+/// top of the other tree where it is the median of the keys created together; beside the version
+/// item and the banlist alone, fee shares are on top and the banlist is one level down.
 pub const CONTRACT_FEE_SHARES_KEY: u8 = 80;
 
 /// The key, under a contract's fee shares tree, of the holdings: `identity id -> Item(shares,
