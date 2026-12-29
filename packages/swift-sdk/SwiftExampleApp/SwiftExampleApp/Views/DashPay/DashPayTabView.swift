@@ -825,13 +825,13 @@ struct DashPayTabView: View {
             .accessibilityIdentifier("dashpay.receivedBalance")
             // Credits in the identity's own shielded account, never coins: they
             // stand on their own and are not added to the line above.
-            if let received = receivedPrivately.received {
+            if receivedPrivately.received != nil || receivedPrivately.isBusy {
                 HStack {
                     Label("Received privately from contacts", systemImage: "lock.circle")
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text(PrivatePaymentTexts.fromContacts(received))
+                    Text(receivedPrivately.received.map(PrivatePaymentTexts.fromContacts) ?? "Not known yet")
                         .font(.caption)
                         .fontWeight(.medium)
                 }
@@ -842,7 +842,7 @@ struct DashPayTabView: View {
                         .foregroundColor(.secondary)
                         .accessibilityIdentifier("dashpay.receivedPrivately.busy")
                 }
-                if received.leavesPaymentsOut {
+                if receivedPrivately.received?.leavesPaymentsOut == true {
                     Text(PrivatePaymentTexts.unknownContact)
                         .font(.caption2)
                         .foregroundColor(.secondary)

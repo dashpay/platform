@@ -23,8 +23,9 @@ struct ReceivedPaymentsRead: Equatable {
         }
     }
 
-    /// Said with the last answer while the wallet is busy: it can be out of date.
-    var busyText: String? { isBusy && received != nil ? ShieldedTipBalanceState.busyNote : nil }
+    /// Said while the wallet is busy: there is no answer yet, or the last one can be
+    /// out of date.
+    var busyText: String? { isBusy ? ShieldedTipBalanceState.busyNote : nil }
 
     /// Whether a payment can be missing from the page of a contact because the
     /// wallet cannot name whose address it was paid to. The contact requests tell.

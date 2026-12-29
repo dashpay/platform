@@ -65,7 +65,10 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
 
     func testShouldKeepTheLastAnswerWhileTheWalletIsBusyAndDropItForAFailure() {
         var read = ReceivedPaymentsRead()
+        read.apply(.failure(PlatformWalletError.shieldedBalanceBusy("busy")))
+        XCTAssertNotNil(read.busyText, "also before the first answer, which nothing else explains")
         read.apply(.success(received([payment(11, .other)])))
+        XCTAssertNil(read.busyText)
         XCTAssertNil(read.note)
         let known = read.received
         read.apply(.failure(PlatformWalletError.shieldedBalanceBusy("busy")))
