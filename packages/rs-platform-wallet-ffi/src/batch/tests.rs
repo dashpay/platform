@@ -157,6 +157,7 @@ fn should_carry_the_detail_of_a_batch_refusal() {
         error,
         item_index: Some(0),
         receipt: None,
+        state_around_block: None,
     }));
     let result = PlatformWalletFFIResult::from_batch_error(batch, true);
     assert_eq!(result.consensus_code, 40156);
@@ -168,6 +169,7 @@ fn refused() -> BatchError {
         error: BatchDocumentEraseError::new(1).into(),
         item_index: Some(1),
         receipt: None,
+        state_around_block: None,
     }))
 }
 
@@ -189,6 +191,52 @@ fn should_write_a_failure_with_its_typed_refusal_and_its_record() {
     assert_eq!(sent["error"], Value::Null);
     assert_eq!(sent["intent"]["held_nonces"][0]["first"], 1);
     assert!(batch_failure_to_json(&network, None).is_none());
+}
+
+/// The failure a wallet batch call writes for a refused batch carries the state around its
+/// receipt's block, written by rs-sdk-ffi's serializer as for any batch error: the wallet
+/// hands the batch intent's error over as it is.
+#[test]
+fn should_write_the_state_around_a_refused_batchs_block_in_the_wallets_failure() {
+    use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+    use dash_sdk::platform::transition::broadcast::{RefusalStateAroundBlock, StateBeforeBlock};
+    use dpp::state_transition::proof_result::VerifiedBatchFinalState;
+
+    let side = |height| StateBeforeBlock {
+        state: StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+            items: vec![],
+            batch_entries: vec![],
+        }),
+        owner_balance: Some(height),
+        metadata: ResponseMetadata {
+            height,
+            ..Default::default()
+        },
+        proof: Proof::default(),
+    };
+    let refused = BatchError::Refused(Box::new(BatchRefusal {
+        error: BatchDocumentEraseError::new(1).into(),
+        item_index: Some(1),
+        receipt: Some(VerifiedTransactionReceipt {
+            block_height: 42,
+            code: 10431,
+            gas_used: 9,
+        }),
+        state_around_block: Some(Box::new(RefusalStateAroundBlock {
+            before: side(41),
+            after: side(42),
+        })),
+    }));
+    let pending = record(PendingBatchState::Unresolved);
+    let (envelope, _) = batch_failure(WalletBatchError::Batch {
+        error: refused,
+        intent: Some(Box::new(pending)),
+    });
+
+    let state = &envelope.unwrap()["error"]["state_around_block"];
+    assert_eq!(state["before"]["metadata"]["height"], 41);
+    assert_eq!(state["after"]["metadata"]["height"], 42);
+    assert_eq!(state["after"]["type"], "verified");
 }
 
 #[test]
