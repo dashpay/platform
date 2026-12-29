@@ -147,7 +147,13 @@ read -r SIM_UDID SIM_DEVICE_TYPE SIM_RUNTIME <<< "$SIM_SELECTION"
 echo "Simulator tests use a new simulator like $SIM_UDID ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
 
 framework_start=$SECONDS
-bash build_ios.sh --target tests --profile dev
+if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+  # The scheme builds the app for testing. Enforce the same warning policy
+  # there so Xcode compiles the app and its Swift packages just once.
+  SKIP_EXAMPLE_APP_BUILD=1 bash build_ios.sh --target tests --profile dev
+else
+  bash build_ios.sh --target tests --profile dev
+fi
 framework_seconds=$((SECONDS - framework_start))
 
 if [ -z "${CI:-}${GITHUB_ACTIONS:-}" ]; then
@@ -166,6 +172,13 @@ fi
   xcrun simctl delete "$TEST_SIM_NAME" >/dev/null 2>&1 || true
   TEST_SIM_UDID="$(xcrun simctl create "$TEST_SIM_NAME" "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
   trap 'xcrun simctl delete "$TEST_SIM_UDID" || true' EXIT
+  xcode_args=(
+    -project SwiftExampleApp/SwiftExampleApp.xcodeproj
+    -scheme SwiftExampleApp
+    -skip-testing:SwiftExampleAppUITests
+    -parallel-testing-enabled NO
+    -destination "platform=iOS Simulator,id=$TEST_SIM_UDID"
+  )
   if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
     # Only boot overlaps SwiftPM. Leave Xcode the whole runner for its build.
     phase_start=$SECONDS
@@ -179,17 +192,17 @@ fi
       exit "$boot_status"
     fi
     phase_seconds=$((SECONDS - phase_start))
+    xcode_args+=(
+      -sdk iphonesimulator EXCLUDED_ARCHS=x86_64
+      OTHER_SWIFT_FLAGS=-warnings-as-errors
+      SWIFT_TREAT_WARNINGS_AS_ERRORS=YES SWIFT_SUPPRESS_WARNINGS=NO
+    )
   else
     xcrun simctl bootstatus "$TEST_SIM_UDID" -b
   fi
 
   xcode_start=$SECONDS
-  xcodebuild test \
-    -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
-    -scheme SwiftExampleApp \
-    -skip-testing:SwiftExampleAppUITests \
-    -parallel-testing-enabled NO \
-    -destination "platform=iOS Simulator,id=$TEST_SIM_UDID"
+  xcodebuild test "${xcode_args[@]}"
 
   if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
     echo "Framework took ${framework_seconds}s, SwiftPM and simulator boot ${phase_seconds}s together (boot ${boot_seconds}s), Xcode tests $((SECONDS - xcode_start))s."

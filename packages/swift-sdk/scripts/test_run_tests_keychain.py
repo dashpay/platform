@@ -92,6 +92,8 @@ elif operation == "xcrun":
         state["simulator_deleted"] = True
 elif operation in ("build-step", "swift", "xcodebuild"):
     state["build_commands"].append([command, *args])
+    if operation == "build-step":
+        assert (os.environ.get("SKIP_EXAMPLE_APP_BUILD") == "1") == bool(os.environ.get("CI"))
     if os.environ.get("CI"):
         assert state["default"] == state["created"]
         assert state["search"][0] == state["created"]
@@ -153,6 +155,7 @@ class KeychainLifecycleTests(unittest.TestCase):
             env.pop("CI", None)
             env.pop("GITHUB_ACTIONS", None)
             env.pop("SIM_UDID", None)
+            env.pop("SKIP_EXAMPLE_APP_BUILD", None)
             if ci:
                 env["CI"] = "true"
             env.update({
@@ -189,7 +192,10 @@ class KeychainLifecycleTests(unittest.TestCase):
                      "SwiftExampleApp/SwiftExampleApp.xcodeproj", "-scheme",
                      "SwiftExampleApp", "-skip-testing:SwiftExampleAppUITests",
                      "-parallel-testing-enabled", "NO",
-                     "-destination", "platform=iOS Simulator,id=9F88E007-4C07-4D61-A6D3-D19E3747A0F8"],
+                     "-destination", "platform=iOS Simulator,id=9F88E007-4C07-4D61-A6D3-D19E3747A0F8",
+                     "-sdk", "iphonesimulator", "EXCLUDED_ARCHS=x86_64",
+                     "OTHER_SWIFT_FLAGS=-warnings-as-errors",
+                     "SWIFT_TREAT_WARNINGS_AS_ERRORS=YES", "SWIFT_SUPPRESS_WARNINGS=NO"],
                 ])
 
     def test_should_abort_on_inspection_errors_without_mutating_preferences(self):
