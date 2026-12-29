@@ -33,6 +33,8 @@ use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet, 
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::{BlockTime, WalletResult};
 
+#[cfg(feature = "shielded")]
+mod drain;
 mod list;
 mod rule;
 pub use list::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};

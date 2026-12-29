@@ -17,8 +17,9 @@ use crate::consensus::basic::contract_group::{
 };
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, ContractModerationSelfTargetError,
-    DocumentActionFeesWithoutModerationError, InvalidContractModerationConfigError,
-    InvalidContractModerationDocumentFieldsError, InvalidContractModerationReasonDocumentsError,
+    DocumentActionFeesWithoutModerationError, InvalidContractFeeSharesError,
+    InvalidContractModerationConfigError, InvalidContractModerationDocumentFieldsError,
+    InvalidContractModerationReasonDocumentsError,
 };
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
@@ -984,6 +985,11 @@ pub enum BasicError {
     #[error(transparent)]
     IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
 
+    // A contract's fee shares declaration (`config.feeShares`) breaking one of its pure-data
+    // rules. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    InvalidContractFeeSharesError(InvalidContractFeeSharesError),
+
     // Smart contracts (protocol version 17).
     #[error(transparent)]
     InvalidSmartContractTransitionError(InvalidSmartContractTransitionError),
@@ -1384,6 +1390,13 @@ mod tests {
             )),
             228
         );
+        // A contract's fee shares declaration breaking one of its rules.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidContractFeeSharesError(
+                InvalidContractFeeSharesError::new("reason".to_string())
+            )),
+            229
+        );
     }
 
     /// The variants that shipped in 4.1 keep the discriminants they were released with, so an
@@ -1409,7 +1422,7 @@ mod tests {
             discriminant_of(BasicError::InvalidSmartContractModuleError(
                 InvalidSmartContractModuleError::new(Default::default(), String::new())
             )),
-            231
+            232
         );
     }
 }

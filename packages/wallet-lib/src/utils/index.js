@@ -8,6 +8,7 @@ const { varIntSizeBytesFromLength } = require('./varInt');
 const classifyAddresses = require('./classifyAddresses');
 const feeCalculation = require('./feeCalculation');
 const coinSelection = require('./coinSelection');
+const setTransactionFee = require('./setTransactionFee');
 const fundWallet = require('./fundWallet');
 const dashToDuffs = require('./dashToDuffs');
 const duffsToDash = require('./duffsToDash');
@@ -37,6 +38,7 @@ module.exports = {
   filterTransactions,
   classifyAddresses,
   mnemonicToSeed,
+  setTransactionFee,
   feeCalculation,
   coinSelection,
   doubleSha256,

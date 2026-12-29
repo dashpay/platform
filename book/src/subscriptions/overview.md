@@ -254,11 +254,20 @@ errors are:
   the SDK does not take, an unknown contract, or a start height behind the replay window;
 - a transition the SDK cannot decode;
 - the SDK is not configured to verify the proofs it requested;
+- the key of the quorum that signed a block to read did not become available in time. A key
+  source may serve only recent quorums, so a subscription resumed from an old height can be
+  unable to verify its first blocks. A source gives up once it has been refused for missing keys
+  for 5 minutes, a proved read of a later block verifies, and the block is refused once more
+  after that read: until then the key source may only be behind. The subscription ends when
+  every source has given up. While one can still stream, its transitions are delivered and the
+  checkpoint waits;
 - 8 nodes in a row passed over, because they lack the heights asked for or refuse what
   another source's node serves.
 
-After an error, open a new subscription from the resume height, or catch up with a proved
-read first when the height has left the replay window.
+After an error, open a new subscription from the resume height. When that height has left the
+replay window, or its quorum key is not available, catch up with a proved read instead and subscribe
+from the height after that read's: the old height ends every subscription the same way. An app
+that does not want to wait out the 5 minutes can do that as soon as it is interrupted.
 
 ## The server side
 

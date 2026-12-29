@@ -19,8 +19,8 @@ use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformSerialize, PlatformSignable, PlatformSplitContent,
 };
 use platform_version::version::feature_initial_protocol_versions::{
-    CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
-    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
+    CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION,
+    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION, PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     SMART_CONTRACT_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
@@ -94,6 +94,10 @@ use crate::consensus::ConsensusError;
 pub use traits::*;
 
 use crate::address_funds::PlatformAddress;
+use crate::data_contract::config::fee_shares::{
+    ContractFeeShares, CONTRACT_FEE_SHARES_FEATURE_NAME,
+};
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::fee::Credits;
@@ -1520,19 +1524,40 @@ impl StateTransition {
     ) -> Result<(), ProtocolError> {
         let active_version_range = self.active_version_range();
         // Mock protocols exercise features outside the active ranges of network versions.
-        if active_version_range.contains(&platform_version.protocol_version)
-            || platform_version.protocol_version > 268435456
+        if !(active_version_range.contains(&platform_version.protocol_version)
+            || platform_version.protocol_version > 268435456)
         {
-            Ok(())
-        } else {
-            Err(ProtocolError::StateTransitionError(
+            return Err(ProtocolError::StateTransitionError(
                 StateTransitionIsNotActiveError {
                     state_transition_type: self.name(),
                     active_version_range,
                     current_protocol_version: platform_version.protocol_version,
                 },
-            ))
+            ));
         }
+        // A contract declaring fee shares is active only where the version tables select them
+        // (`validate_fee_shares`), which no protocol version does yet. Nothing changes below
+        // protocol version 16: only a version 3 config holds fee shares, and the range above
+        // has already refused every transition carrying one there (format 3 starts at 16,
+        // formats 0 and 1 carry a version 3 config at no version).
+        if self.declares_fee_shares() && !ContractFeeShares::is_active_at(platform_version) {
+            return Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError {
+                    state_transition_type: CONTRACT_FEE_SHARES_FEATURE_NAME.to_string(),
+                    active_version_range: CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+                        ..=ProtocolVersion::MAX,
+                    current_protocol_version: platform_version.protocol_version,
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether this is a contract create or update whose contract declares fee shares
+    /// (`config.feeShares`).
+    fn declares_fee_shares(&self) -> bool {
+        self.carried_contract()
+            .is_some_and(|contract| contract.config().fee_shares().is_some())
     }
 
     /// The contract a create or update transition carries, `None` for every other transition.
@@ -5804,6 +5829,106 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// No protocol version selects fee shares yet. A contract create or update declaring them
+    /// decodes only under the test version that does: protocol version 16 refuses it as not
+    /// active by its version tables, naming fee shares, and every earlier version refuses the
+    /// format 3 contract that carries it, as it always did. The same contract without fee
+    /// shares is active from 16.
+    #[test]
+    fn should_refuse_a_contract_transition_declaring_fee_shares_as_not_active_on_every_protocol_version(
+    ) {
+        use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+        use crate::data_contract::config::fee_shares::ContractFeeShareAllocation;
+        use crate::data_contract::config::v3::DataContractConfigV3;
+        use crate::serialization::PlatformSerializable;
+        use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
+
+        let Ok(DataContractInSerializationFormat::V3(mut in_format_3)) =
+            DataContractInSerializationFormat::try_from_data_contract_for_storage(
+                &sample_data_contract(),
+                PlatformVersion::latest(),
+            )
+        else {
+            panic!("the latest version stores the contract in format 3");
+        };
+        in_format_3.config = DataContractConfig::V3(DataContractConfigV3 {
+            fee_shares: Some(ContractFeeShares::V0(ContractFeeSharesV0 {
+                total: 100,
+                locked_until: None,
+                allocations: vec![ContractFeeShareAllocation {
+                    identity: Identifier::from([7u8; 32]),
+                    shares: 100,
+                    release: None,
+                }],
+            })),
+            ..DataContractConfigV3::default()
+        });
+        let carried = DataContractInSerializationFormat::V3(in_format_3);
+        let transitions = [
+            StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+                DataContractCreateTransitionV0 {
+                    data_contract: carried.clone(),
+                    identity_nonce: 1,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 2,
+                    signature: BinaryData::new(vec![0xAB; 65]),
+                },
+            )),
+            StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+                DataContractUpdateTransitionV0 {
+                    identity_contract_nonce: 4,
+                    data_contract: carried,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 6,
+                    signature: BinaryData::new(vec![0xCD; 65]),
+                },
+            )),
+        ];
+        for transition in transitions {
+            // The range speaks for the format alone: the version tables decide fee shares
+            assert_eq!(transition.active_version_range(), 16..=LATEST_VERSION);
+            let bytes =
+                PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("known version");
+                let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
+                    &bytes,
+                    platform_version,
+                );
+                let Err(ProtocolError::StateTransitionError(StateTransitionIsNotActiveError {
+                    state_transition_type,
+                    active_version_range,
+                    current_protocol_version,
+                })) = decoded
+                else {
+                    panic!("protocol version {protocol_version}: {decoded:?}");
+                };
+                assert_eq!(current_protocol_version, protocol_version);
+                if protocol_version < 16 {
+                    // Refused for its format, as before fee shares existed
+                    assert_eq!(state_transition_type, transition.name());
+                    assert_eq!(active_version_range, 16..=LATEST_VERSION);
+                } else {
+                    assert_eq!(state_transition_type, CONTRACT_FEE_SHARES_FEATURE_NAME);
+                    assert_eq!(
+                        *active_version_range.start(),
+                        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+                    );
+                    assert!(!active_version_range.contains(&protocol_version));
+                }
+            }
+            assert_eq!(LATEST_VERSION, 16);
+
+            let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
+                &bytes,
+                &TEST_PLATFORM_V10,
+            )
+            .expect("the test version selecting fee shares decodes the transition");
+            assert_eq!(decoded, transition);
         }
     }
 

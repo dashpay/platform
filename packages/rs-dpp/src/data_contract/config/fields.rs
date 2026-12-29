@@ -21,4 +21,5 @@ pub mod property {
     pub const SIZED_INTEGER_TYPES: &str = "sized_integer_types";
     pub const MODERATION: &str = "moderation";
     pub const ROLES: &str = "roles";
+    pub const FEE_SHARES: &str = "feeShares";
 }

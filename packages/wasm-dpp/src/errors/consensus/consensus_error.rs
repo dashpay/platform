@@ -118,7 +118,7 @@ use dpp::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, InvalidContractModerationDocumentFieldsError,
     InvalidContractModerationReasonDocumentsError, ContractModerationSelfTargetError,
     DocumentActionFeesWithoutModerationError,
-    InvalidContractModerationConfigError,
+    InvalidContractFeeSharesError, InvalidContractModerationConfigError,
 };
 use dpp::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
@@ -1563,6 +1563,9 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::InvalidContractModerationDocumentFieldsError(e) => {
             generic_consensus_error!(InvalidContractModerationDocumentFieldsError, e).into()
+        }
+        BasicError::InvalidContractFeeSharesError(e) => {
+            generic_consensus_error!(InvalidContractFeeSharesError, e).into()
         }
         BasicError::DocumentReferencePreimageInvalidError(e) => {
             generic_consensus_error!(DocumentReferencePreimageInvalidError, e).into()

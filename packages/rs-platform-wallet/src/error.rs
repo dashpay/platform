@@ -1699,6 +1699,7 @@ pub enum PlatformWalletError {
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
+    /// proof of the identity's balance alone, which does not show that the withdrawal executed, a
     /// result-proof fetch/verify failure or a timeout). The claim may already have executed, or may
     /// still execute, and the SDK's identity-nonce cache was bumped for it, so re-submitting could
     /// execute a SECOND withdrawal with the next nonce. Callers must NOT retry until they have
@@ -2310,6 +2311,8 @@ impl PlatformWalletError {
 
     /// The SDK error a [`ContextProvider::get_quorum_public_key`] backed by
     /// [`SpvRuntime::get_quorum_public_key`] reports for this lookup failure.
+    /// An unavailable list or an unverified key says nothing about the node
+    /// that named the quorum.
     ///
     /// [`ContextProvider::get_quorum_public_key`]: dash_sdk::platform::ContextProvider::get_quorum_public_key
     ///
@@ -2319,7 +2322,7 @@ impl PlatformWalletError {
             Self::QuorumHistoryNotCovered(height) => {
                 ContextProviderError::QuorumHistoryNotCovered(*height)
             }
-            Self::QuorumNotVerified { .. } => {
+            Self::QuorumNotVerified { .. } | Self::MasternodeListUnavailable(_) => {
                 ContextProviderError::QuorumSourceUnavailable(self.to_string())
             }
             _ => ContextProviderError::Generic(self.to_string()),
@@ -2592,6 +2595,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         | dash_sdk::Error::NonceOverflow(_)
         | dash_sdk::Error::IdentityNonceNotFound(_)
         | dash_sdk::Error::DriveInternalError(_)
+        | dash_sdk::Error::DriveCheckTxFailed(_)
         | dash_sdk::Error::Generic(_)
         | dash_sdk::Error::ContextProviderError(_)
         | dash_sdk::Error::Cancelled(_)
@@ -3367,6 +3371,16 @@ mod invitation_error_mapping_tests {
 mod quorum_lookup_context_error_tests {
     use super::*;
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
+
+    #[test]
+    fn should_map_an_unavailable_list_to_quorum_source_unavailable() {
+        let error = PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::NotRunning,
+        );
+        assert!(matches!(error.quorum_lookup_context_error(),
+            ContextProviderError::QuorumSourceUnavailable(reason) if reason == error.to_string()
+        ));
+    }
 
     #[test]
     fn should_map_an_unverified_quorum_to_quorum_source_unavailable() {
