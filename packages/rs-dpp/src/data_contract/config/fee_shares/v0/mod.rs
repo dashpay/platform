@@ -6,9 +6,13 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use serde::{Deserialize, Serialize};
 
 /// Format 0 of a contract's fee shares declaration.
+///
+/// An unknown key is refused, here and in the parts below: a declaration is never changed once
+/// a contract holds it, so a misspelled `lockedUntil` must not quietly leave it without the lock
+/// for good.
 #[cfg_attr(feature = "json-conversion", json_safe_fields)]
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, Clone, PartialEq, Eq, DecodeUntrusted)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContractFeeSharesV0 {
     /// The number of shares the contract's owner fee pot is divided into: 1 to
     /// `SystemLimits::max_contract_fee_shares`. Fixed for good.
