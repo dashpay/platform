@@ -277,15 +277,13 @@ struct PrivatePaymentRow: View {
                 Text("Received privately")
                     .font(.subheadline)
                     .fontWeight(.medium)
-                Text(payment.firstSeen.map { "Seen \($0.formatted(date: .abbreviated, time: .shortened))" }
-                    ?? "Date not known")
+                Text(payment.firstSeen.map { "Seen \(AppDate.formatted($0))" } ?? "Date not known")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 if payment.needsOthersToSpend, !payment.isSpent {
                     Text(PrivatePaymentTexts.needsOthers)
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                        .accessibilityIdentifier("dashpay.detail.privatePayment.belowFee")
                 }
             }
             Spacer()
@@ -303,7 +301,7 @@ struct PrivatePaymentRow: View {
             }
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("dashpay.detail.privatePayment")
     }
 }

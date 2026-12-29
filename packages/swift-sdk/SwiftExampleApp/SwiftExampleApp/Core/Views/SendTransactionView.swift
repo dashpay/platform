@@ -1422,8 +1422,8 @@ struct ShieldedTransferHoldRows: View {
                 Text(failure.message)
                     .font(.callout)
                     .foregroundColor(.secondary)
-                Text("You can close this form to check Shielded Activity. Shielded transfers from "
-                    + "this wallet stay off until you release this one here.")
+                Text("Check it in Shielded Activity. Shielded transfers from this wallet stay off until you "
+                    + "release this one here.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
