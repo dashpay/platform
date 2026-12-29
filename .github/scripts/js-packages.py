@@ -99,11 +99,18 @@ def select(tier, every, js_changed, changed, changed_direct, known):
     return list(changed), [package for package in changed if package in changed_direct]
 
 
-def build_filter(tested):
-    """Return the ultra filter that builds the tested packages and what they use.
+def build_filter(tested, suite="", functional=False):
+    """Return an ultra filter for the JS consumers, or "" for a complete build.
 
     It names directories: ultra cannot group package names that hold a slash.
     """
+    if functional:
+        return ""
+    if suite:
+        if suite != "smoke" or tested:
+            return ""
+        # The Rust suite runs in its own image. Only network setup needs JS.
+        tested = ["dashmate"]
     directories = {
         json.loads(manifest.read_text())["name"]: manifest.parent.name
         for manifest in ROOT.glob("packages/*/package.json")
@@ -154,10 +161,11 @@ def plan(output):
         packages_in_filter(),
     )
     jobs = test_jobs(tested)
+    build = build_filter(tested, os.environ.get("PLATFORM_TEST_SUITE", ""), os.environ.get("FUNCTIONAL") == "true")
     compact = {"separators": (",", ":")}
     with open(output, "a", encoding="utf-8") as handle:
         handle.write("packages=" + json.dumps(tested, **compact) + "\n")
-        handle.write("build-filter=" + build_filter(tested) + "\n")
+        handle.write("build-filter=" + build + "\n")
         handle.write("lint=" + json.dumps([entry(package, "lint") for package in linted], **compact) + "\n")
         handle.write("test-jobs=" + json.dumps(jobs, **compact) + "\n")
     print("Lint:", ", ".join(linted) or "nothing")

@@ -165,6 +165,24 @@ class JsPackagesTest(unittest.TestCase):
         self.assertEqual(js.build_filter([]), "")
         self.assertTrue(js.build_filter(js.packages_in_filter()))
 
+    def test_should_build_only_dashmate_for_a_standalone_network_smoke_test(self):
+        env = {"TIER": "pr", "PLATFORM_TEST_SUITE": "smoke", "FUNCTIONAL": "false"}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("builtins.print"):
+            output = Path(directory) / "output"
+            js.plan(output)
+            values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual(values["build-filter"], "+packages/@(dashmate)")
+        for name in ("packages", "test-jobs", "lint"):
+            self.assertEqual(values[name], "[]")
+
+    def test_should_keep_full_builds_for_functional_mixed_and_full_runs(self):
+        self.assertEqual(js.build_filter([], "smoke", functional=True), "")
+        self.assertEqual(js.build_filter(["dash"], functional=True), "")
+        self.assertEqual(js.build_filter(["dash"], "smoke"), "")
+        self.assertEqual(js.build_filter([], "full"), "")
+        self.assertEqual(js.build_filter(js.packages_in_filter(), "full"), "")
+
     def test_should_run_every_package_when_a_pull_request_changes_these_jobs(self):
         known = js.packages_in_filter()
         self.assertEqual(js.select("pr", True, False, [], [], known), (known, known))

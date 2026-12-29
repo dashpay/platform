@@ -346,6 +346,8 @@ jobs:
           CHANGED: ${{ steps.filter-js.outputs.changes }}
           CHANGED_DIRECT: ${{ steps.filter-js-direct.outputs.changes }}
           EVERY: ${{ steps.plan.outputs.js-everything }}
+          PLATFORM_TEST_SUITE: ${{ steps.plan.outputs.platform-test-suite }}
+          FUNCTIONAL: ${{ steps.plan.outputs.functional }}
         run: python3 .github/scripts/js-packages.py plan
 
   release-scripts:
@@ -434,11 +436,7 @@ jobs:
     uses: ./.github/workflows/tests-build-js.yml
     with:
       rust-x64: ${{ needs.changes.outputs.rust-x64 }}
-      # The end-to-end suites use most packages, so they need them all built.
-      filter: >-
-        ${{ needs.changes.outputs.platform-test-suite == '' &&
-            needs.changes.outputs.functional != 'true' &&
-            needs.changes.outputs.js-build-filter || '' }}
+      filter: ${{ needs.changes.outputs.js-build-filter }}
 
   build-images:
     name: Build Docker images

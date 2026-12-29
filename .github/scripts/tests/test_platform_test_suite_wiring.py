@@ -52,14 +52,15 @@ class PlatformTestSuiteWiringTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn(command, single)
 
-    def test_should_start_both_builds_and_request_the_complete_js_artifact(self):
+    def test_should_start_both_builds_and_forward_the_planned_js_filter(self):
         outputs = block(job("changes"), "outputs", 4)
         self.assertIn("platform-test-suite: ${{ steps.plan.outputs.platform-test-suite }}", outputs)
         js = job("build-js")
         self.assertIn(f"{TIER} != ''", block(js, "if", 4))
-        build_filter = block(js, "filter", 6)
-        self.assertIn(f"{TIER} == '' &&", build_filter)
-        self.assertIn("needs.changes.outputs.js-build-filter || ''", build_filter)
+        planner = job("changes").split("id: js-jobs", 1)[1]
+        self.assertIn("PLATFORM_TEST_SUITE: ${{ steps.plan.outputs.platform-test-suite }}", planner)
+        self.assertIn("FUNCTIONAL: ${{ steps.plan.outputs.functional }}", planner)
+        self.assertEqual(block(js, "filter", 6), "${{ needs.changes.outputs.js-build-filter }}")
         images = job("build-images")
         self.assertIn(f"{TIER} != ''", block(images, "if", 4))
         self.assertRegex(
