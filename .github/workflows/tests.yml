@@ -116,7 +116,7 @@ jobs:
       swift-sdk-changed: ${{ steps.plan.outputs.swift-sdk-changed }}
       swift-schema: ${{ steps.plan.outputs.swift-schema }}
       release-scripts: ${{ steps.plan.outputs.release-scripts }}
-      platform-e2e: ${{ steps.plan.outputs.platform-e2e }}
+      platform-test-suite: ${{ steps.plan.outputs.platform-test-suite }}
       dashmate-e2e: ${{ steps.plan.outputs.dashmate-e2e }}
       functional: ${{ steps.plan.outputs.functional }}
     steps:
@@ -427,7 +427,7 @@ jobs:
       - changes
     if: >-
       needs.changes.outputs.js-packages != '[]' ||
-      needs.changes.outputs.platform-e2e != '' ||
+      needs.changes.outputs.platform-test-suite != '' ||
       needs.changes.outputs.dashmate-e2e != '[]' ||
       needs.changes.outputs.functional == 'true'
     secrets: inherit
@@ -436,7 +436,7 @@ jobs:
       rust-x64: ${{ needs.changes.outputs.rust-x64 }}
       # The end-to-end suites use most packages, so they need them all built.
       filter: >-
-        ${{ needs.changes.outputs.platform-e2e == '' &&
+        ${{ needs.changes.outputs.platform-test-suite == '' &&
             needs.changes.outputs.functional != 'true' &&
             needs.changes.outputs.js-build-filter || '' }}
 
@@ -447,7 +447,7 @@ jobs:
       - changes
     if: >-
       needs.check-secrets.outputs.can_build_images == 'true' &&
-      (needs.changes.outputs.platform-e2e != '' ||
+      (needs.changes.outputs.platform-test-suite != '' ||
        needs.changes.outputs.dashmate-e2e != '[]' ||
        needs.changes.outputs.functional == 'true')
     permissions:
@@ -469,9 +469,9 @@ jobs:
           - name: Dashmate helper
             image_name: dashmate-helper
             target: dashmate-helper
-          - name: Platform E2E
-            image_name: platform-e2e
-            target: platform-e2e
+          - name: Platform Test Suite
+            image_name: platform-test-suite
+            target: platform-test-suite
     uses: ./.github/workflows/tests-build-image.yml
     with:
       name: ${{ matrix.name }}
@@ -677,8 +677,8 @@ jobs:
       needs.build-images.result == 'success'
     uses: ./.github/workflows/tests-single-node.yml
 
-  platform-e2e:
-    name: Platform E2E
+  platform-test-suite:
+    name: Platform Test Suite
     needs:
       - changes
       - build-js
@@ -690,10 +690,10 @@ jobs:
       needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
-      needs.changes.outputs.platform-e2e != ''
-    uses: ./.github/workflows/tests-platform-e2e.yml
+      needs.changes.outputs.platform-test-suite != ''
+    uses: ./.github/workflows/tests-platform-test-suite.yml
     with:
-      tier: ${{ needs.changes.outputs.platform-e2e }}
+      tier: ${{ needs.changes.outputs.platform-test-suite }}
 
   test-functional:
     name: Packages functional tests
@@ -734,7 +734,7 @@ jobs:
       - js-packages
       - js-deps-versions
       - dashmate-e2e-tests
-      - platform-e2e
+      - platform-test-suite
       - test-functional
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.full == 'true' }}
     # The same fork policy as `changes`: this runs the pull request's scripts.
@@ -786,7 +786,7 @@ jobs:
       - js-deps-versions
       - dashmate-e2e-tests
       - single-node-test-suite
-      - platform-e2e
+      - platform-test-suite
       - test-functional
       - record-full-ci
     if: ${{ failure() }}

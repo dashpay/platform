@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
-use platform_e2e::{
+use platform_test_suite::{
     cases,
     config::E2eConfig,
     context::E2eContext,
