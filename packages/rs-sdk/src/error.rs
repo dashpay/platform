@@ -513,6 +513,7 @@ impl Error {
             | Self::NonceOverflow(..)
             | Self::IdentityNonceNotFound(..)
             | Self::DriveInternalError(..)
+            | Self::DriveCheckTxFailed(..)
             | Self::Generic(..)
             | Self::ContextProviderError(..)
             | Self::Cancelled(..)
