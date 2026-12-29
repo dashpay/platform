@@ -253,6 +253,9 @@ impl From<SdkError> for WasmSdkError {
         // of the SDK's node-health retryability, even after retry exhaustion.
         let retriable = err.can_retry() || err.is_quorum_source_unavailable();
         let witnesses_forbidden = err.is_witnesses_forbidden();
+        // A bare refusal carries its receipt through `From<StateTransitionBroadcastError>`; the
+        // unconfirmed and retry-exhaustion envelopes around one are not converted through it, so
+        // the receipt is read through them here, with the SDK's own accessor
         let refusal_receipt = err.refusal_receipt().copied().map(Into::into);
         let refusal_state_around_block = err.refusal_state_around_block().cloned().map(Box::new);
         let result_unconfirmed = err.is_state_transition_result_unconfirmed();
@@ -502,6 +505,8 @@ impl From<ProtocolError> for WasmSdkError {
     }
 }
 
+/// The refusal as JavaScript sees it, with its receipt when the SDK verified one
+/// (`StateTransitionBroadcastError::receipt`).
 impl From<StateTransitionBroadcastError> for WasmSdkError {
     fn from(err: StateTransitionBroadcastError) -> Self {
         Self {
@@ -510,6 +515,7 @@ impl From<StateTransitionBroadcastError> for WasmSdkError {
                 .as_ref()
                 .and_then(DocumentActionNotPermittedWasm::of)
                 .map(Box::new),
+            refusal_receipt: err.receipt.map(Into::into),
             ..Self::new(
                 WasmSdkErrorKind::StateTransitionBroadcastError,
                 err.to_string(),
@@ -1289,9 +1295,9 @@ mod tests {
         assert_eq!(error.code(), 40132);
     }
 
-    /// The receipt of a refusal Platform charged for in block 42, code 41107.
-    fn proved_refusal() -> SdkError {
-        SdkError::from(StateTransitionBroadcastError {
+    /// A refusal Platform charged for in block 42, code 41107, with its receipt.
+    fn proved_broadcast_error() -> StateTransitionBroadcastError {
+        StateTransitionBroadcastError {
             code: 41107,
             message: "refused".to_string(),
             cause: Some(contract_user_banned()),
@@ -1303,7 +1309,11 @@ mod tests {
                 },
             ),
             state_around_block: None,
-        })
+        }
+    }
+
+    fn proved_refusal() -> SdkError {
+        SdkError::from(proved_broadcast_error())
     }
 
     fn proved_receipt() -> VerifiedTransactionReceiptWasm {
@@ -1322,6 +1332,7 @@ mod tests {
     fn should_pass_the_refusal_receipt_on_with_the_sdks_classification() {
         for settled in [
             WasmSdkError::from(proved_refusal()),
+            WasmSdkError::from(proved_broadcast_error()),
             WasmSdkError::with_context("Failed to put", proved_refusal()),
             WasmSdkError::broadcast_and_wait(proved_refusal()),
         ] {
@@ -1381,15 +1392,16 @@ mod tests {
         }
     }
 
-    /// [`proved_refusal`] with the state around its block.
-    fn proved_refusal_with_pair() -> SdkError {
-        let SdkError::StateTransitionBroadcastError(refusal) = proved_refusal() else {
-            unreachable!("a refusal")
-        };
-        SdkError::from(StateTransitionBroadcastError {
+    /// [`proved_broadcast_error`] with the state around its block.
+    fn proved_broadcast_error_with_pair() -> StateTransitionBroadcastError {
+        StateTransitionBroadcastError {
             state_around_block: Some(Box::new(pair())),
-            ..refusal
-        })
+            ..proved_broadcast_error()
+        }
+    }
+
+    fn proved_refusal_with_pair() -> SdkError {
+        SdkError::from(proved_broadcast_error_with_pair())
     }
 
     /// The state around a refusal's block is kept beside its receipt however the call converted

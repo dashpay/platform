@@ -144,7 +144,10 @@ internal data class ErrorInfo(
          * also holds when the wrapped error is `maybeSent`. A record whose
          * ids are not base58 text (Rust writes only base58) crosses as
          * `null` rather than failing the rejection: `batchMayStillExecute`
-         * always crosses.
+         * always crosses. The receipt a [BatchError.Refused] or
+         * [BatchError.MissingDetail] carries crosses as `refusalReceipt`;
+         * every other batch error, and one of those without a receipt,
+         * crosses none.
          */
         fun ofBatch(error: BatchError, underlying: DashSdkError, mayStillExecute: Boolean): ErrorInfo {
             val intent = try {
@@ -152,7 +155,16 @@ internal data class ErrorInfo(
             } catch (_: BridgeException) {
                 null
             }
-            return ofSdkError(underlying).copy(batchIntent = intent, batchMayStillExecute = mayStillExecute)
+            val receipt = when (error) {
+                is BatchError.Refused -> error.refusal.receipt
+                is BatchError.MissingDetail -> error.receipt
+                else -> null
+            }
+            return ofSdkError(underlying).copy(
+                batchIntent = intent,
+                batchMayStillExecute = mayStillExecute,
+                refusalReceipt = receipt?.let(::refusalReceipt),
+            )
         }
 
         private fun documentActionNotPermitted(refusal: DocumentActionNotPermitted): Map<String, Any?>? {

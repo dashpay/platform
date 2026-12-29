@@ -632,8 +632,9 @@ export interface HeldAssetLock {
  * transition the SDK sent, refused with the nonzero `code`, and `gasUsed` is
  * the fee in credits that block's result records for it (storage, processing
  * and archive fee, before storage refunds; any part of the processing fee the
- * payer's balance could not cover is left out). iOS
- * `PlatformConsensusError.receipt`, Android `DashSdkError.refusalReceipt`.
+ * payer's balance could not cover is left out). iOS `SDKError.refusalReceipt`
+ * (or a batch error's receipt), Android `DashSdkError.refusalReceipt` (or a
+ * batch error's receipt).
  */
 export interface RefusalReceipt {
   /** The height of the block that holds the refused transition. */
@@ -740,12 +741,13 @@ export interface DashSdkErrorInfo {
    * The verified receipt of the refusal, forwarded unchanged from the SDK
    * error, `null` when it carries none. It settles nothing on its own: on a
    * settled refusal it comes with `consensusCode`, and on an unconfirmed
-   * outcome (Android only: the Swift SDK carries no receipt for one) the
-   * outcome stays unconfirmed, receipt or not, and the original operation has
-   * to be reconciled. Only `sdk` errors of calls the Rust SDK sends itself
-   * carry one; wallet calls do not yet. Optional here only so that an error
-   * object built without it still type-checks: read a missing value as
-   * `null`. `DashSdkError.refusalReceipt` is never missing.
+   * outcome (`sdk` code 11) the outcome stays unconfirmed, receipt or not, and
+   * the original operation has to be reconciled. `sdk` errors of calls the
+   * Rust SDK sends itself carry one, and so does a refused batch (a `wallet`
+   * error with `batchIntent`, from the batch's own receipt); other wallet
+   * calls do not yet. Optional here only so that an error object built
+   * without it still type-checks: read a missing value as `null`.
+   * `DashSdkError.refusalReceipt` is never missing.
    */
   refusalReceipt?: RefusalReceipt | null;
   /**

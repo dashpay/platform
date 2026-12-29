@@ -487,6 +487,33 @@ class ErrorInfoTest {
         assertEquals(40722, info.consensusCode)
     }
 
+    /**
+     * The receipt a refused batch carries crosses as `refusalReceipt`, for a
+     * refusal with its consensus detail and for one without; a batch error
+     * without a receipt, and any other batch error, crosses none.
+     */
+    @Test
+    fun shouldPassTheReceiptOfARefusedBatchOn() {
+        val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
+        val crossed = mapOf("blockHeight" to "42", "code" to 40722.0, "gasUsed" to "1200")
+        val hints = BatchRefusal.Hints(40722u, "state", "refused", 1u)
+        val underlying = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, NOT_SENT, false),
+        )
+        fun info(error: BatchError) = ErrorInfo.of(batchException(error, underlying))
+
+        val refused = info(BatchError.Refused(BatchRefusal(receipt, true, hints), unresolved))
+        assertEquals(crossed, refused.refusalReceipt)
+        assertEquals(crossed, refused.toMap()["refusalReceipt"])
+        assertEquals(
+            crossed,
+            info(BatchError.MissingDetail(40722u, "refused", 1u, receipt, true, unresolved)).refusalReceipt,
+        )
+        assertNull(info(BatchError.Refused(BatchRefusal(null, false, hints), unresolved)).refusalReceipt)
+        assertNull(info(BatchError.MissingDetail(40722u, "refused", null, null, false, null)).refusalReceipt)
+        assertNull(info(BatchError.FailedAfterSigning("timeout", unresolved)).refusalReceipt)
+    }
+
     /** Every other error says nothing about a batch. */
     @Test
     fun shouldLeaveTheBatchFieldsNullForAnyOtherError() {
