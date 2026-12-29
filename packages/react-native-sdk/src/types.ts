@@ -653,7 +653,7 @@ export interface RefusalReceipt {
  * shapes of `BatchStateBeforeBlock` with its own block's `metadata`. The pair
  * shows what the block changed in those keys, the other transitions of that
  * block included; the cost of the refusal alone is the receipt's `gasUsed`.
- * iOS `PlatformConsensusError.stateAroundBlock`, Android
+ * iOS `SDKError.refusalStateAroundBlock`, Android
  * `DashSdkError.refusalStateAroundBlock`.
  */
 export interface RefusalStateAroundBlock {
@@ -754,8 +754,8 @@ export interface DashSdkErrorInfo {
    * The verified state around the refusal's block, forwarded unchanged from
    * the SDK error, `null` when it carries none. It comes only with
    * `refusalReceipt`, and settles nothing either: an unconfirmed outcome
-   * stays unconfirmed (Android only: the Swift SDK carries neither for one).
-   * `null` when the node sent no pair, which is an ordinary answer. Optional
+   * (`sdk` code 11) stays unconfirmed, pair or not. A refused batch carries
+   * none. `null` when the node sent no pair, which is an ordinary answer. Optional
    * here only so that an error object built without it still type-checks:
    * read a missing value as `null`. `DashSdkError.refusalStateAroundBlock` is
    * never missing.

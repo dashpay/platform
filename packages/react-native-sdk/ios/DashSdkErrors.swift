@@ -78,6 +78,7 @@ enum DashSdkErrors {
                 delivery: nil,
                 retryable: false,
                 refusalReceipt: error.refusalReceipt,
+                refusalStateAroundBlock: error.refusalStateAroundBlock,
                 message: error.localizedDescription
             )
         case let error as WalletStorageError:
@@ -194,6 +195,7 @@ enum DashSdkErrors {
         retryable: Bool,
         platformRefusal: Bool = false,
         refusalReceipt receipt: VerifiedTransactionReceipt? = nil,
+        refusalStateAroundBlock stateAroundBlock: RefusalStateAroundBlock? = nil,
         message: String
     ) -> [String: Any] {
         [
@@ -208,9 +210,8 @@ enum DashSdkErrors {
             "retryable": retryable,
             "platformRefusal": platformRefusal,
             "refusalReceipt": DashSdkMarshal.orNull(refusalReceipt(receipt)),
-            // The Swift SDK carries the pair, as the receipt, only with a settled refusal
             "refusalStateAroundBlock": DashSdkMarshal.orNull(
-                consensus?.stateAroundBlock.map(DashSdkBatchMarshal.refusalStateAroundBlock)),
+                stateAroundBlock.map(DashSdkBatchMarshal.refusalStateAroundBlock)),
             "message": message,
             "batchIntent": NSNull(),
             "batchMayStillExecute": NSNull(),
