@@ -25,7 +25,7 @@ pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
-use crate::drive::document::cost::writes::{document_writes, RankingRow, Write};
+use crate::drive::document::cost::writes::{document_writes, Write};
 use crate::drive::document::expiration::pricing::{
     document_expiration_cleanup_fee, document_ttl_credit_per_byte,
 };
@@ -494,15 +494,6 @@ fn time_window_queue_entry_bytes(
     )))
 }
 
-/// Whether the element of `write` is the entry `entry_key` of the tree at `entry_path`, or
-/// is under it.
-fn is_at_or_under(write: &Write, entry_path: &[Vec<u8>], entry_key: &[u8]) -> bool {
-    write
-        .path
-        .strip_prefix(entry_path)
-        .is_some_and(|below| below.first().unwrap_or(&write.key) == entry_key)
-}
-
 /// What the insert prepays for the removal of the trees it creates under time windows with
 /// a `ttl` once they expire, and of the queue entry of each window it creates (protocol
 /// version 16, `Drive::add_time_range_ttl_write_operations`): the fee schedule's cost per
@@ -527,10 +518,20 @@ fn time_window_cleanup(
             .saturating_mul(levels)
             .saturating_add(schedule.cleanup_processing_cost_per_tree)
     };
-    let ranking_rows: Vec<(&Write, &RankingRow)> = writes
-        .iter()
-        .filter_map(|write| write.ranking.as_ref().map(|row| (write, row)))
-        .collect();
+    // How many rankings hold a row for a group, by the type its tree is under and its path.
+    let mut rankings_of_groups: BTreeMap<&Option<String>, BTreeMap<Vec<Vec<u8>>, u64>> =
+        BTreeMap::new();
+    for write in writes {
+        if let Some(row) = &write.ranking {
+            let mut group = row.entry_path.clone();
+            group.push(row.entry_key.clone());
+            *rankings_of_groups
+                .entry(&write.referring_type)
+                .or_default()
+                .entry(group)
+                .or_default() += 1;
+        }
+    }
     for (write, known) in writes.iter().zip(known.iter().copied()) {
         if !write.ephemeral
             || !matches!(write.element, PricedElement::Tree { .. })
@@ -540,13 +541,15 @@ fn time_window_cleanup(
         }
         let mut credits = removal(DOCUMENT_TYPE_PATH_LEVELS + write.path.len() as u64);
         // Every ranking that holds a row for the group the tree is or is under.
-        let rankings = ranking_rows
-            .iter()
-            .filter(|(row_write, row)| {
-                row_write.referring_type == write.referring_type
-                    && is_at_or_under(write, &row.entry_path, &row.entry_key)
-            })
-            .count() as u64;
+        let rankings = rankings_of_groups
+            .get(&write.referring_type)
+            .map_or(0, |groups| {
+                let mut tree = write.path.clone();
+                tree.push(write.key.clone());
+                (1..=tree.len())
+                    .filter_map(|levels| groups.get(&tree[..levels]))
+                    .sum()
+            });
         credits = credits.saturating_add(
             schedule
                 .cleanup_processing_cost_per_ranking

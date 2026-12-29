@@ -864,12 +864,15 @@ fn layouts_of_large_windows() -> Vec<(&'static str, bool, IndexKeywords)> {
 /// created, so the price is sized for a large window: at 2,000 groups it covers every kind
 /// of index with room to spare.
 ///
-/// What the fee schedule prices these removals at is held to what it was when the prices were
-/// set. When that fails, the price of a large window moved too: run the ignored tests below,
-/// set `FEE_TIME_RANGE_TTL_VERSION1` from them, then the numbers here.
+/// Five kinds are held to [`CALIBRATION`] as well: what the fee schedule prices their removals
+/// at here to what it was when the prices were set, and what a group prepays to the price of a
+/// removal in a window of a million groups. When it fails, the price of a large window may
+/// have moved too: run the ignored tests below, set `FEE_TIME_RANGE_TTL_VERSION1` from them,
+/// then the numbers of [`CALIBRATION`].
 #[test]
 fn should_prepay_what_the_removals_of_a_window_of_2000_groups_are_priced_at() {
     let platform_version = PlatformVersion::latest();
+    let mut calibrated_layouts = 0;
     for (name, deep, aggregates) in layouts_of_large_windows() {
         let (prepaid, priced) =
             prepaid_and_priced_removal_of_a_group(&aggregates, deep, 2_000, platform_version);
@@ -878,20 +881,42 @@ fn should_prepay_what_the_removals_of_a_window_of_2000_groups_are_priced_at() {
             "{name}: the {prepaid} a group prepays are a third above the {priced} the fee \
              schedule prices its removal at"
         );
-        let calibrated: Credits = match name {
-            "plain" => 2_085_346,
-            "rangeAverageable" => 2_572_998,
-            "rankedAverageable" => 5_973_897,
-            "rankedByAll" => 11_616_396,
-            "rankedAtFirst" => 9_276_096,
-            _ => continue,
+        let Some((_, at_2000_groups, at_a_million_groups)) =
+            CALIBRATION.iter().find(|(layout, _, _)| *layout == name)
+        else {
+            continue;
         };
+        calibrated_layouts += 1;
         assert!(
-            priced.abs_diff(calibrated) * 50 <= calibrated,
+            priced.abs_diff(*at_2000_groups) * 50 <= *at_2000_groups,
             "{name}: the removal of a group is priced at {priced}, more than 2% from the \
-             {calibrated} it was when the prices were set"
+             {at_2000_groups} it was when the prices were set"
         );
+        assert_covers_within_half(name, prepaid, *at_a_million_groups);
     }
+    assert_eq!(
+        calibrated_layouts,
+        CALIBRATION.len(),
+        "every calibrated layout is checked"
+    );
+}
+
+/// What the removal of a group was priced at when `FEE_TIME_RANGE_TTL_VERSION1` was set, by
+/// layout: in a window of 2,000 groups and in one of a million.
+const CALIBRATION: [(&str, Credits, Credits); 5] = [
+    ("plain", 2_085_346, 3_220_887),
+    ("rangeAverageable", 2_572_998, 4_159_730),
+    ("rankedAverageable", 5_973_897, 10_278_865),
+    ("rankedByAll", 11_616_396, 20_667_286),
+    ("rankedAtFirst", 9_276_096, 16_226_554),
+];
+
+/// What a group prepays covers what its removal is priced at, and stays within half above it.
+fn assert_covers_within_half(layout: &str, prepaid: Credits, priced: Credits) {
+    assert!(
+        prepaid >= priced && prepaid * 2 < priced * 3,
+        "{layout}: a group prepays {prepaid}, the fee schedule prices its removal at {priced}"
+    );
 }
 
 /// The size `FEE_TIME_RANGE_TTL_VERSION1` is set at: what a group prepays covers the price of
@@ -908,10 +933,7 @@ fn assert_prepays_the_removals_of_a_window_of_a_million_groups(layout: &str) {
         PlatformVersion::latest(),
     );
     println!("{layout}: a group prepays {prepaid}, its removal is priced at {priced}");
-    assert!(
-        prepaid >= priced && prepaid * 2 < priced * 3,
-        "{layout}: a group prepays {prepaid}, the fee schedule prices its removal at {priced}"
-    );
+    assert_covers_within_half(layout, prepaid, priced);
 }
 
 // Run these when the fee schedule or what a removal does changes.
@@ -946,6 +968,29 @@ fn should_prepay_the_removals_of_a_window_of_a_million_groups_ranked_by_an_earli
     assert_prepays_the_removals_of_a_window_of_a_million_groups("rankedAtFirst");
 }
 
+/// What the cost estimate a client is given names as prepaid for the removal of the trees and
+/// queue entries that creating `document` creates.
+fn estimated_removal(
+    contract: &DataContract,
+    document: &Document,
+    platform_version: &PlatformVersion,
+) -> Credits {
+    document_create_cost(
+        contract,
+        contract.document_type_for_name("post").expect("post"),
+        document,
+        &CostAssumptions::new(platform_version),
+        platform_version,
+    )
+    .expect("the cost is estimated")
+    .processing
+    .into_iter()
+    .find(|part| part.code == "timeWindowCleanup")
+    .expect("the estimate names the prepaid removal")
+    .credits
+    .new_values
+}
+
 /// The estimate a client is given names the same prepaid removal as the write is charged,
 /// under a ranked index too.
 #[test]
@@ -963,20 +1008,7 @@ fn should_estimate_the_prepaid_removal_a_write_under_a_ranked_index_is_charged()
         let mut document = windowed_document(document_type, 1, FILLED_AT, "first");
         document.set("amount", Value::U64(5));
         let prepaid = prepaid_removal(&drive, &contract, &document, false, platform_version);
-        let estimated = document_create_cost(
-            &contract,
-            document_type,
-            &document,
-            &CostAssumptions::new(platform_version),
-            platform_version,
-        )
-        .expect("the cost is estimated")
-        .processing
-        .into_iter()
-        .find(|part| part.code == "timeWindowCleanup")
-        .expect("the estimate names the prepaid removal")
-        .credits
-        .new_values;
+        let estimated = estimated_removal(&contract, &document, platform_version);
         assert_eq!(estimated, prepaid, "{name}");
         // In each window: the window, the tree of the first property, the value tree of
         // its group, the tree of the second property in it, the value tree of its group
@@ -1334,6 +1366,11 @@ fn should_prepay_the_rankings_of_a_property_for_the_trees_of_another_index_under
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     apply_contract(&drive, &contract, platform_version);
     let first = windowed_document(document_type, 1, FILLED_AT, "first");
+    assert_eq!(
+        estimated_removal(&contract, &first, platform_version),
+        prepaid_removal(&drive, &contract, &first, false, platform_version),
+        "the estimate names what the first document of a window is charged"
+    );
     create_document(&drive, &contract, &first, true, None, platform_version);
     // A new group: its value tree and reference tree, and for the plain index the tree of the
     // second property, the value tree of its group there and that tree's reference tree.
