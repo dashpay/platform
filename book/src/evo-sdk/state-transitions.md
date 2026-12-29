@@ -349,7 +349,7 @@ that touched the same keys is part of it. Pass `{ proveStateBeforeBlock: false }
 in the settings of a wait to not ask for it.
 
 `waitForStateTransitionResult(stateTransitionHash)` is a separate status lookup.
-It does not authenticate a returned proof, so use a full-transition wait when
+Its answer is the node's word, with no proof, so use a full-transition wait when
 the application needs verified results.
 
 ## Nonces

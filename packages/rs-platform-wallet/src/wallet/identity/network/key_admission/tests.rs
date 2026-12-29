@@ -496,11 +496,12 @@ async fn should_check_temporary_bounds_before_funding_registration() {
             .unwrap();
     sdk.mock_verified_block_time(now).unwrap();
     let master = post_quantum_master();
+    // An ECDSA_P384 key above MEDIUM may be registered only with an expiry: a temporary key.
     let session = key(
         1,
-        KeyType::ECDSA_SECP256K1,
+        KeyType::ECDSA_P384,
         SecurityLevel::HIGH,
-        secp256k1_point(1),
+        ecdsa_p384::public_key_from_private_key(&[1; 48]).unwrap(),
     );
     let valid = session.clone().with_limits(Some(100), Some(latest));
     refuse_keys_the_network_refuses_now(&sdk, [&master, &valid])
@@ -554,7 +555,19 @@ async fn should_check_temporary_bounds_before_funding_registration() {
         "is a temporary key and must expire at 2027-01-29 08:00:00.000 UTC at the latest, not \
          2027-01-29 08:00:00.001 UTC"
     ));
-    refuse_keys_the_network_refuses_now(&sdk_at(15, Some(15)), [&secp256k1_master(), &late])
+    // A secp256k1 key is no temporary key: neither bound holds it, before protocol version 16
+    // or from it.
+    let secp256k1 = key(
+        1,
+        KeyType::ECDSA_SECP256K1,
+        SecurityLevel::HIGH,
+        secp256k1_point(1),
+    )
+    .with_limits(None, Some(latest + 1));
+    refuse_keys_the_network_refuses_now(&sdk_at(15, Some(15)), [&secp256k1_master(), &secp256k1])
+        .await
+        .unwrap();
+    refuse_keys_the_network_refuses_now(&sdk, [&master, &secp256k1])
         .await
         .unwrap();
 }
