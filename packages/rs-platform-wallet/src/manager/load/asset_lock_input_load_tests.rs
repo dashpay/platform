@@ -1010,6 +1010,31 @@ async fn should_store_the_coins_of_every_linked_lock_with_the_first_news_of_one(
     }
 }
 
+/// The block of the coin a replayed lock took. A store keeps that coin as spent, because the wallet
+/// does not credit it, so it needs the lock's change in the same write: the next load does not apply
+/// a lock whose input is spent.
+#[tokio::test]
+async fn should_store_the_coins_of_a_replayed_lock_with_the_block_of_the_coin_it_took() {
+    let (mut host, coins) = Host::holding(1).await;
+    let change = host.change_address();
+    let send = transaction_spending(coins[0], &[change], COIN - FEE);
+    host.ctx
+        .check_transaction(&send, TransactionContext::Mempool)
+        .await;
+    let coin = OutPoint::new(send.txid(), 0);
+    let lock = host.lock_spending(&[coin], COIN - FEE, 0);
+    host.locks = vec![row(&lock, AssetLockStatus::Broadcast)];
+    let loaded = host.load().await;
+    assert_eq!(loaded.outpoints().await, [change_of(&lock)]);
+
+    loaded.mine(&send, 200).await;
+
+    let core = loaded.first_stored_transaction().await;
+    assert!(core.records.iter().any(|record| record.txid == send.txid()));
+    assert!(outpoints_of(&core.spent_utxos).contains(&coin));
+    assert_eq!(outpoints_of(&core.new_utxos), [change_of(&lock)]);
+}
+
 #[tokio::test]
 async fn should_free_the_inputs_once_the_row_is_gone() {
     let (mut host, coins) = Host::holding(1).await;
