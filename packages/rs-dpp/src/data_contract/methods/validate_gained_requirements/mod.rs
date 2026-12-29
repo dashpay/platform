@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::prelude::DataContract;
 use crate::validation::SimpleConsensusValidationResult;
@@ -15,6 +16,9 @@ impl DataContract {
     /// type the contract has (see
     /// [`DocumentTypeRef::first_unmeetable_gained_requirement`](crate::data_contract::document_type::DocumentTypeRef)).
     /// A `$defs` definition no type reaches is judged when a type gains a `$ref` to it.
+    ///
+    /// From protocol version 18 on it also refuses a gained document type with a `ttl` one document of
+    /// which would take a block too long to delete (`InvalidContractStructure`).
     ///
     /// An object the contract has keeps its lists as they were (document type
     /// `validate_update` 2), so a contract stored before the rule stays updatable whatever its
@@ -47,9 +51,10 @@ impl DataContract {
             None => Ok(SimpleConsensusValidationResult::new()),
             Some(0) => Ok(self.validate_gained_requirements_v0(stored, platform_version)),
             Some(1) => self.validate_gained_requirements_v1(stored, platform_version),
+            Some(2) => self.validate_gained_requirements_v2(stored, platform_version),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_gained_requirements".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             }),
         }

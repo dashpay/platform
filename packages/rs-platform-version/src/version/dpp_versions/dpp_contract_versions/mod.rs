@@ -1,5 +1,6 @@
 use versioned_feature_core::{FeatureVersion, FeatureVersionBounds, OptionalFeatureVersion};
 pub mod v1;
+pub mod v10;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -111,7 +112,9 @@ pub struct DataContractMethodVersions {
     /// differs from what its lists name. Contract registration and update run it on the
     /// contract they would store. `None` on versions that predate the rule: the method refuses
     /// nothing there. 1 (protocol version 16) reads the lists of a contract held as typed
-    /// definitions from them, and those of a contract held as schemas as generation 0 does.
+    /// definitions from them, and those of a contract held as schemas as generation 0 does. 2
+    /// (protocol version 18) also holds one document of a gained type with a `ttl` to
+    /// `max_document_expiration_weight_per_document`.
     pub validate_gained_requirements: OptionalFeatureVersion,
     /// `DataContract::validate_compiled_size`: the sizes a contract registration, a contract
     /// update and a token configuration update hold the contract they would store to. 0 refuses

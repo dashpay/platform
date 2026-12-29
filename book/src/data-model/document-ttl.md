@@ -42,7 +42,10 @@ the document in place.
   each overlapping window and for each value of an indexed list. So a batch of ten documents
   fits if each weighs 32: ten indexes of three properties are 30 levels. With two indexes of ten
   properties in 7 overlapping windows, a document weighs 141, and a batch holds two of them.
-- From protocol version 18 on whoever
+- From protocol version 18 on one document of such a type may weigh at most 512
+  (`max_document_expiration_weight_per_document`), as a block deletes it whole. A contract that
+  is registered with a type over that is refused, and so is an update that adds one. A type that
+  the contract had before stays as it is, and its owner can still update the contract. Whoever
   writes a document counts 600 microseconds for each unit of its weight towards the room of its
   order (`OrderCosts::expiring_weight`), so over some blocks no more documents come than these can delete.
   A replacement counts all that the document weighs afterwards.

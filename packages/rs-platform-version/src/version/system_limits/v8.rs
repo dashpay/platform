@@ -19,6 +19,9 @@ use crate::version::system_limits::SystemLimits;
 /// * The end of a block deletes expired documents up to a weight of 320 instead of 1,024
 ///   (`max_document_expiration_weight_per_block`). What a document weighs counts when it is written
 ///   (`OrderCosts::expiring_weight`), so no more can come.
+/// * One document of a type with a `ttl` weighs at most 512, if the type is new
+///   (`max_document_expiration_weight_per_document`, `None` before). That is seven indexes of three
+///   properties over 24 windows each.
 pub const SYSTEM_LIMITS_V8: SystemLimits = SystemLimits {
     max_time_range_ttl_drops_per_block: Some(256), // changed: fewer in each of more blocks
     max_time_range_ttl_drops_per_late_block: Some(512), // changed: more when the oldest window is late
@@ -27,5 +30,6 @@ pub const SYSTEM_LIMITS_V8: SystemLimits = SystemLimits {
     max_expiring_trees_per_transition: Some(5_316), // changed: no batch creates more of these than one document can
     max_expiring_trees_in_each_long_turn: Some(900), // changed: what creates more has fewer turns
     max_document_expiration_weight_per_block: 320,  // changed: fewer in each of more blocks
+    max_document_expiration_weight_per_document: Some(512), // changed: one deletion takes a part of a block
     ..SYSTEM_LIMITS_V7
 };

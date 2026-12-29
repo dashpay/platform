@@ -774,6 +774,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_document_ttl_seconds: None,
         max_document_expirations_per_block: 0,
         max_document_expiration_weight_per_block: 0,
+        max_document_expiration_weight_per_document: None, // read only from protocol version 18
         max_contested_summed_value_magnitude: None,
         max_expiring_signed_summed_value_magnitude: None,
         max_summed_value_magnitude_without_type_total: None,

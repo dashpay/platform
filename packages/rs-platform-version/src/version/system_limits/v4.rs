@@ -266,6 +266,7 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_document_ttl_seconds: Some(31_536_000), // document ttl (new in v14): one year of 365 days
     max_document_expirations_per_block: 128, // document ttl (new in v14): expired documents deleted per block
     max_document_expiration_weight_per_block: 1_024, // document ttl (new in v14): deleted documents plus their index levels per block
+    max_document_expiration_weight_per_document: None, // read only from protocol version 18
     max_contested_summed_value_magnitude: Some(1 << 27), // contested summed types (new in v14): values within ±2^27
     max_expiring_signed_summed_value_magnitude: Some(1 << 27), // expiring summed types (new in v14): values within ±2^27 unless never negative
     max_summed_value_magnitude_without_type_total: None,       // read from protocol version 15

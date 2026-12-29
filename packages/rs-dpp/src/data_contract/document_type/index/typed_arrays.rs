@@ -40,6 +40,27 @@ impl Index {
             .map(|typed_array| (position, typed_array.max_items))
     }
 
+    /// The most levels one document writes in this index: one for each property, and those from the
+    /// typed array on once for each of its elements, in each window that holds the document.
+    pub fn levels_per_document(
+        &self,
+        flattened_properties: &IndexMap<String, DocumentProperty>,
+    ) -> u64 {
+        let properties = self.properties.len() as u64;
+        let levels = match self.indexed_array_fan_out(flattened_properties) {
+            Some((position, max_items)) => {
+                let above = position as u64;
+                above.saturating_add(
+                    properties
+                        .saturating_sub(above)
+                        .saturating_mul(u64::from(max_items.max(1))),
+                )
+            }
+            None => properties,
+        };
+        levels.saturating_mul(self.windows_per_document())
+    }
+
     /// The most entries one document writes in this index: one, times its windows, times the
     /// `maxItems` of the typed array it keys its documents by.
     pub fn entries_per_document(
