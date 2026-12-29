@@ -232,6 +232,11 @@ reported one. It does not change how the error is classified: a batch, a data
 contract create or update, an identity update, a key limits update, a contract
 moderation or a contract fee claim settles as Platform's refusal, and any other
 kind stays `Error::StateTransitionResultUnconfirmed` with the receipt inside it.
+A wait after a separate broadcast (`wait_for_outcome`, `wait_for_response`,
+`wait_for_affected_state` and `Sdk::wait_for_raw_outcome_in_version`) settles a
+refusal the same way, through the same `settle_refusal`, so the two paths never
+classify one refusal differently. Its other failures are returned as the wait
+ended with them, as before.
 
 ### The Wait Mechanism
 

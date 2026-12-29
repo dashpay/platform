@@ -516,8 +516,14 @@ async fn should_move_to_another_node_when_a_v1_answer_reports_a_failed_proof() {
         .wait_for_outcome(&sdk, AffectedState, Some(settings))
         .await
         .expect_err("refused");
+    // A credit transfer's refusal stays unconfirmed, the node's refusal inside
     assert!(
-        matches!(&affected, Error::StateTransitionBroadcastError(error) if error.code == cause.code()),
+        matches!(
+            &affected,
+            Error::StateTransitionResultUnconfirmed(inner)
+                if matches!(inner.as_ref(), Error::StateTransitionBroadcastError(error)
+                    if error.code == cause.code())
+        ),
         "{affected:?}"
     );
 }

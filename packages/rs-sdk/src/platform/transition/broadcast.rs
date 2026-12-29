@@ -487,6 +487,17 @@ pub trait BroadcastStateTransition {
     async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error>;
 
     /// Wait for a submission with the weakest acceptable guarantee.
+    ///
+    /// A refusal the wait reports is settled as
+    /// [`broadcast_and_wait_for_outcome`](Self::broadcast_and_wait_for_outcome) settles it:
+    /// Platform's refusal ([`Error::StateTransitionBroadcastError`], with its receipt) only
+    /// for a batch, a data contract create or update, an identity update, a key limits update,
+    /// a contract moderation or a contract fee claim that a verified receipt proves refused,
+    /// read from the proved block when the answer carried none; any other refusal is
+    /// [`Error::StateTransitionResultUnconfirmed`], with the receipt the answer carried inside
+    /// ([`Error::refusal_receipt`]). Any other failure is returned as the wait ended with it.
+    /// Every wait of this trait for an earlier send (`wait_for_response`,
+    /// `wait_for_affected_state` and their forms) goes through this.
     async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
@@ -772,7 +783,8 @@ impl Sdk {
 
     /// Wait on a retained transaction ID using its construction version for
     /// decoding and request selection. The proof still authenticates its own
-    /// producer version under the SDK's current verification rules.
+    /// producer version under the SDK's current verification rules. A refusal is
+    /// settled as [`BroadcastStateTransition::wait_for_outcome`] settles it.
     pub async fn wait_for_raw_outcome_in_version(
         &self,
         raw: &RawStateTransition,
@@ -781,12 +793,17 @@ impl Sdk {
         platform_version: &PlatformVersion,
     ) -> Result<StateTransitionWaitResult, Error> {
         let transition = decode_submission(raw, platform_version)?;
-        let policy = WaitPolicy::new(require, platform_version);
         TransitionSubmission::from_request(
             &transition,
             raw.broadcast_request_for_state_transition()?,
         )
-        .wait_verified(self, settings, policy)
+        .wait_settling_refusal(
+            self,
+            require,
+            settings,
+            platform_version,
+            SentBy::EarlierCall,
+        )
         .await
     }
 
@@ -859,6 +876,19 @@ pub(super) async fn broadcast_and_wait_at(
         .await
 }
 
+/// Who sent the transition a wait reads the result of, which decides how the wait's failures
+/// other than a refusal read. A refusal reads the same either way: it is settled by
+/// [`TransitionSubmission::settle_refusal`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SentBy {
+    /// The call that waits sent the transition itself, so every failure of the wait leaves the
+    /// submission unconfirmed: the send may have reached a node.
+    ThisCall,
+    /// The caller sent it before, in another call. A failure that is not a refusal is returned
+    /// as the wait ended with it, as such a wait always returned it.
+    EarlierCall,
+}
+
 impl TransitionSubmission<'_> {
     async fn wait_after_send(
         &self,
@@ -866,6 +896,26 @@ impl TransitionSubmission<'_> {
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
         platform_version: &PlatformVersion,
+    ) -> Result<StateTransitionWaitResult, Error> {
+        self.wait_settling_refusal(sdk, require, settings, platform_version, SentBy::ThisCall)
+            .await
+    }
+
+    /// Wait for the result of this submission, sent by `sent_by`, with what `require` asks of
+    /// it. A refusal the wait reports is settled as [`Self::settle_refusal`] settles it, with
+    /// its receipt, whoever sent the transition, so a wait after a separate broadcast and a
+    /// combined broadcast and wait return the same refusal alike.
+    ///
+    /// A strict V1 wait whose refusal nothing proved returns [`unproved_refusal`]: unconfirmed
+    /// when this call sent the transition, as it is on its own otherwise, like every other
+    /// failure of a wait for an earlier send.
+    async fn wait_settling_refusal(
+        &self,
+        sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+        platform_version: &PlatformVersion,
+        sent_by: SentBy,
     ) -> Result<StateTransitionWaitResult, Error> {
         let policy = WaitPolicy::new(require, platform_version);
         // The wait hands back a refusal as the node reported it, with its receipt when the
@@ -889,7 +939,7 @@ impl TransitionSubmission<'_> {
                             Ok(wait)
                         }
                         // Missing execution evidence leaves the submission unconfirmed.
-                        Err(error) => Err(self.wait_failure(sdk, settings, error).await),
+                        Err(error) => Err(self.failure_of(sdk, settings, error, sent_by).await),
                     },
                     AffectedState => {
                         if wait.is_execution_proved() {
@@ -900,7 +950,7 @@ impl TransitionSubmission<'_> {
                 };
             }
             Err(SendWaitError::Failed(error)) => {
-                return Err(self.wait_failure(sdk, settings, error).await)
+                return Err(self.failure_of(sdk, settings, error, sent_by).await)
             }
             Err(SendWaitError::Refused(refusal)) => refusal,
         };
@@ -920,11 +970,33 @@ impl TransitionSubmission<'_> {
                 && !proved
                 && settled.is_state_transition_result_unconfirmed()
             {
-                unproved.into_unconfirmed()
+                match sent_by {
+                    SentBy::ThisCall => unproved.into_unconfirmed(),
+                    SentBy::EarlierCall => unproved,
+                }
             } else {
                 settled
             },
         )
+    }
+
+    /// What a failure of a wait for this submission, sent by `sent_by`, ends it with. A
+    /// refusal, a version 0 wait's included, is settled ([`Self::settle_refusal`]) either way;
+    /// any other failure reads as unconfirmed only when this call sent the transition.
+    async fn failure_of(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        error: Error,
+        sent_by: SentBy,
+    ) -> Error {
+        match (sent_by, &error) {
+            (SentBy::ThisCall, _)
+            | (SentBy::EarlierCall, Error::StateTransitionBroadcastError(_)) => {
+                self.settle_refusal(sdk, settings, error).await
+            }
+            (SentBy::EarlierCall, _) => error,
+        }
     }
 
     /// [`wait_after_broadcast`] for this submission: a refusal the wait reports is settled as
@@ -949,8 +1021,9 @@ impl TransitionSubmission<'_> {
     }
 
     /// The error a failed result wait ends this submission with: the one place that decides
-    /// whether a refusal settles. It reads as unconfirmed: the wait's answer is decoded before
-    /// any proof, so even a typed refusal is one node's word.
+    /// whether a refusal settles, for a wait after a separate broadcast as for a combined one
+    /// ([`Self::wait_settling_refusal`]). It reads as unconfirmed: the wait's answer is decoded
+    /// before any proof, so even a typed refusal is one node's word.
     ///
     /// A refusal of a batch (documents and tokens), a data contract create or update, an
     /// identity update, a key limits update, a contract moderation or a contract fee claim is
@@ -1535,13 +1608,17 @@ pub fn convert_proof_result<T: TryFrom<StateTransitionProofResult>>(
 }
 
 impl TransitionSubmission<'_> {
+    /// Wait for the result of this submission, sent before in another call, with what
+    /// `require` asks of it. A refusal is settled as a combined broadcast and wait settles it
+    /// ([`Self::wait_settling_refusal`]); any other failure is returned as the wait ended
+    /// with it.
     pub(crate) async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
-        self.wait_verified(sdk, settings, WaitPolicy::new(require, sdk.version()))
+        self.wait_settling_refusal(sdk, require, settings, sdk.version(), SentBy::EarlierCall)
             .await
     }
 

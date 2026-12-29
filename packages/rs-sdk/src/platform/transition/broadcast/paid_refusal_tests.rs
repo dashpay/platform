@@ -303,6 +303,28 @@ async fn send_and_wait(
         .expect_err("refused in its block")
 }
 
+/// Send `transition` on its own, then wait for what `require` asks of its result in a separate
+/// call, the node refusing it in its block with [`cause`]'s code and the receipt coming `from`
+/// where it says: what a caller that broadcasts first and waits later gets.
+async fn send_then_wait(
+    transition: &StateTransition,
+    from: ReceiptFrom,
+    require: StateTransitionProofGuarantee,
+) -> Error {
+    let (sdk, settings) = refusing_sdk(transition, from).await;
+    if matches!(from, ReceiptFrom::Block) {
+        expect_block_holding(&sdk, transition, cause().code()).await;
+    }
+    transition
+        .broadcast(&sdk, Some(settings))
+        .await
+        .expect("the node takes the transition");
+    transition
+        .wait_for_outcome(&sdk, require, Some(settings))
+        .await
+        .expect_err("refused in its block")
+}
+
 /// Asset-lock and address-funded flows read a returned refusal as one that charged nothing, and
 /// a payment of an identity's credits is not among the kinds that settle a paid refusal: a wait
 /// for any of them, strict or for the affected state, stays unconfirmed when a receipt proves the
@@ -460,6 +482,67 @@ async fn should_attach_no_receipt_whose_code_differs_from_the_reported_refusal()
                 "code {code}, {require:?}: {error:?}"
             );
             assert_eq!(error.refusal_receipt(), None, "code {code}, {require:?}");
+        }
+    }
+}
+
+/// A wait after a separate broadcast settles a proved paid refusal exactly as a combined
+/// broadcast and wait does: as Platform's refusal, with its receipt, only for the kinds whose
+/// flows account for its charge, and unconfirmed with the same receipt inside for the others,
+/// whether the answer or the block carried the receipt and whatever the wait asks.
+///
+/// One difference stays, as for every other failure of a wait on its own: a strict wait whose
+/// refusal nothing proved returns `ExecutionNotProved` itself, where the combined call, which
+/// sent the transition in the same call, returns it inside `StateTransitionResultUnconfirmed`.
+/// Neither carries a receipt or a consensus verdict.
+#[tokio::test]
+async fn should_settle_a_paid_refusal_after_a_separate_broadcast_as_the_combined_call_does() {
+    let kinds = [
+        ("asset-lock identity create", asset_lock_create(), false),
+        ("asset-lock identity top-up", asset_lock_top_up(), false),
+        (
+            "address-funded identity create",
+            address_funded_create(),
+            false,
+        ),
+        ("credit transfer", transfer(), false),
+        ("document batch", batch(), true),
+        ("data contract update", contract_update(), true),
+        ("identity update", identity_update(), true),
+        ("key limits update", key_limits_update(), true),
+        ("contract moderation", moderation(), true),
+        ("contract fee claim", fee_claim(), true),
+    ];
+    for (kind, transition, settles) in kinds {
+        for (from, require) in WAITS {
+            let combined = send_and_wait(&transition, from, require).await;
+            let alone = send_then_wait(&transition, from, require).await;
+            let at = format!("{kind}, {require:?}, receipt from the {from:?}");
+
+            let settled = |error: &Error| matches!(error, Error::StateTransitionBroadcastError(_));
+            assert_eq!(settled(&alone), settled(&combined), "{at}: {alone:?}");
+            assert_eq!(settled(&alone), settles, "{at}: {alone:?}");
+            assert_eq!(alone.refusal_receipt(), combined.refusal_receipt(), "{at}");
+            assert_eq!(alone.consensus_error(), combined.consensus_error(), "{at}");
+            if settles {
+                assert_eq!(alone.refusal_receipt(), Some(&proved_receipt(from)), "{at}");
+            } else if matches!(from, ReceiptFrom::Answer) {
+                assert!(
+                    alone.is_state_transition_result_unconfirmed(),
+                    "{at}: {alone:?}"
+                );
+                assert_eq!(alone.refusal_receipt(), Some(&proved_receipt(from)), "{at}");
+            } else if require == AffectedState {
+                assert!(
+                    alone.is_state_transition_result_unconfirmed(),
+                    "{at}: {alone:?}"
+                );
+            } else {
+                assert!(
+                    matches!(alone, Error::ExecutionNotProved(_)),
+                    "{at}: {alone:?}"
+                );
+            }
         }
     }
 }
