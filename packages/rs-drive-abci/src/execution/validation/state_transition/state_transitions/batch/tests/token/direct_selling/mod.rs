@@ -12,6 +12,7 @@ mod token_selling_tests {
 
     use super::*;
 
+    use dpp::version::mocks::v11_test::TEST_PROTOCOL_VERSION_11;
     use dpp::{
         prelude::{DataContract, Identity, IdentityPublicKey},
         state_transition::StateTransition,
@@ -1570,7 +1571,7 @@ mod token_selling_tests {
     #[tokio::test]
     async fn should_sell_a_token_priced_at_zero_beside_another_item_of_a_batch() {
         let mut sale = FreeTokenSale::new(
-            PlatformVersion::latest().protocol_version,
+            TEST_PROTOCOL_VERSION_11,
             TokenPricingSchedule::SinglePrice(0),
             0,
         )

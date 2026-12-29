@@ -22,6 +22,7 @@ mod property_constraints_tests {
     use dpp::consensus::basic::document::PropertyConstraintViolation;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::codes::ErrorWithCode;
+    use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::document::Document;
     use dpp::document::DocumentV0Setters;
@@ -670,7 +671,14 @@ mod property_constraints_tests {
         }
 
         fn process(&self, transition: &StateTransition) -> StateTransitionExecutionResult {
-            let platform_version = PlatformVersion::latest();
+            self.process_at(transition, PlatformVersion::latest())
+        }
+
+        fn process_at(
+            &self,
+            transition: &StateTransition,
+            platform_version: &PlatformVersion,
+        ) -> StateTransitionExecutionResult {
             let platform_state = self.platform.state.load();
             let serialized = transition
                 .serialize_to_bytes()
@@ -3501,7 +3509,7 @@ mod property_constraints_tests {
         let (_, second) = fixture.prepare_create("offer", fill).await;
         let batch = signed_pair(first, second, &fixture.signer, &fixture.key).await;
         expect_violated(
-            fixture.process(&batch),
+            fixture.process_at(&batch, &TEST_PLATFORM_V11),
             "onePerOwner",
             PropertyConstraintViolation::NotMet,
         );

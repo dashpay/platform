@@ -1,4 +1,12 @@
-# Atomic Multi-Item Batches (PV16)
+# Atomic Multi-Item Batches
+
+PV16 keeps the same one-item limit as PV1–15 for both V0 and V1 batches.
+`SystemLimits::max_transitions_in_documents_batch` is one and `process_batch`
+is disabled. A larger batch fails admission with code `10412`, without a fee,
+nonce change, item write or merged proof. Single-item batches still use the
+ordinary execution path and PV16 archive fees still apply.
+
+The following sections describe how multi-item batches work when enabled.
 
 A batch puts a list of document and token operations in one signed state
 transition. Platform executes the items in wire order. Each item reads the
@@ -17,11 +25,6 @@ Drive rewinds the trial, discarding the earlier items' writes before settling a
 paid refusal. Settlement charges fees and consumes only the first item's
 nonce, even when the batch spans several contracts. A paid refusal does
 not prove that any other contract's nonce advanced.
-
-PV16 raises `SystemLimits::max_transitions_in_documents_batch` from one
-item in PV1–15 to ten items for V1 batches. V0 batches still take one item.
-Platform refuses batches above the cap at admission and limits paid
-rewinds to four per block.
 
 ## Fees and gas sponsorship
 
@@ -63,7 +66,8 @@ The Rust SDK checks the batch size against its stored protocol version before
 reading contracts or reserving nonces. By default an unpinned SDK starts at PV14.
 If a batch is the first operation, call `sdk.refresh_protocol_version().await?`
 and check the returned version before building it. A verified response can
-advance the SDK to PV16. A pinned SDK keeps its configured version.
+advance the SDK to PV16, where the builder still refuses a second item.
+A pinned SDK keeps its configured version.
 
 | Surface | Batch workflow |
 | --- | --- |

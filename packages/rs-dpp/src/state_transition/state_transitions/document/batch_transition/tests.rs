@@ -15,6 +15,7 @@ mod batch_transition_tests {
     use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
     use crate::state_transition::split_form::{DecodedStateTransition, SplitStateTransition, verify_identity_key_entry, StateTransitionForm};
     use crate::state_transition::GetDataContractSecurityLevelRequirementFn;
+    use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
     use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use crate::identity::signer::Signer;
@@ -2307,7 +2308,7 @@ mod batch_transition_tests {
     }
 
     fn check_both_bodies(batch: BatchTransition, expected: Option<(u32, Option<u16>)>) {
-        let version = PlatformVersion::latest();
+        let version = &TEST_PLATFORM_V11;
         for digests in [None, Some(&BTreeMap::new())] {
             let result = batch
                 .validate_base_structure_with_group_digests(digests, version)
@@ -2347,8 +2348,16 @@ mod batch_transition_tests {
 
     #[test]
     fn should_enforce_the_active_v1_batch_limit() {
-        let version = PlatformVersion::latest();
-        let cap = version.system_limits.max_transitions_in_documents_batch;
+        for (version, cap) in [(PlatformVersion::latest(), 1u16), (&TEST_PLATFORM_V11, 10)] {
+            assert_eq!(
+                version.system_limits.max_transitions_in_documents_batch,
+                cap
+            );
+            check_v1_batch_limit(cap, version);
+        }
+    }
+
+    fn check_v1_batch_limit(cap: u16, version: &PlatformVersion) {
         let empty = BatchTransition::V1(make_batch_v1(vec![]));
         let batch = |count| {
             BatchTransition::V1(make_batch_v1(
@@ -2379,6 +2388,7 @@ mod batch_transition_tests {
             assert!(matches!(result.errors.as_slice(), [
                 ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(error))
             ] if error.max_transitions() == cap));
+            assert_eq!(result.errors[0].code(), 10412);
         }
     }
 

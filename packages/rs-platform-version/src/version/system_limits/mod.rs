@@ -294,9 +294,9 @@ pub struct SystemLimits {
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
     ///
-    /// Through protocol version 15 the cap is one. From protocol version 16 V1 admits
-    /// up to ten items, and `process_batch` applies each item separately in wire order
-    /// within a single atomic trial. V0 still admits one. The distinction matters because
+    /// Through protocol version 16 the cap is one. Raising it for V1 requires
+    /// `process_batch` to apply each item separately in wire order within a single
+    /// atomic trial. V0 still admits one. The distinction matters because
     /// `BatchTransitionAction::into_high_level_drive_operations` flattens every transition of a
     /// batch into one `Vec<DriveOperation>`, and `apply_drive_operations` turns that vector into
     /// a single GroveDB batch. Within one such batch the ordinary document Add/Update/Delete
@@ -871,11 +871,15 @@ pub struct SystemLimits {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "mock-versions")]
+    use crate::version::mocks::v11_test::TEST_PROTOCOL_VERSION_11;
+    #[cfg(feature = "mock-versions")]
+    use crate::version::protocol_version::DEFAULT_PLATFORM_TEST_VERSIONS;
     use crate::version::protocol_version::PLATFORM_VERSIONS;
     use crate::version::{PlatformVersion, LATEST_VERSION};
 
-    /// Historical blocks must replay with the single-item path. Protocol version 16
-    /// is the first to admit multi-item batches and to execute each item separately.
+    /// Historical blocks and protocol version 16 use the single-item path.
+    /// The rewind budget and merged prover remain dormant at a cap of one.
     #[test]
     fn should_preserve_the_documents_batch_activation_boundary() {
         // The loop below only inspects what the registry holds, so the registry
@@ -902,8 +906,8 @@ mod tests {
                 assert_eq!(processing.process_batch, None, "PV{protocol}");
                 assert_eq!(limits.max_paid_rewinds_per_block, None, "PV{protocol}");
             } else if protocol == 16 {
-                assert_eq!(limits.max_transitions_in_documents_batch, 10);
-                assert_eq!(processing.process_batch, Some(0));
+                assert_eq!(limits.max_transitions_in_documents_batch, 1);
+                assert_eq!(processing.process_batch, None);
                 assert_eq!(limits.max_paid_rewinds_per_block, Some(4));
                 assert_eq!(
                     version.drive.methods.prove.prove_batch_state_transition,
@@ -917,7 +921,10 @@ mod tests {
     /// a funded refusal, a rewind budget, fee settlement and a merged state proof.
     #[test]
     fn should_select_multi_item_batch_rules_together() {
-        for version in PLATFORM_VERSIONS {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS);
+        for version in versions {
             let protocol = version.protocol_version;
             let limits = &version.system_limits;
             let processing = &version.drive_abci.methods.state_transition_processing;
@@ -967,20 +974,17 @@ mod tests {
     /// Exercise every default upgrade fixture without initializing the shared mock registry.
     #[cfg(feature = "mock-versions")]
     #[test]
-    fn should_keep_mock_platform_versions_at_one_item_without_a_batch_executor() {
-        use crate::version::protocol_version::DEFAULT_PLATFORM_TEST_VERSIONS;
-
-        let versions = DEFAULT_PLATFORM_TEST_VERSIONS;
-        assert!(
-            !versions.is_empty(),
-            "the mock version registry is empty; this test would assert nothing"
-        );
-        for platform_version in versions {
+    fn should_enable_only_the_explicit_multi_item_mock() {
+        assert!(DEFAULT_PLATFORM_TEST_VERSIONS
+            .iter()
+            .any(|v| v.protocol_version == TEST_PROTOCOL_VERSION_11));
+        for platform_version in DEFAULT_PLATFORM_TEST_VERSIONS {
+            let enabled = platform_version.protocol_version == TEST_PROTOCOL_VERSION_11;
             assert_eq!(
                 platform_version
                     .system_limits
                     .max_transitions_in_documents_batch,
-                1,
+                if enabled { 10 } else { 1 },
                 "mock protocol version {}",
                 platform_version.protocol_version
             );
@@ -990,7 +994,7 @@ mod tests {
                     .methods
                     .state_transition_processing
                     .process_batch,
-                None
+                enabled.then_some(0)
             );
         }
     }

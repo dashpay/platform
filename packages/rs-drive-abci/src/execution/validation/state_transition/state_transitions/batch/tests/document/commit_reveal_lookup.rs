@@ -42,6 +42,7 @@ mod commit_reveal_lookup_tests {
     use crate::test::helpers::setup::TempPlatform;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::codes::ErrorWithCode;
+    use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
     use dpp::consensus::signature::SignatureError;
     use dpp::data_contract::document_type::{
         DocumentPropertyReferenceTarget, DocumentTypeRef, PropertyReference, ReferenceHolder,
@@ -7070,7 +7071,7 @@ mod commit_reveal_lookup_tests {
 
     #[tokio::test]
     async fn should_reserve_the_document_read_of_each_create_in_a_batch() {
-        let mut fixture = CommitRevealFixture::new_with(add_reservation_types);
+        let mut fixture = CommitRevealFixture::new_at(&TEST_PLATFORM_V11, add_reservation_types);
         let contract = fixture.contract.clone();
         let mut transitions = Vec::new();
         for code in ["a", "b"] {
