@@ -12,6 +12,20 @@ pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
     err.is_definite_consensus_refusal()
 }
 
+/// The consensus error a result wait's refusal carries, as the node reported it: settled as
+/// Platform's, or inside the `StateTransitionResultUnconfirmed` the SDK wraps a refusal in when
+/// nothing proves it or when the kind's own flow settles it (a wait after a separate broadcast
+/// settles a refusal as a combined broadcast and wait does). Unproved either way: it never shows
+/// that the transition did not execute.
+pub(crate) fn wait_refusal_cause(err: &dash_sdk::Error) -> Option<&ConsensusError> {
+    match err {
+        dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.cause.as_ref(),
+        dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        | dash_sdk::Error::NoAvailableAddressesToRetry(inner) => wait_refusal_cause(inner),
+        _ => None,
+    }
+}
+
 /// A final consensus or server refusal, failed connection or lack of addresses can explain a
 /// failed call, not establish non-delivery. Responses are unauthenticated; a reset can follow
 /// delivery and the client retains only the last attempt. Timeouts, cancellation and ambiguous
@@ -431,13 +445,19 @@ fn is_address_nonce_ahead(
 
 #[cfg(test)]
 pub(crate) mod test_sdks {
+    use dash_sdk::dapi_grpc::tonic::{
+        metadata::{MetadataMap, MetadataValue},
+        Code, Status,
+    };
     use dash_sdk::dpp::dashcore::Network;
     use dash_sdk::dpp::prelude::CoreBlockHeight;
     use dash_sdk::error::ContextProviderError;
     use dash_sdk::platform::ContextProvider;
     use dash_sdk::sdk::AddressList;
+    use dpp::consensus::ConsensusError;
     use dpp::data_contract::{DataContract, TokenConfiguration};
     use dpp::prelude::Identifier;
+    use dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dpp::version::PlatformVersion;
     use std::str::FromStr;
     use std::sync::Arc;
@@ -448,13 +468,7 @@ pub(crate) mod test_sdks {
             ExecutionResponse, ExecutionResult,
         },
         dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse,
-        dash_sdk::dapi_grpc::tonic::{
-            metadata::{MetadataMap, MetadataValue},
-            Code, Status,
-        },
         dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition,
-        dpp::consensus::ConsensusError,
-        dpp::serialization::PlatformSerializableWithPlatformVersion,
         dpp::state_transition::StateTransition,
     };
 
@@ -526,13 +540,8 @@ pub(crate) mod test_sdks {
             .collect::<AddressList>())
     }
 
-    /// A mock SDK whose node refuses `transition` with `refusal` as it is sent, and answers
-    /// nothing else.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn sdk_refusing(
-        transition: &StateTransition,
-        refusal: &ConsensusError,
-    ) -> dash_sdk::Sdk {
+    /// What a node answers a broadcast it refuses with `refusal` as it arrives.
+    pub(crate) fn refusal_status(refusal: &ConsensusError) -> Status {
         let bytes = refusal
             .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
             .unwrap();
@@ -541,11 +550,20 @@ pub(crate) mod test_sdks {
             "dash-serialized-consensus-error-bin",
             MetadataValue::from_bytes(&bytes),
         );
-        let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
+        Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata)
+    }
+
+    /// A mock SDK whose node refuses `transition` with `refusal` as it is sent, and answers
+    /// nothing else.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn sdk_refusing(
+        transition: &StateTransition,
+        refusal: &ConsensusError,
+    ) -> dash_sdk::Sdk {
         sdk_answering(
             transition,
             Err(ExecutionError {
-                inner: DapiClientError::Transport(TransportError::Grpc(status)),
+                inner: DapiClientError::Transport(TransportError::Grpc(refusal_status(refusal))),
                 possibly_accepted: false,
                 retries: 0,
                 address: None,

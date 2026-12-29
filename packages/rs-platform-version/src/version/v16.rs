@@ -471,21 +471,31 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       entry of the signature fee table that no earlier version reads.
 ///     - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
 ///
-/// 15. **No new classical identity keys**: from this version a key of a classical type, one a
-///     quantum computer breaks (ECDSA_SECP256K1, BLS12_381, ECDSA_HASH160, BIP13_SCRIPT_HASH,
-///     EDDSA_25519_HASH160 and ECDSA_P384), cannot be added to an identity, and a new identity
-///     cannot be registered with one. Keys already registered keep working: they sign and are
-///     read as before, and their emergency switches are untouched.
-///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses such a key
-///       in every transition that carries keys in creation (`IdentityCreate`,
+/// 15. **No new classical identity keys, but ECDSA_SECP256K1 below MASTER**: from this version
+///     a key of a classical type, one a quantum computer breaks (ECDSA_SECP256K1, BLS12_381,
+///     ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160 and ECDSA_P384), cannot be added
+///     to an identity, and a new identity cannot be registered with one, outside the exceptions
+///     below. Keys already registered keep working: they sign and are read as before, and their
+///     emergency switches are untouched.
+///     - The move away from ECDSA_SECP256K1, the key type of every identity registered before
+///       this version, is a transition and not a cut: an ECDSA_SECP256K1 key may still be
+///       added below the MASTER security level, for every purpose and security level protocol
+///       version 15 took one at, with or without an expiry, in an identity update and in every
+///       identity create. DashPay contact requests use such a key for ENCRYPTION and
+///       DECRYPTION in their key exchange. A later protocol version ends this.
+///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses a
+///       classical key outside the exceptions in every transition that carries keys in
+///       creation (`IdentityCreate`,
 ///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`, `IdentityUpdate`)
 ///       with `ClassicalIdentityPublicKeyNotAllowedError` (10541): unpaid in an identity
 ///       update and in an identity create from the shielded pool (refused before any note is
 ///       spent), charged to the asset lock or the input addresses in the other identity
 ///       creates, as every key structure failure there is.
-///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
-///       (which the limit rule allows for AUTHENTICATION below MASTER only, and an identity
-///       created from the shielded pool not at all). A temporary key lasts at most 14 days
+///     - An ECDSA_P384 key above the MEDIUM security level is allowed as a temporary key, one
+///       with an expiry (which the limit rule allows for AUTHENTICATION below MASTER only, and
+///       an identity created from the shielded pool not at all). An ECDSA_SECP256K1 key with
+///       an expiry is not a temporary key, since it may be added without one, and is held to
+///       neither bound. A temporary key lasts at most 14 days
 ///       (`max_temporary_classical_key_lifetime_ms`, `SYSTEM_LIMITS_V6`) and carries a total
 ///       budget of at most 10 Dash (`max_temporary_classical_key_budget`): key structure
 ///       validation 2 refuses one without a budget or with a larger one
@@ -498,10 +508,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       fee: an update may renew such a key for at most 14 days from its block and may not
 ///       raise its budget above 10 Dash, and a key stored before this version outside a bound
 ///       (no budget, a larger one, a later expiry) cannot have its limits raised at all.
-///       It is also allowed as an ECDSA_P384
-///       key at the MEDIUM security level (note 14); and as an ECDSA_SECP256K1 key for
-///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
-///       until a post-quantum one replaces it.
+///       An ECDSA_P384 key is also allowed at the MEDIUM security level (note 14).
 ///     - A key added at MASTER is held to more: its type must hold even if ML-DSA is broken,
 ///       so it is ML_DSA_65_ECDSA_P384 (note 16), its hash ML_DSA_65_ECDSA_P384_HASH256
 ///       (note 55) or SLH_DSA_SHA2_128S (note 7). Key structure validation 2 refuses a MASTER
@@ -683,10 +690,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `IdentityCreate`, `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool` and
 ///       an `IdentityUpdate` that adds one. The storage fee of a key does not change.
 ///     - Of the classical unique types, a transition of this version registers only the keys
-///       note 15 still allows (a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
-///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
-///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
-///       data) are charged to nobody, as before.
+///       note 15 still allows (an ECDSA_SECP256K1 key below MASTER, a temporary ECDSA_P384
+///       key, an ECDSA_P384 key at the MEDIUM security level), and no BLS12_381 key. Keys the
+///       system writes (a devnet's genesis test data) are charged to nobody, as before.
 ///
 /// 21. **An identity request says which keys it wants**: an identity holds any number of keys,
 ///     and a key of this version is up to 2,001 bytes, so an answer holding every key can be
@@ -1361,9 +1367,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds it already, and a write that creates a tree
 ///       under such an index, or a queue entry, pays what its removal will cost as
 ///       processing (`add_time_range_ttl_write_operations` `Some(0)`, `DRIVE_VERSION_V11`;
-///       the `time_range_ttl` group of `FEE_VERSION5`: 500,000 credits, 50,000 for every
-///       tree on the path to where it is created, and 1,200,000 more for a group of a
-///       ranked index). A write into trees that exist pays nothing more than before. An
+///       the `time_range_ttl` group of `FEE_VERSION5`: 1,800,000 credits, 50,000 for
+///       every tree on the path to where it is created, and 3,200,000 more for every
+///       ranking that holds a row for the group the tree is or is under). A write into trees that exist pays nothing more than before. An
 ///       estimate counts every tree the write could create.
 ///     - After a block's state transitions and its expired documents,
 ///       `drain_expired_time_range_windows` `Some(0)` (`DRIVE_ABCI_METHOD_VERSIONS_V12`)

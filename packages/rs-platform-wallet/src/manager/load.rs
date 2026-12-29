@@ -62,7 +62,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// # Errors
     ///
     /// Returns [`PersisterLoad`](PlatformWalletError::PersisterLoad) when the persister cannot
-    /// produce the snapshot, and [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
+    /// produce the snapshot, or, as a transient failure, when it has yet to follow a chain fork of a
+    /// wallet removed since: the snapshot would hold the replaced blocks. Returns
+    /// [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
     /// wallet in the snapshot cannot have its platform-address state rebuilt. A persisted wallet
     /// whose id disagrees with its own key material, or one the inner [`WalletManager`] refuses, is
     /// neither a read nor a restore failure and stays
@@ -307,6 +309,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 {
                     already_registered.push(wallet_id);
                     continue 'load;
+                }
+                if let Err(e) = self.refuse_a_store_behind_a_fork(&wallet_id) {
+                    load_error = Some(e);
+                    break 'load;
                 }
                 if !reread && durable_cursors.contains_key(&wallet_id) {
                     let persister = Arc::clone(&self.persister);

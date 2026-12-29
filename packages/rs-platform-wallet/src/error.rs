@@ -1699,6 +1699,7 @@ pub enum PlatformWalletError {
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
+    /// proof of the identity's balance alone, which does not show that the withdrawal executed, a
     /// result-proof fetch/verify failure or a timeout). The claim may already have executed, or may
     /// still execute, and the SDK's identity-nonce cache was bumped for it, so re-submitting could
     /// execute a SECOND withdrawal with the next nonce. Callers must NOT retry until they have
@@ -2922,6 +2923,7 @@ mod platform_verdict_tests {
                 code: cause.code(),
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             }),
             dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
         ];
@@ -2956,6 +2958,7 @@ mod platform_verdict_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 
@@ -3023,6 +3026,7 @@ mod token_operation_failed_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 
@@ -3230,6 +3234,7 @@ mod identity_insufficient_balance_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         });
         assert_promoted(promote_identity_insufficient_balance_or(err, |_| {
             panic!("a balance refusal must not reach the fallback")

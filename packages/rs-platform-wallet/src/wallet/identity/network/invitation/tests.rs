@@ -255,6 +255,7 @@ mod claimant {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 

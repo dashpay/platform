@@ -11,7 +11,7 @@ use dashcore::transaction::special_transaction::TransactionPayload;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::Utxo;
-use platform_wallet::changeset::CoreChangeSet;
+use platform_wallet::changeset::{ChainTruncation, CoreChangeSet};
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
@@ -177,7 +177,10 @@ pub fn apply(
                      refresh the record itself to update its confirmation height"
                 );
             }
-            execute_upsert_utxo(&mut utxo_stmt, wallet_id, utxo, false)?;
+            // An output the wallet recognises without holding it is no coin to hand back: something
+            // it keeps already spends it, and that spend was stored before this output.
+            let uncredited = cs.utxo_credit_verdicts.contains_key(&utxo.outpoint);
+            execute_upsert_utxo(&mut utxo_stmt, wallet_id, utxo, uncredited)?;
         }
     }
     if !cs.spent_utxos.is_empty() {
@@ -418,33 +421,196 @@ pub fn apply(
             // nothing above has removed the parent's materialised output,
             // so releasing it in place would hand back a spendable coin
             // from a transaction that can never confirm.
-            let mut swept_output_drop_stmt =
-                tx.prepare_cached("DELETE FROM core_utxos WHERE wallet_id = ?1 AND outpoint = ?2")?;
-            let mut release_drop_stmt = tx.prepare_cached(
-                "DELETE FROM core_utxos \
-                 WHERE wallet_id = ?1 AND outpoint = ?2 AND is_sweep_placeholder = 1",
-            )?;
-            let mut release_stmt = tx.prepare_cached(
-                "UPDATE core_utxos SET spent = 0, spent_in_txid = NULL \
-                 WHERE wallet_id = ?1 AND outpoint = ?2",
-            )?;
-            for outpoint in &released {
-                let key = blob::encode_outpoint(outpoint)?;
-                if swept_txids.contains(&outpoint.txid) {
-                    swept_output_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
-                    continue;
-                }
-                let dropped = release_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
-                if dropped == 0 {
-                    release_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
-                }
-            }
+            release_outpoints(tx, wallet_id, &released, &swept_txids)?;
         }
     }
     if heights_advanced {
         collect_finalized_tombstones(tx, wallet_id)?;
     }
     core_history::apply(tx, wallet_id, cs)?;
+    Ok(())
+}
+
+/// Make `released` unspent again. An output of one of `removed_txids` is no coin any more, and a
+/// hold on a coin that was never funded has nothing to hand back: both rows go.
+fn release_outpoints(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    released: &HashSet<dashcore::OutPoint>,
+    removed_txids: &HashSet<dashcore::Txid>,
+) -> Result<(), WalletStorageError> {
+    let mut removed_output_drop_stmt =
+        tx.prepare_cached("DELETE FROM core_utxos WHERE wallet_id = ?1 AND outpoint = ?2")?;
+    let mut release_drop_stmt = tx.prepare_cached(
+        "DELETE FROM core_utxos \
+         WHERE wallet_id = ?1 AND outpoint = ?2 AND is_sweep_placeholder = 1",
+    )?;
+    let mut release_stmt = tx.prepare_cached(
+        "UPDATE core_utxos SET spent = 0, spent_in_txid = NULL \
+         WHERE wallet_id = ?1 AND outpoint = ?2",
+    )?;
+    for outpoint in released {
+        let key = blob::encode_outpoint(outpoint)?;
+        if removed_txids.contains(&outpoint.txid) {
+            removed_output_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+            continue;
+        }
+        let dropped = release_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+        if dropped == 0 {
+            release_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+        }
+    }
+    Ok(())
+}
+
+/// Take the blocks above `truncation.height` out of the wallet's rows
+/// ([`PlatformWalletPersistence::store_chain_truncation`](platform_wallet::changeset::PlatformWalletPersistence::store_chain_truncation)).
+///
+/// The replaced rows are found by their height. The wallet names only the transactions it holds,
+/// and [`load_state`] hands it the coins of a stored history without the history, so after a
+/// restart it can name none. Returns the transactions that went.
+pub fn apply_truncation(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    truncation: &ChainTruncation,
+) -> Result<Vec<dashcore::Txid>, WalletStorageError> {
+    let fork = i64::from(truncation.height);
+    let named: HashSet<dashcore::Txid> = truncation.txids.iter().copied().collect();
+    let kept: HashSet<dashcore::Txid> = truncation.unconfirmed_txids.iter().copied().collect();
+
+    let mut removed = named.clone();
+    let mut unconfirmed = Vec::new();
+    {
+        let mut replaced = tx.prepare_cached(
+            "SELECT t.txid, EXISTS ( \
+                SELECT 1 FROM core_instant_locks l \
+                WHERE l.wallet_id = t.wallet_id AND l.txid = t.txid) \
+             FROM core_transactions t WHERE t.wallet_id = ?1 AND t.height > ?2",
+        )?;
+        let mut rows = replaced.query(params![wallet_id.as_slice(), fork])?;
+        while let Some(row) = rows.next()? {
+            let txid = dashcore::Txid::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+            let locked: bool = row.get(1)?;
+            if !named.contains(&txid) && (locked || kept.contains(&txid)) {
+                unconfirmed.push(txid);
+            } else {
+                removed.insert(txid);
+            }
+        }
+    }
+
+    for txid in &removed {
+        let key: &[u8] = txid.as_ref();
+        // The hold a sweep left for this transaction on a coin that was never funded. Before the
+        // row goes, whose removal clears the link. A hold for a transaction the wallet does not
+        // record stays, as it does in the wallet.
+        tx.execute(
+            "DELETE FROM core_utxos \
+             WHERE wallet_id = ?1 AND is_sweep_placeholder = 1 AND spent_in_txid = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+        // Nothing ties a lock to its transaction's row, so it would outlive the transaction.
+        tx.execute(
+            "DELETE FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+        tx.execute(
+            "DELETE FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+        // `encode_outpoint_txid_occupies_bytes_two_to_thirty_three` pins this prefix.
+        tx.execute(
+            "DELETE FROM core_utxos WHERE wallet_id = ?1 AND substr(outpoint, 2, 32) = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+    }
+    for txid in &unconfirmed {
+        unconfirm_transaction(tx, wallet_id, txid)?;
+    }
+
+    if !truncation.restored_outpoints.is_empty() {
+        // Read after the removals, so only what still spends a coin keeps it.
+        let claims = surviving_stored_input_claims(tx, wallet_id, &removed)?;
+        let restored: HashSet<dashcore::OutPoint> = truncation
+            .restored_outpoints
+            .iter()
+            .filter(|outpoint| !claims.contains(outpoint))
+            .copied()
+            .collect();
+        release_outpoints(tx, wallet_id, &restored, &removed)?;
+    }
+
+    // `MIN` of a NULL height is NULL: a height that was never stored stays that way.
+    tx.execute(
+        "UPDATE core_sync_state SET \
+            last_processed_height = MIN(last_processed_height, ?2), \
+            synced_height = MIN(synced_height, ?2) \
+         WHERE wallet_id = ?1",
+        params![wallet_id.as_slice(), fork],
+    )?;
+    Ok(removed.into_iter().collect())
+}
+
+fn stored_instant_lock(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    txid: &dashcore::Txid,
+) -> Result<Option<dashcore::InstantLock>, WalletStorageError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT length(islock_blob), islock_blob FROM core_instant_locks \
+         WHERE wallet_id = ?1 AND txid = ?2",
+    )?;
+    let mut rows = stmt.query(params![wallet_id.as_slice(), AsRef::<[u8]>::as_ref(txid)])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    blob::check_size(row.get(0)?)?;
+    let lock: dashcore::InstantLock = blob::decode(&row.get::<_, Vec<u8>>(1)?)?;
+    if lock.txid != *txid {
+        return Err(WalletStorageError::blob_decode(
+            "core_instant_locks.txid disagrees with the stored lock's txid",
+        ));
+    }
+    Ok(Some(lock))
+}
+
+/// Store a transaction whose block is gone as unconfirmed, with the InstantSend lock the store
+/// holds of it: a record that says it is locked is what settles a payment and keeps its inputs
+/// claimed.
+fn unconfirm_transaction(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    txid: &dashcore::Txid,
+) -> Result<(), WalletStorageError> {
+    let key: &[u8] = txid.as_ref();
+    let stored: Option<Vec<u8>> = tx.query_row(
+        "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+        params![wallet_id.as_slice(), key],
+        |row| row.get(0),
+    )?;
+    let payload = match stored {
+        Some(stored) => {
+            let mut record = decode_transaction_record(&stored)?;
+            if record.txid != *txid {
+                return Err(WalletStorageError::blob_decode(
+                    "core_transactions.txid disagrees with the kept record's txid",
+                ));
+            }
+            record.update_context(match stored_instant_lock(tx, wallet_id, txid)? {
+                Some(lock) => TransactionContext::InstantSend(lock),
+                None => TransactionContext::Mempool,
+            });
+            Some(blob::encode(&record)?)
+        }
+        // A row that only gave its coins a height.
+        None => None,
+    };
+    tx.execute(
+        "UPDATE core_transactions SET height = NULL, block_hash = NULL, block_time = NULL, \
+            finalized = 0, record_blob = ?3 \
+         WHERE wallet_id = ?1 AND txid = ?2",
+        params![wallet_id.as_slice(), key, payload],
+    )?;
     Ok(())
 }
 

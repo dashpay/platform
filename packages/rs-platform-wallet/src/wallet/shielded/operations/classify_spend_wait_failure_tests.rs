@@ -11,6 +11,7 @@ fn broadcast_err(cause: Option<ConsensusError>) -> dash_sdk::Error {
         code: 13,
         message: "context deadline exceeded".to_string(),
         cause,
+        receipt: None,
     })
 }
 
