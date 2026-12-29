@@ -198,6 +198,7 @@
     "platform_wallet_unfinished_asset_locks_free": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "restore_provider_special_txs": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "unconfirmed_outgoing_tx_records": "packages/rs-platform-wallet-ffi/src/wallet_restore_types.rs",
+    "unconfirmed_input_coins": "packages/rs-platform-wallet-ffi/src/wallet_restore_types.rs",
     "platform_wallet_manager_shielded_token_purchase_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_purchase_availability": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_wallet_drain_marker_decision": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
@@ -2245,7 +2246,8 @@
       "title": "A Core send no block holds yet is replayed after a restart",
       "area": "recovery",
       "shared_apis": [
-        "unconfirmed_outgoing_tx_records"
+        "unconfirmed_outgoing_tx_records",
+        "unconfirmed_input_coins"
       ],
       "required_persistence_capabilities": [
         "tracked_asset_locks",
@@ -2256,7 +2258,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Swift hands Rust the unconfirmed sends at load, but also one that lost some, not all, of its coins to a final transaction and can never confirm. The SwiftExampleApp test plan has no relaunch row for an unconfirmed send."
+          "reason": "Swift hands Rust the unconfirmed sends at load, but not the coin rows by which Rust leaves out one that lost some, not all, of its coins to a final transaction and can never confirm. The SwiftExampleApp test plan has no relaunch row for an unconfirmed send."
         },
         "kotlin": {
           "sdk": "supported",
@@ -2272,6 +2274,22 @@
           "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
           "id": "a_child_sharing_its_parents_second_is_replayed_after_it",
           "command": "cargo test -p platform-wallet-ffi --lib a_child_sharing_its_parents_second_is_replayed_after_it",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/stored_send.rs",
+          "id": "should_find_a_send_that_lost_one_of_its_two_coins",
+          "command": "cargo test -p platform-wallet --lib stored_send",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+          "id": "should_leave_off_a_send_that_cannot_confirm_only_on_the_hosts_rows",
+          "command": "cargo test -p platform-wallet-ffi --lib should_leave_off_a_send_that_cannot_confirm_only_on_the_hosts_rows",
           "covers_restart": false
         },
         {
@@ -2302,7 +2320,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
-          "id": "shouldNotReplayASendThatLostOneOfItsCoins",
+          "id": "shouldHandOverWhoSpentTheCoinsOfAnUnconfirmedSend",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
           "covers_restart": true
         },

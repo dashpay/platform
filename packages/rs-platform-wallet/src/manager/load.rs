@@ -15,7 +15,7 @@ use crate::wallet::address_pool_restore::{
     credit_output_scripts, extend_funding_pools_past_paid, restore_address_rows, GapRows,
 };
 use crate::wallet::asset_lock::funding_account::funding_family;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::tracked::TrackedAssetLock;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::network::{
     drop_replaced_accounts_of_broken_channels, widen_receive_window, DashPayView,
@@ -893,21 +893,12 @@ fn clear_restored_outbound_markers(info: &mut PlatformWalletInfo) -> usize {
     cleared
 }
 
-/// The credit-output scripts of the `locks` whose status shows they reached the network. A
-/// `Built` or `Broadcast` lock may never have been accepted.
+/// The credit-output scripts of the `locks` whose status shows they reached the network.
 fn credit_scripts_on_chain<'a>(
     locks: impl Iterator<Item = &'a TrackedAssetLock>,
 ) -> HashSet<ScriptBuf> {
     locks
-        .filter(|lock| match lock.status {
-            AssetLockStatus::Built | AssetLockStatus::Broadcast => false,
-            AssetLockStatus::InstantSendLocked
-            | AssetLockStatus::ChainLocked
-            | AssetLockStatus::Consumed
-            | AssetLockStatus::RecoveredFromChain
-            | AssetLockStatus::DrainCompleted
-            | AssetLockStatus::Refunded => true,
-        })
+        .filter(|lock| lock.status.is_accepted_by_core())
         .flat_map(|lock| credit_output_scripts(&lock.transaction))
         .collect()
 }

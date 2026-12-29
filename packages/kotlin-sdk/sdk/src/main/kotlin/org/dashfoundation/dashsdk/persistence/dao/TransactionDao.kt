@@ -171,7 +171,7 @@ interface TransactionDao {
      * The wallet's unconfirmed sends, oldest first: transactions with a body
      * that no block holds, each found through a coin of the wallet that is
      * still unspent and linked to it. A send that lost only some of its coins
-     * to another transaction is still listed; the caller leaves it out.
+     * to another transaction is still listed; Rust leaves it out.
      */
     @Query(
         "SELECT * FROM transactions WHERE $UNCONFIRMED_WITH_BODY AND txid IN " +

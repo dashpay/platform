@@ -38,6 +38,7 @@ import org.dashfoundation.dashsdk.ffi.ShieldedSyncStateData
 import org.dashfoundation.dashsdk.ffi.ShieldedViewingKeyData
 import org.dashfoundation.dashsdk.ffi.TrackedAssetLockRestoreData
 import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
+import org.dashfoundation.dashsdk.ffi.UnconfirmedInputCoinData
 import org.dashfoundation.dashsdk.ffi.UnconfirmedOutgoingTxRecordData
 import org.dashfoundation.dashsdk.ffi.UnresolvedAssetLockTxRecordData
 import org.dashfoundation.dashsdk.ffi.WalletRestoreData
@@ -5190,7 +5191,7 @@ class PlatformWalletPersistenceHandler(
                 // again. Not the funding transaction of an asset lock, whatever
                 // the lock's status: the asset-lock resume owns it.
                 val lockTxids = trackedAssetLocks.mapTo(HashSet()) { outpointTxid(it.outPoint).toHex() }
-                val unconfirmedSends = buildUnconfirmedOutgoingTxRecordData(w.walletId, lockTxids)
+                val unconfirmed = buildUnconfirmedTxData(w.walletId, lockTxids)
                 val providerSpecialTxs = buildProviderSpecialTxRestoreData(w.walletId)
                 // Persisted last-applied chainlock — decoded + stamped onto
                 // the restored `WalletMetadata` so the asset-lock-resume
@@ -5231,7 +5232,9 @@ class PlatformWalletPersistenceHandler(
                         providerSpecialTxs = providerSpecialTxs,
                         lastAppliedChainLockBytes = lastAppliedChainLockBytes,
                     ).apply {
-                        unconfirmedOutgoingTxRecords = unconfirmedSends
+                        unconfirmedOutgoingTxRecords = unconfirmed.sends
+                        unconfirmedRelatedTxRecords = unconfirmed.related
+                        unconfirmedInputCoins = unconfirmed.inputCoins
                         if (hasBackfill) {
                             hasDashPayBackfill = true
                             dashPayBackfillFloor = backfillFloor!!
@@ -5976,92 +5979,78 @@ class PlatformWalletPersistenceHandler(
     }
 
     /**
-     * Assemble the [UnconfirmedOutgoingTxRecordData] rows for one wallet: its
-     * sends that no block holds yet (`TransactionDao.getUnconfirmedSends`),
-     * oldest first. Without them the coins they spent, which
-     * [buildUtxoRestoreData] hands back as unspent, could be spent again.
+     * What Rust needs to apply and broadcast the wallet's unconfirmed sends
+     * again. Without them the coins they spent, which [buildUtxoRestoreData]
+     * hands back as unspent, could be spent again.
      *
-     * Left out are the funding transactions of asset locks ([lockTxids]),
-     * which the asset-lock resume owns, and the sends that can never confirm
-     * ([lostTxids]): replaying one of those would hold its other coins for
-     * good.
+     * The sends are those no block holds yet
+     * (`TransactionDao.getUnconfirmedSends`), oldest first, except the funding
+     * transactions of asset locks ([lockTxids]), which the asset-lock resume
+     * owns. The wallet's other unconfirmed transactions and the rows of the
+     * coins all of them spend go along, for Rust to find a send that can never
+     * confirm.
      */
-    private suspend fun buildUnconfirmedOutgoingTxRecordData(
-        walletId: ByteArray,
-        lockTxids: Set<String>,
-    ): Array<UnconfirmedOutgoingTxRecordData> {
-        val lost = lostTxids(walletId)
+    private suspend fun buildUnconfirmedTxData(walletId: ByteArray, lockTxids: Set<String>): UnconfirmedTxData {
         val sends = database.transactionDao().getUnconfirmedSends(walletId)
-            .filter { send -> send.txid.toHex().let { it !in lockTxids && it !in lost } }
-        logUnconfirmedSends(walletId, sends, leftOff = (lost - lockTxids).size)
-        return sends
+            .filter { it.txid.toHex() !in lockTxids }
+        val sendTxids = sends.mapTo(HashSet()) { it.txid.toHex() }
+        val related = database.transactionDao().getUnconfirmedByWallet(walletId)
+            .filter { it.txid.toHex() !in sendTxids }
+        logUnconfirmedSends(walletId, sends)
+
+        fun records(rows: List<TransactionEntity>) = rows
             .map { UnconfirmedOutgoingTxRecordData(txid = it.txid, txBytes = it.transactionData, firstSeen = it.firstSeen) }
+            .toTypedArray()
+        return UnconfirmedTxData(records(sends), records(related), buildUnconfirmedInputCoinData(walletId, sends + related))
+    }
+
+    private class UnconfirmedTxData(
+        val sends: Array<UnconfirmedOutgoingTxRecordData>,
+        val related: Array<UnconfirmedOutgoingTxRecordData>,
+        val inputCoins: Array<UnconfirmedInputCoinData>,
+    )
+
+    /**
+     * The rows of the wallet's coins that [transactions] spend. One whose
+     * bytes cannot be decoded names none; Rust drops it.
+     */
+    private suspend fun buildUnconfirmedInputCoinData(
+        walletId: ByteArray,
+        transactions: List<TransactionEntity>,
+    ): Array<UnconfirmedInputCoinData> {
+        val inputs = transactions.flatMap { tx ->
+            try {
+                storedTransactionInputs.inputOutpoints(tx.txid, tx.transactionData)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        return chunkedFlatMap(inputs) { database.txoDao().getClaims(walletId, it) }
+            .map {
+                UnconfirmedInputCoinData(
+                    outpoint = it.outpoint,
+                    spendingTxid = it.spendingTxid ?: ByteArray(0),
+                    spenderContext = it.spenderContext ?: 0,
+                    spenderBlockHeight = it.spenderBlockHeight ?: 0,
+                    supersededByTxid = it.supersededByTxid ?: ByteArray(0),
+                )
+            }
             .toTypedArray()
     }
 
     /**
-     * One line of counts for the load: the sends offered to Rust, how many of
-     * those are older than a day, and the unconfirmed ones left off because
-     * they can never confirm. Nothing removes the row of the last kind, so it
-     * stays pending. Nothing is logged when there are none.
+     * One line of counts for the load: the sends offered to Rust and how many
+     * of them are older than a day. Nothing is logged when there are none.
      */
-    private fun logUnconfirmedSends(walletId: ByteArray, offered: List<TransactionEntity>, leftOff: Int) {
-        if (offered.isEmpty() && leftOff == 0) return
+    private fun logUnconfirmedSends(walletId: ByteArray, offered: List<TransactionEntity>) {
+        if (offered.isEmpty()) return
         val dayAgo = nowSeconds() - SECONDS_PER_DAY
         Log.i(
             TAG,
             "load: unconfirmed sends offered=${offered.size} " +
-                "olderThanDay=${offered.count { it.firstSeen < dayAgo }} " +
-                "leftOffCannotConfirm=$leftOff wallet=${logReference(walletId)}",
+                "olderThanDay=${offered.count { it.firstSeen < dayAgo }} wallet=${logReference(walletId)}",
         )
     }
-
-    /**
-     * The wallet's unconfirmed transactions that can never confirm: another
-     * final transaction holds one of their coins
-     * ([hasCoinOfAnotherFinalSpender]), or they spend an output of a
-     * transaction that can never confirm. One whose bytes cannot be decoded is
-     * not among them; Rust drops it.
-     */
-    private suspend fun lostTxids(walletId: ByteArray): Set<String> {
-        val lost = HashSet<String>()
-        val parentsByTxid = HashMap<String, Set<String>>()
-        for (tx in database.transactionDao().getUnconfirmedByWallet(walletId)) {
-            val inputs = try {
-                storedTransactionInputs.inputOutpoints(tx.txid, tx.transactionData)
-            } catch (_: Exception) {
-                continue
-            }
-            val txid = tx.txid.toHex()
-            parentsByTxid[txid] = inputs.mapTo(HashSet()) { outpointTxid(it).toHex() }
-            if (hasCoinOfAnotherFinalSpender(walletId, tx.txid, inputs)) lost += txid
-        }
-        do {
-            val children = parentsByTxid.filter { (txid, parents) -> txid !in lost && parents.any { it in lost } }
-            lost += children.keys
-        } while (children.isNotEmpty())
-        return lost
-    }
-
-    /**
-     * Whether a coin of the wallet among [inputs], the outpoints [txid]
-     * spends, is held by another transaction for good: linked to a settled one
-     * ([isSettledSpender]), or stamped with the winner of a sweep.
-     */
-    private suspend fun hasCoinOfAnotherFinalSpender(
-        walletId: ByteArray,
-        txid: ByteArray,
-        inputs: List<ByteArray>,
-    ): Boolean =
-        chunkedFlatMap(inputs) { database.txoDao().getByOutpoints(it) }.any { coin ->
-            val stamp = coin.supersededByTxid
-            val spender = coin.spendingTxid
-            coin.walletId.contentEquals(walletId) && (
-                stamp != null && !stamp.contentEquals(txid) ||
-                    spender != null && !spender.contentEquals(txid) &&
-                    isSettledSpender(database, spender, database.transactionDao().getByTxid(spender))
-                )
-        }
 
     // ── Shared write helpers ──────────────────────────────────────────
 

@@ -7,6 +7,7 @@ pub mod generation;
 mod sign_message;
 pub mod spend_observer;
 pub mod stored_coin;
+pub mod stored_send;
 pub(crate) use sign_message::is_signable_funding_account;
 mod transaction;
 mod transaction_decode;

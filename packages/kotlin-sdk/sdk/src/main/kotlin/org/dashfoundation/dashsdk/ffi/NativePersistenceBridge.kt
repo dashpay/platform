@@ -1602,10 +1602,17 @@ class WalletRestoreData(
      * mempool transaction spent stays unspent in the store, so [utxos] hands
      * it back; Rust applies these transactions after the load, which takes
      * their coins out of the balance and of coin selection again, and then
-     * broadcasts each once more. Mirror of the Swift
+     * broadcasts each once more. Rust leaves out a send that can never
+     * confirm, which it finds with the two arrays below. Mirror of the Swift
      * `buildUnconfirmedOutgoingTxRecordBuffer` slice on `loadWalletList`.
      */
     @JvmField var unconfirmedOutgoingTxRecords: Array<UnconfirmedOutgoingTxRecordData> = emptyArray()
+
+    /** The wallet's other unconfirmed transactions, received ones and asset locks too. Never replayed. */
+    @JvmField var unconfirmedRelatedTxRecords: Array<UnconfirmedOutgoingTxRecordData> = emptyArray()
+
+    /** What the store records about the wallet's coins that the transactions of both arrays spend. */
+    @JvmField var unconfirmedInputCoins: Array<UnconfirmedInputCoinData> = emptyArray()
 }
 
 /**
@@ -1762,7 +1769,7 @@ class UnresolvedAssetLockTxRecordData(
 )
 
 /**
- * One send for Rust to apply and broadcast again after the load — mirror of
+ * One unconfirmed transaction of the wallet — mirror of
  * `UnconfirmedOutgoingTxRecordFFI`. Rust drops a record whose [txBytes] do
  * not hash to its [txid].
  */
@@ -1773,6 +1780,24 @@ class UnconfirmedOutgoingTxRecordData(
     @JvmField val txBytes: ByteArray,
     /** Unix seconds. */
     @JvmField val firstSeen: Long,
+)
+
+/**
+ * The store's row for one coin an unconfirmed transaction spends — mirror of
+ * `UnconfirmedInputCoinFFI`. The values are the row's own; Rust decides what
+ * they mean for the transaction.
+ */
+class UnconfirmedInputCoinData(
+    /** 36 bytes: txid (wire order) + vout LE. */
+    @JvmField val outpoint: ByteArray,
+    /** The transaction linked as the coin's spender, wire order; empty when none. */
+    @JvmField val spendingTxid: ByteArray,
+    /** That transaction's stored context, as in [UtxoRestoreData.parentContext]; 0 when it has no row. */
+    @JvmField val spenderContext: Int,
+    /** That transaction's stored block height; 0 when none. */
+    @JvmField val spenderBlockHeight: Int,
+    /** The winner a sweep recorded for the coin, wire order; empty when none. */
+    @JvmField val supersededByTxid: ByteArray,
 )
 
 /**

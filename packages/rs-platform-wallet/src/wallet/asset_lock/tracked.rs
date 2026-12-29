@@ -99,6 +99,20 @@ impl AssetLockStatus {
         matches!(self, Self::Consumed | Self::DrainCompleted | Self::Refunded)
     }
 
+    /// Whether the status shows that the funding transaction reached the network and is final
+    /// there. A `Built` or `Broadcast` lock may never have been accepted.
+    pub fn is_accepted_by_core(&self) -> bool {
+        match self {
+            Self::Built | Self::Broadcast => false,
+            Self::InstantSendLocked
+            | Self::ChainLocked
+            | Self::Consumed
+            | Self::RecoveredFromChain
+            | Self::DrainCompleted
+            | Self::Refunded => true,
+        }
+    }
+
     /// Whether this terminal status also says how the lock was used. No later snapshot replaces
     /// it, a generic `Consumed` included.
     pub fn is_completion_receipt(&self) -> bool {

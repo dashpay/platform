@@ -5819,6 +5819,7 @@ dependencies = [
  "hex",
  "key-wallet",
  "lazy_static",
+ "log",
  "once_cell",
  "parking_lot 0.13.0",
  "platform-encryption",

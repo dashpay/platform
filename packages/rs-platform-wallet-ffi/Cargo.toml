@@ -55,6 +55,8 @@ hex = "0.4"
 # native debugger attached.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# Reaches logcat, where `tracing` is discarded; see `platform-wallet`.
+log = "0.4"
 
 # anyhow surfaces from `KeyType::try_from` / `Purpose::try_from`
 # / `SecurityLevel::try_from` in dpp; we need the From impl in
