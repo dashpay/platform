@@ -569,8 +569,8 @@ struct ShieldedActivityDetailView: View {
                 if let originText {
                     Section("Paid to") {
                         Text(originText)
-                        Text("Whoever knows this address can pay it, so this does not prove who paid. The money "
-                            + "is in the private balance of the identity, not in the wallet's shielded balance.")
+                        Text("Whoever knows this address can pay it, so this does not prove who paid. The payment "
+                            + "arrived in the private balance of the identity, not in the wallet's shielded balance.")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }

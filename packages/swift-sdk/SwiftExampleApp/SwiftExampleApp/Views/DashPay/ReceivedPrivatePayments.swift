@@ -4,7 +4,8 @@ import SwiftUI
 
 /// What the wallet last said of the private payments an identity received
 /// (`PlatformWalletManager.receivedShieldedPayments`). A busy wallet keeps the
-/// last answer, to read again; any other failure takes its place.
+/// last answer, to read again, but no failure before it; any other failure takes
+/// the place of the answer.
 struct ReceivedPaymentsRead: Equatable {
     private(set) var received: ReceivedShieldedPayments?
     private(set) var failure: String?
@@ -17,6 +18,7 @@ struct ReceivedPaymentsRead: Equatable {
         case .failure(let error):
             if case .shieldedBalanceBusy? = error as? PlatformWalletError {
                 isBusy = true
+                failure = nil
             } else {
                 self = ReceivedPaymentsRead(failure: error.localizedDescription)
             }
@@ -258,14 +260,15 @@ func privatePaymentOrigins(
 extension [Data: PrivatePaymentOrigin] {
     /// The origin of the payment that a Shielded Activity row stands for, by its
     /// kind and its concatenated note commitments; nil for any other row. One that
-    /// an older version made of several payments has an origin only where they all
-    /// have the same.
+    /// an older version made of several payments has an origin only where that of each
+    /// is known and they all have the same.
     func origin(kindTag: Int, noteCmxs: Data) -> PrivatePaymentOrigin? {
         guard kindTag == 2 else { return nil }
         let bytes = Data(noteCmxs)
         let origins = stride(from: 0, to: bytes.count, by: 32)
-            .compactMap { self[bytes.subdata(in: $0..<Swift.min($0 + 32, bytes.count))] }
-        return origins.allSatisfy { $0 == origins.first } ? origins.first : nil
+            .map { self[bytes.subdata(in: $0..<Swift.min($0 + 32, bytes.count))] }
+        guard let first = origins.first, origins.allSatisfy({ $0 == first }) else { return nil }
+        return first
     }
 }
 

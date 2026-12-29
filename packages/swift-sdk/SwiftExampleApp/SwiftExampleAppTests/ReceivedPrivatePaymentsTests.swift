@@ -80,6 +80,9 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         XCTAssertNil(read.busyText)
         XCTAssertNil(read.received)
         XCTAssertEqual(read.note?.hasPrefix("Private payments could not be read: "), true)
+        read.apply(.failure(PlatformWalletError.shieldedBalanceBusy("busy")))
+        XCTAssertNil(read.note, "it is read again, so the failure before says nothing any more")
+        XCTAssertNotNil(read.busyText)
         read.apply(.success(received(isEstablished: false)))
         XCTAssertEqual(read.note, "Private payments are not known yet. A shielded sync reads them.")
     }
@@ -146,7 +149,8 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             origins.origin(kindTag: kind, noteCmxs: notes.reduce(Data()) { $0 + note($1) })?.text
         }
         XCTAssertEqual(text(2, 11), "At the private address alice gave Bob")
-        XCTAssertEqual(text(2, 99, 11, 12), "At the private address alice gave Bob", "a row of several receipts")
+        XCTAssertEqual(text(2, 11, 12), "At the private address alice gave Bob", "a row of several receipts")
+        XCTAssertNil(text(2, 99, 11, 12), "one of them can have arrived anywhere")
         XCTAssertNil(text(2, 11, 14), "a row of receipts at two addresses names neither")
         XCTAssertEqual(
             text(2, 13),

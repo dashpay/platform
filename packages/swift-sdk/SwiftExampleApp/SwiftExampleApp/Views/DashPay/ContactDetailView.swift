@@ -42,6 +42,7 @@ struct ContactDetailView: View {
     @State private var showAliasEditor = false
     @State private var showNoteEditor = false
     @State private var isRefreshingPayments = false
+    @State private var privatePaymentReads = 0
     @State private var paymentsError: String?
 
     init(identity: PersistentIdentity, contactId: Data) {
@@ -183,7 +184,7 @@ struct ContactDetailView: View {
             KeyExchangeRotationState(of: pair, activity: activity, holds: rotationHolds, latest: latest)
         )
         .readsLatestRequests(of: pair, walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
-        .readsReceivedPayments(of: identity, into: $receivedPrivately)
+        .readsReceivedPayments(of: identity, reload: privatePaymentReads, into: $receivedPrivately)
         // An attempt that began or ended, here or on another screen
         .onChange(of: activity.running) { _, _ in latestReads += 1 }
         .navigationTitle(displayName)
@@ -481,6 +482,7 @@ struct ContactDetailView: View {
                 Spacer()
                 Button {
                     refreshPayments()
+                    privatePaymentReads += 1
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .symbolEffect(

@@ -234,7 +234,10 @@ struct MovePrivateBalanceSheet: View {
         let network = identity.network
         return PrivateBalanceMove.Actions(
             plan: {
-                let balance = try await manager.shieldedIdentityBalance(walletId: walletId, identityId: identityId)
+                let readBalance = {
+                    try await manager.shieldedIdentityBalance(walletId: walletId, identityId: identityId)
+                }
+                let balance = try await readBalance()
                 guard case .available(let account, let credits) = balance,
                       let ownAddress = try manager.shieldedDefaultAddress(walletId: walletId, account: 0)
                 else {
@@ -242,6 +245,11 @@ struct MovePrivateBalanceSheet: View {
                 }
                 let plan = try await manager.shieldedPlanSpend(
                     walletId: walletId, account: account, kind: .transfer, amount: .sweepAll)
+                // Only of one moment do the two say what stays
+                guard try await readBalance() == balance else {
+                    throw PlatformWalletError.walletOperation(
+                        "The balance changed while the move was planned. Close this and open it again.")
+                }
                 return .init(
                     account: account, ownAddress: ownAddress,
                     ownAddressText: DashPayProfile.paymentAddressString(
