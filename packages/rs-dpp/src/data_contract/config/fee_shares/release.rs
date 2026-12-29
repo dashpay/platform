@@ -69,11 +69,13 @@ impl GradualFeeShareRelease {
         if now < self.first_release {
             return 0;
         }
-        if now >= self.end {
+        // The second is a rule out of order: a part of the time from `start` would take back
+        // shares already free since `first_release`
+        if now >= self.end || self.first_release < self.start {
             return shares;
         }
-        // Here `now < end`. With the times in order `start <= first_release <= now`, so both
-        // differences exist and the duration is not zero
+        // Here `start <= first_release <= now < end`, so both differences exist and the
+        // duration is not zero
         let (Some(elapsed), Some(duration)) = (
             now.checked_sub(self.start),
             self.end.checked_sub(self.start),
@@ -218,11 +220,16 @@ mod tests {
             gradual(u64::MAX, 0, u64::MAX - 1),
         ] {
             for now in [0, 4, 5, 6, 12, 19, 20, 21, 25, 30, u64::MAX] {
-                let free = release.free_shares(1_000, now);
-                assert!(free <= 1_000, "{release:?} at {now}");
-                if now < release.first_release {
-                    assert_eq!(free, 0, "{release:?} at {now}");
-                }
+                let expected = if now < release.first_release {
+                    0
+                } else {
+                    1_000
+                };
+                assert_eq!(
+                    release.free_shares(1_000, now),
+                    expected,
+                    "{release:?} at {now}"
+                );
             }
         }
     }
