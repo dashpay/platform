@@ -87,6 +87,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/runner-image.py
+            /.github/runner-requirements.json
       - name: Select provisioned pool or wait for the exact PR candidate
         id: select
         env:
@@ -251,6 +255,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/scripts/check-release-full-ci.py
 
       - name: Name the record after the tested tree
         id: record

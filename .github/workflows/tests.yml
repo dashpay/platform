@@ -357,6 +357,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github
+            packages/dashmate
+            scripts/release
 
       - name: Set up Node for release signature tests
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -385,6 +390,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout: |
+            packages/dashmate/deb
+            packages/dashmate/src
+            scripts/release
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.14.1'
@@ -749,6 +758,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^{tree} still identifies the entire tested tree.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/scripts/check-release-full-ci.py
 
       - name: Name the record after the tested tree
         id: record
