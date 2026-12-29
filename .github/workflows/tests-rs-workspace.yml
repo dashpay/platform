@@ -883,8 +883,8 @@ jobs:
           cargo llvm-cov clean --profraw-only
 
       # Skipped when none of the crates it tests is affected, and on a pull
-      # request also when nothing shielded-relevant changed: see `shielded` in
-      # .github/scripts/rust-test-scope.py.
+      # request also when nothing shielded-relevant changed. See the
+      # `shielded-crates` output of .github/scripts/rust-test-scope.py.
       - name: Run shielded tests with cargo test (shared process for VK reuse)
         id: shielded-tests
         if: >-
