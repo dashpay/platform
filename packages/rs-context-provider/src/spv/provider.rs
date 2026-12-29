@@ -47,9 +47,14 @@ impl ContextProvider for SpvContextProvider {
         core_chain_locked_height: u32,
     ) -> Result<[u8; 48], ContextProviderError> {
         self.spv
-            .ready_source(self.network, STRICT_SERVES_STALE_TIP)?
-            .provider
-            .get_quorum_public_key(quorum_type, quorum_hash, core_chain_locked_height)
+            .read_quorum_key(
+                self.network,
+                STRICT_SERVES_STALE_TIP,
+                quorum_type,
+                quorum_hash,
+                core_chain_locked_height,
+            )?
+            .key
     }
 
     fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
@@ -98,7 +103,7 @@ mod tests {
 
     use super::SpvContextProvider;
     use crate::test_support::{
-        is_unavailable, publish, quorum_key, quorums, slot_of, TestContracts,
+        is_unavailable, publish, quorum_key, quorums, reader, slot_of, TestContracts,
     };
     use crate::SpvReadiness;
     use crate::{ContextProvider, ContextProviderError, ContextProviderMode, QuorumKeySource};
@@ -114,7 +119,10 @@ mod tests {
             is_unavailable(quorum_key(&fixed)),
             "a claimed slot serves nothing until it is published"
         );
-        lease.publish(quorums("spv", 0x22), Arc::new(|| Ok(SpvReadiness::Ready)));
+        lease.publish(reader(
+            quorums("spv", 0x22),
+            Arc::new(|| Ok(SpvReadiness::Ready)),
+        ));
         assert_eq!(quorum_key(&fixed).unwrap(), [0x22; 48]);
         assert!(fixed.fetch_quorum_public_key(1, [2; 32], 3).is_none());
 

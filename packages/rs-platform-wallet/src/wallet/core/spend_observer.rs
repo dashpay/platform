@@ -95,9 +95,9 @@ pub(crate) fn observed_spends(event: &WalletEvent) -> Vec<dashcore::OutPoint> {
         | WalletEvent::SyncHeightAdvanced { .. } => Vec::new(),
         WalletEvent::TransactionsSwept { .. } => Vec::new(),
         // A truncation reports coins that became unspent again
-        // (`restored_outpoints`), the opposite of a spend.
-        // TODO(#5380): a fence already retired by a spend the truncation
-        // undid is not re-armed.
+        // (`restored_outpoints`), the opposite of a spend. A fence that spend
+        // retired is not armed again: the wallet offers the coin for a new
+        // payment, and of two payments spending it only one can confirm.
         WalletEvent::ChainTruncated { .. } => Vec::new(),
     }
 }

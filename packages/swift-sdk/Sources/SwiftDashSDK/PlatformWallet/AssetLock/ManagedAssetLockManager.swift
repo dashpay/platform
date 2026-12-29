@@ -64,7 +64,8 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         /// explicit resume may consume one; Platform rejects an
         /// already-spent outpoint with a typed error.
         case recoveredFromChain = 5
-        /// The wallet drain was proven and its owned output recorded durably.
+        /// The wallet drain's asset lock was proved used up in full and that
+        /// recorded durably, which does not prove that the recipient was paid.
         case drainCompleted = 6
         /// An external Platform-address funding whose recorded recipients were
         /// not paid: the network could no longer credit them, and

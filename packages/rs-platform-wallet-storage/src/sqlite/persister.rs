@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use dashcore::{Address, OutPoint};
+use dashcore::{Address, OutPoint, Txid};
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use platform_wallet::changeset::{
-    ClientStartState, ClientWalletStartState, Merge, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ChainTruncation, ClientStartState, ClientWalletStartState, Merge, PersistenceCapabilities,
+    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet::outbox::store::OutboxStoreError;
 use platform_wallet::wallet::identity::ManagedIdentity;
@@ -1078,6 +1078,20 @@ impl PlatformWalletPersistence for SqlitePersister {
         })
     }
 
+    /// In a transaction of its own ([`schema::core_state::apply_truncation`]).
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        self.ensure_writable("store_chain_truncation")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        truncate_chain_in_one_tx(&mut conn, &wallet_id, truncation)
+            .map(Some)
+            .map_err(PersistenceError::from)
+    }
+
     /// The recipient alone is set, in a transaction of its own
     /// ([`schema::asset_locks::assign_identity_recipient`]).
     fn assign_asset_lock_identity_recipient(
@@ -1831,6 +1845,22 @@ fn reset_platform_address_state_in_one_tx(
     schema::platform_addrs::reset(&tx, wallet_id)?;
     tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(())
+}
+
+fn truncate_chain_in_one_tx(
+    conn: &mut Connection,
+    wallet_id: &WalletId,
+    truncation: &ChainTruncation,
+) -> Result<Vec<Txid>, WalletStorageError> {
+    let tx = conn.transaction()?;
+    let removed = schema::core_state::apply_truncation(&tx, wallet_id, truncation)?;
+    schema::versions::bump_domain(&tx, wallet_id, schema::versions::Domain::Core)?;
+    if schema::dashpay::unconfirm_payments(&tx, wallet_id, &removed)? {
+        let domain = schema::versions::Domain::DashpayPaymentsOverlay;
+        schema::versions::bump_domain(&tx, wallet_id, domain)?;
+    }
+    tx.commit().map_err(WalletStorageError::from_commit)?;
+    Ok(removed)
 }
 
 fn write_changeset_in_one_tx(

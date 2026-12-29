@@ -25,6 +25,11 @@ use super::kind::{AddressTopUp, OperationKind};
 use super::policy::MAX_ATTEMPTS;
 use crate::wallet::platform_wallet::WalletId;
 
+/// The code of an [`OperationState::FailedPaid`] that proved state showed
+/// without the block that holds the error. No error has the code 0, which is
+/// that of a transition that executed.
+pub const PAID_FAILURE_CODE_NOT_KNOWN: u32 = 0;
+
 /// The id of a pending operation, minted by the store that keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperationId(pub [u8; 16]);
@@ -178,11 +183,15 @@ impl Attempt {
     /// The signed transition, or `None` when the stored bytes do not decode.
     pub(crate) fn transition(&self) -> Option<StateTransition> {
         let version = PlatformVersion::get(self.protocol_version).ok()?;
-        let raw = RawStateTransition {
+        decode_submission(&self.raw(), version).ok()
+    }
+
+    /// The transition as it was handed to a node.
+    pub(crate) fn raw(&self) -> RawStateTransition {
+        RawStateTransition {
             transaction: self.bytes.clone(),
             witness: self.witness.clone(),
-        };
-        decode_submission(&raw, version).ok()
+        }
     }
 
     fn asset_lock_out_point(&self) -> Option<OutPoint> {
@@ -248,12 +257,13 @@ pub enum OperationState {
         /// What showed it.
         by: LandedBy,
     },
-    /// A proved block holds it with an error it paid for, and no attempt of
-    /// it can execute any more.
+    /// It failed in a block with an error it paid for, and no attempt of it
+    /// can execute any more.
     FailedPaid {
-        /// The height of the block.
+        /// The height of the block, or of a later one when proved state
+        /// showed the failure and not the block itself.
         height: u64,
-        /// The code of the error.
+        /// The code of the error, or [`PAID_FAILURE_CODE_NOT_KNOWN`].
         code: u32,
     },
     /// It did not execute and never will.
