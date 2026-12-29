@@ -11,7 +11,7 @@
  * runs: `identity.privateBalance.moving`. While one may have been sent:
  * `identity.privateBalance.held` with `identity.privateBalance.release-button`.
  */
-import React, { useState } from 'react';
+import React from 'react';
 import {
   receivedShieldedPayments,
   shieldedBalance,
@@ -23,7 +23,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { Button, Section } from '../../components/fields';
 import { IdText } from '../../components/identified';
-import { useScoped } from '../../scoped';
+import { useScopedRead } from '../../scoped';
 import { usePalette } from '../../theme';
 import { Flow, Line } from '../wallet/parts';
 import {
@@ -56,10 +56,9 @@ export function PrivateBalance({
   const { current: move, generation } = useMoves(walletId);
   // A move drops what was read before it, and so does a release: the next one
   // sends what the wallet says after it.
-  const [read, setRead] = useScoped<Read>(
+  const [read, startRead] = useScopedRead<Read>(
     `${managerId}\n${walletId}\n${identityId}\n${generation}`,
   );
-  const [isReading, setIsReading] = useState(false);
   const balance = read?.balance ?? null;
   const received = read?.received ?? null;
   const reserved = read?.reserved ?? null;
@@ -75,7 +74,10 @@ export function PrivateBalance({
         }
       : null;
 
-  const readAll = async () => {
+  const readAgain = async () => {
+    const setRead = startRead();
+    // Nothing is offered from the last one meanwhile, nor after one that failed
+    setRead(null);
     const readBalance = () =>
       shieldedIdentityBalance(managerId, walletId, identityId);
     const before = await readBalance();
@@ -103,17 +105,6 @@ export function PrivateBalance({
           : null,
     });
     return nextBalance;
-  };
-  // One at a time, and nothing is offered from the last one meanwhile, nor after
-  // one that failed
-  const readAgain = async () => {
-    setRead(null);
-    setIsReading(true);
-    try {
-      return await readAll();
-    } finally {
-      setIsReading(false);
-    }
   };
 
   return (
@@ -154,12 +145,7 @@ export function PrivateBalance({
           />
         </>
       )}
-      <Flow
-        name="identity.privateBalance.read"
-        title="Read"
-        disabled={isReading}
-        run={readAgain}
-      />
+      <Flow name="identity.privateBalance.read" title="Read" run={readAgain} />
       {move?.kind === 'running' ? (
         <IdText
           testID="identity.privateBalance.moving"

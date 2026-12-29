@@ -34,7 +34,7 @@ import {
 } from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
-import { useNewestRead, useScoped } from '../../scoped';
+import { useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
 import {
   creditsToDash,
@@ -73,20 +73,14 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     [payments, contactId],
   );
 
-  const [received, setReceived] = useScoped<ReceivedShieldedPayments>(
+  const [received, startRead] = useScopedRead<ReceivedShieldedPayments>(
     `${managerId}\n${walletId}\n${identityId}`,
   );
-  const startRead = useNewestRead();
   const readReceived = async () => {
-    const isNewest = startRead();
-    const answer = await receivedShieldedPayments(
-      managerId,
-      walletId,
-      identityId,
+    const setReceived = startRead();
+    setReceived(
+      await receivedShieldedPayments(managerId, walletId, identityId),
     );
-    if (isNewest()) {
-      setReceived(answer);
-    }
   };
   const receivedPrivately = useMemo(
     () => paymentsOfContact(received, contactId),

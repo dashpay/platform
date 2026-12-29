@@ -29,7 +29,7 @@ import type {
   WalletUnlockStatus,
 } from '@dashevo/react-native-sdk';
 import { Section } from '../../components/fields';
-import { useNewestRead, useScoped } from '../../scoped';
+import { useScoped, useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
 import { Flow, Line, rowsOf } from '../wallet/parts';
 import {
@@ -101,24 +101,16 @@ export function DashPayStatus() {
   const [received, setReceived] = useScoped<string>(
     `${managerId}\n${walletId}\n${identityId}`,
   );
-  const [receivedPrivately, setReceivedPrivately] = useScoped<
+  const [receivedPrivately, startRead] = useScopedRead<
     ReceivedShieldedPayments | { failure: string }
   >(`${managerId}\n${walletId}\n${identityId}`);
-  const startRead = useNewestRead();
   // A wallet with no shielded side still has the rest to show
-  const readPrivately = async () => {
-    const isNewest = startRead();
-    const answer = await receivedShieldedPayments(
-      managerId,
-      walletId,
-      identityId,
-    ).then(
-      payments => payments ?? null,
-      (error: Error) => ({ failure: error.message }),
+  const readPrivately = () => {
+    const setReceivedPrivately = startRead();
+    return receivedShieldedPayments(managerId, walletId, identityId).then(
+      payments => setReceivedPrivately(payments ?? null),
+      (error: Error) => setReceivedPrivately({ failure: error.message }),
     );
-    if (isNewest()) {
-      setReceivedPrivately(answer);
-    }
   };
   const banner = unlockBanner(status);
 

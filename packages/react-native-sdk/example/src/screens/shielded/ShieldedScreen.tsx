@@ -40,7 +40,7 @@ import {
   requiredNumberArg,
   withoutOmitted,
 } from '../../inputs';
-import { useNewestRead, useScoped } from '../../scoped';
+import { useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
 import { PrivateBalance } from './PrivateBalance';
 import {
@@ -78,21 +78,18 @@ export function ShieldedScreen() {
   const [syncSeconds, setSyncSeconds] = useState('');
   const [defaultAddressAccount, setDefaultAddressAccount] = useState('');
   const [activity, setActivity] = useState<ShieldedActivityEntry[]>([]);
-  const [received, setReceived] = useScoped<ReceivedShieldedPayments>(
+  const [received, startRead] = useScopedRead<ReceivedShieldedPayments>(
     `${managerId}\n${walletId}\n${identityId}`,
   );
   const origins = useMemo(() => originsOf(received), [received]);
-  const startRead = useNewestRead();
   const readReceived = async () => {
-    const isNewest = startRead();
+    const setReceived = startRead();
     const answer = await receivedShieldedPayments(
       managerId,
       walletId,
       identityId,
     );
-    if (isNewest()) {
-      setReceived(answer);
-    }
+    setReceived(answer);
     return answer;
   };
 

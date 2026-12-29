@@ -210,6 +210,13 @@ test.each([
     ', spent',
   ],
   [
+    'the private balance',
+    () => open('shielded'),
+    'identity.privateBalance.read-button',
+    'privateBalance.move.amount',
+    '0.0084 DASH',
+  ],
+  [
     'DashPay home',
     () => press('tab-dashpay'),
     'dashpayStatus-read-button',
@@ -231,6 +238,7 @@ test.each([
         ...received,
         isEveryContactKnown: true,
         unspentFromContacts: '0',
+        movableCredits: '840000000',
         payments: [
           {
             ...payment('01', { kind: 'contact', contactId: BOB }),
@@ -247,6 +255,36 @@ test.each([
     expect(text(shown)).toBe(answer);
   },
 );
+
+test("should show an identity's answer although the refresh for the one before it ends meanwhile", async () => {
+  await open('dashpay-contact', { contactId: BOB });
+  await press('dashpay.detail.privatePayments.read-button');
+  let endRefresh = () => {};
+  nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+    new Promise(resolve => {
+      endRefresh = () => resolve(null);
+    }),
+  );
+  await press('dashpay.detail.privatePayments.readRequests-button');
+
+  await type('session-identityId-input', 'j');
+  let endRead = () => {};
+  nativeModule.receivedShieldedPayments.mockReturnValueOnce(
+    new Promise(resolve => {
+      endRead = () => resolve(received);
+    }),
+  );
+  await press('dashpay.detail.privatePayments.read-button');
+  const calls = () =>
+    nativeCalls().receivedShieldedPayments.map(call => call[2]);
+  expect(calls()).toStrictEqual(['i', 'j']);
+  await act(async () => endRefresh());
+  expect(calls()).toStrictEqual(['i', 'j', 'i']);
+  await act(async () => endRead());
+  expect(text('dashpay.detail.privatePayments-rows')).toContain(
+    'Received privately (1)',
+  );
+});
 
 /** After a restart the wallet does not know the addresses of earlier requests until they are read. */
 test('should not say that a contact paid nothing while the contact of a payment is not known', async () => {
