@@ -54,11 +54,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((outputs["rust-wasm"], outputs["rust-wasm-tests"]), (True, True))
 
     def test_should_keep_full_wasm_optimization_for_network_and_build_changes(self):
-        self.assertFalse(tier.plan("pr", "", ["js", "rust-wasm"], [])["wasm-optimization"])
-        for name in ("wasm-optimization", "js-everything", "js-dependencies",
+        self.assertFalse(tier.plan("pr", "", ["js", "rust-wasm"], [])["full-wasm-optimization"])
+        for name in ("rust-inputs", "wasm-build-inputs", "js-everything", "js-dependencies",
                      "platform-test-suite", "dashmate-network", "e2e", "functional"):
             with self.subTest(name=name):
-                self.assertTrue(tier.plan("pr", "", ["js", name], [])["wasm-optimization"])
+                self.assertTrue(tier.plan("pr", "", ["js", name], [])["full-wasm-optimization"])
 
     def test_should_run_platform_smoke_for_the_suite_or_network_on_pull_requests(self):
         for name in ("platform-test-suite", "e2e"):

@@ -101,16 +101,12 @@ js-everything:
   - .github/scripts/js-packages.py
   - .github/actions/nodejs/**
 
-wasm-optimization:
-  - Cargo.toml
-  - rust-toolchain.toml
-  - .cargo/**
+wasm-build-inputs:
+  - packages/*/Cargo.toml
+  - packages/*/build.rs
   - packages/scripts/**
-  - packages/wasm-sdk/Cargo.toml
   - packages/wasm-sdk/scripts/**
-  - packages/wasm-dpp2/Cargo.toml
   - packages/wasm-dpp2/scripts/**
-  - *planner
 
 js-dependencies:
   - package.json
