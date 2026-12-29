@@ -746,6 +746,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^{tree} still identifies the entire tested tree.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/scripts/check-release-full-ci.py
 
       - name: Name the record after the tested tree
         id: record

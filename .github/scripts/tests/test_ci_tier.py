@@ -284,6 +284,16 @@ class FullCiWorkflowTest(unittest.TestCase):
         """A branch name is shared by forks and by pull requests into other bases."""
         self.assertIn("group: kotlin-sdk-build-${{ github.ref }}\n", self.kotlin)
 
+    def test_should_fetch_the_runner_manifest_and_record_script_without_changing_the_build(self):
+        selector = block(self.kotlin, "select-runner")
+        self.assertIn("/.github/scripts/runner-image.py", selector)
+        self.assertIn("/.github/runner-requirements.json", selector)
+        self.assertNotIn("sparse-checkout", block(self.kotlin, "kotlin-sdk-build"))
+        for workflow in (WORKFLOW, self.kotlin):
+            record = block(workflow, "record-full-ci")
+            self.assertIn("sparse-checkout: /.github/scripts/check-release-full-ci.py", record)
+            self.assertNotIn("ref:", record)
+
     def test_should_record_a_full_pass_only_after_every_job(self):
         jobs = set(job_names(WORKFLOW))
         # The single-node tests are not yet reliable enough to hold back a release.
