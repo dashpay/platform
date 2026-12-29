@@ -146,7 +146,7 @@ impl Report {
             .count();
         let skipped = self.results.len() - failures - self.count("PASS");
         let mut xml = format!(
-            r#"<testsuite name="platform-e2e" tests="{}" errors="{errors}" failures="{failures}" skipped="{skipped}">"#,
+            r#"<testsuite name="platform-test-suite" tests="{}" errors="{errors}" failures="{failures}" skipped="{skipped}">"#,
             self.results.len() + errors
         );
         if let Some(error) = setup {

@@ -1,5 +1,5 @@
 [package]
-name = "platform-e2e"
+name = "platform-test-suite"
 version.workspace = true
 rust-version.workspace = true
 edition = "2021"
@@ -11,7 +11,7 @@ description = "Run end-to-end cases against a running Dash Platform network"
 path = "src/lib.rs"
 
 [[bin]]
-name = "platform-e2e"
+name = "platform-test-suite"
 path = "src/main.rs"
 
 [dependencies]

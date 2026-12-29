@@ -16,7 +16,7 @@ class ConfigureE2eTest(unittest.TestCase):
         self.script = self.root / "scripts/configure_e2e.sh"
         self.script.parent.mkdir()
         shutil.copyfile(Path(__file__).parents[1] / self.script.name, self.script)
-        self.default = self.root / "packages/rs-platform-e2e/.env"
+        self.default = self.root / "packages/rs-test-suite/.env"
         self.default.parent.mkdir(parents=True)
         self.config = self.root / "config.json"
 
