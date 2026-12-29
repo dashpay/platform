@@ -148,9 +148,10 @@ public struct ShieldedSpendPlan: Sendable, Equatable {
     public let digest: Data
     /// The nullifiers of the selected notes, 32 bytes each, sorted and without
     /// repeats. The History row recorded as this plan's spend runs lists the
-    /// same set. A retry after a failed send selects the same notes, so more
-    /// than one row can list it; a row rebuilt by a later sync lists only some
-    /// of them, or none.
+    /// same set. Other rows are not told apart by it: a later spend can select
+    /// some or all of these notes again after a failed send, and a row rebuilt
+    /// by a sync can list some, all or none of them, with those of another
+    /// spend.
     public let nullifiers: [Data]
 }
 

@@ -46,8 +46,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedPlanTestHook_
             total_input: 40_000_000_004,
             total_debited: 50_000_000_005,
             note_count: 6,
-            // Kotlin's plan does not carry the nullifiers.
             digest,
+            // Kotlin's plan does not carry the nullifiers.
             nullifiers: [[0; 32]; SHIELDED_SPEND_PLAN_MAX_NOTES],
         };
         shielded_spend_plan_to_java(env, &plan)
