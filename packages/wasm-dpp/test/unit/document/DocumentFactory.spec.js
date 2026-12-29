@@ -6,7 +6,8 @@ const getDocumentsFixture = require('../../../lib/test/fixtures/getDocumentsFixt
 const generateRandomIdentifierAsync = require('../../../lib/test/utils/generateRandomIdentifierAsync');
 
 let {
-  Identifier, DocumentFactory, ExtendedDocument,
+  Identifier, DocumentFactory, ExtendedDocument, getLatestProtocolVersion,
+  MaxDocumentsTransitionsExceededError,
   InvalidDocumentTypeInDataContractError, InvalidDocumentError,
   JsonSchemaError, NoDocumentsSuppliedError, MismatchOwnerIdsError, InvalidInitialRevisionError,
   InvalidActionNameError, DocumentCreateTransition,
@@ -27,8 +28,8 @@ describe('DocumentFactory', () => {
 
   beforeEach(async () => {
     ({
-      Identifier, DocumentFactory,
-      ExtendedDocument,
+      Identifier, DocumentFactory, ExtendedDocument, getLatestProtocolVersion,
+      MaxDocumentsTransitionsExceededError,
       // Errors:
       InvalidDocumentTypeInDataContractError,
       InvalidDocumentError,
@@ -281,14 +282,29 @@ describe('DocumentFactory', () => {
       }
     });
 
-    it('should create DocumentsBatchTransition with passed documents', async () => {
+    it('should reject two documents at protocol version 1', () => {
+      try {
+        factory.createStateTransition({
+          create: documents.slice(0, 2),
+        }, {
+          [ownerId.toString()]: { [dataContractId.toString()]: '1' },
+        });
+        expect.fail('Expected the protocol version 1 batch limit');
+      } catch (e) {
+        expect(e).to.be.an.instanceOf(MaxDocumentsTransitionsExceededError);
+        expect(e.getCode()).to.equal(10412);
+      }
+    });
+
+    it('should create a multi-document batch at the latest protocol version', async () => {
       const [newDocument] = await getDocumentsFixture(dataContract);
       newDocument.setData({ lastName: 'Keck' });
 
       const identityId = newDocument.getOwnerId();
 
-      const stateTransition = factory.createStateTransition({
-        create: documents,
+      const latestFactory = new DocumentFactory(getLatestProtocolVersion());
+      const stateTransition = latestFactory.createStateTransition({
+        create: documents.slice(0, 2),
         replace: [newDocument],
       }, {
         [identityId.toString()]: {
@@ -303,7 +319,7 @@ describe('DocumentFactory', () => {
 
       expect(replaceDocuments[0].getId()).to.deep.equal(newDocument.getId());
       expect(replaceDocuments[0].getRevision()).to.deep.equal(BigInt(2));
-      expect(createDocuments).to.have.lengthOf(documents.length);
+      expect(createDocuments).to.have.lengthOf(2);
     });
   });
 });

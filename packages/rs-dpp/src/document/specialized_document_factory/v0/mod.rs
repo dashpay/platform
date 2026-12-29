@@ -5,6 +5,8 @@ use crate::data_contract::document_type::DocumentTypeRef;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
 use crate::document::errors::DocumentError;
+#[cfg(feature = "state-transitions")]
+use crate::document::factory_batch;
 use crate::document::{Document, DocumentV0Getters, DocumentV0Setters, INITIAL_REVISION};
 use chrono::Utc;
 use std::collections::BTreeMap;
@@ -28,7 +30,7 @@ use crate::state_transition::batch_transition::{
         document_transition_action_type::DocumentTransitionActionType, DocumentCreateTransition,
         DocumentDeleteTransition, DocumentReplaceTransition,
     },
-    BatchTransition, BatchTransitionV0,
+    BatchTransition,
 };
 use itertools::Itertools;
 #[cfg(feature = "state-transitions")]
@@ -229,6 +231,10 @@ impl SpecializedDocumentFactoryV0 {
             .into());
         }
 
+        // Client construction only. Select a supported wire size before assigning any nonces.
+        let count = documents.iter().map(|(_, docs)| docs.len()).sum();
+        factory_batch::check_size(count, platform_version)?;
+
         let transitions: Vec<_> = documents
             .into_iter()
             .map(|(action, documents)| match action {
@@ -268,14 +274,7 @@ impl SpecializedDocumentFactoryV0 {
             return Err(DocumentError::NoDocumentsSuppliedError.into());
         }
 
-        Ok(BatchTransitionV0 {
-            owner_id,
-            transitions,
-            user_fee_increase: 0,
-            signature_public_key_id: 0,
-            signature: Default::default(),
-        }
-        .into())
+        Ok(factory_batch::from_documents(owner_id, transitions))
     }
 
     #[cfg(feature = "extended-document")]
@@ -1110,14 +1109,18 @@ mod tests {
                     (d2, doc_type, Bytes32::new([2u8; 32]), None),
                 ],
             )];
-            let _ = factory
-                .create_state_transition(entries, &mut nonce_counter)
-                .expect("transition should build");
-
-            assert_eq!(
-                *nonce_counter.get(&(owner_id, data_contract.id())).unwrap(),
-                12
-            );
+            let result = factory.create_state_transition(entries, &mut nonce_counter);
+            if PlatformVersion::latest()
+                .system_limits
+                .max_transitions_in_documents_batch
+                < 2
+            {
+                assert!(result.is_err());
+                assert_eq!(nonce_counter[&(owner_id, data_contract.id())], 10);
+                return;
+            }
+            assert!(matches!(result, Ok(BatchTransition::V1(_))));
+            assert_eq!(nonce_counter[&(owner_id, data_contract.id())], 12);
         }
     }
 

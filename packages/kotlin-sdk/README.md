@@ -46,8 +46,11 @@ floor locally and the node may require more at admission. A successful batch
 can leave the reserve untouched when a sponsor covers every item and the
 batch overhead, no item moves signer credits and there is no fee increase.
 An app can fund the reserve once at registration or by transferring credits.
-`BatchError.InsufficientBalance` reports the required and available amounts.
-The SDK never splits the batch.
+A local floor check or an unindexed admission check reports a shortfall as
+`BatchError.InsufficientBalance`. If CheckTx identifies the first item whose
+running reserve exceeds the balance, it returns `BatchError.Refused`.
+Its `refusal.hints` carries the consensus error code and message, `itemIndex`,
+`required` and `found`. The SDK never splits the batch.
 
 Read `outcome.items` in signing order and `outcome.batchEntries` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
