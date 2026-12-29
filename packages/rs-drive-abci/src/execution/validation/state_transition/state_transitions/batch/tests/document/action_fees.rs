@@ -648,7 +648,7 @@ mod action_fee_tests {
     async fn should_refuse_an_insisted_sponsor_that_owes_the_largest_owner_part() {
         for (owner_credits, user_credits) in [
             (dash_to_credits!(0.1), dash_to_credits!(0.1)),
-            // Neither holds anything: the fee writes are then estimated moving nothing.
+            // Neither holds anything.
             (0, 0),
         ] {
             let setup = game_charging_at_the_fee_shares_version(
@@ -762,9 +762,11 @@ mod action_fee_tests {
     }
 
     /// A sponsor that holds the action fees it owes is judged as before, on the gas and the
-    /// fees together, and one that holds less than the fees is told the same amount, to the
-    /// credit: the fee writes are estimated as they are while an identity of the batch holds
-    /// what they move.
+    /// fees together, and one that holds less than the fees is told the same amount: the fee
+    /// writes are estimated as they are while the pots have room for them. Across sponsors
+    /// and signers holding nothing, a little, just short of the fee, the fee and more, with
+    /// and without fee shares, every amount named was compared with the one named before the
+    /// sponsor was judged first, and none differs.
     #[tokio::test]
     async fn should_tell_a_sponsor_the_same_amount_whether_or_not_it_holds_the_fees() {
         let mut told = vec![];

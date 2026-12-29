@@ -9,6 +9,7 @@ use crate::execution::validation::state_transition::spendable_after_top_up;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::address_funds::fee_strategy::deduct_fee_from_inputs_and_outputs::deduct_fee_from_outputs_or_remaining_balance_of_inputs;
+use dpp::balances::credits::MAX_CREDITS;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointNotEnoughBalanceError;
 use dpp::consensus::signature::PublicKeyExpiredError;
@@ -29,7 +30,7 @@ use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::{
     action_fee_operations, action_fees_total, ResolvedDocumentActionFee, ResolvedGasSponsor,
 };
-use drive::util::batch::drive_op_batch::{ContractFeePotOperationType, IdentityOperationType};
+use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
 use drive::util::batch::DriveOperation;
 
 /// Reserve the byte charge first. Storage comes out of the remaining flat fee.
@@ -100,50 +101,6 @@ fn required_from_gas_sponsor(
     action_fees: &[ResolvedDocumentActionFee],
 ) -> Result<Credits, ProtocolError> {
     Ok(required_gas.saturating_add(action_fees_total(&gas_sponsor.identity_id, action_fees)?))
-}
-
-/// The operations that charge `action_fees` to `payer_id`, for an estimate of what they cost
-/// when the payer cannot pay them: the same writes as [`action_fee_operations`], moving no more
-/// than `largest_balance` credits between them.
-///
-/// A pot takes a fee only while it stays below the most credits a balance holds, and Drive
-/// refuses a write that would take it there, also when the write is only estimated, since the
-/// estimate reads the pot. A fee the payer holds can always be written: the pot and the
-/// payer's balance are both counted in the total of all credits, which stays below that
-/// maximum. A fee nobody holds may be one no pot can take, so it is never estimated as it
-/// is. The gas of a write does not depend on the amount it moves beyond the size of the
-/// number, so the writes are estimated moving what some identity of the batch does hold.
-/// Fees that fit in `largest_balance` are estimated exactly as they are charged.
-fn action_fee_operations_moving_at_most(
-    payer_id: Identifier,
-    action_fees: &[ResolvedDocumentActionFee],
-    largest_balance: Credits,
-) -> Result<Vec<DriveOperation<'static>>, ProtocolError> {
-    let mut operations = action_fee_operations(payer_id, action_fees)?;
-    let mut left = largest_balance;
-    for operation in &mut operations {
-        if let DriveOperation::ContractFeePotOperation(ContractFeePotOperationType::AddToPot {
-            amount,
-            ..
-        }) = operation
-        {
-            *amount = (*amount).min(left);
-            left -= *amount;
-        }
-    }
-    // What leaves the payer is what reaches the pots.
-    let moved = largest_balance - left;
-    for operation in &mut operations {
-        if let DriveOperation::IdentityOperation(
-            IdentityOperationType::RemoveFromIdentityBalance {
-                balance_to_remove, ..
-            },
-        ) = operation
-        {
-            *balance_to_remove = moved;
-        }
-    }
-    Ok(operations)
 }
 
 /// What fee validation settled on for an event: the gas estimated for the payer, and the gas
@@ -337,11 +294,12 @@ where
                     estimate_paid_by(gas_sponsor.identity_id)?
                 } else {
                     // Only to name what the sponsor's balance would have to cover: the gas of
-                    // the same writes, moving no more than an identity of the batch holds.
-                    estimate_charging(action_fee_operations_moving_at_most(
+                    // the same writes, each pot taking no more than it has room for.
+                    estimate_charging(self.action_fee_operations_the_pots_can_take_v2(
                         gas_sponsor.identity_id,
                         action_fees,
-                        gas_sponsor.balance.max(balance),
+                        transaction,
+                        platform_version,
                     )?)?
                 };
                 let required_balance = estimated_fee_result
@@ -431,6 +389,49 @@ where
         Ok(ConsensusValidationResult::new_with_data(
             SettledFees::paid_by_the_identity(estimated_fee_result),
         ))
+    }
+
+    /// The operations that charge `action_fees` to `payer_id`, for an estimate of what they
+    /// cost when the payer does not hold them: [`action_fee_operations`], with what each pot
+    /// receives held to what the pot has room for.
+    ///
+    /// A pot takes a fee only while it stays below the most credits a balance holds, and Drive
+    /// refuses a write that would take it there, also when the write is only estimated, since
+    /// the estimate reads the pot. A fee its payer holds always fits: the pot and the payer's
+    /// balance are both counted in the total of all credits, which stays below that maximum.
+    /// A fee nobody holds may not fit, so the estimate that only names what a sponsor's
+    /// balance would have to cover is made of writes the pots can take. The pot is read here
+    /// as the estimate reads it. A fee that fits is estimated exactly as it would be charged,
+    /// so the amount named for it is the one an estimate of the fee itself gives.
+    fn action_fee_operations_the_pots_can_take_v2(
+        &self,
+        payer_id: Identifier,
+        action_fees: &[ResolvedDocumentActionFee],
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<DriveOperation<'static>>, Error> {
+        let mut operations = action_fee_operations(payer_id, action_fees)?;
+        for operation in &mut operations {
+            if let DriveOperation::ContractFeePotOperation(
+                ContractFeePotOperationType::AddToPot {
+                    contract_id,
+                    pot,
+                    amount,
+                },
+            ) = operation
+            {
+                let held = self.drive.fetch_contract_fee_pot_credits(
+                    *contract_id,
+                    *pot,
+                    transaction,
+                    platform_version,
+                )?;
+                // As for every balance, the maximum itself is not reached.
+                let room = MAX_CREDITS.saturating_sub(held).saturating_sub(1);
+                *amount = (*amount).min(room);
+            }
+        }
+        Ok(operations)
     }
 
     fn estimate_drive_writes_v2(
