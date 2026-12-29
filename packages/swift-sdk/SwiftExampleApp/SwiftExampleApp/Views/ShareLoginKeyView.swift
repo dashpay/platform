@@ -27,10 +27,13 @@ import SwiftUI
 /// zeroed when the update ends, however it ends; it is never written to
 /// the Keychain.
 ///
-/// The lifetimes and spend limits offered are those within the bounds
-/// Rust reports for a temporary classical key
-/// (`wallet.temporaryClassicalKeyBounds()`); sharing does not start
-/// until they are read.
+/// The app keeps a shared login key within the bounds the network sets
+/// for a temporary key, which Rust reports
+/// (`wallet.temporaryClassicalKeyBounds()`): only lifetimes and spend
+/// limits within them are offered, and sharing does not start until they
+/// are read. This is the app's own caution for a key handed to another
+/// device. The network does not hold an `ECDSA_SECP256K1` key to those
+/// bounds.
 struct ShareLoginKeyView: View {
     let identity: PersistentIdentity
 
@@ -231,7 +234,7 @@ struct ShareLoginKeyView: View {
     private var termsLoadRows: some View {
         if case .failed(let message) = termsLoad {
             Label(
-                "Could not read this network's bounds for a login key: \(message)",
+                "Could not read this network's bounds for a temporary key: \(message)",
                 systemImage: "exclamationmark.triangle"
             )
             .foregroundColor(.red)
@@ -253,7 +256,8 @@ struct ShareLoginKeyView: View {
         var text = "The browser gets its own authentication key. Platform refuses anything it signs after "
             + "the key expires or once it has spent its limit, and the key can never change your identity's keys."
         if case .loaded(_, let sentence?) = termsLoad {
-            text += " \(sentence)"
+            text += " This app keeps a shared login key within the bounds the network sets for a "
+                + "temporary key. \(sentence)"
         }
         return text
     }
@@ -276,7 +280,7 @@ struct ShareLoginKeyView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
         } else if let offeredTerms, offeredTerms.isEmpty {
-            Text("None of this app's lifetimes and spend limits is within this network's bounds for a login key.")
+            Text("None of this app's lifetimes and spend limits is within this network's bounds for a temporary key.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .accessibilityIdentifier("shareLoginKey.noTerms")
@@ -323,7 +327,8 @@ struct ShareLoginKeyView: View {
     // MARK: - Flow
 
     /// Reads the bounds Rust reports for a temporary classical key and keeps
-    /// the picked lifetime and limit among what is offered within them.
+    /// the picked lifetime and limit among what is offered within them. The
+    /// app applies them to the login key by its own choice.
     @MainActor
     private func loadTerms() async {
         guard let walletId = identity.wallet?.walletId,
