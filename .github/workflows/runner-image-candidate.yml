@@ -13,6 +13,7 @@ permissions:
   pull-requests: read
   actions: read
   statuses: write
+  id-token: write # Docker Hub OIDC sign-in, used by the publish and promote jobs only
 
 concurrency:
   group: ${{ github.event.action == 'closed' && format('runner-image-promote-{0}', github.event.pull_request.base.ref) || format('runner-image-pr-{0}', github.event.pull_request.number) }}
@@ -23,11 +24,8 @@ jobs:
     if: >-
       (github.event.action != 'closed' && !github.event.pull_request.draft)
       || (github.event.action == 'closed' && github.event.pull_request.merged)
-    uses: dashpay/dash-selfhosted-image/.github/workflows/platform-candidate.yml@1be03edb7f4f18548d525b17dfac6ee31db17c99
+    uses: dashpay/dash-selfhosted-image/.github/workflows/platform-candidate.yml@9cf248c0fac2d5f72fdcf0e94c8bff7b4020c70f
     with:
       pull_request: ${{ github.event.pull_request.number }}
-      control_revision: 1be03edb7f4f18548d525b17dfac6ee31db17c99
+      control_revision: 9cf248c0fac2d5f72fdcf0e94c8bff7b4020c70f
       mode: ${{ github.event.action == 'closed' && 'promote' || 'candidate' }}
-    secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

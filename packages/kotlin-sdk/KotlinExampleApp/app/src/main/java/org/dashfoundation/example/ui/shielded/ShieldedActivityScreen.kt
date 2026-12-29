@@ -126,7 +126,9 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
             recovery.applyFailure(e.message ?: "unknown error")
         }
     }
-    LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch, requestReads) {
+    // Read again when a bind succeeded: it says nothing of which wallet, so it decides nothing here
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch, requestReads, isShieldedBound) {
         val activeManager = manager?.takeIf { hasShielded } ?: return@LaunchedEffect
         val wallet = activeManager.wallet(walletId) ?: return@LaunchedEffect
         while (true) {

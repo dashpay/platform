@@ -126,10 +126,13 @@ impl WasmSdkError {
             error @ SdkError::StateTransitionBroadcastError(_) => error,
             error => return Self::with_context("Failed to broadcast", error),
         };
-        let mut error = Self::with_context(
-            "Failed to wait for state transition result: broadcast accepted or possibly delivered",
-            cause,
-        );
+        // No node is known to hold a transition whose CheckTx failed, so nothing was waited for
+        let context = if matches!(cause, SdkError::DriveCheckTxFailed(_)) {
+            "Drive failed to check the state transition, which may still execute: reconcile it before submitting another"
+        } else {
+            "Failed to wait for state transition result: broadcast accepted or possibly delivered"
+        };
+        let mut error = Self::with_context(context, cause);
         error.is_retriable = false;
         error.witnesses_forbidden = witnesses_forbidden;
         error.document_action_not_permitted = document_action_not_permitted;
@@ -301,12 +304,21 @@ impl From<SdkError> for WasmSdkError {
             }
             // The SDK's own text: it says that a node may have received the transition
             // and that the cause is only the last error.
-            StateTransitionResultUnconfirmed(source) => Self::new(
-                WasmSdkErrorKind::Generic,
-                StateTransitionResultUnconfirmed(source).to_string(),
-                None,
-                false,
-            ),
+            StateTransitionResultUnconfirmed(source) => {
+                // A failed CheckTx leaves nothing to wait for, so the calls that put and wait
+                // report it as `broadcast_and_wait` does
+                let kind = if matches!(*source, DriveCheckTxFailed(_)) {
+                    WasmSdkErrorKind::DriveInternalError
+                } else {
+                    WasmSdkErrorKind::Generic
+                };
+                Self::new(
+                    kind,
+                    StateTransitionResultUnconfirmed(source).to_string(),
+                    None,
+                    false,
+                )
+            }
             InvalidProvedResponse(msg) => Self::new(
                 WasmSdkErrorKind::InvalidProvedResponse,
                 msg,
@@ -396,6 +408,10 @@ impl From<SdkError> for WasmSdkError {
             }
             DriveInternalError(msg) => {
                 Self::new(WasmSdkErrorKind::DriveInternalError, msg, None, retriable)
+            }
+            // The transition may still execute, so it is never retried as a new one
+            DriveCheckTxFailed(msg) => {
+                Self::new(WasmSdkErrorKind::DriveInternalError, msg, None, false)
             }
             NoAvailableAddressesToRetry(inner) => Self::new(
                 WasmSdkErrorKind::DapiClientError,

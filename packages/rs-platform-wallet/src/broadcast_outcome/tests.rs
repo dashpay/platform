@@ -1,8 +1,10 @@
 use super::*;
+use crate::error::{sdk_payment_delivery, PaymentDelivery};
 use crate::test_support::prelude::*;
 use dash_sdk::{
     dapi_client::{transport::TransportError, DapiClientError, RequestSettings},
     dapi_grpc::tonic::{metadata::MetadataValue, Code, Status},
+    platform::transition::broadcast::BroadcastStateTransition,
 };
 use dpp::{
     consensus::state::{address_funds::AddressInvalidNonceError, state_error::StateError},
@@ -837,4 +839,21 @@ fn should_read_a_waited_refusal_that_carries_its_receipt_and_the_state_around_it
 
     assert_eq!(wait_refusal_cause(&wrapped), Some(&cause));
     assert!(wrapped.refusal_state_around_block().is_some());
+}
+
+/// A failed CheckTx is one node's word that it did not take this delivery, so it releases no
+/// inputs and authorizes no replacement.
+#[tokio::test]
+async fn should_keep_a_payment_maybe_sent_after_a_failed_check_tx() {
+    let transition = withdrawal();
+    let sdk = test_sdks::sdk_failing_check_tx(&transition, false);
+
+    let error = transition.broadcast(&sdk, None).await.unwrap_err();
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+    assert_eq!(sdk_payment_delivery(&error), PaymentDelivery::MaybeSent);
+    #[cfg(feature = "shielded")]
+    assert!(!broadcast_was_refused(&error));
+
+    let delivery = broadcast_tracking_delivery(&sdk, &transition, None).await;
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
 }

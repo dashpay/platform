@@ -59,18 +59,20 @@ data class ShieldedTipContact(val identityIdHex: String, val username: String)
 /**
  * The paying identity's shielded balance as last read from the wallet.
  * A busy read ([DashSdkError.PlatformWallet.ShieldedBalanceBusy]: a scan or
- * spend holds the store) keeps the last state for the next trigger to read
- * again; any other failure replaces the state, is shown, and is not retried.
+ * spend holds the store) keeps the last balance, to read again, but no failure
+ * before it; any other failure takes the place of the balance, is shown, and is
+ * not retried.
  */
 internal data class ShieldedIdentityBalanceRead(
     val balance: ShieldedIdentityBalance? = null,
     val failure: String? = null,
+    val isBusy: Boolean = false,
 ) {
     fun applySuccess(balance: ShieldedIdentityBalance) = ShieldedIdentityBalanceRead(balance, null)
 
     fun applyFailure(error: Throwable): ShieldedIdentityBalanceRead =
         if (error is DashSdkError.PlatformWallet.ShieldedBalanceBusy) {
-            this
+            ShieldedIdentityBalanceRead(balance, isBusy = true)
         } else {
             // Error only: an earlier state must not drive the form (for
             // example a stale Unverified offering Prepare).
@@ -79,7 +81,13 @@ internal data class ShieldedIdentityBalanceRead(
 
     val text: String
         get() = failure?.let { "Could not read: $it" } ?: ShieldedTipMessages.identityBalanceText(balance)
+
+    /** Said while the wallet is busy: there is no balance yet, or the last one can be out of date. */
+    val busyText: String? get() = STORE_BUSY_TEXT.takeIf { isBusy }
 }
+
+/** Shown beside what was read last while a scan or a spend holds the shielded store. */
+internal const val STORE_BUSY_TEXT = "The shielded store is busy. Reading again shortly."
 
 /** The fields a review reads, as they were when it started: the name, the amount and the payer. */
 internal data class ShieldedTipDraft(

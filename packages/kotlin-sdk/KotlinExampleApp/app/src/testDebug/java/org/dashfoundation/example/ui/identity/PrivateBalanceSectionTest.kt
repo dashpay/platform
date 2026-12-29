@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -47,13 +48,14 @@ class PrivateBalanceSectionTest {
     private var isAccountProved by mutableStateOf(true)
     private var failure by mutableStateOf<String?>(null)
     private var isBusy by mutableStateOf(false)
+    private var isBalanceBusy by mutableStateOf(false)
     private var held by mutableStateOf(0L)
     private var prepares = 0
     private var moves = 0
 
     private fun setContent() = compose.setContent {
         PrivateBalanceSection(
-            balance = ShieldedIdentityBalanceRead(balance),
+            balance = ShieldedIdentityBalanceRead(balance, isBusy = isBalanceBusy),
             held = held,
             received = failure?.let { ReceivedPaymentsRead(failure = it) } ?: ReceivedPaymentsRead(
                 ReceivedShieldedPayments(true, isAccountProved, true, 150_000_000, movable, 0, emptyList()),
@@ -116,14 +118,25 @@ class PrivateBalanceSectionTest {
         balance = available(123_000_000)
         setContent()
         node(".move").assertDoesNotExist()
-        node(".belowFee").assertTextContains("at least 0.0015 DASH", substring = true)
+        // Many small payments cost more than the least fee, and can come to more than it
+        node(".belowFee").assertTextEquals(
+            "This cannot be moved now: the fee would take all of it. A private payment costs at least 0.0015 DASH, " +
+                "and more when it is made of many small ones.",
+        )
         isBusy = true
         compose.waitForIdle()
         node(".belowFee").assertDoesNotExist()
         isBusy = false
+        // An older balance does not go with a newer answer about what can be moved
+        isBalanceBusy = true
+        compose.waitForIdle()
+        node(".belowFee").assertDoesNotExist()
+        node(".busy").assertTextEquals("The shielded store is busy. Reading again shortly.")
+        isBalanceBusy = false
         balance = available(0)
         compose.waitForIdle()
         node(".belowFee").assertDoesNotExist()
+        node(".busy").assertDoesNotExist()
     }
 
     /** The balance can be read before the payments are, which then stand as they were before the account was proved. */

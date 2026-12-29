@@ -2,7 +2,11 @@
 //! bundle read in the wrong pool, or with the other bundle's anchor, shows.
 
 use dpp::identifier::Identifier;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::prelude::{AssetLockProof, UserFeeIncrease};
 use dpp::shielded::SerializedAction;
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
 use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
@@ -123,4 +127,20 @@ pub(super) fn token_purchase() -> StateTransition {
             credit_amount: 1_000,
         },
     ))
+}
+
+/// An identity create funded by an asset lock. Two that differ in `user_fee_increase` are two
+/// attempts at one registration.
+pub(super) fn identity_create(user_fee_increase: UserFeeIncrease) -> StateTransition {
+    let asset_lock_proof = AssetLockProof::Chain(ChainAssetLockProof::new(11, [0x0A; 36]));
+    let identity_id = asset_lock_proof
+        .create_identifier()
+        .expect("expected the identity id of the asset lock");
+    StateTransition::IdentityCreate(IdentityCreateTransition::V0(IdentityCreateTransitionV0 {
+        public_keys: vec![],
+        asset_lock_proof,
+        user_fee_increase,
+        signature: vec![0xA1; 65].into(),
+        identity_id,
+    }))
 }
