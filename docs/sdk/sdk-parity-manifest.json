@@ -197,6 +197,7 @@
     "platform_wallet_unfinished_asset_locks": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "platform_wallet_unfinished_asset_locks_free": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "restore_provider_special_txs": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "unconfirmed_outgoing_tx_records": "packages/rs-platform-wallet-ffi/src/wallet_restore_types.rs",
     "platform_wallet_manager_shielded_token_purchase_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_purchase_availability": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_wallet_drain_marker_decision": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
@@ -2235,6 +2236,97 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "SH-12",
+          "covers_restart": true
+        }
+      ]
+    },
+    {
+      "id": "core.unconfirmed_send_replay",
+      "title": "A Core send no block holds yet is replayed after a restart",
+      "area": "recovery",
+      "shared_apis": [
+        "unconfirmed_outgoing_tx_records"
+      ],
+      "required_persistence_capabilities": [
+        "tracked_asset_locks",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "Swift hands Rust the unconfirmed sends at load, but also one that lost some, not all, of its coins to a final transaction and can never confirm. The SwiftExampleApp test plan has no relaunch row for an unconfirmed send."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "tested",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+          "id": "a_child_sharing_its_parents_second_is_replayed_after_it",
+          "command": "cargo test -p platform-wallet-ffi --lib a_child_sharing_its_parents_second_is_replayed_after_it",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/UnconfirmedOutgoingSendRestoreTests.swift",
+          "id": "testUnconfirmedSendIsOffered",
+          "command": "swift test --package-path packages/swift-sdk --filter UnconfirmedOutgoingSendRestoreTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/UnconfirmedOutgoingSendRestoreTests.swift",
+          "id": "testSendThatLostAConflictIsNotOffered",
+          "command": "swift test --package-path packages/swift-sdk --filter UnconfirmedOutgoingSendRestoreTests",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
+          "id": "shouldHandBackTheSendsNoBlockHoldsOldestFirst",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
+          "id": "shouldNotReplayASendThatLostOneOfItsCoins",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
+          "id": "shouldLeaveAnAssetLockFundingTransactionToItsOwnResume",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/persistence.rs",
+          "id": "should_hand_staged_unconfirmed_sends_to_the_loader",
+          "command": "cargo test -p rs-unified-sdk-jni --lib should_hand_staged_unconfirmed_sends_to_the_loader",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "CORE-48",
           "covers_restart": true
         }
       ]
