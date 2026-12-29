@@ -49,6 +49,45 @@ describe('errors', () => {
     expect(error.batchIntent).toBeNull();
     expect(error.batchMayStillExecute).toBeNull();
     expect(error.platformRefusal).toBe(false);
+    expect(error.refusalReceipt).toBeNull();
+  });
+
+  it('should copy the refusal receipt as native sent it, on a settled refusal and an unconfirmed one', async () => {
+    const receipt: api.RefusalReceipt = { blockHeight: '42', code: 41107, gasUsed: '4321' };
+    const settled: api.DashSdkErrorInfo = {
+      domain: 'sdk',
+      code: 5,
+      consensusCode: 41107,
+      consensusKind: 'state',
+      delivery: null,
+      retryable: false,
+      refusalReceipt: receipt,
+      message: 'refused',
+    };
+    const unconfirmed: api.DashSdkErrorInfo = {
+      ...settled,
+      code: 11,
+      consensusCode: null,
+      consensusKind: null,
+    };
+    for (const userInfo of [settled, unconfirmed]) {
+      nativeModule.closeManager.mockRejectedValueOnce({
+        code: api.NATIVE_ERROR_CODE, message: 'refused', userInfo,
+      });
+
+      const error = await api.closeManager('manager-1').catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(api.DashSdkError);
+      expect(error).toMatchObject({
+        code: userInfo.code,
+        consensusCode: userInfo.consensusCode,
+        refusalReceipt: receipt,
+      });
+    }
+    const read = api.DashSdkError.fromNative({
+      code: api.NATIVE_ERROR_CODE, userInfo: { ...settled, refusalReceipt: null },
+    });
+    expect(read?.refusalReceipt).toBeNull();
   });
 
   it('should copy the Platform refusal marker of a maybeSent rejection as native sent it', async () => {

@@ -4625,6 +4625,7 @@ mod tests {
                 code: 40706,
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             })
         };
         for error in [
@@ -4677,6 +4678,7 @@ mod tests {
                 code: 40706,
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
             })
         };
         let cases = [
@@ -6029,6 +6031,7 @@ mod tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 

@@ -85,13 +85,16 @@ fn metadata_at(height: u64) -> ResponseMetadata {
     }
 }
 
+/// The fee the result of the block [`block_of`] builds records for its transition.
+pub(super) const RECEIPT_FEE: i64 = 123;
+
 /// The block at [`HEIGHT`] that holds `transition` with `code`: the receipt of its inclusion,
 /// then the proofs of the state the block before it left and of the state it left, naming
 /// their blocks as an honest node's do ([`state_proofs_around`]).
 fn block_of(transition: &StateTransition, code: u32) -> (TransactionReceipt, Proof, Proof) {
     let submission = TransitionSubmission::for_legacy_wait(transition).unwrap();
     let transaction = submission.request().state_transition.clone();
-    let mut block = owner_answer(HEIGHT, &[(transaction, code, vec![], 123)], &[0]);
+    let mut block = owner_answer(HEIGHT, &[(transaction, code, vec![], RECEIPT_FEE)], &[0]);
     let tx = block.transactions.pop().unwrap();
     let block_proof = block.proof.unwrap();
     let (before, after) = state_proofs_around(&block_proof);
@@ -513,8 +516,14 @@ async fn should_move_to_another_node_when_a_v1_answer_reports_a_failed_proof() {
         .wait_for_outcome(&sdk, AffectedState, Some(settings))
         .await
         .expect_err("refused");
+    // A credit transfer's refusal stays unconfirmed, the node's refusal inside
     assert!(
-        matches!(&affected, Error::StateTransitionBroadcastError(error) if error.code == cause.code()),
+        matches!(
+            &affected,
+            Error::StateTransitionResultUnconfirmed(inner)
+                if matches!(inner.as_ref(), Error::StateTransitionBroadcastError(error)
+                    if error.code == cause.code())
+        ),
         "{affected:?}"
     );
 }
