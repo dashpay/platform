@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -116,7 +117,11 @@ class PrivateBalanceSectionTest {
         balance = available(123_000_000)
         setContent()
         node(".move").assertDoesNotExist()
-        node(".belowFee").assertTextContains("at least 0.0015 DASH", substring = true)
+        // Many small payments cost more than the least fee, and can come to more than it
+        node(".belowFee").assertTextEquals(
+            "This cannot be moved now: the fee would take all of it. A private payment costs at least 0.0015 DASH, " +
+                "and more when it is made of many small ones.",
+        )
         isBusy = true
         compose.waitForIdle()
         node(".belowFee").assertDoesNotExist()

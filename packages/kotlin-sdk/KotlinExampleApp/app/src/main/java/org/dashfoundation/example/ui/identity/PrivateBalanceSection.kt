@@ -181,6 +181,12 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
                         val plan = manager.shieldedPlanSpend(
                             walletId, ShieldedSpendKind.Transfer, ShieldedSpendAmount.SweepAll, available.account,
                         )
+                        // Only of one moment do the balance and the plan say what stays
+                        if (manager.shieldedIdentityBalance(walletId, identityId) != available) {
+                            reads++
+                            error = "The balance changed while the move was planned. Try again."
+                            return@attempt
+                        }
                         move = PrivateBalanceMove(available.account, own, ownText, plan, available.credits)
                     }
                 }
@@ -296,9 +302,8 @@ internal fun PrivateBalanceSection(
             // Nor does an older answer that a busy wallet left standing speak for what arrived since
             received.isBusy -> Unit
             else -> Note(
-                "This cannot be moved: a private payment costs at least " +
-                    "${formatCreditsExact(payments.loneTransferFee)}, which takes all of it. It can be moved once " +
-                    "more has arrived.",
+                "This cannot be moved now: the fee would take all of it. A private payment costs at least " +
+                    "${formatCreditsExact(payments.loneTransferFee)}, and more when it is made of many small ones.",
                 "identity.privateBalance.belowFee",
             )
         }
