@@ -125,11 +125,12 @@ impl Drive {
     /// identity's balance and revision where it changes them, in place of every key the
     /// identity holds.
     ///
-    /// With `owner_pot_claim_covers_fee_shares` (generation 2 of `prove_state_transition`
-    /// too), the claim of a contract's owner fee pot is of the keys
+    /// The claim of a contract's owner fee pot is of the keys
     /// [`Drive::contract_owner_pot_claim_queries`] lists, which follow from the transition
-    /// alone. Without it, it is of the pot, its last claim and the balances of the recipients
-    /// the contract names, as protocol versions 14 and 15 prove it.
+    /// alone, where `platform_version` proves it so
+    /// (`proof_of_owner_pot_claim_covers_fee_shares`). Elsewhere it is of the pot, its last
+    /// claim and the balances of the recipients the contract names, as protocol versions 14 and
+    /// 15 prove it. The prover and the readers both ask here, each with the producer's version.
     ///
     /// A multi-item batch is not built here: its merged query has its own builder.
     ///
@@ -140,7 +141,6 @@ impl Drive {
         contract_lookup: &dyn Fn(&Identifier) -> Result<Option<C>, Error>,
         carries_owner_balance: bool,
         names_identity_keys: bool,
-        owner_pot_claim_covers_fee_shares: bool,
         platform_version: &PlatformVersion,
     ) -> Result<Result<PathQuery, ProofError>, Error> {
         let grove_version = &platform_version.drive.grove_version;
@@ -396,7 +396,9 @@ impl Drive {
                         contract_id
                     ))));
                 };
-                if owner_pot_claim_covers_fee_shares && st.pot() == ContractFeePot::Owner {
+                if st.pot() == ContractFeePot::Owner
+                    && Drive::proof_of_owner_pot_claim_covers_fee_shares(platform_version)?
+                {
                     // The keys follow from the transition alone, so the prover and a reader
                     // build the same query whichever revision of the contract each holds: an
                     // update may add fee shares in the block that pays the owner pot out. The

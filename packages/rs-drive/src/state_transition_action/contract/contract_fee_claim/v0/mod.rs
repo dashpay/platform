@@ -29,14 +29,6 @@ impl ContractFeeShareClaimSettlement {
             None => ContractFeeShareClaimSettlement::Removed,
         }
     }
-
-    /// The claimant's holding after the claim, `None` when the claim removes it.
-    pub fn holding_after_claim(&self) -> Option<ContractFeeShareHolding> {
-        match self {
-            ContractFeeShareClaimSettlement::Updated(holding) => Some(*holding),
-            ContractFeeShareClaimSettlement::Removed => None,
-        }
-    }
 }
 
 /// action v0
