@@ -205,6 +205,37 @@ class JsPackagesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             js.run([])
 
+    def test_should_run_only_selected_lints_and_node_tests_in_parallel(self):
+        for command, packages in (
+            ("lint", ["dash", "@dashevo/dapi"]),
+            ("test", ["@dashevo/dpns-contract", "wasm-drive-verify"]),
+        ):
+            entries = [js.entry(package, command) for package in packages]
+            with self.subTest(command=command), mock.patch.object(js.subprocess, "run") as run:
+                run.return_value.returncode = 1
+                self.assertEqual(js.run(entries), 1)
+                run.assert_called_once_with([
+                    "yarn", "workspaces", "foreach", "--all", "--parallel", "--jobs", "4", "-vv",
+                    "--include", packages[0], "--include", packages[1], "run", command,
+                ], stdin=js.subprocess.DEVNULL)
+
+    def test_should_keep_browser_and_docker_test_commands_sequential(self):
+        for job in js.test_jobs(js.packages_in_filter()):
+            if job.get("node_only"):
+                continue
+            with self.subTest(job=job["name"]), mock.patch.object(js.subprocess, "run") as run, \
+                    mock.patch("builtins.print"):
+                run.return_value.returncode = 0
+                self.assertEqual(js.run(job["packages"]), 0)
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    ["yarn", "workspace", item["package"], item["command"]] for item in job["packages"]
+                ])
+
+    def test_should_fail_if_foreach_would_skip_a_workspace_or_script(self):
+        for package, command in (("missing", "lint"), ("dash", "missing")):
+            with self.subTest(package=package), self.assertRaisesRegex(ValueError, "Missing workspace script"):
+                js.run_parallel([package], command)
+
 
 if __name__ == "__main__":
     unittest.main()

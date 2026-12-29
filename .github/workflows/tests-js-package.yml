@@ -13,7 +13,7 @@ on:
         type: string
         required: true
       packages:
-        description: JSON array of {"package", "command"} objects, run in order as `yarn workspace <package> <command>`
+        description: JSON array of {"package", "command"} objects. Lints and Node-only tests can run in parallel.
         type: string
         required: true
 
@@ -25,7 +25,7 @@ jobs:
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
       && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
-    # A full sequential lint run can take over 15 minutes on the light pool.
+    # Allow for slower light runners on full lint and test runs.
     timeout-minutes: ${{ inputs.light && 30 || 15 }}
     permissions:
       id-token: write
