@@ -29,23 +29,62 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # ── mdBook ───────────────────────────────────────────────────────────
   build-book:
-    name: Build book
+    name: Build book, gRPC and JS API docs
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install mdBook
-        run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -sSL https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-x86_64-unknown-linux-gnu.tar.gz \
-            | tar -xz -C "$HOME/.local/bin"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
 
-      - name: Build book
-        run: mdbook build book
+      - name: Build mdBook, gRPC and TypeDoc in parallel
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          mkdir -p "$RUNNER_TEMP/grpc-out"
+          (
+            curl -fsSL https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-x86_64-unknown-linux-gnu.tar.gz \
+              | tar -xz -C "$RUNNER_TEMP"
+            "$RUNNER_TEMP/mdbook" build book
+          ) &
+          book=$!
+
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/packages/dapi-grpc/protos:/protos:ro" \
+            -v "$PWD/docs/grpc/template.html:/templates/template.html:ro" \
+            -v "$RUNNER_TEMP/grpc-out:/out" \
+            pseudomuto/protoc-gen-doc@sha256:779263a6dc01fbe375298c4e556d784640539e7b2bd433a50588285da88b74d5 \
+            --doc_opt=/templates/template.html,index.html \
+            -I/protos \
+            platform/v0/platform.proto \
+            core/v0/core.proto \
+            drive/v0/drive.proto &
+          grpc=$!
+
+          (
+            YARN_ENABLE_SCRIPTS=false yarn install --inline-builds
+            yarn typedoc --options docs/typedoc.json --out "$RUNNER_TEMP/js-out"
+          ) &
+          js=$!
+
+          status=0
+          wait "$book" || { echo "::error::mdBook failed"; status=1; }
+          wait "$grpc" || { echo "::error::gRPC documentation failed"; status=1; }
+          wait "$js" || { echo "::error::TypeDoc failed"; status=1; }
+          if (( status )); then exit 1; fi
+
+          test -s book/book/index.html
+          test -s "$RUNNER_TEMP/grpc-out/index.html"
+          test -s "$RUNNER_TEMP/js-out/index.html"
+
+          mkdir -p book/book/api/grpc book/book/api/js
+          cp -r "$RUNNER_TEMP/grpc-out/." book/book/api/grpc/
+          cp -r "$RUNNER_TEMP/js-out/." book/book/api/js/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -106,68 +145,10 @@ jobs:
           path: target/doc
           retention-days: 1
 
-  # ── gRPC API docs ────────────────────────────────────────────────────
-  build-grpc-docs:
-    name: Build gRPC API docs
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Generate gRPC documentation
-        run: |
-          mkdir -p /tmp/grpc-out
-          docker run --rm \
-            -v "${{ github.workspace }}/packages/dapi-grpc/protos:/protos:ro" \
-            -v "${{ github.workspace }}/docs/grpc/template.html:/templates/template.html:ro" \
-            -v "/tmp/grpc-out:/out" \
-            pseudomuto/protoc-gen-doc@sha256:779263a6dc01fbe375298c4e556d784640539e7b2bd433a50588285da88b74d5 \
-            --doc_opt=/templates/template.html,index.html \
-            -I/protos \
-            platform/v0/platform.proto \
-            core/v0/core.proto \
-            drive/v0/drive.proto
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: grpc-docs
-          path: /tmp/grpc-out
-          retention-days: 1
-
-  # ── JS/TS API docs ──────────────────────────────────────────────────
-  build-js-docs:
-    name: Build JS/TS API docs
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Enable corepack
-        run: corepack enable
-
-      - name: Install dependencies (skip native builds)
-        run: YARN_ENABLE_SCRIPTS=false yarn install --inline-builds
-
-      - name: Generate TypeDoc
-        run: yarn typedoc --options docs/typedoc.json --out /tmp/js-out
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: js-docs
-          path: /tmp/js-out
-          retention-days: 1
-
   # ── Assemble & Deploy ───────────────────────────────────────────────
   deploy:
     name: Deploy to GitHub Pages
-    needs: [build-book, build-rust-docs, build-grpc-docs, build-js-docs]
+    needs: [build-book, build-rust-docs]
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
@@ -180,15 +161,9 @@ jobs:
 
       - name: Assemble site
         run: |
-          mkdir -p _site/api/rust _site/api/grpc _site/api/js
-
-          # mdBook at root
+          mkdir -p _site/api/rust
           cp -r /tmp/artifacts/book-output/. _site/
-
-          # API docs in subdirectories
           cp -r /tmp/artifacts/rust-docs/. _site/api/rust/
-          cp -r /tmp/artifacts/grpc-docs/. _site/api/grpc/
-          cp -r /tmp/artifacts/js-docs/. _site/api/js/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
