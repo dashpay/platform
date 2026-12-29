@@ -1410,6 +1410,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       exist.
 ///     - `insert_contract` 4 and `update_contract` 4 store the holdings, and the `fee_shares` methods
 ///       of Drive are `Some(0)`.
+///     - The contract fee claim `state` and `transform_into_action`, 1 rather than 0, pay the signer
+///       of a claim of the owner pot of a contract with fee shares what its own holding is owed,
+///       and nobody else, without the once-per-epoch rule and without reading or writing the pot's
+///       last claim: the index is what the pot ever took in (the pot and what was paid out)
+///       divided by the contract's shares, and a holding is owed what is unclaimed and its shares
+///       of what the index gained since it was settled. The claim's conversion 1
+///       (`contract_fee_claim_transition`, `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`) takes the
+///       credits from the pot to the signer's balance, adds them to what was paid out and writes
+///       the holding settled, or removes one with no shares left. Its proof shows the signer's
+///       balance and holding (`verify_contract_fee_share_holding` `Some(0)`,
+///       `DRIVE_VERIFY_METHOD_VERSIONS_V5`). On such a contract the contract owner pays the owner
+///       part of a document action fee in full, as the signer and as the gas sponsor. The
+///       moderators pot, and the owner pot and action fees of every other contract, are as before.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
