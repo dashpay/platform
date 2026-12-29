@@ -58,6 +58,7 @@ fn wait_verdict() -> dash_sdk::Error {
         message: "rejected".to_string(),
         cause: Some(verdict()),
         receipt: None,
+        state_around_block: None,
     })
 }
 

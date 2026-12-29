@@ -1084,6 +1084,7 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
                 message: cause.to_string(),
                 cause: Some(cause),
                 receipt: None,
+                state_around_block: None,
             },
         ),
         _ => dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(cause))),

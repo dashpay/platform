@@ -744,6 +744,7 @@ fn verdict_of_wait(
             dash_sdk::error::StateTransitionBroadcastError {
                 cause: Some(cause),
                 receipt: None,
+                state_around_block: None,
                 message,
                 ..
             },
@@ -1786,6 +1787,7 @@ mod tests {
                     message: "the node's answer".to_string(),
                     cause,
                     receipt: None,
+                    state_around_block: None,
                 },
             ))
         };

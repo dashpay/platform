@@ -59,7 +59,7 @@ use drive::drive::Drive;
 /// Each side of the pair around a block that refused a transition has this shape too
 /// ([`RefusalStateAroundBlock`]): the keys as they stand at that side's block, `metadata` and
 /// `proof` being that block's.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
     /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
@@ -307,7 +307,7 @@ fn check_blocks_follow_one_another(
 
 /// The verified state of a refused state transition's keys around the block that refused it
 /// after its signer paid.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RefusalStateAroundBlock {
     /// The state of the keys at the block before the one that holds the refused transition.
     pub before: StateBeforeBlock,

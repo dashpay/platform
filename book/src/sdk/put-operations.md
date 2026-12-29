@@ -233,6 +233,24 @@ contract create or update, an identity update, a key limits update, a contract
 moderation or a contract fee claim settles as Platform's refusal, and any other
 kind stays `Error::StateTransitionResultUnconfirmed` with the receipt inside it.
 
+When the wait's answer carries the state of the refused transition's keys around
+its block, the SDK reads it beside the receipt and attaches it in the same
+place: `Error::refusal_state_around_block` returns `before`, the keys at the
+block before the receipt's block, and `after`, the same keys at the receipt's
+block, each verified against the quorum signature of its own block. The pair
+shows what the block changed in those keys, so the other transitions of that
+block are part of it; the cost of this one transition is the receipt's
+`gas_used`. A wait asks for the pair from protocol version 16 unless
+`PutSettings::prove_state_before_block` is `Some(false)`. A refusal without a
+pair (the request was off, the node did not prove it, the receipt came from a
+block read after the wait, or the kind has no reader) is an ordinary answer. A
+pair that does not verify fails the whole answer, as a state before the block
+that does not verify fails a success. Like the receipt, the pair does not change
+how the error is classified: inside `Error::StateTransitionResultUnconfirmed` it
+proves what those keys held around the block that refused these bytes, not
+that the kind's own flow has accounted for the refusal. A batch intent's
+`BatchRefusal` carries the receipt only.
+
 ### The Wait Mechanism
 
 Both wait policies use the `WaitForStateTransitionResult` gRPC endpoint with the

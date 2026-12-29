@@ -21,7 +21,7 @@ use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::dashcore::Network;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::{FromProof, StateBeforeBlockVerification};
+use drive_proof_verifier::{FromProof, RefusalStateVerification, StateBeforeBlockVerification};
 use rs_dapi_client::mock::MockError;
 use rs_dapi_client::{
     mock::{Key, MockDapiClient},
@@ -54,6 +54,9 @@ pub struct MockDashPlatformSdk {
             StateBeforeBlockVerification,
         ),
     >,
+    /// The reading of the two state proofs around the block of a refusal that a wait stubs, by
+    /// transaction id. The receipt and the block ids the pair names are still verified.
+    pub(crate) refusal_states: BTreeMap<[u8; 32], RefusalStateVerification>,
     dapi: Arc<Mutex<MockDapiClient>>,
     sdk: ArcSwapOption<Sdk>,
     /// The block time the metadata of a response answered from an expectation reports
@@ -126,6 +129,7 @@ impl MockDashPlatformSdk {
         Self {
             from_proof_expectations: Default::default(),
             batch_snapshots: Default::default(),
+            refusal_states: Default::default(),
             dapi,
             sdk: ArcSwapOption::new(None),
             response_time_ms: 0,

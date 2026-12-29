@@ -124,10 +124,13 @@ impl BatchError {
 
 impl From<WaitRefusal> for BatchError {
     fn from(refusal: WaitRefusal) -> Self {
+        // A batch intent's refusal keeps the receipt; the state around its block reaches only
+        // the SDK's refusal error ([`Error::refusal_state_around_block`]).
         let WaitRefusal {
             error,
             item_index,
             receipt,
+            state_around_block: _,
         } = refusal;
         match error.cause {
             Some(cause) => Self::refusal(cause, item_index, receipt),
