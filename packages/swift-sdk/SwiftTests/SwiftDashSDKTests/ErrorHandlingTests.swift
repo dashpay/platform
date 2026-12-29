@@ -734,7 +734,8 @@ final class ErrorHandlingTests: XCTestCase {
                 message: message,
                 consensus_code: 10422,
                 consensus_kind: ConsensusErrorKindBasic,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             )
         )
 
@@ -746,6 +747,47 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(error.errorDescription, "Rejected by Platform: \(rendered)")
         // The accessor is what callers branch on, so it must agree.
         XCTAssertEqual(error.consensusError, consensus)
+    }
+
+    /// The receipt rs-sdk-ffi writes beside a settled refusal reaches the
+    /// verdict as it was written. One that does not decode is dropped, never
+    /// the verdict, and an unconfirmed outcome stays unconfirmed whatever
+    /// receipt comes with it.
+    func testShouldReadTheReceiptOfASettledRefusalBesideItsVerdict() {
+        let receipt = VerifiedTransactionReceipt(blockHeight: 42, code: 41107, gasUsed: 4321)
+        func decoded(_ text: String?, code: DashSDKErrorCode = DashSDKErrorCode(rawValue: 5),
+                     consensusCode: UInt32 = 41107) -> SDKError {
+            let json = text.map { strdup($0) } ?? nil
+            defer { free(json) }
+            return SDKError.fromDashSDKError(DashSDKError(
+                code: code,
+                message: nil,
+                consensus_code: consensusCode,
+                consensus_kind: consensusCode == 0 ? ConsensusErrorKindNone : ConsensusErrorKindState,
+                consensus_detail: nil,
+                refusal_receipt: json
+            ))
+        }
+        let valid = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+
+        guard case .consensusRejection(let consensus, _) = decoded(valid) else {
+            return XCTFail("expected consensusRejection")
+        }
+        XCTAssertEqual(consensus.receipt, receipt)
+        XCTAssertEqual(consensus.code, 41107)
+        XCTAssertEqual(decoded(valid).consensusError?.receipt, receipt)
+
+        for unreadable in [nil, "", "{", "[]", "{\"block_height\":42}"] as [String?] {
+            let error = decoded(unreadable)
+            XCTAssertEqual(error.consensusError?.code, 41107, "\(String(describing: unreadable))")
+            XCTAssertNil(error.consensusError?.receipt, "\(String(describing: unreadable))")
+        }
+
+        let unconfirmed = decoded(valid, code: StateTransitionResultUnconfirmed, consensusCode: 0)
+        guard case .stateTransitionResultUnconfirmed = unconfirmed else {
+            return XCTFail("expected stateTransitionResultUnconfirmed, got \(unconfirmed)")
+        }
+        XCTAssertNil(unconfirmed.consensusError)
     }
 
     /// Without a verdict the coarse code still picks the case.
@@ -760,7 +802,8 @@ final class ErrorHandlingTests: XCTestCase {
                 message: message,
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             )
         )
 
@@ -780,7 +823,8 @@ final class ErrorHandlingTests: XCTestCase {
             message: nil,
             consensus_code: 41107,
             consensus_kind: ConsensusErrorKindState,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil
         )
         let refused = SDKError.stateTransitionFailure(
             "Token mint failed: user banned", ffiError: refusedByPlatform)
@@ -795,7 +839,8 @@ final class ErrorHandlingTests: XCTestCase {
             message: nil,
             consensus_code: 0,
             consensus_kind: ConsensusErrorKindNone,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil
         )
         let failed = SDKError.stateTransitionFailure(
             "Token mint failed: timed out", ffiError: noVerdict)
@@ -2105,7 +2150,8 @@ final class ErrorHandlingTests: XCTestCase {
                 message: message,
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             )
         )
         return KeychainSigner.identityKeySignResult(keyType: keyType) { throw error }

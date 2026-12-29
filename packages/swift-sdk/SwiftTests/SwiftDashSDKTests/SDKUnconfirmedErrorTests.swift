@@ -14,7 +14,8 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
                 message: message,
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             ))
             free(message)
 
@@ -34,7 +35,8 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
             message: nil,
             consensus_code: 40603,
             consensus_kind: ConsensusErrorKindState,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil
         )
         // Rust emits no consensus fields for this code. Even contradictory
         // input must not turn a possibly completed write into a safe refusal.
@@ -55,7 +57,7 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
     func testDefiniteRefusalAndOrdinaryTimeoutKeepExistingCases() {
         let refusal = DashSDKError(
             code: DashSDKErrorCode(rawValue: 5), message: nil,
-            consensus_code: 40603, consensus_kind: ConsensusErrorKindState, consensus_detail: nil
+            consensus_code: 40603, consensus_kind: ConsensusErrorKindState, consensus_detail: nil, refusal_receipt: nil
         )
         for error in [
             SDKError.fromDashSDKError(refusal),
@@ -65,7 +67,7 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
         }
         let timeout = DashSDKError(
             code: DashSDKErrorCode(rawValue: 8), message: nil,
-            consensus_code: 0, consensus_kind: ConsensusErrorKindNone, consensus_detail: nil
+            consensus_code: 0, consensus_kind: ConsensusErrorKindNone, consensus_detail: nil, refusal_receipt: nil
         )
         guard case .timeout = SDKError.fromDashSDKError(timeout) else {
             return XCTFail("An ordinary timeout must keep its existing case")
