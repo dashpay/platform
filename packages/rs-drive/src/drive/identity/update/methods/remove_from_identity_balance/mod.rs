@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -52,9 +53,17 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.remove_from_identity_balance_v1(
+                identity_id,
+                balance_to_remove,
+                block_info,
+                apply,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "remove_from_identity_balance".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -96,9 +105,16 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.remove_from_identity_balance_operations_v1(
+                identity_id,
+                balance_to_remove,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "remove_from_identity_balance_operations".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
