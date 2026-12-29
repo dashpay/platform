@@ -1,4 +1,4 @@
-use crate::error::{CompactStateAroundBlock, WaitRefusal};
+use crate::error::{debug_state_around_block, WaitRefusal};
 use crate::Error;
 
 use dpp::consensus::state::state_error::StateError;
@@ -75,18 +75,16 @@ pub struct BatchRefusal {
     pub state_around_block: Option<Box<RefusalStateAroundBlock>>,
 }
 
-/// As a derived `Debug` would write it, with the state around the block shortened to the
-/// heights of its two blocks (and left out when there is none): the refusal's `Display`
-/// writes this, and the two state proofs would make it many kilobytes long.
+/// As a derived `Debug` would write it, with the state around the block in its short form
+/// ([`debug_state_around_block`]): the refusal's `Display` writes this, and the two state
+/// proofs would make it many kilobytes long.
 impl fmt::Debug for BatchRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut out = f.debug_struct("BatchRefusal");
         out.field("error", &self.error)
             .field("item_index", &self.item_index)
             .field("receipt", &self.receipt);
-        if let Some(state) = &self.state_around_block {
-            out.field("state_around_block", &CompactStateAroundBlock(state));
-        }
+        debug_state_around_block(&mut out, self.state_around_block.as_deref());
         out.finish()
     }
 }
@@ -98,7 +96,7 @@ impl BatchRefusal {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum BatchError {
     #[error("insufficient balance: required {required}, found {found}")]
@@ -119,6 +117,37 @@ pub enum BatchError {
     },
     #[error(transparent)]
     Sdk(Box<Error>),
+}
+
+/// As a derived `Debug` would write it, with the state around the block of a refusal in its
+/// short form ([`debug_state_around_block`]).
+impl fmt::Debug for BatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsufficientBalance { required, found } => f
+                .debug_struct("InsufficientBalance")
+                .field("required", required)
+                .field("found", found)
+                .finish(),
+            Self::Refused(refusal) => f.debug_tuple("Refused").field(refusal).finish(),
+            Self::MissingDetail {
+                code,
+                message,
+                item_index,
+                receipt,
+                state_around_block,
+            } => {
+                let mut out = f.debug_struct("MissingDetail");
+                out.field("code", code)
+                    .field("message", message)
+                    .field("item_index", item_index)
+                    .field("receipt", receipt);
+                debug_state_around_block(&mut out, state_around_block.as_deref());
+                out.finish()
+            }
+            Self::Sdk(error) => f.debug_tuple("Sdk").field(error).finish(),
+        }
+    }
 }
 
 impl From<Error> for BatchError {

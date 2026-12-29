@@ -717,7 +717,6 @@ impl From<dash_platform_queries::Error> for Error {
 /// A refusal from a versioned wait. Only the receipt, and the state around its block that was
 /// read beside it, are authenticated. Keep the hints alongside them until the caller selects
 /// its error type.
-#[derive(Debug)]
 pub(crate) struct WaitRefusal {
     pub error: StateTransitionBroadcastError,
     pub item_index: Option<u32>,
@@ -725,6 +724,19 @@ pub(crate) struct WaitRefusal {
     /// The state of the transition's keys around the block of `receipt`, when the answer
     /// carried it and it verified beside that receipt. Never set without `receipt`.
     pub state_around_block: Option<Box<RefusalStateAroundBlock>>,
+}
+
+/// As a derived `Debug` would write it, with the state around the block in its short form
+/// ([`debug_state_around_block`]).
+impl Debug for WaitRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("WaitRefusal");
+        out.field("error", &self.error)
+            .field("item_index", &self.item_index)
+            .field("receipt", &self.receipt);
+        debug_state_around_block(&mut out, self.state_around_block.as_deref());
+        out.finish()
+    }
 }
 
 impl WaitRefusal {
@@ -815,16 +827,27 @@ impl Debug for StateTransitionBroadcastError {
             .field("message", &self.message)
             .field("cause", &self.cause)
             .field("receipt", &self.receipt);
-        if let Some(state) = &self.state_around_block {
-            out.field("state_around_block", &CompactStateAroundBlock(state));
-        }
+        debug_state_around_block(&mut out, self.state_around_block.as_deref());
         out.finish()
+    }
+}
+
+/// Adds `state`, the state around a refusal's block, to the `Debug` form of an error that holds
+/// it, as the heights of its two blocks, and adds nothing when there is none: the one formatter
+/// every refusal type that holds the pair uses, so none prints the two states and proofs, and
+/// the form of a refusal without a pair stays what a derived `Debug` writes.
+pub(crate) fn debug_state_around_block(
+    out: &mut fmt::DebugStruct<'_, '_>,
+    state: Option<&RefusalStateAroundBlock>,
+) {
+    if let Some(state) = state {
+        out.field("state_around_block", &CompactStateAroundBlock(state));
     }
 }
 
 /// The state around a refusal's block in a `Debug` form that names its two blocks and leaves
 /// out the states and proofs.
-pub(crate) struct CompactStateAroundBlock<'a>(pub &'a RefusalStateAroundBlock);
+struct CompactStateAroundBlock<'a>(&'a RefusalStateAroundBlock);
 
 impl Debug for CompactStateAroundBlock<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1280,6 +1303,74 @@ mod tests {
         RefusalStateAroundBlock {
             before: side_at(6, 1_000),
             after: side_at(7, 910),
+        }
+    }
+
+    /// Every refusal type that holds the state around the block writes it in its `Debug`, and a
+    /// batch refusal in its `Display` too, as the heights of its two blocks: neither the two
+    /// states nor the bytes of their proofs. A refusal without a pair writes no such field.
+    #[test]
+    fn should_write_the_state_around_the_block_in_debug_without_its_states_or_proofs() {
+        use crate::platform::transition::batch::{BatchError, BatchRefusal};
+        use dpp::consensus::basic::document::BatchDocumentEraseError;
+        let with_proof_bytes = || {
+            let mut pair = pair();
+            pair.before.proof.grovedb_proof = vec![0xab; 48];
+            pair.after.proof.grovedb_proof = vec![0xab; 48];
+            Some(Box::new(pair))
+        };
+        let receipt = Some(VerifiedTransactionReceipt {
+            block_height: 7,
+            code: 40100,
+            gas_used: 90,
+        });
+        let refusal = |state_around_block| StateTransitionBroadcastError {
+            code: 40100,
+            message: "refused".into(),
+            cause: None,
+            receipt,
+            state_around_block,
+        };
+        let wait = WaitRefusal {
+            error: refusal(None),
+            item_index: Some(1),
+            receipt,
+            state_around_block: with_proof_bytes(),
+        };
+        let missing_detail = |state_around_block| BatchError::MissingDetail {
+            code: 40100,
+            message: "node hint".into(),
+            item_index: None,
+            receipt,
+            state_around_block,
+        };
+        let refused = BatchError::Refused(Box::new(BatchRefusal {
+            error: BatchDocumentEraseError::new(1).into(),
+            item_index: None,
+            receipt,
+            state_around_block: with_proof_bytes(),
+        }));
+
+        for written in [
+            format!("{:?}", refusal(with_proof_bytes())),
+            format!("{wait:?}"),
+            format!("{:?}", missing_detail(with_proof_bytes())),
+            format!("{refused:?}"),
+            refused.to_string(),
+        ] {
+            assert!(
+                written.contains("state_around_block: RefusalStateAroundBlock { before_height: 6, after_height: 7, .. }"),
+                "{written}"
+            );
+            assert!(!written.contains("171, 171"), "{written}");
+            assert!(!written.contains("grovedb_proof"), "{written}");
+            assert!(!written.contains("VerifiedPartialIdentity"), "{written}");
+        }
+        for written in [
+            format!("{:?}", refusal(None)),
+            format!("{:?}", missing_detail(None)),
+        ] {
+            assert!(!written.contains("state_around_block"), "{written}");
         }
     }
 
