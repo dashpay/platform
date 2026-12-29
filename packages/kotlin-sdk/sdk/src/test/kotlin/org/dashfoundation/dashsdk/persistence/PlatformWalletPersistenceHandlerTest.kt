@@ -5050,6 +5050,172 @@ class PlatformWalletPersistenceHandlerTest {
         assertFalse(restored.isInstantLocked)
     }
 
+    // ── Unconfirmed sends handed back at load ─────────────────────────
+
+    /** A wallet with [coins] confirmed coins, the outputs of [sendFundingTxid]. */
+    private suspend fun seedCoinsToSend(coins: Int) {
+        seedWalletWithAddress(walletId, "ySendAddr")
+        handler.onChangesetBegin(walletId)
+        recordTransaction(
+            handler,
+            walletId, sendFundingTxid, ByteArray(10) { 4 }, 2, 100, ByteArray(32) { 7 },
+            1_700_000_000, 0, "Standard", 0, 100_000, 0, false, "", 1_699_999_000,
+            ByteArray(0), 0,
+        )
+        repeat(coins) { vout ->
+            handler.onWalletChangesetUtxoAdded(
+                walletId, sendFundingTxid, vout, 100_000, "ySendAddr", ByteArray(25) { 6 },
+                100, false, true, false, false,
+            )
+        }
+        assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+    }
+
+    private val sendFundingTxid = ByteArray(32) { 91 }
+
+    /** Record a transaction that spends [coin], with one change output of the wallet. */
+    private fun recordSend(
+        txid: ByteArray,
+        coin: ByteArray,
+        firstSeen: Long,
+        context: Int = 0,
+        blockHeight: Int = 0,
+        txData: ByteArray = txid.copyOf(20),
+    ) {
+        handler.onChangesetBegin(walletId)
+        recordTransaction(
+            handler,
+            walletId, txid, txData, context, blockHeight, ByteArray(32),
+            0, 1, "Standard", 0, -40_000, 0, false, "", firstSeen,
+            coin, 1,
+        )
+        handler.onWalletChangesetUtxoAdded(
+            walletId, txid, 0, 60_000, "ySendAddr", ByteArray(25) { 6 },
+            blockHeight, false, false, false, false,
+        )
+        assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+    }
+
+    /** The txids a relaunch hands back for replay, in order. */
+    private fun replayedAfterRelaunch(): List<String> =
+        newHandler().onLoadWalletList().single().unconfirmedOutgoingTxRecords.map { it.txid.toHex() }
+
+    private fun unconfirmedSendLogLines(): List<String> =
+        org.robolectric.shadows.ShadowLog.getLogs().map { it.msg }.filter { it.startsWith("load: unconfirmed sends") }
+
+    @Test
+    fun shouldHandBackTheSendsNoBlockHoldsOldestFirst() = runTest {
+        seedCoinsToSend(coins = 4)
+        val instantLocked = ByteArray(32) { 92 }
+        val mempool = ByteArray(32) { 93 }
+        recordSend(instantLocked, makeOutpoint(sendFundingTxid, 0), firstSeen = 1_700_000_200, context = 1)
+        recordSend(mempool, makeOutpoint(sendFundingTxid, 1), firstSeen = 1_700_000_100)
+        recordSend(
+            ByteArray(32) { 94 }, makeOutpoint(sendFundingTxid, 2),
+            firstSeen = 1_700_000_050, context = 2, blockHeight = 101,
+        )
+        // A stub row: the store never received the transaction's bytes.
+        recordSend(
+            ByteArray(32) { 95 }, makeOutpoint(sendFundingTxid, 3),
+            firstSeen = 1_700_000_060, txData = ByteArray(0),
+        )
+
+        val restored = newHandler().onLoadWalletList().single()
+        val records = restored.unconfirmedOutgoingTxRecords
+        assertEquals(listOf(mempool.toHex(), instantLocked.toHex()), records.map { it.txid.toHex() })
+        assertTrue(mempool.copyOf(20).contentEquals(records[0].txBytes))
+        assertEquals(1_700_000_100L, records[0].firstSeen)
+        // Rust recognises the spend only while the wallet still has the coin.
+        assertTrue(restored.utxos.any { it.prevTxid.contentEquals(sendFundingTxid) && it.vout == 1 })
+    }
+
+    @Test
+    fun shouldLeaveAnAssetLockFundingTransactionToItsOwnResume() = runTest {
+        seedCoinsToSend(coins = 2)
+        for ((vout, status) in listOf(0 to 1, 1 to 2)) { // Broadcast, InstantSendLocked
+            val lockTxid = ByteArray(32) { (96 + vout).toByte() }
+            recordSend(lockTxid, makeOutpoint(sendFundingTxid, vout), firstSeen = 1_700_000_100)
+            handler.onChangesetBegin(walletId)
+            handler.onPersistAssetLockUpsert(
+                walletId = walletId,
+                outPoint = makeOutpoint(lockTxid, 0),
+                transactionBytes = lockTxid.copyOf(20),
+                accountIndex = 0,
+                fundingType = 0,
+                identityIndex = vout,
+                amountDuffs = 40_000,
+                status = status.toByte(),
+                proofBytes = null,
+            )
+            assertEquals(0, handler.onChangesetEnd(walletId, success = true))
+        }
+
+        assertEquals(emptyList<String>(), replayedAfterRelaunch())
+    }
+
+    @Test
+    fun shouldCountButNotReplayASendWhoseCoinAnotherFinalSpenderHolds() = runTest {
+        seedCoinsToSend(coins = 1)
+        val coin = makeOutpoint(sendFundingTxid, 0)
+        val winner = ByteArray(32) { 98 }
+        recordSend(winner, coin, firstSeen = System.currentTimeMillis() / 1000, context = 1)
+        recordSend(ByteArray(32) { 99 }, coin, firstSeen = 1_700_000_200)
+
+        org.robolectric.shadows.ShadowLog.clear()
+        assertEquals(listOf(winner.toHex()), replayedAfterRelaunch())
+        val line = unconfirmedSendLogLines().single()
+        assertTrue(line, line.contains("replayed=1 olderThanDay=0 leftOffCoinSpentByAnother=1 "))
+    }
+
+    @Test
+    fun shouldLogTheAgeOfReplayedSendsAndNothingForAWalletWithoutAny() = runTest {
+        seedCoinsToSend(coins = 1)
+        org.robolectric.shadows.ShadowLog.clear()
+        assertEquals(emptyList<String>(), replayedAfterRelaunch())
+        assertEquals(emptyList<String>(), unconfirmedSendLogLines())
+
+        recordSend(ByteArray(32) { 92 }, makeOutpoint(sendFundingTxid, 0), firstSeen = 1_700_000_100)
+        assertEquals(1, replayedAfterRelaunch().size)
+        val line = unconfirmedSendLogLines().single()
+        assertTrue(line, line.contains("replayed=1 olderThanDay=1 leftOffCoinSpentByAnother=0 "))
+    }
+
+    @Test
+    fun shouldSkipATransactionThatCannotBeDecodedWhenCountingSends() = runTest {
+        seedCoinsToSend(coins = 2)
+        val replayed = ByteArray(32) { 92 }
+        val undecodable = ByteArray(32) { 93 }
+        recordSend(replayed, makeOutpoint(sendFundingTxid, 0), firstSeen = 1_700_000_100)
+        // Received, so not replayed: only the count reads its inputs.
+        recordSend(undecodable, makeOutpoint(ByteArray(32) { 97 }, 0), firstSeen = 1_700_000_200)
+        recordedInputs.remove(undecodable.toHex())
+
+        org.robolectric.shadows.ShadowLog.clear()
+        assertEquals(listOf(replayed.toHex()), replayedAfterRelaunch())
+        val line = unconfirmedSendLogLines().single()
+        assertTrue(line, line.contains("replayed=1 olderThanDay=1 leftOffCoinSpentByAnother=0 "))
+    }
+
+    @Test
+    fun shouldStillLoadWhenTheUnconfirmedSendsCannotBeCounted() = runTest {
+        val faults = useFaultedDatabase(
+            "SELECT * FROM transactions WHERE transactions.context < 2 AND transactions.blockHeight = 0 " +
+                "AND length(transactions.txid) = 32 AND length(transactions.transactionData) > 0 AND (EXISTS",
+        )
+        seedCoinsToSend(coins = 1)
+        val send = ByteArray(32) { 92 }
+        recordSend(send, makeOutpoint(sendFundingTxid, 0), firstSeen = 1_700_000_100)
+
+        org.robolectric.shadows.ShadowLog.clear()
+        assertEquals(listOf(send.toHex()), replayedAfterRelaunch())
+        assertEquals(1, unconfirmedSendLogLines().size)
+
+        faults.armed = true
+        org.robolectric.shadows.ShadowLog.clear()
+        assertEquals(listOf(send.toHex()), replayedAfterRelaunch())
+        assertEquals(emptyList<String>(), unconfirmedSendLogLines())
+    }
+
     @Test
     fun sweptTransactionIsDeletedAndFreesOnlyItsOwnInputs() = runTest {
         // A recorded spend that a later, final transaction beat to an input
@@ -7775,6 +7941,7 @@ class PlatformWalletPersistenceHandlerTest {
         for ((cls, names) in listOf(
             org.dashfoundation.dashsdk.ffi.WalletRestoreData::class.java to listOf(
                 "hasDashPayBackfill", "dashPayBackfillFloor", "dashPayBackfillRewoundFrom", "dashPayBackfillCovered",
+                "unconfirmedOutgoingTxRecords",
             ),
             org.dashfoundation.dashsdk.ffi.ContactRequestRestoreData::class.java to listOf(
                 "hasExternalAccountReference", "externalAccountReference",
@@ -8735,6 +8902,19 @@ class PlatformWalletPersistenceHandlerTest {
                 "report every persisted wallet as absent",
             SQLiteException::class.java,
         ) { handler.onLoadWalletList() }
+    }
+
+    @Test
+    fun shouldFailTheLoadWhenTheUnresolvedAssetLocksCannotBeRead() = runTest {
+        // Without them a lock's funding transaction would pass for a send.
+        val faults = useFaultedDatabase(
+            "SELECT * FROM asset_locks WHERE walletId = ? AND statusRaw < 2",
+        )
+        seedRestorableWallet(walletId, "yLockFailFunder", ByteArray(32) { 82 }, 35)
+        assertEquals(1, handler.onLoadWalletList().size)
+
+        faults.armed = true
+        assertThrows(SQLiteException::class.java) { handler.onLoadWalletList() }
     }
 
     @Test

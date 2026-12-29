@@ -64,8 +64,8 @@ use platform_wallet_ffi::{
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
     TokenBalanceUpsertFFI, TrackedMasternodeFFI, TransactionAccountingFFI, TransactionRecordFFI,
-    UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
-    WalletChangeSetFFI, WalletRestoreEntryFFI,
+    UnconfirmedOutgoingTxRecordFFI, UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI,
+    UtxoEntryFFI, UtxoRestoreEntryFFI, WalletChangeSetFFI, WalletRestoreEntryFFI,
     PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN,
 };
 use std::ffi::{c_void, CStr, CString};
@@ -3804,6 +3804,8 @@ struct WalletRestoreStaged {
     /// buffer (the FFI field is `*mut u8`); minted per row before the array
     /// and freed row-by-row before the array.
     unresolved_asset_lock_tx_records: Vec<UnresolvedTxRecordStaged>,
+    /// Sends no block holds yet, for the load to apply and broadcast again.
+    unconfirmed_outgoing_tx_records: Vec<UnconfirmedOutgoingTxRecordStaged>,
     /// Provider special transactions. Each row owns consensus transaction
     /// bytes; pointers are minted only after the complete wallet load stages.
     provider_special_txs: Vec<ProviderSpecialTxStaged>,
@@ -3881,6 +3883,12 @@ struct TrackedAssetLockStaged {
 struct UnresolvedTxRecordStaged {
     /// FFI row with `tx_bytes` still null / 0 until sealed.
     entry: UnresolvedAssetLockTxRecordFFI,
+    tx: Vec<u8>,
+}
+
+/// Staged unconfirmed send: `tx_bytes` stays null / 0 until sealed.
+struct UnconfirmedOutgoingTxRecordStaged {
+    entry: UnconfirmedOutgoingTxRecordFFI,
     tx: Vec<u8>,
 }
 
@@ -4012,6 +4020,7 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                  core_address_pools,
                  tracked_asset_locks,
                  unresolved_asset_lock_tx_records,
+                 unconfirmed_outgoing_tx_records,
                  provider_special_txs,
                  last_applied_chain_lock,
                  dashpay_backfill_covered,
@@ -4123,6 +4132,21 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                     entry.unresolved_asset_lock_tx_records,
                     entry.unresolved_asset_lock_tx_records_count,
                 ) = vec_into_raw(unresolved_asset_lock_tx_records);
+
+                let unconfirmed_outgoing_tx_records: Vec<UnconfirmedOutgoingTxRecordFFI> =
+                    unconfirmed_outgoing_tx_records
+                        .into_iter()
+                        .map(|UnconfirmedOutgoingTxRecordStaged { mut entry, tx }| {
+                            let (tx_ptr, tx_len) = vec_into_raw(tx);
+                            entry.tx_bytes = tx_ptr as *mut u8;
+                            entry.tx_bytes_len = tx_len;
+                            entry
+                        })
+                        .collect();
+                (
+                    entry.unconfirmed_outgoing_tx_records,
+                    entry.unconfirmed_outgoing_tx_records_count,
+                ) = vec_into_raw(unconfirmed_outgoing_tx_records);
 
                 // Provider special transactions — mint each consensus-byte
                 // buffer before the outer POD array. The matching free path
@@ -4334,7 +4358,9 @@ unsafe extern "C" fn tramp_load_wallet_list(
 /// from its persisted status; see [`build_tracked_asset_locks`]),
 /// `unresolved_asset_lock_tx_records` (re-seeds the in-memory transactions
 /// map so a still-`Broadcast` lock's chain-locked block can cascade-promote;
-/// see [`build_unresolved_asset_lock_tx_records`]), and
+/// see [`build_unresolved_asset_lock_tx_records`]),
+/// `unconfirmed_outgoing_tx_records` (the sends the load applies and
+/// broadcasts again; see [`build_unconfirmed_outgoing_tx_records`]), and
 /// `last_applied_chain_lock_bytes` (stamps the persisted chainlock onto the
 /// restored metadata so the asset-lock-resume CL-from-metadata fallback can
 /// fire at launch) ARE ALL rehydrated.
@@ -4422,6 +4448,8 @@ fn build_wallet_restore_entry(
     // row's tx buffer stays owned until seal.
     let unresolved_asset_lock_tx_records = build_unresolved_asset_lock_tx_records(env, holder)?;
 
+    let unconfirmed_outgoing_tx_records = build_unconfirmed_outgoing_tx_records(env, holder)?;
+
     // Provider special transactions (ProRegTx / ProUpServTx / ProUpRegTx /
     // ProUpRevTx). Consensus decoding and malformed-row skipping remain in
     // platform-wallet; JNI only preserves the byte/context envelope.
@@ -4466,9 +4494,6 @@ fn build_wallet_restore_entry(
         tracked_asset_locks_count: 0,
         unresolved_asset_lock_tx_records: ptr::null(),
         unresolved_asset_lock_tx_records_count: 0,
-        // Android does not stage unconfirmed outgoing sends yet: the replay
-        // that consumes them is wired on the iOS path only. Null/0 leaves it
-        // inert here, exactly as it was before the field existed.
         unconfirmed_outgoing_tx_records: ptr::null(),
         unconfirmed_outgoing_tx_records_count: 0,
         core_address_pools: ptr::null(),
@@ -4492,6 +4517,7 @@ fn build_wallet_restore_entry(
         core_address_pools,
         tracked_asset_locks,
         unresolved_asset_lock_tx_records,
+        unconfirmed_outgoing_tx_records,
         provider_special_txs,
         last_applied_chain_lock,
         dashpay_backfill_covered,
@@ -4901,6 +4927,51 @@ fn build_unresolved_asset_lock_tx_records(
         out.push(staged);
     }
     Ok(out)
+}
+
+/// Read the Kotlin `WalletRestoreData.unconfirmedOutgoingTxRecords` array
+/// into owned staging. The bytes are not decoded here: `platform-wallet-ffi`
+/// drops a record that does not hash to its txid and puts a send before
+/// those that spend its change.
+fn build_unconfirmed_outgoing_tx_records(
+    env: &mut JNIEnv,
+    holder: &JObject,
+) -> Result<Vec<UnconfirmedOutgoingTxRecordStaged>, jni::errors::Error> {
+    let arr: JObjectArray = env
+        .get_field(
+            holder,
+            "unconfirmedOutgoingTxRecords",
+            "[Lorg/dashfoundation/dashsdk/ffi/UnconfirmedOutgoingTxRecordData;",
+        )?
+        .l()?
+        .into();
+    let len = env.get_array_length(&arr)? as usize;
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        out.push(env.with_local_frame(16, |env| {
+            let record = env.get_object_array_element(&arr, i as i32)?;
+            build_unconfirmed_outgoing_tx_record(env, &record)
+        })?);
+    }
+    Ok(out)
+}
+
+fn build_unconfirmed_outgoing_tx_record(
+    env: &mut JNIEnv,
+    holder: &JObject,
+) -> Result<UnconfirmedOutgoingTxRecordStaged, jni::errors::Error> {
+    let txid = read_id32_field(env, holder, "txid")?;
+    let tx = read_bytes_field_vec(env, holder, "txBytes")?;
+    let first_seen = env.get_field(holder, "firstSeen", "J")?.j()? as u64;
+    Ok(UnconfirmedOutgoingTxRecordStaged {
+        entry: UnconfirmedOutgoingTxRecordFFI {
+            txid,
+            tx_bytes: ptr::null_mut(),
+            tx_bytes_len: 0,
+            first_seen,
+        },
+        tx,
+    })
 }
 
 /// Read Kotlin provider-special restore rows into owned staging. The
@@ -5605,6 +5676,13 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
                 }
                 drop(recs);
             }
+
+            // Unconfirmed sends + nested tx buffers.
+            free_boxed_slice(
+                e.unconfirmed_outgoing_tx_records,
+                e.unconfirmed_outgoing_tx_records_count,
+                |record| free_raw_bytes(record.tx_bytes, record.tx_bytes_len),
+            );
 
             // Provider special transactions + nested consensus-byte buffers.
             free_provider_special_txs(e.provider_special_txs, e.provider_special_txs_count);
@@ -6830,21 +6908,18 @@ mod tests {
         assert_eq!(fixed_bytes::<43>(&[0x33; 21]), ([0; 43], false));
     }
 
-    /// The key row is read field by field, by name: a field the Kotlin class has and
-    /// [`build_identity_key_restore`] does not read is dropped without an error (a disabled key
-    /// came back active that way), and one it reads under another name or type fails the whole
-    /// load, but only on a device.
-    #[test]
-    fn should_read_every_field_of_the_kotlin_key_restore_row() {
-        const BRIDGE_KT: &str = include_str!(
-            "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/NativePersistenceBridge.kt"
-        );
-        let class = BRIDGE_KT
-            .split_once("class IdentityKeyRestoreData(")
-            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+    const BRIDGE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/NativePersistenceBridge.kt"
+    );
+
+    /// Name and type of every field the Kotlin class `class` declares; `end` is the line that
+    /// closes it.
+    fn declared_fields(class: &str, end: &str) -> BTreeMap<&'static str, &'static str> {
+        BRIDGE_KT
+            .split_once(&format!("class {class}("))
+            .and_then(|(_, rest)| rest.split_once(&format!("\n{end}\n")))
             .map(|(class, _)| class)
-            .expect("the class is declared");
-        let declared: BTreeMap<&str, &str> = class
+            .expect("the class is declared")
             .split("@JvmField ")
             .skip(1)
             .map(|field| {
@@ -6860,14 +6935,16 @@ mod tests {
                     .expect("a type");
                 (name, kind)
             })
-            .collect();
+            .collect()
+    }
 
-        let reader = include_str!("persistence.rs")
-            .split_once("fn build_identity_key_restore(")
+    /// Name and type of every field `reader`, a function of this file, reads from its `holder`.
+    fn read_fields(reader: &str) -> BTreeMap<&'static str, &'static str> {
+        include_str!("persistence.rs")
+            .split_once(&format!("fn {reader}("))
             .and_then(|(_, rest)| rest.split_once("\n}\n"))
             .map(|(body, _)| body)
-            .expect("the reader is in this file");
-        let read: BTreeMap<&str, &str> = reader
+            .expect("the reader is in this file")
             .split("holder, \"")
             .skip(1)
             .map(|call| {
@@ -6888,11 +6965,106 @@ mod tests {
                 };
                 (name, kind)
             })
-            .collect();
+            .collect()
+    }
 
-        assert_eq!(read, declared);
+    /// The key row is read field by field, by name: a field the Kotlin class has and
+    /// [`build_identity_key_restore`] does not read is dropped without an error (a disabled key
+    /// came back active that way), and one it reads under another name or type fails the whole
+    /// load, but only on a device.
+    #[test]
+    fn should_read_every_field_of_the_kotlin_key_restore_row() {
+        let declared = declared_fields("IdentityKeyRestoreData", "}");
+        assert_eq!(read_fields("build_identity_key_restore"), declared);
         assert_eq!(declared.get("disabledAtIsSome"), Some(&"Boolean"));
         assert_eq!(declared.get("disabledAt"), Some(&"Long"));
+    }
+
+    #[test]
+    fn should_read_every_field_of_the_kotlin_unconfirmed_send_row() {
+        let declared = declared_fields("UnconfirmedOutgoingTxRecordData", ")");
+        assert_eq!(declared.len(), 3);
+        assert_eq!(
+            read_fields("build_unconfirmed_outgoing_tx_record"),
+            declared
+        );
+        assert!(BRIDGE_KT.contains(
+            "@JvmField var unconfirmedOutgoingTxRecords: Array<UnconfirmedOutgoingTxRecordData>"
+        ));
+    }
+
+    /// Two staged sends reach the loader through the real seal and free functions: the change
+    /// spend after the send it depends on, whatever order the host gave them in.
+    #[test]
+    fn should_hand_staged_unconfirmed_sends_to_the_loader() {
+        use dashcore::{OutPoint, TxIn, TxOut};
+        use platform_wallet::changeset::PlatformWalletPersistence;
+        use platform_wallet_ffi::persistence::FFIPersister;
+
+        fn send(previous_output: OutPoint, value: u64) -> Transaction {
+            Transaction {
+                version: 1,
+                lock_time: 0,
+                input: vec![TxIn {
+                    previous_output,
+                    ..Default::default()
+                }],
+                output: vec![TxOut {
+                    value,
+                    script_pubkey: ScriptBuf::new(),
+                }],
+                special_transaction_payload: None,
+            }
+        }
+        fn sends() -> [Transaction; 2] {
+            let parent = send(OutPoint::new(Txid::from_byte_array([1; 32]), 0), 50_000);
+            let child = send(OutPoint::new(parent.txid(), 0), 40_000);
+            [parent, child]
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            out_entries: *mut *const WalletRestoreEntryFFI,
+            out_count: *mut usize,
+        ) -> i32 {
+            let [parent, child] = sends();
+            let staged = |tx: &Transaction| UnconfirmedOutgoingTxRecordStaged {
+                entry: UnconfirmedOutgoingTxRecordFFI {
+                    txid: *tx.txid().as_byte_array(),
+                    tx_bytes: ptr::null_mut(),
+                    tx_bytes_len: 0,
+                    first_seen: 1_700_000_000,
+                },
+                tx: serialize(tx),
+            };
+            let entries = seal_wallet_entries(vec![WalletRestoreStaged {
+                entry: WalletRestoreEntryFFI {
+                    wallet_id: [42; 32],
+                    ..Default::default()
+                },
+                specs: Vec::new(),
+                identities: Vec::new(),
+                platform_address_balances: Vec::new(),
+                utxos: Vec::new(),
+                core_address_pools: Vec::new(),
+                tracked_asset_locks: Vec::new(),
+                unresolved_asset_lock_tx_records: Vec::new(),
+                unconfirmed_outgoing_tx_records: vec![staged(&child), staged(&parent)],
+                provider_special_txs: Vec::new(),
+                last_applied_chain_lock: Vec::new(),
+                dashpay_backfill_covered: Vec::new(),
+            }]);
+            (*out_entries, *out_count) = vec_into_raw(entries);
+            0
+        }
+
+        let loaded = FFIPersister::new(PersistenceCallbacks {
+            on_load_wallet_list_fn: Some(load),
+            on_load_wallet_list_free_fn: Some(tramp_load_wallet_list_free),
+            ..Default::default()
+        })
+        .load()
+        .expect("the wallet loads");
+        assert_eq!(loaded.wallets[&[42; 32]].unconfirmed_outgoing_txs, sends());
     }
 
     #[test]

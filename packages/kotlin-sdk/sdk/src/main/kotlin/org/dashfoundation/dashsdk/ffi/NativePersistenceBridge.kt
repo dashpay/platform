@@ -1596,6 +1596,16 @@ class WalletRestoreData(
      * number of entries is read as no record.
      */
     @JvmField var dashPayBackfillCovered: ByteArray = ByteArray(0)
+
+    /**
+     * The wallet's own sends that no block holds yet, oldest first. A coin a
+     * mempool transaction spent stays unspent in the store, so [utxos] hands
+     * it back; Rust applies these transactions after the load, which takes
+     * their coins out of the balance and of coin selection again, and then
+     * broadcasts each once more. Mirror of the Swift
+     * `buildUnconfirmedOutgoingTxRecordBuffer` slice on `loadWalletList`.
+     */
+    @JvmField var unconfirmedOutgoingTxRecords: Array<UnconfirmedOutgoingTxRecordData> = emptyArray()
 }
 
 /**
@@ -1748,6 +1758,20 @@ class UnresolvedAssetLockTxRecordData(
     @JvmField val blockHeight: Int,
     @JvmField val blockHash: ByteArray,
     @JvmField val blockTimestamp: Long,
+    @JvmField val firstSeen: Long,
+)
+
+/**
+ * One send for Rust to apply and broadcast again after the load — mirror of
+ * `UnconfirmedOutgoingTxRecordFFI`. Rust drops a record whose [txBytes] do
+ * not hash to its [txid].
+ */
+class UnconfirmedOutgoingTxRecordData(
+    /** 32 bytes, wire order. */
+    @JvmField val txid: ByteArray,
+    /** The consensus-encoded transaction. */
+    @JvmField val txBytes: ByteArray,
+    /** Unix seconds. */
     @JvmField val firstSeen: Long,
 )
 

@@ -33,6 +33,14 @@ private const val WALLET_HAS_PART =
         "INNER JOIN accounts ON accounts.id = involvement.accountId " +
         "WHERE involvement.transactionTxid = transactions.txid AND +accounts.walletId = :walletId))"
 
+/**
+ * A `transactions` row in no block (mempool or InstantSend-locked) whose bytes
+ * the store has; a stub row has none.
+ */
+private const val UNCONFIRMED_WITH_BODY =
+    "transactions.context < 2 AND transactions.blockHeight = 0 " +
+        "AND length(transactions.txid) = 32 AND length(transactions.transactionData) > 0"
+
 /** [WalletTransaction] rows of `:walletId`: each shared row with that wallet's accounting, if any. */
 private const val WALLET_TRANSACTIONS =
     "SELECT transactions.*, accounting.netAmount AS walletNetAmount, " +
@@ -158,6 +166,23 @@ interface TransactionDao {
             "WHERE accounting.walletId = :walletId AND accounting.txid = transactions.txid)",
     )
     suspend fun getUnaccountedBodies(walletId: ByteArray): List<ByteArray>
+
+    /**
+     * The wallet's sends to replay at load, oldest first: transactions with a
+     * body that no block holds, each found through a coin of the wallet that
+     * is still unspent and linked to it. A send that lost its coins to
+     * another transaction is linked to none of them, so it is not listed.
+     */
+    @Query(
+        "SELECT * FROM transactions WHERE $UNCONFIRMED_WITH_BODY AND txid IN " +
+            "(SELECT spendingTxid FROM txos WHERE walletId = :walletId AND isSpent = 0) " +
+            "ORDER BY firstSeen",
+    )
+    suspend fun getUnconfirmedSends(walletId: ByteArray): List<TransactionEntity>
+
+    /** Every transaction the wallet has a part in that has a body and is in no block, received ones too. */
+    @Query("SELECT * FROM transactions WHERE $UNCONFIRMED_WITH_BODY AND $WALLET_HAS_PART")
+    suspend fun getUnconfirmedByWallet(walletId: ByteArray): List<TransactionEntity>
 
     /** Which of [txids] have a row. Chunked by the caller like [getByTxids]. */
     @Query("SELECT txid FROM transactions WHERE txid IN (:txids)")
