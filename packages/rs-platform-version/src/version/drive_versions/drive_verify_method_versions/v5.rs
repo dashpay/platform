@@ -20,7 +20,9 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// verifies a merged V1 batch as affected state when the producer admits multiple items, and
 /// on every document type compares the document any other create or replace describes with
 /// the proved one as the type stores each property.
-/// System epoch proofs use the bounded ranges of generation 1.
+/// `system.verify_finalized_epoch_infos` is 1, which keeps the pool root keys out of the range
+/// it verifies. `system.verify_epoch_infos` stays 0, the query released clients verify
+/// `getEpochsInfo` proofs with.
 /// `state_transition.verify_state_transition_prior_state_with_proof` is `Some(0)`, where every
 /// earlier table has `None`: it reads the state before every kind whose proof names keys that
 /// can be listed. A credit transfer, a top-up and a credit withdrawal are read as their
@@ -35,7 +37,6 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
-        verify_epoch_infos: 1,
         verify_finalized_epoch_infos: 1,
         ..DRIVE_VERIFY_METHOD_VERSIONS_V4.system
     },

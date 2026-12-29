@@ -1,5 +1,6 @@
-//! Named stages of a pending operation at which a development build can be
-//! made to stop dead, to test what a restart finds.
+//! Named stages of a pending operation, and of the asset lock that pays for
+//! one, at which a development build can be made to stop dead, to test what a
+//! restart finds.
 //!
 //! A build with debug assertions reads the environment variable
 //! [`CRASH_AT_VARIABLE`] once. When it names a stage, reaching that stage
@@ -8,8 +9,20 @@
 //! has none of this code: the variable is not read and nothing aborts.
 
 /// A stage of a pending operation a development build can stop at.
+///
+/// The first three are of the asset lock that pays for an operation, before
+/// the operation is recorded: an operation nothing locked for has none of
+/// them, and a resumed lock has only the last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
+    /// The row of a new asset lock is stored, and its transaction is not sent.
+    LockRowStored,
+    /// The asset lock's transaction was handed to the Core network, and its
+    /// row does not say so yet.
+    LockBroadcast,
+    /// The asset lock's proof is known, and the operation it pays for is not
+    /// recorded.
+    LockProved,
     /// The operation is recorded and nothing is signed.
     Reserved,
     /// The signed bytes are stored and the dispatch is not claimed.
@@ -27,7 +40,21 @@ pub(crate) enum Stage {
 impl Stage {
     /// Every stage, in the order an operation reaches them.
     #[cfg(any(test, debug_assertions))]
-    pub(crate) const ALL: [Stage; 6] = [
+    pub(crate) const ALL: [Stage; 9] = [
+        Stage::LockRowStored,
+        Stage::LockBroadcast,
+        Stage::LockProved,
+        Stage::Reserved,
+        Stage::BytesStored,
+        Stage::DispatchClaimed,
+        Stage::Dispatched,
+        Stage::OutcomeKnown,
+        Stage::Applied,
+    ];
+
+    /// The stages the engine itself takes an operation through, in order.
+    #[cfg(test)]
+    pub(crate) const OF_THE_ENGINE: [Stage; 6] = [
         Stage::Reserved,
         Stage::BytesStored,
         Stage::DispatchClaimed,
@@ -40,6 +67,9 @@ impl Stage {
     #[cfg(any(test, debug_assertions))]
     pub(crate) const fn name(self) -> &'static str {
         match self {
+            Stage::LockRowStored => "after_lock_row_stored",
+            Stage::LockBroadcast => "after_lock_broadcast",
+            Stage::LockProved => "after_lock_proof",
             Stage::Reserved => "after_reserve",
             Stage::BytesStored => "after_bytes_stored",
             Stage::DispatchClaimed => "after_dispatch_claimed",

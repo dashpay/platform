@@ -6,7 +6,7 @@ import XCTest
 
 @testable import SwiftDashSDK
 
-/// The accepted V1 baseline remains byte-for-byte unchanged. Actual App Store
+/// The accepted V1 baseline keeps its stored shape and its fixture. Actual App Store
 /// releases captured by the pipeline are additionally checked by
 /// DashReleasedSchemaTests. A development version is not a released version.
 final class DashModelMigrationTests: XCTestCase {
@@ -298,6 +298,20 @@ final class DashModelMigrationTests: XCTestCase {
                 Set(builtHashes.keys), Set(shippedHashes.keys),
                 "\(fixture.name): entity membership differs from the shipped store")
             XCTAssertEqual(builtChecksum, shippedChecksum, "\(fixture.name): checksum")
+        }
+    }
+
+    /// The hashes compared above cannot see a default value or a delete rule;
+    /// the model each fixture archived can.
+    func testShouldBuildV1AndV2WithTheModelTheirFixturesArchived() throws {
+        for fixture in Self.fixtures {
+            let (directory, url) = try copyFixture(fixture)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            XCTAssertEqual(
+                try DashSchemaFixtureSupport.archivedModelDifferences(
+                    building: fixture.version, in: directory, shipped: url),
+                [],
+                "\(fixture.name): the frozen version no longer builds the model the store archived")
         }
     }
 
@@ -856,7 +870,7 @@ final class DashModelMigrationTests: XCTestCase {
             let key = DashSchemaV2.PersistentPublicKey(
                 keyId: 3, purpose: .authentication, securityLevel: .high,
                 keyType: .ecdsaSecp256k1, publicKeyData: Data(repeating: 0x02, count: 33),
-                identityId: identity.identityIdString)
+                identityId: identity.identityId.toHexString())
             key.identity = identity
             context.insert(key)
             context.insert(DashSchemaV2.PersistentKeyword(keyword: "preserved", contractId: "contract"))

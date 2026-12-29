@@ -83,6 +83,7 @@ impl PlatformWallet {
             OutpointRead::Proved {
                 state: StoredAssetLockInfo::FullyConsumed,
                 height,
+                ..
             } => Some(height),
             OutpointRead::Proved { .. } | OutpointRead::Failed => return Attribution::Unknown,
             OutpointRead::NotServed => None,

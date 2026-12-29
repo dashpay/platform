@@ -1,5 +1,4 @@
 mod v0;
-mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -42,16 +41,9 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
-            1 => self.prove_epochs_infos_v1(
-                start_epoch_index,
-                count,
-                ascending,
-                transaction,
-                platform_version,
-            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "prove_epochs_infos".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0],
                 received: version,
             })),
         }

@@ -302,7 +302,7 @@ class DashDatabaseTest {
     }
 
     @Test
-    fun schemaIsAtVersion29WithTheSweepHoldIndexes() = runTest {
+    fun schemaIsAtVersion30WithTheSweepHoldIndexes() = runTest {
         // The sweep-hold columns land in ONE migration (10 → 11), with the
         // two `pending_inputs` indexes the sweep's claimed-row lookup
         // (`spendingTxid`) and the end-of-round collector
@@ -323,9 +323,10 @@ class DashDatabaseTest {
         // 24 → 25 the per-wallet transaction accounting table with its
         // backfill marker on `wallets`, 25 → 26 the `core_addresses` key of
         // wallet and address, 26 → 27 the identity in the `dpns_names` key,
-        // 27 → 28 the Platform address recipients column on `asset_locks`, and
-        // 28 → 29 the tracked masternodes table.
-        assertEquals(29, db.openHelper.readableDatabase.version)
+        // 27 → 28 the Platform address recipients column on `asset_locks`,
+        // 28 → 29 the tracked masternodes table, and 29 → 30 the pending
+        // operation tables.
+        assertEquals(30, db.openHelper.readableDatabase.version)
         val indexes = mutableSetOf<String>()
         db.openHelper.readableDatabase.query("PRAGMA index_list('pending_inputs')").use { c ->
             val nameColumn = c.getColumnIndexOrThrow("name")
@@ -333,6 +334,57 @@ class DashDatabaseTest {
         }
         assertTrue(indexes.contains("index_pending_inputs_spendingTxid"))
         assertTrue(indexes.contains("index_pending_inputs_walletId_isSweptTombstone_winnerMinedHeight"))
+    }
+
+    @Test
+    fun shouldHaveThePendingOperationTablesWithTheirIndexes() = runTest {
+        // Version 30 (29 → 30): the rows Rust keeps for operations whose
+        // outcome it has to learn, and the keys they hold.
+        fun columns(table: String): Map<String, String> {
+            val seen = mutableMapOf<String, String>()
+            db.openHelper.readableDatabase.query("PRAGMA table_info('$table')").use { c ->
+                val name = c.getColumnIndexOrThrow("name")
+                val type = c.getColumnIndexOrThrow("type")
+                val notNull = c.getColumnIndexOrThrow("notnull")
+                while (c.moveToNext()) {
+                    seen[c.getString(name)] = c.getString(type) + if (c.getInt(notNull) == 1) " NOT NULL" else ""
+                }
+            }
+            return seen
+        }
+        fun indexes(table: String): Set<String> {
+            val seen = mutableSetOf<String>()
+            db.openHelper.readableDatabase.query("PRAGMA index_list('$table')").use { c ->
+                val name = c.getColumnIndexOrThrow("name")
+                while (c.moveToNext()) seen += c.getString(name)
+            }
+            return seen
+        }
+        assertEquals(
+            mapOf(
+                "operationId" to "BLOB NOT NULL",
+                "networkRaw" to "INTEGER NOT NULL",
+                "walletId" to "BLOB NOT NULL",
+                "intentKey" to "TEXT NOT NULL",
+                "isOpen" to "INTEGER NOT NULL",
+                "createdAt" to "INTEGER NOT NULL",
+                "closedAt" to "INTEGER",
+                "body" to "BLOB NOT NULL",
+            ),
+            columns("pending_operations"),
+        )
+        assertTrue(
+            indexes("pending_operations").contains("index_pending_operations_networkRaw_walletId_isOpen"),
+        )
+        assertEquals(
+            mapOf("id" to "INTEGER NOT NULL", "operationId" to "BLOB NOT NULL", "key" to "BLOB NOT NULL"),
+            columns("pending_operation_gates"),
+        )
+        assertTrue(
+            indexes("pending_operation_gates").containsAll(
+                setOf("index_pending_operation_gates_operationId", "index_pending_operation_gates_key"),
+            ),
+        )
     }
 
     @Test
