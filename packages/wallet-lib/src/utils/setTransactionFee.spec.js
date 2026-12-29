@@ -62,7 +62,7 @@ describe('Utils - setTransactionFee', () => {
     const utxos = createUtxos([1000000]);
     const transaction = new Transaction().from(utxos).to(recipient, 977300).change(address);
 
-    expect(setTransactionFee(transaction)).to.equal(22600);
+    expect(setTransactionFee(transaction)).to.equal(19200);
     transaction.sign(privateKey);
 
     expect(transaction.outputs).to.have.lengthOf(1);
@@ -73,7 +73,7 @@ describe('Utils - setTransactionFee', () => {
     const transaction = new Transaction()
       .from(createUtxos([1000000])).to(recipient, 990000).change(address);
 
-    expect(setTransactionFee(transaction)).to.equal(22600);
+    expect(setTransactionFee(transaction)).to.equal(19200);
     expect(transaction.getFee()).to.equal(10000);
   });
 
@@ -150,6 +150,17 @@ describe('Utils - setTransactionFee', () => {
       expect(transaction.inputs).to.have.lengthOf(2);
       expect(transaction.outputs[0].satoshis).to.equal(990000);
       expectRelayable(transaction, utxos);
+    });
+
+    it('should not ask for the fee of a change output there is no room for', () => {
+      const utxos = createUtxos([1000000]);
+
+      const transaction = createTransaction.call(createAccount(utxos), {
+        recipient, satoshis: 979000, deductFee: false,
+      });
+
+      expect(transaction.outputs).to.have.lengthOf(1);
+      expect(expectRelayable(transaction, utxos)).to.equal(21000);
     });
 
     it('should refuse a payment whose fee is neither covered nor deducted', () => {

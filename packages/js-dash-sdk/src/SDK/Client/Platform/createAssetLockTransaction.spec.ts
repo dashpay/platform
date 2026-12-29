@@ -65,6 +65,13 @@ describe('Dash - Platform - createAssetLockTransaction', () => {
     expectRelayable(transaction, 1000000);
   });
 
+  it('should not ask for the fee of a change output there is no room for', async () => {
+    const { transaction } = await createLock([1000000], 978000);
+
+    expect(transaction.outputs).to.have.lengthOf(1);
+    expectRelayable(transaction, 978000);
+  });
+
   it('should refuse a wallet that covers the amount but not the fee', async () => {
     let error;
     try {

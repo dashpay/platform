@@ -1,6 +1,13 @@
 const { Transaction } = require('@dashevo/dashcore-lib');
 const { FEES, TXIN_P2PKH_SCRIPT_SIG_BYTES } = require('../CONSTANTS');
 
+const calculateSignedFee = (transaction) => {
+  const signedSize = transaction.toBuffer().length
+    + transaction.inputs.length * TXIN_P2PKH_SCRIPT_SIG_BYTES;
+
+  return Math.ceil((signedSize * FEES.NORMAL) / 1000);
+};
+
 /**
  * Sets the fee of an unsigned transaction with P2PKH inputs from the size it has once signed.
  * `Transaction#_estimateSize` is not used: it counts neither the whole input nor the extra payload.
@@ -16,12 +23,16 @@ function setTransactionFee(transaction, minimumFee = 0) {
   const change = transaction.getChangeOutput();
   const available = transaction.inputAmount - transaction.outputAmount
     + (change ? change.satoshis : 0);
-  const signedSize = transaction.toBuffer().length
-    + transaction.inputs.length * TXIN_P2PKH_SCRIPT_SIG_BYTES;
-  const fee = Math.max(minimumFee, Math.ceil((signedSize * FEES.NORMAL) / 1000));
+  const fee = Math.max(minimumFee, calculateSignedFee(transaction));
 
-  // Change that would be dust goes to the fee
-  transaction.fee(available - fee < Transaction.DUST_AMOUNT ? available : fee);
+  if (available - fee < Transaction.DUST_AMOUNT) {
+    // No change worth an output is left, so it goes to the fee
+    transaction.fee(available);
+
+    return Math.max(minimumFee, calculateSignedFee(transaction));
+  }
+
+  transaction.fee(fee);
 
   return fee;
 }
