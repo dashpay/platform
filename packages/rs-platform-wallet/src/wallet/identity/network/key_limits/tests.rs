@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use dpp::util::ecdsa_p384;
 use dpp::{address_funds::AddressWitness, ProtocolError};
 use tokio::sync::Notify;
 
@@ -58,6 +59,11 @@ fn authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPubli
 fn p384_authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPublicKey {
     let mut key = authentication_key(id, security_level);
     key.set_key_type(KeyType::ECDSA_P384);
+    key.set_data(
+        ecdsa_p384::public_key_from_private_key(&[id as u8 + 1; 48])
+            .expect("a public key")
+            .into(),
+    );
     key
 }
 

@@ -468,6 +468,8 @@ mod tests {
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::KeyType;
     use dpp::platform_value::{BinaryData, Identifier};
+    #[cfg(feature = "mocks")]
+    use dpp::util::ecdsa_p384;
     use dpp::ProtocolError;
     #[cfg(feature = "mocks")]
     use drive_proof_verifier::types::IdentityPublicKeys;
@@ -526,9 +528,15 @@ mod tests {
     /// [`authentication_key`] as an ECDSA_P384 key: above MEDIUM, with an expiry, a temporary
     /// classical key from protocol version 16. An ECDSA_SECP256K1 key may be added without an
     /// expiry and is none.
+    #[cfg(feature = "mocks")]
     fn p384_authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPublicKey {
         let mut key = authentication_key(id, security_level, None);
         key.set_key_type(KeyType::ECDSA_P384);
+        key.set_data(
+            ecdsa_p384::public_key_from_private_key(&[id as u8 + 1; 48])
+                .expect("a public key")
+                .into(),
+        );
         key
     }
 

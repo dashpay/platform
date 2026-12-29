@@ -478,6 +478,11 @@ fn hash160_key() -> IdentityPublicKey {
 fn held_keys() -> [IdentityPublicKey; 5] {
     let mut temporary = auth(6, SecurityLevel::HIGH);
     temporary.set_key_type(KeyType::ECDSA_P384);
+    temporary.set_data(
+        ecdsa_p384::public_key_from_private_key(&[6; 48])
+            .unwrap()
+            .into(),
+    );
     [
         auth(0, SecurityLevel::MASTER),
         key(1, Purpose::TRANSFER, SecurityLevel::CRITICAL),

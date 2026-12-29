@@ -680,18 +680,6 @@ impl IdentityPublicKey {
         }
     }
 
-    /// Whether `platform_version` refuses a new key of a classical type, one a quantum computer
-    /// breaks, outside the exceptions of key structure validation 2 (from protocol version 16).
-    /// The `random_addable_*` helpers read it to give a key the version lets a transition add.
-    pub fn new_classical_keys_are_refused(platform_version: &PlatformVersion) -> bool {
-        platform_version
-            .dpp
-            .state_transition_method_versions
-            .public_key_in_creation_methods
-            .validate_identity_public_keys_structure
-            >= 2
-    }
-
     /// [`Self::random_key_with_known_attributes`] for a key of any type, its private key being of
     /// the size the type has ([`KeyType::private_key_size`]).
     ///
