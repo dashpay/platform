@@ -89,7 +89,8 @@ class RustTestScopeTest(unittest.TestCase):
     def test_should_test_everything_for_a_file_it_cannot_place(self):
         for path in ("Cargo.lock", "Cargo.toml", "packages/base/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml",
                      ".github/workflows/tests-rs-workspace.yml", ".github/scripts/run-tests-of.sh",
-                     ".gitleaks.toml.bak", "qa-contract/plans/fixture.json", "qa-contract/plans/subdir/README.md",
+                     ".gitleaks.toml.bak", "sub/.gitleaks.toml",
+                     "qa-contract/plans/fixture.json", "qa-contract/plans/subdir/README.md",
                      "packages/unknown/a.json", "new/a"):
             with self.subTest(path=path):
                 self.assertEqual(self.affected("packages/top/src/lib.rs", path), (None, path))
