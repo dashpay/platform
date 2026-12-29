@@ -259,8 +259,7 @@ mod batch_transition_tests {
 
     #[test]
     fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() {
-        let mut v = PlatformVersion::latest().clone();
-        v.fee_version.batch_rewind_fee = 101;
+        let v = PlatformVersion::latest();
         let bytes = ArchiveBytes {
             tx_bytes: 200,
             declared_witness_bytes: 5191,
@@ -297,11 +296,11 @@ mod batch_transition_tests {
             .state_transition_min_fees
             .document_batch_sub_transition
             + 62_000_000;
-        let required = raw + raw * 17 / 100 + 101 + archive_fee(bytes, &v).unwrap();
+        let required = raw + raw * 17 / 100 + archive_fee(bytes, v).unwrap();
         for balance in [0, required - 1, required] {
             assert_eq!(
                 batch
-                    .validate_batch_fee_floor_v2(balance, bytes, &v)
+                    .validate_batch_fee_floor_v2(balance, bytes, v)
                     .unwrap()
                     .is_valid(),
                 balance == required
@@ -310,9 +309,8 @@ mod batch_transition_tests {
     }
 
     #[test]
-    fn should_keep_purchase_principal_and_rewind_out_of_the_floor_increase() {
-        let mut v = PlatformVersion::latest().clone();
-        v.fee_version.batch_rewind_fee = 31;
+    fn should_keep_purchase_principal_out_of_the_floor_increase() {
+        let v = PlatformVersion::latest();
         let mut batch = make_batch_v1(vec![
             BatchedTransition::Document(make_purchase_transition(1, 101)),
             BatchedTransition::Document(make_purchase_transition(2, 103)),
@@ -320,17 +318,16 @@ mod batch_transition_tests {
         batch.user_fee_increase = 100;
         let batch = BatchTransition::V1(batch);
         let required = 204
-            + 31
             + 4 * v
                 .fee_version
                 .state_transition_min_fees
                 .document_batch_sub_transition;
         assert!(!batch
-            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), &v)
+            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), v)
             .unwrap()
             .is_valid());
         assert!(batch
-            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), &v)
+            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), v)
             .unwrap()
             .is_valid());
     }

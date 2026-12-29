@@ -77,8 +77,6 @@ use crate::version::system_limits::SystemLimits;
 ///   the batch signer's balance.
 /// * Merged batch proof bytes (`max_batch_proof_bytes`, zero before): 16 MiB leaves space
 ///   for the wait response envelope within DAPI's 32 MiB message limit.
-/// * Paid batch rewinds (`max_paid_rewinds_per_block`, `None` before) are limited to four
-///   per block during multi-item execution.
 /// * Generated text (`max_document_generated_bytes`, `None` before): the `generatedFrom`
 ///   values the platform writes into one document that leaves them out take at most 65,535
 ///   bytes together, the size of the largest transition, so what the platform adds to a
@@ -110,7 +108,6 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_private_document_stores_per_contract: Some(1024), // changed: the private types of one contract hold at most 1024 stores together
     max_private_document_targets_per_transition: Some(4), // changed: one private document create appends to up to 4 stores, of one contract or of several
     max_transitions_in_documents_batch: 10,
-    max_paid_rewinds_per_block: Some(4),
     max_document_generated_bytes: Some(65_535), // changed: the platform writes at most 65,535 bytes of generated text into one document
     max_referenced_contracts_per_document: Some(16), // changed: the references of one document write read at most 16 different contracts
     min_time_range_ttl_drop_operations_per_write: None, // changed: a write removes no expired window
