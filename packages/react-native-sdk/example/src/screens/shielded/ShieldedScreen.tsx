@@ -40,7 +40,7 @@ import {
   requiredNumberArg,
   withoutOmitted,
 } from '../../inputs';
-import { useScoped } from '../../scoped';
+import { useNewestRead, useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { PrivateBalance } from './PrivateBalance';
 import {
@@ -82,6 +82,19 @@ export function ShieldedScreen() {
     `${managerId}\n${walletId}\n${identityId}`,
   );
   const origins = useMemo(() => originsOf(received), [received]);
+  const startRead = useNewestRead();
+  const readReceived = async () => {
+    const isNewest = startRead();
+    const answer = await receivedShieldedPayments(
+      managerId,
+      walletId,
+      identityId,
+    );
+    if (isNewest()) {
+      setReceived(answer);
+    }
+    return answer;
+  };
 
   const [amountText, setAmountText] = useState('');
   const [reviewUsername, setReviewUsername] = useState('');
@@ -246,8 +259,7 @@ export function ShieldedScreen() {
       <Action
         call="receivedShieldedPayments"
         note="Uses managerId, walletId and identityId. What the identity was paid in its own shielded account. The activity entries above then say whose address was paid, which does not prove who paid."
-        run={() => receivedShieldedPayments(managerId, walletId, identityId)}
-        onSuccess={setReceived}
+        run={readReceived}
       />
       <Rows
         list="receivedShieldedPayments"

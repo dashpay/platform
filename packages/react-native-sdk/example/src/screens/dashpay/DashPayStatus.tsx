@@ -29,7 +29,7 @@ import type {
   WalletUnlockStatus,
 } from '@dashevo/react-native-sdk';
 import { Section } from '../../components/fields';
-import { useScoped } from '../../scoped';
+import { useNewestRead, useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { Flow, Line, rowsOf } from '../wallet/parts';
 import {
@@ -104,12 +104,22 @@ export function DashPayStatus() {
   const [receivedPrivately, setReceivedPrivately] = useScoped<
     ReceivedShieldedPayments | { failure: string }
   >(`${managerId}\n${walletId}\n${identityId}`);
+  const startRead = useNewestRead();
   // A wallet with no shielded side still has the rest to show
-  const readPrivately = () =>
-    receivedShieldedPayments(managerId, walletId, identityId).then(
-      payments => setReceivedPrivately(payments ?? null),
-      (error: Error) => setReceivedPrivately({ failure: error.message }),
+  const readPrivately = async () => {
+    const isNewest = startRead();
+    const answer = await receivedShieldedPayments(
+      managerId,
+      walletId,
+      identityId,
+    ).then(
+      payments => payments ?? null,
+      (error: Error) => ({ failure: error.message }),
     );
+    if (isNewest()) {
+      setReceivedPrivately(answer);
+    }
+  };
   const banner = unlockBanner(status);
 
   return (

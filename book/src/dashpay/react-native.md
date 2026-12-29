@@ -556,9 +556,12 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
   `unknownContact`, or `other` for the address in the profile. A contact is the one the paid
   address was **given to**, which does not prove who paid. An entry of `shieldedActivity`
   with the same commitment in `noteCommitments` is the same payment.
-- `movableCredits` of that answer is what arrives when the whole balance is moved to the
-  wallet's ordinary shielded balance: `shieldedTransfer` of exactly that amount, from the
-  `account` of `shieldedIdentityBalance` to `shieldedDefaultAddress(manager, walletId, 0)`. It
+- `movableCredits` of that answer is the most that one transfer can bring to the wallet's
+  ordinary shielded balance: `shieldedTransfer` of exactly that amount, from the
+  `account` of `shieldedIdentityBalance` to `shieldedDefaultAddress(manager, walletId, 0)`.
+  Payments can stay behind: those that cost more to move than they hold, and those beyond what
+  one transfer takes. So the balance less `movableCredits` is the fee and what stays, not the
+  fee alone. Read it again right before the transfer, as nothing is reserved. It
   is `"0"` when the fee would take everything, when pending spends hold the notes, and while the
   account is not proved. Only while `shieldedIdentityBalance` is `available` and more than `"0"`
   is it the fee, and `loneTransferFee` is then the amount to name. Do not offer an unshield or a

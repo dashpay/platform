@@ -29,3 +29,16 @@ export function useScoped<T>(
   );
   return [state.scope === scope ? state.value : null, set];
 }
+
+/**
+ * For a read that can be started again before it ended: call it when one starts.
+ * What it returns says, when that one ends, whether no other started since, so that
+ * an older answer does not replace a newer one.
+ */
+export function useNewestRead(): () => () => boolean {
+  const started = useRef(0);
+  return useCallback(() => {
+    const read = ++started.current;
+    return () => read === started.current;
+  }, []);
+}

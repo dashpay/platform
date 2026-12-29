@@ -194,6 +194,60 @@ test('should say that a payment was spent, and never that one was not', async ()
   expect(rows.match(/cannot be spent on its own/g)).toHaveLength(1);
 });
 
+test.each([
+  [
+    "the contact's page",
+    () => open('dashpay-contact', { contactId: BOB }),
+    'dashpay.detail.privatePayments.read-button',
+    'dashpay.detail.privatePayments-rows',
+    ', spent',
+  ],
+  [
+    'the shielded screen',
+    () => open('shielded'),
+    'receivedShieldedPayments-button',
+    'receivedShieldedPayments-rows',
+    ', spent',
+  ],
+  [
+    'DashPay home',
+    () => press('tab-dashpay'),
+    'dashpayStatus-read-button',
+    'dashpay.receivedPrivately',
+    '0 DASH',
+  ],
+] as const)(
+  'should keep the newer answer on %s when an older read ends after it',
+  async (_screen, openIt, read, shown, newer) => {
+    nativeModule.accountBalances.mockResolvedValue([]);
+    let endOlder = () => {};
+    nativeModule.receivedShieldedPayments
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          endOlder = () => resolve(received);
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...received,
+        isEveryContactKnown: true,
+        unspentFromContacts: '0',
+        payments: [
+          {
+            ...payment('01', { kind: 'contact', contactId: BOB }),
+            isSpent: true,
+          },
+        ],
+      });
+    await openIt();
+    await press(read);
+    await press(read);
+    const answer = text(shown);
+    expect(answer).toContain(newer);
+    await act(async () => endOlder());
+    expect(text(shown)).toBe(answer);
+  },
+);
+
 /** After a restart the wallet does not know the addresses of earlier requests until they are read. */
 test('should not say that a contact paid nothing while the contact of a payment is not known', async () => {
   const unnamed = {
