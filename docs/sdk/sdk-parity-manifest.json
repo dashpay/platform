@@ -9471,9 +9471,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.receivedShieldedPayments wraps the call through JNI (funding.rs). No screen of KotlinExampleApp shows the payments yet."
+          "reason": null
         }
       },
       "verification": [
@@ -9515,6 +9515,22 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ReceivedShieldedPaymentsTest.kt",
           "id": "shouldReadEachPaymentWithWhomItsAddressWasGivenTo",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ReceivedShieldedPaymentsTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/shielded/ReceivedPrivatePaymentsTest.kt",
+          "id": "should list the private payments of the contact alone among its Core payments, newest first",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/identity/PrivateBalanceSectionTest.kt",
+          "id": "should offer to move what a private payment can move",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
           "covers_restart": false
         }
       ]
