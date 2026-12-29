@@ -23,6 +23,7 @@ echo "${RUSTC_WRAPPER:-rustc}" >> calls
 echo "$SCCACHE_SERVER_UDS" > socket
 test "$SCCACHE_DIR" = "$PWD/target/swift-sccache" || exit 21
 test "$SCCACHE_MULTILEVEL_CHAIN" = disk || exit 22
+test "$SCCACHE_IDLE_TIMEOUT" -ge 1800 || exit 24
 if [ "$FAIL" = tests ]; then exit 23; fi
 """)
             for name, body in {
