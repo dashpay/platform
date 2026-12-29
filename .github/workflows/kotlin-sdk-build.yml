@@ -196,6 +196,9 @@ jobs:
       # library is never published: release-kotlin-sdk.yml builds its own.
       - name: Build native library (x86_64, dev profile, test hooks)
         working-directory: packages/kotlin-sdk
+        env:
+          CARGO_PROFILE_DEV_ANDROID_DEBUG: "0"
+          CARGO_PROFILE_DEV_ANDROID_LTO: "false"
         run: ./build_android.sh --abi x86_64 --profile dev --verify --test-hooks
 
       - name: Setup Gradle
