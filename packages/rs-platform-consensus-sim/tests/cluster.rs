@@ -17,6 +17,7 @@ fn settings(seed: u64) -> Settings {
         crashes: true,
         lost_logs: false,
         silent_signers: false,
+        older_nodes: 0,
         partitions: true,
         quiet: false,
         real_signatures: false,
@@ -57,6 +58,17 @@ fn should_go_on_after_signers_gave_no_answer() {
         .collect();
     let asked_again = reports.iter().map(|report| report.asked_again);
     assert!(asked_again.sum::<usize>() > 0);
+}
+
+#[test]
+fn should_go_on_when_only_some_judge_repeated_blocks_by_their_time() {
+    for seed in 1..=12 {
+        run(Settings {
+            older_nodes: 1 + seed as usize % 5,
+            silent_signers: seed % 2 == 0,
+            ..settings(seed)
+        });
+    }
 }
 
 #[test]

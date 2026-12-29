@@ -56,6 +56,9 @@ pub struct Settings {
     pub lost_logs: bool,
     /// Whether the signers of some nodes, or of all, give no answer for a while.
     pub silent_signers: bool,
+    /// The nodes, from the first on, that judge a block that is proposed again by its time, as
+    /// Tenderdash v3.0.0-dev.1 does.
+    pub older_nodes: usize,
     /// Whether the network splits.
     pub partitions: bool,
     /// Whether transactions are rare and blocks wait for them, so that silent proposers are
@@ -498,7 +501,7 @@ impl Cluster {
                 create_empty_blocks: !settings.quiet,
                 create_empty_blocks_interval: 0,
                 proposed_app_version: 7,
-                times_repeated_blocks: false,
+                times_repeated_blocks: index < settings.older_nodes,
             },
             genesis: self.genesis.clone(),
             app: Box::new(SimulatedApp {
