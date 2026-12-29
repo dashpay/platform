@@ -5640,6 +5640,38 @@ async fn reconcile_sent_payments_from_tx_history_reconstructs_around_an_unreadab
     assert!(!payments.contains_key(&corrupt_txid.to_string()));
 }
 
+/// The stored records may be of blocks the fork replaced.
+#[tokio::test]
+async fn should_rebuild_no_payment_from_history_until_the_store_answered_a_fork() {
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+    let history = History::new().await;
+    let iw = history.wallet.identity();
+    let contact_address = history.install_account().await.remove(0);
+    history.store(tx_record_with_outputs(
+        TransactionContext::InBlock(BlockInfo::new(55, BlockHash::all_zeros(), 0)),
+        vec![(contact_address, 50_000, OutputRole::Sent)],
+    ));
+    let barrier = async |change: fn(&mut crate::changeset::core_bridge::RewindBarrier)| {
+        let mut wm = iw.core.wallet_manager.write().await;
+        change(&mut wm.info_mut(&history.wallet_id).rewind_barrier);
+    };
+
+    barrier(|barrier| barrier.note_truncated()).await;
+    assert_eq!(reconcile_history(iw).await, 0);
+    assert_eq!(
+        *history
+            .persister
+            .list_wallet_core_txids_calls
+            .lock()
+            .unwrap(),
+        0
+    );
+
+    barrier(|barrier| barrier.note_fork_answered()).await;
+    assert_eq!(reconcile_history(iw).await, 1);
+}
+
 #[tokio::test]
 async fn reconcile_sent_payments_from_tx_history_does_not_overwrite_existing_entry() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
