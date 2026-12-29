@@ -2382,16 +2382,17 @@ async fn should_refuse_a_second_top_up_while_it_is_not_known_whether_the_first_e
     assert_eq!(fixture.submissions().await, before);
 }
 
-/// The same reads a day after the top-up was recorded: the wallet stops asking. The stored
-/// bytes can never execute now, so the record is closed, as unattributed. The top-up may have
-/// executed all the same, so the same top-up asked again is refused once, with nothing signed
-/// or recorded for it, and its caller told to check the balance. Asked once more it is a new
-/// request: it is signed and sent.
+/// The same reads a day after the top-up was recorded, on a look made once the recheck gap has
+/// passed: the wallet stops asking. The stored bytes can never execute now, so the record is
+/// closed, as unattributed. The top-up may have executed all the same, so the same top-up asked
+/// again is refused once, with nothing signed or recorded for it, and its caller told to check
+/// the balance. Asked once more it is a new request: it is signed and sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_stop_the_same_request_once_when_the_earlier_one_closes_unattributed() {
     let mut fixture = Fixture::new(true).await;
     let sent = fixture.unconfirmed_top_up().await;
     let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+    fixture.wallet.pass_the_recheck_gap(record);
     let before = fixture.submissions().await;
     fixture.expect_balance_on_platform(BALANCE).await;
 
@@ -2438,6 +2439,7 @@ async fn should_let_another_request_through_when_a_record_sharing_its_gate_close
         let mut fixture = Fixture::new(true).await;
         let sent = fixture.unconfirmed_top_up().await;
         let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+        fixture.wallet.pass_the_recheck_gap(record);
         fixture.expect_balance_on_platform(BALANCE).await;
 
         fixture

@@ -162,7 +162,9 @@ impl PlatformWallet {
     ///
     /// One that a block holds changed the identity's balance, by what it moved and the fee when
     /// it executed and by the fee alone when it failed: the balance is read again, proved, and
-    /// stored. Any other outcome changes nothing the wallet tracks.
+    /// stored. So it is for one whose outcome is not known, which may have changed it too: the
+    /// user is told to check the balance before spending again, and must not be shown the one
+    /// from before. Any other outcome changes nothing the wallet tracks.
     pub(crate) async fn apply_identity_balance_outcome(
         &self,
         identity_id: &Identifier,
@@ -170,7 +172,11 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { height, .. } | OperationState::FailedPaid { height, .. } => {
+            OperationState::Landed { height, .. }
+            | OperationState::FailedPaid { height, .. }
+            | OperationState::Unattributed {
+                consumed_by_height: height,
+            } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
                 };
@@ -205,9 +211,9 @@ impl PlatformWallet {
                     Err(ApplyError::NotStored)
                 }
             }
-            OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. }
-            | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
+            OperationState::CannotLand { .. } | OperationState::Abandoned => {
+                Ok(DurablyApplied::nothing_to_store())
+            }
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded
             | OperationState::Dispatched
