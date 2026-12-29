@@ -6,7 +6,13 @@
 //!
 //! No protocol version selects fee shares yet, so these run under the test version that does.
 
+use super::{share_transfer_reservation, transform_share_transitions_within_contract};
+use crate::error::execution::ExecutionError;
+use crate::error::Error;
 use crate::execution::check_tx::CheckTxLevel;
+use crate::execution::types::check_tx_reservation::CheckTxReservation;
+use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::processor::v1::tests::signed_with;
 use crate::execution::validation::state_transition::state_transitions::contract_user_moderation::tests::{
     assert_paid_with_code, assert_success, assert_unpaid_with_code, Actor, CRITICAL_KEY_ID,
@@ -55,6 +61,14 @@ use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::PlatformVersion;
 use drive::drive::contract::fee_pots::types::ContractFeeShareHolding;
+use dpp::data_contract::config::fee_shares::{FeeShareHoldingAfterTransfer, FeeShareTransferSettlement};
+use dpp::version::DefaultForPlatformVersion;
+use drive::state_transition_action::batch::batched_transition::share_transition::share_transfer_transition_action::ShareTransferTransitionAction;
+use drive::state_transition_action::batch::batched_transition::share_transition::ShareTransitionAction;
+use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
+use drive::state_transition_action::batch::v0::BatchTransitionActionV0;
+use drive::state_transition_action::batch::BatchTransitionAction;
+use drive::state_transition_action::StateTransitionAction;
 use drive::drive::Drive;
 use drive::grovedb::Transaction;
 use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
@@ -1854,4 +1868,142 @@ async fn should_refuse_a_transfer_signed_with_the_master_key() {
         setup.holding(&setup.owner, Some(&transaction)),
         held(600_000, 0, 0)
     );
+}
+
+/// What check tx reserves follows the action it built: for a transfer whose state was not
+/// read, the recipient's lookup, which every accepted transfer is billed, and an allowance
+/// for each of the four reads of the fee shares; nothing for one whose reads are billed
+/// already, and nothing for a batch without a transfer. It follows the generation of the
+/// state rules: one it does not know is an error, never a reservation of other reads.
+#[tokio::test]
+async fn should_reserve_the_reads_of_a_transfer_whose_state_was_not_read() {
+    let transfer = ShareTransferTransition::V0(ShareTransferTransitionV0 {
+        base: ShareBaseTransition::V0(ShareBaseTransitionV0 {
+            identity_contract_nonce: 1,
+            data_contract_id: Identifier::from([1; 32]),
+        }),
+        recipient_id: Identifier::from([2; 32]),
+        shares: 5,
+    });
+    let batch_of = |action: ShareTransferTransitionAction| {
+        StateTransitionAction::BatchAction(BatchTransitionAction::V0(BatchTransitionActionV0 {
+            owner_id: Identifier::from([3; 32]),
+            transitions: vec![BatchedTransitionAction::ShareAction(
+                ShareTransitionAction::TransferAction(action),
+            )],
+            ..Default::default()
+        }))
+    };
+    let unread =
+        batch_of(ShareTransferTransitionAction::from_borrowed_transition_for_estimation(&transfer));
+    let read = batch_of(
+        ShareTransferTransitionAction::from_borrowed_transition_with_settlement(
+            &transfer,
+            FeeShareTransferSettlement {
+                sender: FeeShareHoldingAfterTransfer::Removed,
+                recipient: ContractFeeShareHolding::new_allocated(5),
+            },
+        ),
+    );
+    let empty = StateTransitionAction::BatchAction(BatchTransitionAction::V0(
+        BatchTransitionActionV0::default(),
+    ));
+
+    let reserved = share_transfer_reservation(&unread, version()).expect("expected a reservation");
+    assert!(matches!(
+        reserved.billed.as_slice(),
+        [ValidationOperation::RetrieveIdentity(_)]
+    ));
+    let allowance = version()
+        .fee_version
+        .document_reference
+        .lookup_query_credits_reserved;
+    assert_eq!(reserved.bounds.len(), 4);
+    assert!(reserved.bounds.iter().all(|operation| matches!(
+        operation,
+        ValidationOperation::PrecalculatedOperation(fee) if fee.processing_fee == allowance
+    )));
+    assert_eq!(reserved.unreserved_reads, None);
+
+    for action in [&read, &empty] {
+        assert_eq!(
+            share_transfer_reservation(action, version()).expect("expected a reservation"),
+            CheckTxReservation::default()
+        );
+    }
+
+    let mut unknown = TEST_PLATFORM_V10;
+    unknown
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .share_transfer_transition_state_validation = Some(1);
+    assert!(matches!(
+        share_transfer_reservation(&unread, &unknown),
+        Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            received: 1,
+            ..
+        }))
+    ));
+    // A batch without a transfer asks no generation.
+    assert_eq!(
+        share_transfer_reservation(&empty, &unknown).expect("expected a reservation"),
+        CheckTxReservation::default()
+    );
+}
+
+/// An action writes the holdings as it read them, so two items of one contract cannot be
+/// judged against one state to be applied together: asked for that, the transformer answers
+/// with an error of the build instead of two actions that would overwrite each other. No
+/// batch a version's tables admit brings it there: several items are executed one by one.
+#[tokio::test]
+async fn should_refuse_to_judge_two_items_of_one_contract_against_one_state() {
+    let setup = Setup::new([600_000, 300_000, 100_000]).await;
+    let items: Vec<ShareTransition> = [setup.partner_a.id(), setup.stranger.id()]
+        .into_iter()
+        .zip(2..)
+        .map(|(recipient, nonce)| {
+            let BatchedTransition::Share(item) =
+                share_item(setup.contract.id(), nonce, recipient, 100_000)
+            else {
+                unreachable!("share_item builds a share item");
+            };
+            item
+        })
+        .collect();
+    let items: Vec<&ShareTransition> = items.iter().collect();
+    let state = setup.platform.state.load();
+    let platform_ref = PlatformRef {
+        drive: &setup.platform.drive,
+        state: &state,
+        config: &setup.platform.config,
+        core_rpc: &setup.platform.core_rpc,
+    };
+    let transform = |validate_against_state: bool| {
+        let mut execution_context =
+            StateTransitionExecutionContext::default_for_platform_version(version())
+                .expect("expected an execution context");
+        transform_share_transitions_within_contract(
+            &(&platform_ref).into(),
+            &setup.contract.id(),
+            &BlockInfo::default(),
+            validate_against_state,
+            setup.owner.id(),
+            &items,
+            0,
+            &mut execution_context,
+            None,
+            version(),
+        )
+    };
+
+    assert!(matches!(
+        transform(true),
+        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+    ));
+    // Without reading the state, as the mempool does, each item only says what it costs.
+    let estimated = transform(false).expect("expected the items to be transformed");
+    assert!(estimated.is_valid());
+    assert_eq!(estimated.into_data().expect("expected actions").len(), 2);
 }
