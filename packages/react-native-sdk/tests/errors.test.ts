@@ -142,6 +142,37 @@ describe('errors', () => {
     expect(read?.refusalReceipt).toBeNull();
   });
 
+  it('should copy the state around a refused batch\'s block as native sent it', () => {
+    const side = (height: string): api.BatchStateBeforeBlock => ({
+      type: 'verified',
+      items: [],
+      batchEntries: [],
+      ownerBalance: '9991',
+      metadata: {
+        height, coreChainLockedHeight: 7, epoch: 3, timeMs: '1', protocolVersion: 16, chainId: 'c',
+      },
+    });
+    const state: api.RefusalStateAroundBlock = { before: side('41'), after: side('42') };
+    const refusedBatch: api.DashSdkErrorInfo = {
+      domain: 'wallet',
+      code: null,
+      consensusCode: 40722,
+      consensusKind: 'state',
+      delivery: null,
+      retryable: false,
+      refusalReceipt: { blockHeight: '42', code: 40722, gasUsed: '1200' },
+      refusalStateAroundBlock: state,
+      batchMayStillExecute: false,
+      message: 'Batch refused',
+    };
+
+    const error = api.DashSdkError.fromNative({ code: api.NATIVE_ERROR_CODE, userInfo: refusedBatch });
+
+    expect(error?.refusalStateAroundBlock).toEqual(state);
+    expect(error?.refusalReceipt).toEqual(refusedBatch.refusalReceipt);
+    expect(error?.batchMayStillExecute).toBe(false);
+  });
+
   it('should copy the Platform refusal marker of a maybeSent rejection as native sent it', async () => {
     nativeModule.closeManager.mockRejectedValueOnce({
       code: api.NATIVE_ERROR_CODE,

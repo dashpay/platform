@@ -155,7 +155,8 @@ enum DashSdkErrors {
     /// Rust code and no delivery class (`wallet`, both `null`); a refusal's
     /// consensus code and family are the node's unproved hint, while the
     /// receipt of a refusal (`.refused`, `.missingDetail`) is proved and
-    /// crosses as `refusalReceipt`. A batch signed and never sent says itself
+    /// crosses as `refusalReceipt`, with the state around its block as
+    /// `refusalStateAroundBlock`. A batch signed and never sent says itself
     /// whether its items may be signed again (`retryable`). The message is
     /// the batch error's own, which says when the batch may still execute.
     private static func batchFields(_ error: BatchError) -> [String: Any] {
@@ -166,15 +167,16 @@ enum DashSdkErrors {
         case .refused(let refusal, _):
             out = info(
                 domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false,
-                refusalReceipt: refusal.receipt, message: "")
+                refusalReceipt: refusal.receipt, refusalStateAroundBlock: refusal.stateAroundBlock,
+                message: "")
             out["consensusCode"] = NSNumber(value: refusal.hint.consensusCode)
             out["consensusKind"] = refusal.hint.consensusKind ?? NSNull()
             out["documentActionNotPermitted"] = DashSdkMarshal.orNull(
                 documentActionNotPermitted(refusal.hint.documentActionNotPermitted))
-        case .missingDetail(_, _, _, let receipt, _, _):
+        case .missingDetail(_, _, _, let receipt, _, _, let stateAroundBlock):
             out = info(
                 domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false,
-                refusalReceipt: receipt, message: "")
+                refusalReceipt: receipt, refusalStateAroundBlock: stateAroundBlock, message: "")
         case .signedNotSent(_, _, let isRetryable):
             out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: isRetryable, message: "")
         default:

@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.reactnative
 import java.security.GeneralSecurityException
 import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchException
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
@@ -145,9 +146,9 @@ internal data class ErrorInfo(
          * ids are not base58 text (Rust writes only base58) crosses as
          * `null` rather than failing the rejection: `batchMayStillExecute`
          * always crosses. The receipt a [BatchError.Refused] or
-         * [BatchError.MissingDetail] carries crosses as `refusalReceipt`;
-         * every other batch error, and one of those without a receipt,
-         * crosses none.
+         * [BatchError.MissingDetail] carries crosses as `refusalReceipt`, and
+         * the state around its block as `refusalStateAroundBlock`; every other
+         * batch error, and one of those without them, crosses none.
          */
         fun ofBatch(error: BatchError, underlying: DashSdkError, mayStillExecute: Boolean): ErrorInfo {
             val intent = try {
@@ -155,15 +156,16 @@ internal data class ErrorInfo(
             } catch (_: BridgeException) {
                 null
             }
-            val receipt = when (error) {
-                is BatchError.Refused -> error.refusal.receipt
-                is BatchError.MissingDetail -> error.receipt
-                else -> null
+            val (receipt, stateAroundBlock) = when (error) {
+                is BatchError.Refused -> error.refusal.receipt to error.refusal.stateAroundBlock
+                is BatchError.MissingDetail -> error.receipt to error.stateAroundBlock
+                else -> null to null
             }
             return ofSdkError(underlying).copy(
                 batchIntent = intent,
                 batchMayStillExecute = mayStillExecute,
                 refusalReceipt = receipt?.let(::refusalReceipt),
+                refusalStateAroundBlock = stateAroundBlock?.let(::refusalStateAroundBlock),
             )
         }
 
@@ -214,12 +216,17 @@ internal data class ErrorInfo(
                 heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
                 platformRefusal = error.isPlatformRefusal,
                 refusalReceipt = error.refusalReceipt?.let(::refusalReceipt),
-                // An identifier that does not convert drops the pair, never the error
-                refusalStateAroundBlock = error.refusalStateAroundBlock?.let {
-                    runCatching { BatchMarshal.refusalStateAroundBlock(it) }.getOrNull()
-                },
+                refusalStateAroundBlock = error.refusalStateAroundBlock?.let(::refusalStateAroundBlock),
             )
         }
+
+        /**
+         * `RefusalStateAroundBlock`: each side as the state before a block
+         * crosses. An identifier that does not convert drops the pair, never
+         * the error.
+         */
+        private fun refusalStateAroundBlock(state: RefusalStateAroundBlock): Map<String, Any?>? =
+            runCatching { BatchMarshal.refusalStateAroundBlock(state) }.getOrNull()
 
         /**
          * `RefusalReceipt`: the block height and the fee as decimal strings,

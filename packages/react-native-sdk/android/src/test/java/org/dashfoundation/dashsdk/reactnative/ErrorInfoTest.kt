@@ -6,6 +6,10 @@ import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchException
 import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchRefusal
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
+import org.dashfoundation.dashsdk.batch.BatchStateBeforeBlock
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -512,6 +516,56 @@ class ErrorInfoTest {
         assertNull(info(BatchError.Refused(BatchRefusal(null, false, hints), unresolved)).refusalReceipt)
         assertNull(info(BatchError.MissingDetail(40722u, "refused", null, null, false, null)).refusalReceipt)
         assertNull(info(BatchError.FailedAfterSigning("timeout", unresolved)).refusalReceipt)
+    }
+
+    /**
+     * The state around a refused batch's block crosses as
+     * `refusalStateAroundBlock`, each side as the state before a block
+     * crosses, for a refusal with its consensus detail and for one without;
+     * a refusal without one, and any other batch error, crosses none.
+     */
+    @Test
+    fun shouldPassTheStateAroundARefusedBatchsBlockOn() {
+        val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
+        val hints = BatchRefusal.Hints(40722u, "state", "refused", 1u)
+        val underlying = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, NOT_SENT, false),
+        )
+        fun info(error: BatchError) = ErrorInfo.of(batchException(error, underlying))
+        fun side(height: Int, balance: Int) = StateBeforeBlockVerification.Verified(
+            BatchStateBeforeBlock(
+                emptyList(), emptyList(), balance.toULong(),
+                BatchResponseMetadata(height.toULong(), 7u, 3u, 1u, 16u, "c"),
+            ),
+        )
+        fun crossed(height: Int, balance: Int): Map<String, Any?> = mapOf(
+            "type" to "verified",
+            "items" to emptyList<Any?>(),
+            "batchEntries" to emptyList<Any?>(),
+            "ownerBalance" to balance.toString(),
+            "metadata" to mapOf(
+                "height" to height.toString(),
+                "coreChainLockedHeight" to 7.0,
+                "epoch" to 3.0,
+                "timeMs" to "1",
+                "protocolVersion" to 16.0,
+                "chainId" to "c",
+            ),
+        )
+        val state = RefusalStateAroundBlock(side(41, 10000), side(42, 9991))
+        val expected = mapOf("before" to crossed(41, 10000), "after" to crossed(42, 9991))
+
+        val refused = info(BatchError.Refused(BatchRefusal(receipt, true, hints, state), unresolved))
+        assertEquals(expected, refused.refusalStateAroundBlock)
+        assertEquals(expected, refused.toMap()["refusalStateAroundBlock"])
+        assertEquals(
+            expected,
+            info(
+                BatchError.MissingDetail(40722u, "refused", 1u, receipt, true, unresolved, state),
+            ).refusalStateAroundBlock,
+        )
+        assertNull(info(BatchError.Refused(BatchRefusal(receipt, true, hints), unresolved)).refusalStateAroundBlock)
+        assertNull(info(BatchError.FailedAfterSigning("timeout", unresolved)).refusalStateAroundBlock)
     }
 
     /** Every other error says nothing about a batch. */
