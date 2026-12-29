@@ -41,7 +41,9 @@ impl TransportError {
     /// of the bytes just sent, and nothing else.
     ///
     /// Tenderdash adds no transaction the application answered with a code, so such a node did
-    /// not accept this delivery. DAPI passes Drive's error info on still encoded only there.
+    /// not accept this delivery. That is the node's word alone: it can end the wait for a
+    /// result, not show that the transition will not execute. DAPI passes Drive's error info
+    /// on still encoded only there.
     /// After a cache hit or a JSON-RPC error, which say nothing about admission, it decodes the
     /// text or sends none, even under the same status and code. Anything but the encoded info
     /// is therefore `None`, and so is an answer that could be read two ways, such as one with
@@ -167,7 +169,8 @@ pub(super) fn classify_error(error: &TransportError) -> RequestErrorClassificati
         // does not rule out the original submission. Stop sending, but check its result.
         return uncertain(false);
     }
-    // This node did not take the bytes, and another may.
+    // This node says it did not take the bytes, so it leaves nothing to wait for, and another
+    // may take them.
     if error.check_tx_internal_error().is_some() {
         return definite(error.can_retry());
     }
@@ -395,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn should_classify_a_check_tx_drive_failed_to_evaluate_as_not_accepted() {
+    fn should_leave_nothing_to_wait_for_after_a_check_tx_drive_failed_to_evaluate() {
         let outcome = classify_error(&failed_check_tx(&info(BALANCE_OVERFLOW)));
         assert!(!outcome.possibly_accepted);
         assert!(outcome.retry);

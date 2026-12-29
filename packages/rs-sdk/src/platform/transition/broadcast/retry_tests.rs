@@ -196,7 +196,11 @@ fn signed_transition() -> StateTransition {
 }
 
 fn refusal() -> Attempt {
-    Attempt::Error(Status::resource_exhausted("mempool is full"))
+    Attempt::Error(mempool_full())
+}
+
+fn mempool_full() -> Status {
+    Status::resource_exhausted("mempool is full")
 }
 
 #[tokio::test(start_paused = true)]
@@ -948,19 +952,98 @@ fn failed_check_tx_attempt() -> Attempt {
     Attempt::Error(failed_check_tx(DRIVE_ERROR))
 }
 
+/// The error of a broadcast every node answered with a failed CheckTx: one node's word does not
+/// show the transition was refused, so it is unconfirmed, and it names Drive's failure.
+fn assert_unconfirmed_with_drive_error(error: &Error) {
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("reconcile the original operation"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(&format!("Drive internal error: {DRIVE_ERROR}")),
+        "{message}"
+    );
+}
+
+/// Run the wait that follows `outcome` and require that it asks no node for a result.
+async fn error_without_waiting(outcome: Result<(), Error>) -> Error {
+    wait_after_broadcast::<()>(outcome, async {
+        panic!("a failed CheckTx leaves no result to wait for")
+    })
+    .await
+    .expect_err("the broadcast fails")
+}
+
 #[tokio::test(start_paused = true)]
-async fn should_return_a_failed_check_tx_without_waiting() {
+async fn should_return_a_failed_check_tx_as_unconfirmed_without_waiting() {
     let (outcome, sent, _) =
         retrying_broadcast(&signed_transition(), vec![failed_check_tx_attempt()], 0).await;
     assert_eq!(sent.len(), 1);
-    let result: Result<(), Error> = wait_after_broadcast(outcome, async {
-        panic!("a transition no node accepted has no result to wait for")
+    assert_unconfirmed_with_drive_error(&error_without_waiting(outcome).await);
+}
+
+/// A node that never got the request adds nothing to wait for.
+#[tokio::test(start_paused = true)]
+async fn should_not_wait_when_only_a_connection_failure_precedes_a_failed_check_tx() {
+    let (outcome, sent, _) = retrying_broadcast(
+        &signed_transition(),
+        vec![Attempt::Error(connect_failure()), failed_check_tx_attempt()],
+        1,
+    )
+    .await;
+    assert_eq!(sent.len(), 2);
+    assert_unconfirmed_with_drive_error(&error_without_waiting(outcome).await);
+}
+
+/// What a later attempt ends in does not take back a failed CheckTx: the node that answered it
+/// may have kept the transition, and the later answer may be the effect of its execution.
+#[tokio::test(start_paused = true)]
+async fn should_wait_when_a_failed_check_tx_is_followed_by_another_answer() {
+    for other in [consensus_refusal(), connect_failure(), mempool_full()] {
+        let (outcome, sent, _) = retrying_broadcast(
+            &signed_transition(),
+            vec![failed_check_tx_attempt(), Attempt::Error(other)],
+            1,
+        )
+        .await;
+        assert_eq!(sent.len(), 2);
+        let error = outcome.as_ref().unwrap_err();
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert_eq!(
+            wait_after_broadcast(outcome, async { Ok(42) })
+                .await
+                .unwrap(),
+            42
+        );
+    }
+}
+
+/// A custom relay may hand back the transport status itself, without the DAPI client's history.
+#[tokio::test]
+async fn should_keep_a_relayed_failed_check_tx_admitted() {
+    let mut possibly_admitted = false;
+    let result: Result<(), Error> = track_admission(&mut possibly_admitted, async {
+        Err(Error::DapiClientError(DapiClientError::Transport(
+            TransportError::Grpc(failed_check_tx(DRIVE_ERROR)),
+        )))
     })
     .await;
-    assert!(
-        matches!(&result, Err(Error::DriveInternalError(text)) if text == DRIVE_ERROR),
-        "{result:?}"
-    );
+    assert!(possibly_admitted);
+    let error = result.unwrap_err();
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+}
+
+/// A batch keeps the raw status for its item index; a failed CheckTx is not such a refusal.
+#[test]
+fn should_keep_a_failed_check_tx_with_an_item_index_unconfirmed_for_a_batch() {
+    let mut status = failed_check_tx(DRIVE_ERROR);
+    status
+        .metadata_mut()
+        .insert("dash-batch-item-index", "0".parse().unwrap());
+    let error = batch_broadcast_error(DapiClientError::Transport(TransportError::Grpc(status)));
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -997,8 +1080,8 @@ async fn should_succeed_when_another_node_accepts_after_a_failed_check_tx() {
     assert_eq!(sent[0], sent[1]);
 }
 
-/// With banning, the four nodes of the fixture run out before the retries do, and the error
-/// is the one that says so. Without it, the last node's error is returned.
+/// With banning, the four nodes of the fixture run out before the retries do. Either way the
+/// error says what the nodes answered.
 #[test_case::test_case(true, 4; "the nodes run out")]
 #[test_case::test_case(false, 6; "the retries run out")]
 #[tokio::test(start_paused = true)]
@@ -1016,16 +1099,5 @@ async fn should_return_without_waiting_when_failed_check_txs_exhaust_the_nodes(
     )
     .await;
     assert_eq!(sent.len(), sends);
-    let error = outcome.as_ref().unwrap_err();
-    assert!(!error.is_state_transition_result_unconfirmed(), "{error:?}");
-    if banning {
-        assert!(error.is_no_available_addresses(), "{error:?}");
-    } else {
-        assert!(matches!(error, Error::DriveInternalError(_)), "{error:?}");
-    }
-    let result: Result<(), Error> = wait_after_broadcast(outcome, async {
-        panic!("a transition no node accepted has no result to wait for")
-    })
-    .await;
-    assert!(result.is_err());
+    assert_unconfirmed_with_drive_error(&error_without_waiting(outcome).await);
 }

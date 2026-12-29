@@ -250,8 +250,8 @@ fn failed_check_tx(text: &str) -> Status {
     status
 }
 
-/// A node whose CheckTx Drive failed to evaluate did not take the transition, so the call
-/// ends with Drive's error and asks for no result.
+/// A failed CheckTx ends the call with Drive's error and asks for no result. It is one node's
+/// word, so the error says the outcome is unconfirmed.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_return_a_failed_check_tx_without_sending_a_wait() {
     let text = "storage: identity: critical balance overflow error";
@@ -307,7 +307,13 @@ async fn should_return_a_failed_check_tx_without_sending_a_wait() {
         .expect("the broadcast fails");
 
     assert_eq!(error.kind(), WasmSdkErrorKind::DriveInternalError);
+    assert!(
+        error.message().contains("reconcile it before submitting"),
+        "{}",
+        error.message()
+    );
     assert!(error.message().ends_with(text), "{}", error.message());
+    assert!(!error.is_retriable());
     assert_eq!(inner.mock().request_count(&broadcast).await, 1);
     assert_eq!(inner.mock().request_count(&wait).await, 0);
 }

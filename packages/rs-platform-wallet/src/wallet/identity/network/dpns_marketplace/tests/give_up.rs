@@ -1390,10 +1390,10 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
     assert!(later.asked().is_empty());
 }
 
-/// A failed CheckTx says no node took the deletion this call signed, so the name is free to be
-/// given up again. After an earlier attempt that may have been accepted it stays held.
+/// A failed CheckTx is one node's word, so the deletion it answered may still execute and the
+/// name stays held.
 #[tokio::test]
-async fn should_release_a_give_up_after_a_failed_check_tx_unless_an_attempt_was_uncertain() {
+async fn should_hold_a_give_up_after_a_failed_check_tx() {
     let owner = Identifier::from(OWNER);
     for sent_before in [false, true] {
         let (mut sdk, wallet, deletes) = wallet_with_signed_deletes().await;
@@ -1418,15 +1418,11 @@ async fn should_release_a_give_up_after_a_failed_check_tx_unless_an_attempt_was_
             .await
             .unwrap_err();
         assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
-        assert_eq!(
+        assert!(
             matches!(&error, PlatformWalletError::Sdk(sdk) if sdk.is_state_transition_result_unconfirmed()),
-            sent_before,
             "{error:?}"
         );
-        assert_eq!(
-            wallet.operations.dpns_operation_gate.holds_nothing(),
-            !sent_before
-        );
+        assert!(!wallet.operations.dpns_operation_gate.holds_nothing());
     }
 }
 

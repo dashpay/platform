@@ -15,7 +15,7 @@ use tracing::Instrument;
 use crate::address_list::AddressListError;
 use crate::connection_pool::{ConnectionPool, DEFAULT_POOL_CAPACITY};
 use crate::request_settings::AppliedRequestSettings;
-use crate::transport::{self, TransportError};
+use crate::transport::{self, RequestErrorClassification, TransportError};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::{AttemptDeadlineExceeded, Socks5Proxy};
 use crate::{
@@ -233,6 +233,33 @@ impl DapiClient {
     /// ```
     pub fn get_live_addresses(&self) -> Vec<crate::Address> {
         self.address_list.get_live_addresses()
+    }
+}
+
+/// What the attempts of one execution leave open about whether the request was accepted.
+#[derive(Default)]
+struct DeliveryHistory {
+    possibly_accepted: bool,
+    /// An attempt was refused on its node's word alone
+    /// ([TransportError::check_tx_internal_error])
+    refused_on_a_nodes_word: bool,
+    last_refused_on_a_nodes_word: bool,
+}
+
+impl DeliveryHistory {
+    fn record(&mut self, error: &TransportError, classification: RequestErrorClassification) {
+        self.possibly_accepted |= classification.possibly_accepted;
+        self.last_refused_on_a_nodes_word =
+            !classification.possibly_accepted && error.check_tx_internal_error().is_some();
+        self.refused_on_a_nodes_word |= self.last_refused_on_a_nodes_word;
+    }
+
+    /// Whether the request is possibly accepted if the execution ends now. An execution that
+    /// ends differently after a node said it did not take the request does not take that
+    /// node's word for it: the later answer may be the effect of the request.
+    fn possibly_accepted(&self) -> bool {
+        self.possibly_accepted
+            || (self.refused_on_a_nodes_word && !self.last_refused_on_a_nodes_word)
     }
 }
 
@@ -1378,6 +1405,150 @@ mod tests {
         }
     }
 
+    /// A node's word that it did not take a request is all that says so. Another attempt that
+    /// ends differently leaves the request possibly accepted.
+    mod refusal_on_a_nodes_word {
+        use super::*;
+        use crate::transport::{BoxFuture, RequestErrorClassification};
+        use crate::Uri;
+        use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
+        use dapi_grpc::tonic::metadata::MetadataValue;
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug)]
+        struct Pong;
+
+        impl Mockable for Pong {}
+
+        struct AnyClient;
+
+        impl TransportClient for AnyClient {
+            fn with_uri(_uri: Uri, _pool: &ConnectionPool) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+
+            fn with_uri_and_settings(
+                _uri: Uri,
+                _settings: &AppliedRequestSettings,
+                _pool: &ConnectionPool,
+            ) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+        }
+
+        /// A broadcast that fails with the next of its statuses.
+        #[derive(Clone, Debug)]
+        struct Scripted(Arc<Mutex<VecDeque<Status>>>);
+
+        impl Mockable for Scripted {}
+
+        impl TransportRequest for Scripted {
+            type Client = AnyClient;
+            type Response = Pong;
+
+            const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+            fn method_name(&self) -> &'static str {
+                "broadcastStateTransition"
+            }
+
+            fn classify_error(&self, error: &TransportError) -> RequestErrorClassification {
+                BroadcastStateTransitionRequest::default().classify_error(error)
+            }
+
+            fn execute_transport<'c>(
+                self,
+                _client: &'c mut Self::Client,
+                _settings: &AppliedRequestSettings,
+            ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
+                let status = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("a scripted status");
+                Box::pin(async { Err(TransportError::Grpc(status)) })
+            }
+        }
+
+        /// DAPI's answer when Drive failed to evaluate the CheckTx of the bytes just sent.
+        fn failed_check_tx() -> Status {
+            use base64::Engine;
+            let cbor = |entries: Vec<(&str, ciborium::Value)>| {
+                let map = ciborium::Value::Map(
+                    entries
+                        .into_iter()
+                        .map(|(key, value)| (ciborium::Value::from(key), value))
+                        .collect(),
+                );
+                let mut bytes = Vec::new();
+                ciborium::into_writer(&map, &mut bytes).unwrap();
+                bytes
+            };
+            let info = base64::engine::general_purpose::STANDARD
+                .encode(cbor(vec![("message", "drive failed".into())]));
+            let mut status = Status::internal("drive failed");
+            status.metadata_mut().insert("code", "13".parse().unwrap());
+            status.metadata_mut().insert_bin(
+                "drive-error-data-bin",
+                MetadataValue::from_bytes(&cbor(vec![
+                    ("code", 13.into()),
+                    ("message", info.into()),
+                ])),
+            );
+            status
+        }
+
+        fn refusal() -> Status {
+            let mut status = Status::invalid_argument("refused");
+            status.metadata_mut().insert_bin(
+                "dash-serialized-consensus-error-bin",
+                MetadataValue::from_bytes(&[1]),
+            );
+            status
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn should_report_what_the_history_leaves_open() {
+            for (name, statuses, possibly_accepted) in [
+                ("one failed check tx", vec![failed_check_tx()], false),
+                (
+                    "failed check txs only",
+                    vec![failed_check_tx(), failed_check_tx()],
+                    false,
+                ),
+                ("a refusal alone", vec![refusal()], false),
+                (
+                    "a refusal after a failed check tx",
+                    vec![failed_check_tx(), refusal()],
+                    true,
+                ),
+            ] {
+                let client = DapiClient::new(
+                    "http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003"
+                        .parse()
+                        .expect("valid address list"),
+                    RequestSettings::default(),
+                );
+                let settings = RequestSettings {
+                    retries: Some(statuses.len() - 1),
+                    ..Default::default()
+                };
+
+                let error = client
+                    .execute(Scripted(Arc::new(Mutex::new(statuses.into()))), settings)
+                    .await
+                    .expect_err("every attempt fails");
+
+                assert_eq!(
+                    error.possibly_accepted, possibly_accepted,
+                    "{name}: {error:?}"
+                );
+            }
+        }
+    }
+
     /// Which node a request goes to when it asks to be sent outside the active set.
     #[cfg(not(target_arch = "wasm32"))]
     mod outside_active_set {
@@ -1673,7 +1844,7 @@ impl DapiRequestExecutor for DapiClient {
         let retry_delay = Duration::from_millis(10);
 
         let mut retries: usize = 0;
-        let mut possibly_accepted = false;
+        let mut history = DeliveryHistory::default();
         // Track the last transport error for when all addresses get exhausted
         let mut last_transport_error: Option<TransportError> = None;
         // The standby addresses this execution already sent an attempt to: a retry goes to
@@ -1735,7 +1906,7 @@ impl DapiRequestExecutor for DapiClient {
                     };
 
                     return Err(ExecutionError {
-                        possibly_accepted,
+                        possibly_accepted: history.possibly_accepted(),
                         inner: error,
                         retries,
                         address: None,
@@ -1780,8 +1951,10 @@ impl DapiRequestExecutor for DapiClient {
                         // Clone error before moving it
                         let cloned_error = transport_error.clone();
 
+                        // This attempt ends differently from a node's refusal.
+                        history.last_refused_on_a_nodes_word = false;
                         let execution_error = ExecutionError {
-                            possibly_accepted,
+                            possibly_accepted: history.possibly_accepted(),
                             inner: DapiClientError::Transport(transport_error),
                             retries,
                             address: Some(address.clone()),
@@ -1852,7 +2025,9 @@ impl DapiRequestExecutor for DapiClient {
                 }
 
                 let classification = result.as_ref().err().map(|error| request.classify_error(error));
-                if let Some(classification) = classification { possibly_accepted |= classification.possibly_accepted; }
+                if let (Err(error), Some(classification)) = (&result, classification) {
+                    history.record(error, classification);
+                }
                 let execution_result = match result {
                     Ok(response) => {
                         tracing::trace!(response = ?response, "received {} response", response_name);
@@ -1865,7 +2040,7 @@ impl DapiRequestExecutor for DapiClient {
                     Err(transport_error) => {
                         tracing::debug!(error = ?transport_error, "received error: {transport_error}");
                         Err(ExecutionError {
-                            possibly_accepted,
+                            possibly_accepted: history.possibly_accepted(),
                             inner: DapiClientError::Transport(transport_error),
                             retries,
                             address: Some(address.clone()),

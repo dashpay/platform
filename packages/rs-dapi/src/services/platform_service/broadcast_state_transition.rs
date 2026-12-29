@@ -1461,7 +1461,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn should_let_the_client_read_a_failed_check_tx_as_not_accepted() {
+    async fn should_let_the_client_read_a_failed_check_tx() {
         let text = "storage: identity: critical balance overflow error";
         let (status, possibly_accepted) = classified_broadcast(vec![json!({
             "result": {"code": 13, "data": "", "info": drive_error_info(text)}

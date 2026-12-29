@@ -151,12 +151,20 @@ pub enum Error {
     /// Drive returned an internal error that is not a consensus error.
     ///
     /// Contains the decoded human-readable message extracted from the
-    /// `drive-error-data-bin` gRPC metadata (CBOR map, `message` field), or,
-    /// for a CheckTx Drive failed to evaluate, from the encoded error info that
-    /// field then holds.
+    /// `drive-error-data-bin` gRPC metadata (CBOR map, `message` field).
     /// Typically a storage-level failure (e.g., GroveDB constraint violation).
     #[error("Drive internal error: {0}")]
     DriveInternalError(String),
+
+    /// Drive failed to evaluate the CheckTx of a state transition, on every node that
+    /// answered the broadcast, with the text the encoded error info holds.
+    ///
+    /// Only ever the cause inside [`Error::StateTransitionResultUnconfirmed`]: the answers are
+    /// the nodes' word alone, so the transition is not known to be refused, and no node is
+    /// known to hold it, so there is no result to wait for. Once an earlier attempt may have
+    /// delivered the transition, the cause is [`Error::DriveInternalError`].
+    #[error("Drive internal error: {0}")]
+    DriveCheckTxFailed(String),
 
     /// Generic error
     // TODO: Use domain specific errors instead of generic ones
@@ -278,6 +286,7 @@ impl Error {
             | Self::NonceOverflow(..)
             | Self::IdentityNonceNotFound(..)
             | Self::DriveInternalError(..)
+            | Self::DriveCheckTxFailed(..)
             | Self::Generic(..)
             | Self::ContextProviderError(..)
             | Self::Cancelled(..)
@@ -328,6 +337,35 @@ impl Error {
                 inner.is_state_transition_result_unconfirmed()
             }
             _ => false,
+        }
+    }
+
+    /// A failed CheckTx as the SDK reports it: unconfirmed, with nothing to wait for.
+    fn check_tx_failed(message: String) -> Self {
+        Self::DriveCheckTxFailed(message).into_unconfirmed()
+    }
+
+    /// Whether this unconfirmed transition leaves nothing to wait for: every node that
+    /// answered said Drive failed to evaluate its CheckTx.
+    pub(crate) fn has_no_result_to_wait_for(&self) -> bool {
+        matches!(
+            self,
+            Self::StateTransitionResultUnconfirmed(cause)
+                if matches!(**cause, Self::DriveCheckTxFailed(_))
+        )
+    }
+
+    /// The same error for a transition an earlier attempt may have delivered, which does
+    /// leave a result to wait for.
+    pub(crate) fn with_result_to_wait_for(self) -> Self {
+        match self {
+            Self::StateTransitionResultUnconfirmed(cause) => {
+                Self::StateTransitionResultUnconfirmed(Box::new(match *cause {
+                    Self::DriveCheckTxFailed(message) => Self::DriveInternalError(message),
+                    cause => cause,
+                }))
+            }
+            error => error,
         }
     }
 
@@ -668,6 +706,13 @@ impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastErr
 // TODO: Decompose DapiClientError to more specific errors like connection, node error instead of DAPI client error
 impl From<DapiClientError> for Error {
     fn from(value: DapiClientError) -> Self {
+        // The nodes asked may run out after a failed CheckTx: the request still ends in what
+        // they answered
+        if let DapiClientError::NoAvailableAddressesToRetry(transport) = &value {
+            if let Some(message) = transport.check_tx_internal_error() {
+                return Self::check_tx_failed(message);
+            }
+        }
         if let DapiClientError::Transport(transport @ TransportError::Grpc(status)) = &value {
             // If we have some consensus error metadata, we deserialize it and return as ConsensusError
             if let Some(consensus_error_value) = status
@@ -696,7 +741,7 @@ impl From<DapiClientError> for Error {
             }
             // A failed CheckTx carries Drive's text still encoded
             if let Some(message) = transport.check_tx_internal_error() {
-                return Self::DriveInternalError(message);
+                return Self::check_tx_failed(message);
             }
             // Check drive-error-data-bin for decoded Drive error messages
             if status.code() == Code::Internal {
@@ -1570,13 +1615,24 @@ mod check_tx_internal_error_tests {
         DapiClientError::Transport(TransportError::Grpc(status)).into()
     }
 
+    /// Whether the node was asked last or ran out the node list, its word does not show the
+    /// transition was refused.
     #[test]
-    fn should_give_drives_text_for_a_check_tx_drive_failed_to_evaluate() {
-        let error = converted(failed_check_tx(TEXT));
-        assert!(
-            matches!(&error, Error::DriveInternalError(text) if text == TEXT),
-            "{error:?}"
-        );
+    fn should_give_drives_text_and_stay_unconfirmed_for_a_check_tx_drive_failed_to_evaluate() {
+        let transport = || TransportError::Grpc(failed_check_tx(TEXT));
+        for error in [
+            DapiClientError::Transport(transport()),
+            DapiClientError::NoAvailableAddressesToRetry(Box::new(transport())),
+        ] {
+            let error = Error::from(error);
+            assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+            assert!(
+                error
+                    .to_string()
+                    .ends_with(&format!("Drive internal error: {TEXT}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

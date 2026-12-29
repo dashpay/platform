@@ -842,9 +842,14 @@ pub(super) async fn broadcast_and_wait_at(
 ) -> Result<StateTransitionWaitResult, Error> {
     let transition = decode_submission(raw, platform_version)?;
     let request = checked_raw_broadcast_request(raw, platform_version)?;
+    let sent_before = possibly_admitted.as_deref() == Some(&true);
     let dispatch = async {
-        let (submission, broadcast) =
+        let (submission, mut broadcast) =
             TransitionSubmission::submit_request(&transition, request, sdk, settings).await?;
+        // An earlier send may have delivered the bytes, whatever this one was answered.
+        if sent_before {
+            broadcast = broadcast.map_err(Error::with_result_to_wait_for);
+        }
         check_broadcast_for_wait(broadcast)?;
         Ok(submission)
     };
@@ -1182,8 +1187,9 @@ fn broadcast_error(error: DapiClientError) -> Error {
 pub(super) fn batch_broadcast_error(error: DapiClientError) -> Error {
     match &error {
         DapiClientError::Transport(transport @ TransportError::Grpc(status))
-            if status.metadata().contains_key("dash-batch-item-index")
-                || transport.tenderdash_code().is_some() =>
+            if transport.check_tx_internal_error().is_none()
+                && (status.metadata().contains_key("dash-batch-item-index")
+                    || transport.tenderdash_code().is_some()) =>
         {
             Error::DapiClientError(error)
         }
@@ -1230,7 +1236,7 @@ pub(super) fn finish_broadcast(
 ) -> Result<(), Error> {
     result.map(|_| ()).map_err(|error| {
         if error.is_possibly_accepted() {
-            error.inner.into_unconfirmed()
+            error.inner.with_result_to_wait_for().into_unconfirmed()
         } else {
             error.inner
         }
@@ -1250,7 +1256,7 @@ pub(crate) async fn wait_after_broadcast<T>(
 
 fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
     if let Err(error) = broadcast {
-        if !broadcast_may_have_been_accepted(&error) {
+        if !broadcast_may_have_been_accepted(&error) || error.has_no_result_to_wait_for() {
             return Err(error);
         }
         // A later node's reported refusal cannot erase an earlier possible delivery.
@@ -1279,6 +1285,7 @@ pub(super) async fn track_admission<T>(
                 BroadcastStateTransitionRequest::default()
                     .classify_error(cause)
                     .possibly_accepted
+                    || cause.check_tx_internal_error().is_some()
             });
         if *possibly_admitted {
             error.into_unconfirmed()
