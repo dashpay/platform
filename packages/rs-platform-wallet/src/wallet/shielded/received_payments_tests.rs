@@ -789,19 +789,18 @@ async fn should_offer_nothing_to_move_after_a_restart_while_a_move_may_have_been
     assert!(moved > 0, "there was something to move");
     let id = SubwalletId::new(sender.wallet.wallet_id(), account_of(SLOT));
     let path = sender.coordinator.db_path().to_path_buf();
-    let notes = {
+    let scanned = {
         let store = sender.coordinator.store().read().await;
-        store.get_all_notes(id).unwrap()
+        ShieldedSubwalletStartState {
+            notes: store.get_all_notes(id).unwrap(),
+            last_synced_index: store.last_synced_note_index(id).unwrap(),
+            has_sync_state: true,
+            ..Default::default()
+        }
     };
     drop(sender);
 
     let (wallet, seed, owner, persistence) = unbound_fixture(16).await;
-    let scanned = ShieldedSubwalletStartState {
-        last_synced_index: notes.len() as u64,
-        has_sync_state: true,
-        notes,
-        ..Default::default()
-    };
     persistence.serve_subwallets(BTreeMap::from([(id, scanned)]));
     let store = fixtures::open_store(&path);
     let coordinator = Arc::new(NetworkShieldedCoordinator::new(
