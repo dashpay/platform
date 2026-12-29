@@ -53,6 +53,13 @@ class PlanTest(unittest.TestCase):
         outputs = tier.plan("pr", "", ["rust-wasm"], ["wasm-sdk"])
         self.assertEqual((outputs["rust-wasm"], outputs["rust-wasm-tests"]), (True, True))
 
+    def test_should_keep_full_wasm_optimization_for_network_and_build_changes(self):
+        self.assertFalse(tier.plan("pr", "", ["js", "rust-wasm"], [])["full-wasm-optimization"])
+        for name in ("rust-inputs", "wasm-build-inputs", "js-everything", "js-dependencies",
+                     "platform-test-suite", "dashmate-network", "e2e", "functional"):
+            with self.subTest(name=name):
+                self.assertTrue(tier.plan("pr", "", ["js", name], [])["full-wasm-optimization"])
+
     def test_should_run_platform_smoke_for_the_suite_or_network_on_pull_requests(self):
         for name in ("platform-test-suite", "e2e"):
             with self.subTest(filter=name):
@@ -325,6 +332,22 @@ class WiringTest(unittest.TestCase):
         # These two go to js-packages.py, which plans the JS jobs.
         self.assertEqual(planned | {"js", "js-everything"}, set(tier.plan("daily", "", [], [])))
         self.assertEqual(set(re.findall(r"needs\.changes\.outputs\.([\w-]+)", WORKFLOW)), set(declared))
+
+    def test_should_only_change_the_build_profile_for_filtered_unit_tests(self):
+        build = (ROOT / ".github/workflows/tests-build-js.yml").read_text()
+        script = build.split("      - name: Build JS packages\n", 1)[1].split("        run: |\n", 1)[1]
+        script = textwrap.dedent(script.split("\n        if:", 1)[0])
+        probe = (
+            'yarn() { echo "${CARGO_BUILD_PROFILE-}:${CARGO_PROFILE_RELEASE_OPT_LEVEL-}:'
+            '${CARGO_PROFILE_DEV_DEBUG-}"; }\n'
+        )
+        for fast, packages, expected in (("true", "sdk", "dev:z:0"), ("false", "sdk", "::"), ("true", "", "::")):
+            with self.subTest(fast=fast, packages=packages):
+                result = subprocess.check_output(
+                    ["bash", "-e", "-c", probe + script], text=True,
+                    env={"FILTER": packages, "FAST_WASM": fast},
+                )
+                self.assertEqual(result.strip(), expected)
 
     def test_should_start_the_rust_job_for_every_file_that_affects_all_crates(self):
         """A dependency bump may change nothing else, and must not pass untested."""
