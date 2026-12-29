@@ -810,16 +810,33 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen_test::wasm_bindgen_test]
     fn should_hand_javascript_both_sides_of_a_refused_batchs_block() {
-        let refusal = BatchErrorWasm::from(BatchError::Refused(Box::new(BatchRefusal {
-            error: BatchDocumentEraseError::new(1).into(),
-            item_index: None,
-            receipt: Some(receipt(9)),
-            state_around_block: Some(Box::new(batch_pair())),
-        })))
-        .refusal()
-        .unwrap();
-        let state = refusal.state_around_block().unwrap().expect("the pair");
-        assert_eq!(state.before.metadata.height(), 41);
-        assert_eq!(state.after.metadata.height(), 42);
+        let get = |value: &JsValue, name: &str| js_sys::Reflect::get(value, &name.into()).unwrap();
+        let refused = |state_around_block| {
+            JsValue::from(WasmSdkError::from(BatchError::Refused(Box::new(
+                BatchRefusal {
+                    error: BatchDocumentEraseError::new(1).into(),
+                    item_index: None,
+                    receipt: Some(receipt(9)),
+                    state_around_block,
+                },
+            ))))
+        };
+        let refusal_of = |js: &JsValue| get(&get(js, "batchError"), "refusal");
+
+        // The nested exported properties, read as JavaScript reads them
+        let refusal = refusal_of(&refused(Some(Box::new(batch_pair()))));
+        let state = get(&refusal, "stateAroundBlock");
+        for (side, height) in [("before", 41u64), ("after", 42)] {
+            let side = get(&state, side);
+            assert_eq!(
+                get(&get(&side, "metadata"), "height"),
+                JsValue::from(height)
+            );
+            assert!(get(&side, "result").is_object());
+        }
+        assert_eq!(get(&get(&refusal, "receipt"), "code"), JsValue::from(9u32));
+
+        // A refused batch without a pair has none
+        assert!(get(&refusal_of(&refused(None)), "stateAroundBlock").is_undefined());
     }
 }

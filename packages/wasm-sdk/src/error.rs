@@ -112,7 +112,8 @@ impl WasmSdkError {
         // Read before the cause is unwrapped, like the verdict below: the cause alone no longer
         // says that the outcome is unconfirmed
         let refusal_receipt = error.refusal_receipt().copied().map(Into::into);
-        let refusal_state_around_block = error.refusal_state_around_block().cloned().map(Box::new);
+        // The state around the refusal's block is not read here: the cause carries it, and its
+        // own conversion below moves or copies it once
         let result_unconfirmed = error.is_state_transition_result_unconfirmed();
         // Read before the cause is unwrapped: an unconfirmed result carries no verdict
         // (`SdkError::consensus_error`), whatever its last node reported
@@ -133,7 +134,6 @@ impl WasmSdkError {
         error.witnesses_forbidden = witnesses_forbidden;
         error.document_action_not_permitted = document_action_not_permitted;
         error.refusal_receipt = refusal_receipt;
-        error.refusal_state_around_block = refusal_state_around_block;
         error.result_unconfirmed = result_unconfirmed;
         error
     }
@@ -254,11 +254,14 @@ impl From<SdkError> for WasmSdkError {
         let retriable = err.can_retry() || err.is_quorum_source_unavailable();
         let witnesses_forbidden = err.is_witnesses_forbidden();
         // A bare refusal carries its receipt and the state around its block through
-        // `From<StateTransitionBroadcastError>`; the unconfirmed and retry-exhaustion envelopes
-        // around one are not converted through it, so both are read through them here, with the
-        // SDK's own accessors
+        // `From<StateTransitionBroadcastError>`, which moves the pair; the unconfirmed and
+        // retry-exhaustion envelopes around one are not converted through it, so both are read
+        // through them here, with the SDK's own accessors, and the pair is copied once
         let refusal_receipt = err.refusal_receipt().copied().map(Into::into);
-        let refusal_state_around_block = err.refusal_state_around_block().cloned().map(Box::new);
+        let enveloped_state_around_block = match &err {
+            StateTransitionBroadcastError(_) => None,
+            err => err.refusal_state_around_block().cloned().map(Box::new),
+        };
         let result_unconfirmed = err.is_state_transition_result_unconfirmed();
         let mut error = match err {
             AlreadyExists(msg) => Self::new(WasmSdkErrorKind::AlreadyExists, msg, None, retriable),
@@ -422,7 +425,9 @@ impl From<SdkError> for WasmSdkError {
         };
         error.witnesses_forbidden = witnesses_forbidden;
         error.refusal_receipt = refusal_receipt;
-        error.refusal_state_around_block = refusal_state_around_block;
+        if enveloped_state_around_block.is_some() {
+            error.refusal_state_around_block = enveloped_state_around_block;
+        }
         error.result_unconfirmed = result_unconfirmed;
         error
     }
@@ -1465,14 +1470,31 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen_test::wasm_bindgen_test]
     fn should_hand_javascript_both_sides_of_the_state_around_a_refusals_block() {
-        let error = WasmSdkError::from(proved_refusal_with_pair());
-        let state = error
-            .refusal_state_around_block()
-            .unwrap()
-            .expect("the pair");
-        assert_eq!(state.before.metadata.height(), 41);
-        assert_eq!(state.after.metadata.height(), 42);
-        assert!(state.before.result.is_object());
-        assert!(state.after.result.is_object());
+        use wasm_bindgen::JsValue;
+        let get = |value: &JsValue, name: &str| js_sys::Reflect::get(value, &name.into()).unwrap();
+
+        // The exported property, read as JavaScript reads it
+        let js = JsValue::from(WasmSdkError::from(proved_refusal_with_pair()));
+        let state = get(&js, "refusalStateAroundBlock");
+        for (side, height) in [("before", 41u64), ("after", 42)] {
+            let side = get(&state, side);
+            assert_eq!(
+                get(&get(&side, "metadata"), "height"),
+                JsValue::from(height)
+            );
+            assert!(get(&side, "result").is_object());
+        }
+        assert_eq!(
+            get(&get(&js, "refusalReceipt"), "blockHeight"),
+            JsValue::from(42u64)
+        );
+
+        // A refusal without a pair, and an error that is no refusal, have none
+        for error in [
+            WasmSdkError::from(proved_refusal()),
+            WasmSdkError::generic("boom"),
+        ] {
+            assert!(get(&JsValue::from(error), "refusalStateAroundBlock").is_undefined());
+        }
     }
 }
