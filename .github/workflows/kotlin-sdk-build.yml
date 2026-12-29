@@ -47,9 +47,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # A pull request is compared with its base; see `changes` in tests.yml.
-          fetch-depth: 0
-          filter: blob:none
+          # The merge and its parents suffice for both the version diff and
+          # the list of changed paths, including those outside the checkout.
+          fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/ci-tier.py
+            /Cargo.toml
       - name: Decide whether to build
         id: decide
         env:

@@ -243,6 +243,30 @@ class FullCiWorkflowTest(unittest.TestCase):
         self.kotlin = (ROOT / ".github/workflows/kotlin-sdk-build.yml").read_text()
         self.rust = (ROOT / ".github/workflows/tests-rs-workspace.yml").read_text()
 
+    def test_should_fetch_the_merge_parents_and_the_files_read_during_planning(self):
+        changes = block(WORKFLOW, "changes")
+        kotlin = block(self.kotlin, "changes")
+        self.assertIn("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}", changes)
+        self.assertIn("fetch-depth: 2", kotlin)
+        for job in (changes, kotlin):
+            self.assertIn("sparse-checkout-cone-mode: false", job)
+            self.assertIn("/Cargo.toml", job)
+        self.assertIn("/.github/scripts/ci-tier.py", kotlin)
+        for path in ("/.github/", "/packages/*/package.json", "/packages/*/README.md", "/packages/*/src/lib.rs"):
+            self.assertIn(path, changes)
+
+    def test_should_check_sdk_parity_in_the_full_checkout_on_the_same_events(self):
+        changes, scripts = (block(WORKFLOW, name) for name in ("changes", "ci-script-tests"))
+
+        def trigger(job):
+            return re.search(r"^    if: >-\n(?:      .*\n)+", job, re.MULTILINE).group()
+
+        self.assertEqual(trigger(changes), trigger(scripts))
+        self.assertNotIn("sparse-checkout", scripts)
+        self.assertIn("python3 scripts/check_sdk_parity_manifest.py --print-summary", scripts)
+        self.assertIn("python3 -m unittest discover -s scripts/tests", scripts)
+        self.assertIn("ci-script-tests", needed(WORKFLOW, "record-full-ci"))
+
     def test_should_start_only_when_the_full_ci_label_is_added(self):
         self.assertIn("types: [labeled]", self.label)
         jobs = job_names(self.label)
