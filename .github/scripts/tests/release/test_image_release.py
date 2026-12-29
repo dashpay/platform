@@ -139,14 +139,38 @@ esac
             docker = root / 'docker'
             docker.write_text("""#!/bin/sh
 case "$1" in
-  pull) exit 0 ;;
-  image) printf '["%s@sha256:%064d"]' "${5%:*}" 1 ;;
+  pull)
+    ref=${2##*/}
+    touch "started-$ref"
+    for i in $(seq 1 100); do
+      set -- started-*
+      [ "$#" = 3 ] && break
+      sleep 0.05
+    done
+    [ "$#" = 3 ] || exit 2
+    touch "finished-$ref"
+    [ "$ref" != "$FAIL_PULL" ] || exit 3
+    ;;
+  image)
+    ref=${5%:*}
+    set -- finished-*
+    [ "$#" = 3 ] || exit 4
+    printf '["%s@sha256:%064d"]' "$ref" 1
+    ;;
   *) exit 1 ;;
 esac
 """)
             docker.chmod(0o755)
             image_org = 'ghcr.io/dashpay/platform/ci'
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", REGISTRY=image_org, GITHUB_SHA='abc')
+            original = lock.read_bytes()
+            failed = subprocess.run(['bash', '-ec', script], cwd=root, env=dict(env, FAIL_PULL='rs-dapi:sha-abc'))
+            self.assertEqual(failed.returncode, 3)
+            self.assertEqual(lock.read_bytes(), original)
+            self.assertEqual(len(list(root.glob('finished-*'))), 3)
+            for marker in [*root.glob('started-*'), *root.glob('finished-*')]:
+                marker.unlink()
+
             subprocess.run(['bash', '-ec', script], cwd=root, env=env, check=True)
             data = json.loads(lock.read_bytes())['images']
             for service, name in [('drive_abci', 'drive'), ('rs_dapi', 'rs-dapi'), ('dashmate_helper', 'dashmate-helper')]:

@@ -281,8 +281,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_should_clean_every_image_the_workflow_builds(self):
         workflow = (ROOT / ".github/workflows/tests.yml").read_text()
-        matrix = workflow.split("  build-images:\n", 1)[1].split("    uses: ./.github/workflows/tests-build-image.yml", 1)[0]
-        self.assertEqual(sorted(re.findall(r"image_name: (\S+)", matrix)), sorted(cleanup.IMAGES))
+        images = re.findall(r"^ +image_name: ([\w-]+)$", workflow, re.MULTILINE)
+        self.assertCountEqual(images, cleanup.IMAGES)
 
     def test_should_run_outside_the_tests_workflow(self):
         # A registry or API problem must not change the result of a Tests run.
@@ -302,14 +302,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(workflow.count("packages: write"), 1)
         self.assertNotIn("packages: write", dry_run)
 
-    def test_should_let_only_the_image_build_write_packages_in_the_tests_workflow(self):
+    def test_should_let_only_image_builds_write_packages_in_the_tests_workflow(self):
         workflow = (ROOT / ".github/workflows/tests.yml").read_text()
         default = workflow.split("\njobs:\n", 1)[0].split("\npermissions:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("packages: read", default)
         self.assertNotIn("write", default)
-        build = workflow.split("  build-images:\n", 1)[1].split("    uses: ./.github/workflows/tests-build-image.yml", 1)[0]
-        self.assertIn("packages: write", build)
-        self.assertEqual(workflow.count("packages: write"), 1)
+        jobs = re.split(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
+        writers = {name: job for name, job in zip(jobs[1::2], jobs[2::2]) if "packages: write" in job}
+        self.assertEqual(set(writers), {"build-images", "build-suite-image"})
+        for job in writers.values():
+            self.assertIn("uses: ./.github/workflows/tests-build-image.yml", job)
 
     def test_should_address_a_package_whose_name_has_slashes(self):
         github = cleanup.GitHub(None, "token", "https://api.github.invalid/")

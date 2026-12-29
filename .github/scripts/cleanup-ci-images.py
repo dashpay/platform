@@ -30,7 +30,7 @@ import urllib.parse
 import urllib.request
 
 
-# The `build-images` matrix in tests.yml; tests/test_cleanup_ci_images.py keeps the two in step.
+# The images built by tests.yml. tests/test_cleanup_ci_images.py checks this list.
 IMAGES = ("drive", "rs-dapi", "dashmate-helper", "platform-test-suite")
 RETENTION_DAYS = 3
 # Deletions tried per image and run, whether or not GitHub accepts them. A
