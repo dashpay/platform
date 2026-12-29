@@ -2288,8 +2288,8 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
-          "id": "should_leave_off_a_send_that_cannot_confirm_only_on_the_hosts_rows",
-          "command": "cargo test -p platform-wallet-ffi --lib should_leave_off_a_send_that_cannot_confirm_only_on_the_hosts_rows",
+          "id": "should_leave_dead_sends_and_their_coins_out_only_on_the_hosts_rows",
+          "command": "cargo test -p platform-wallet-ffi --lib should_leave_dead_sends_and_their_coins_out_only_on_the_hosts_rows",
           "covers_restart": false
         },
         {
