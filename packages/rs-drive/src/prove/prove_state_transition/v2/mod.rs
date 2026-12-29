@@ -31,7 +31,6 @@ impl Drive {
             transaction,
             true,
             true,
-            true,
             platform_version,
         )
     }

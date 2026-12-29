@@ -13,6 +13,7 @@ use crate::drive::contract::paths::{
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
+use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::RootHash;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
@@ -34,7 +35,7 @@ use std::collections::BTreeMap;
 
 /// What the proof of a claim of an owner pot holds: every key of
 /// [`Drive::contract_owner_pot_claim_queries`], `None` where the proof shows there is none.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct OwnerPotClaimState {
     /// The claimant's credit balance
     claimant_balance: Option<Credits>,
@@ -60,11 +61,15 @@ fn credits_of(element: &Element, what: &str) -> Result<Credits, Error> {
     Credits::try_from(*credits).map_err(|_| corrupted(format!("{what} holds a negative amount")))
 }
 
-fn item_of<'a>(element: &'a Element, what: &str) -> Result<&'a [u8], Error> {
+fn decoded<T>(
+    element: &Element,
+    what: &str,
+    decode: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<T, Error> {
     let Element::Item(value, _) = element else {
         return Err(corrupted(format!("{what} is not an item")));
     };
-    Ok(value)
+    decode(value).map_err(|description| corrupted(format!("{what} is malformed: {description}")))
 }
 
 impl Drive {
@@ -77,6 +82,9 @@ impl Drive {
         claimant_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, OwnerPotClaimState), Error> {
+        // A quorum signature on the root does not make a V0 envelope's item values trustworthy
+        require_supported_grovedb_proof_envelope(proof, "owner fee pot claim proof")?;
+
         let contract = contract_id.to_buffer();
         let claimant = claimant_id.to_buffer();
         let (root_hash, entries) = Self::verify_merged_query_strict(
@@ -85,83 +93,11 @@ impl Drive {
             platform_version,
         )?;
 
-        let balances_path = balance_path_vec();
-        let pot_path = contract_fee_pots_path_vec(ContractFeePot::Owner);
-        let other_path = contract_other_path_vec(&contract);
-        let fee_shares_path = contract_fee_shares_path_vec(&contract);
-        let holdings_path = contract_fee_share_holdings_path_vec(&contract);
-
-        let mut state = OwnerPotClaimState::default();
-        // Which of the five keys the proof answered for, by position in the list above
-        let mut answered = [false; 5];
+        // Each key once, then each field takes the key it is read from: one that is missing is
+        // an incomplete proof, and one that is left over is not a key of the claim.
+        let mut answers = BTreeMap::new();
         for (path, key, element) in entries {
-            let position = if path == balances_path && key == claimant {
-                state.claimant_balance = element
-                    .as_ref()
-                    .map(|element| credits_of(element, "an identity's balance"))
-                    .transpose()?;
-                0
-            } else if path == pot_path && key == contract {
-                state.pot_credits = element
-                    .as_ref()
-                    .map(|element| credits_of(element, "a contract's owner fee pot"))
-                    .transpose()?;
-                1
-            } else if path == other_path
-                && key.as_slice() == contract_last_fee_claim_key(ContractFeePot::Owner)
-            {
-                state.last_claim = element
-                    .as_ref()
-                    .map(|element| {
-                        decode_last_claim(item_of(element, "an owner fee pot's last claim")?)
-                            .map_err(|description| {
-                                corrupted(format!(
-                                    "an owner fee pot's last claim is malformed: {description}"
-                                ))
-                            })
-                    })
-                    .transpose()?;
-                2
-            } else if path == fee_shares_path && key.as_slice() == CONTRACT_FEE_SHARES_PAID_OUT_KEY
-            {
-                state.paid_out = element
-                    .as_ref()
-                    .map(|element| {
-                        decode_fee_shares_paid_out(item_of(
-                            element,
-                            "what a contract's shareholders were paid out",
-                        )?)
-                        .map_err(|description| {
-                            corrupted(format!(
-                                "what a contract's shareholders were paid out is malformed: \
-                                 {description}"
-                            ))
-                        })
-                    })
-                    .transpose()?;
-                3
-            } else if path == holdings_path && key == claimant {
-                state.holding = element
-                    .as_ref()
-                    .map(|element| {
-                        decode_fee_share_holding(item_of(element, "a fee share holding")?).map_err(
-                            |description| {
-                                corrupted(format!(
-                                    "a fee share holding is malformed: {description}"
-                                ))
-                            },
-                        )
-                    })
-                    .transpose()?;
-                4
-            } else {
-                return Err(corrupted(
-                    "the proof of a claim of an owner fee pot holds an entry that is not one \
-                     of the claim's keys"
-                        .to_string(),
-                ));
-            };
-            if std::mem::replace(&mut answered[position], true) {
+            if answers.insert((path, key), element).is_some() {
                 return Err(corrupted(
                     "the proof of a claim of an owner fee pot holds one of the claim's keys \
                      twice"
@@ -169,11 +105,50 @@ impl Drive {
                 ));
             }
         }
-        if answered.contains(&false) {
-            return Err(Error::Proof(ProofError::IncompleteProof(
-                "the proof of a claim of an owner fee pot does not answer for every one of \
-                 the claim's keys",
-            )));
+        let mut answer_for = |path: Vec<Vec<u8>>, key: &[u8]| {
+            answers
+                .remove(&(path, key.to_vec()))
+                .ok_or(Error::Proof(ProofError::IncompleteProof(
+                    "the proof of a claim of an owner fee pot does not answer for every one of \
+                     the claim's keys",
+                )))
+        };
+
+        let state = OwnerPotClaimState {
+            claimant_balance: answer_for(balance_path_vec(), &claimant)?
+                .map(|element| credits_of(&element, "an identity's balance"))
+                .transpose()?,
+            pot_credits: answer_for(contract_fee_pots_path_vec(ContractFeePot::Owner), &contract)?
+                .map(|element| credits_of(&element, "a contract's owner fee pot"))
+                .transpose()?,
+            last_claim: answer_for(
+                contract_other_path_vec(&contract),
+                contract_last_fee_claim_key(ContractFeePot::Owner),
+            )?
+            .map(|element| decoded(&element, "an owner fee pot's last claim", decode_last_claim))
+            .transpose()?,
+            paid_out: answer_for(
+                contract_fee_shares_path_vec(&contract),
+                CONTRACT_FEE_SHARES_PAID_OUT_KEY,
+            )?
+            .map(|element| {
+                decoded(
+                    &element,
+                    "what a contract's shareholders were paid out",
+                    decode_fee_shares_paid_out,
+                )
+            })
+            .transpose()?,
+            holding: answer_for(contract_fee_share_holdings_path_vec(&contract), &claimant)?
+                .map(|element| decoded(&element, "a fee share holding", decode_fee_share_holding))
+                .transpose()?,
+        };
+        if !answers.is_empty() {
+            return Err(corrupted(
+                "the proof of a claim of an owner fee pot holds an entry that is not one of the \
+                 claim's keys"
+                    .to_string(),
+            ));
         }
         Ok((root_hash, state))
     }

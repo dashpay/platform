@@ -34,6 +34,7 @@ use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 use grovedb::{Element, PathQuery};
+use std::sync::Arc;
 
 /// The platform version that selects fee shares. No network runs it.
 fn fee_shares_version() -> &'static PlatformVersion {
@@ -925,6 +926,74 @@ fn should_refuse_a_v0_proof_envelope_of_a_holding() {
         ),
         "{error}"
     );
+}
+
+/// The reader of an owner pot claim's proof, reached through the state transition verifier
+/// itself: it refuses a V0 envelope before GroveDB reads it, and a proof that leaves out any one
+/// of the claim's keys.
+#[test]
+fn should_refuse_an_owner_pot_claim_proof_with_a_v0_envelope_or_without_one_of_its_keys() {
+    let platform_version = fee_shares_version();
+    let (drive, contract) = drive_with_contract(platform_version);
+    let claimant = holder(0x41);
+    let contract_id = contract.id();
+    let claim: StateTransition = ContractFeeClaimTransition::V0(ContractFeeClaimTransitionV0 {
+        owner_id: claimant,
+        data_contract_id: contract_id,
+        identity_contract_nonce: 1,
+        pot: ContractFeePot::Owner,
+        ..Default::default()
+    })
+    .into();
+    let known = Arc::new(contract);
+    let lookup = |_: &Identifier| Ok(Some(known.clone()));
+    let verify = |proof: &[u8]| {
+        Drive::verify_state_transition_was_executed_with_proof(
+            &claim,
+            &BlockInfo::default(),
+            proof,
+            &lookup,
+            platform_version,
+        )
+    };
+
+    let v0_envelope =
+        bincode::encode_to_vec(0u32, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    let error = verify(&v0_envelope).expect_err("a V0 envelope must be refused");
+    assert!(
+        matches!(
+            error,
+            Error::Proof(ProofError::UnsupportedGroveDBProofEnvelopeVersion {
+                proof: "owner fee pot claim proof",
+                version: 0,
+                ..
+            })
+        ),
+        "{error}"
+    );
+
+    let queries =
+        Drive::contract_owner_pot_claim_queries(contract_id.to_buffer(), claimant.to_buffer());
+    let prove = |queries: Vec<&PathQuery>| {
+        let query = PathQuery::merge(queries, &platform_version.drive.grove_version)
+            .expect("expected to merge the queries");
+        drive
+            .grove_get_proved_path_query(&query, None, &mut vec![], &platform_version.drive)
+            .expect("expected to prove the query")
+    };
+    for left_out in 0..queries.len() {
+        let some = queries
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != left_out)
+            .map(|(_, query)| query)
+            .collect();
+        let error = verify(&prove(some)).expect_err("an incomplete proof must be refused");
+        assert!(
+            matches!(error, Error::Proof(_) | Error::GroveDB(_)),
+            "without key {left_out}: {error}"
+        );
+    }
 }
 
 #[test]
