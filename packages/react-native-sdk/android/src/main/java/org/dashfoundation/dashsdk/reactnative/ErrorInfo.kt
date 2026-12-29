@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.reactnative
 import java.security.GeneralSecurityException
 import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchException
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.DocumentActionNotPermitted
@@ -40,6 +41,11 @@ internal data class ErrorInfo(
      */
     val platformRefusal: Boolean = false,
     val documentActionNotPermitted: Map<String, Any?>? = null,
+    /**
+     * `RefusalReceipt`: the verified receipt of the refusal
+     * ([DashSdkError.refusalReceipt]), `null` when the error carries none.
+     */
+    val refusalReceipt: Map<String, Any?>? = null,
 ) {
     /** The fields as the map the promise rejects with. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -52,6 +58,7 @@ internal data class ErrorInfo(
         "heldAssetLock" to heldAssetLock,
         "retryable" to retryable,
         "platformRefusal" to platformRefusal,
+        "refusalReceipt" to refusalReceipt,
         "message" to message,
         "batchIntent" to batchIntent,
         "batchMayStillExecute" to batchMayStillExecute,
@@ -187,8 +194,19 @@ internal data class ErrorInfo(
                 message = error.userMessage.ifEmpty { messageOf(error) },
                 heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
                 platformRefusal = error.isPlatformRefusal,
+                refusalReceipt = error.refusalReceipt?.let(::refusalReceipt),
             )
         }
+
+        /**
+         * `RefusalReceipt`: the block height and the fee as decimal strings,
+         * as every 64-bit number crosses, and the code as a number.
+         */
+        private fun refusalReceipt(receipt: VerifiedTransactionReceipt): Map<String, Any?> = mapOf(
+            "blockHeight" to receipt.blockHeight.toString(),
+            "code" to receipt.code.toDouble(),
+            "gasUsed" to receipt.gasUsed.toString(),
+        )
 
         /** `HeldAssetLock`: the txid in display order, the output index and the stored outpoint text. */
         private fun heldAssetLock(outPoint: AssetLockBuiltOutPoint): Map<String, Any?> = mapOf(

@@ -412,6 +412,7 @@ fn should_keep_platforms_refusal_of_a_stale_revision() {
         code: 40106,
         message: cause.to_string(),
         cause: Some(cause),
+        receipt: None,
     });
     let error = PlatformWalletError::from(refusal);
     assert_matches!(

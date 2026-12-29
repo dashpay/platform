@@ -13,7 +13,7 @@ run tests everything.
 | Swift SDK | Swift sources and the FFI crates | the same | all |
 | Kotlin SDK | Kotlin sources and the JNI crate | – | all |
 | JS packages | JS packages and the crates published as one | – | all |
-| Platform E2E (Rust) | smoke for changes to the suite, its workflow, images or local network setup | – | full |
+| Platform Test Suite (Rust) | smoke for changes to the suite, its workflow, images or local network setup | – | full |
 | SDK functional tests on a local network | those tests themselves | – | all |
 | Dashmate end-to-end | the images, compose files, templates and default configs | – | all |
 

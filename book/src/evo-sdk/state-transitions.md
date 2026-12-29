@@ -285,6 +285,11 @@ waits require a verified success receipt alongside the snapshot. A snapshot
 alone or a V1 error without a receipt returns `ExecutionNotProved`. A verified
 nonzero receipt proves a paid refusal.
 
+A refused write's error carries that receipt as `refusalReceipt` (`blockHeight`,
+`code`, `gasUsed`, the fee in credits the block charged). Read
+`isResultUnconfirmed` before it: when it is `true` the outcome stays
+unconfirmed whatever receipt comes with it.
+
 If a snapshot is the intended result, choose the affected-state workflow instead:
 
 ```typescript

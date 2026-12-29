@@ -221,6 +221,18 @@ broadcast, `broadcast_and_wait` wraps that error in
 If the application can use a snapshot, call `wait_for_affected_state` on the
 same submitted transition without broadcasting it again.
 
+A refusal Platform charged for carries its verified receipt when the SDK has
+one: `Error::refusal_receipt` returns the block height, the nonzero code and
+`gas_used`, the fee in credits the block's result records for the transition
+(the storage, processing and archive fee of what its payer paid, before
+storage refunds and without any part of the processing fee left owing as
+debt). The receipt is attached in one place,
+`StateTransitionBroadcastError::proved_by`, and only when its code is the
+reported one. It does not change how the error is classified: a batch, a data
+contract create or update, an identity update, a key limits update, a contract
+moderation or a contract fee claim settles as Platform's refusal, and any other
+kind stays `Error::StateTransitionResultUnconfirmed` with the receipt inside it.
+
 ### The Wait Mechanism
 
 Both wait policies use the `WaitForStateTransitionResult` gRPC endpoint with the

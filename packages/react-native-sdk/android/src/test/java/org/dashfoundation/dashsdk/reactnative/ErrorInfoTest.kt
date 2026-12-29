@@ -179,6 +179,30 @@ class ErrorInfoTest {
     }
 
     /**
+     * The receipt of a refusal crosses as the SDK error carries it, the
+     * 64-bit numbers as decimal strings, on a settled refusal beside its
+     * consensus code and on an unconfirmed one without a code; the module
+     * decides nothing from it.
+     */
+    @Test
+    fun shouldPassTheRefusalReceiptOnAsTheSdkErrorCarriesIt() {
+        val json = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        val receipt = mapOf("blockHeight" to "42", "code" to 41107.0, "gasUsed" to "4321")
+        val settled = ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, json)))
+        assertEquals(receipt, settled.refusalReceipt)
+        assertEquals(receipt, settled.toMap()["refusalReceipt"])
+        assertEquals(41107, settled.consensusCode)
+
+        val unconfirmed = ErrorInfo.of(DashSdkError.fromNative(DashSDKException(11, "unconfirmed", 0, 0, null, json)))
+        assertEquals(receipt, unconfirmed.refusalReceipt)
+        assertNull(unconfirmed.consensusCode)
+        assertEquals(11, unconfirmed.code)
+
+        assertNull(ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4))).refusalReceipt)
+        assertTrue(ErrorInfo.of(IllegalStateException("bridge")).toMap().containsKey("refusalReceipt"))
+    }
+
+    /**
      * A native exception the SDK did not map (the manager's constructor
      * throws a native refusal as it is) goes through the SDK's own mapping
      * first.
@@ -280,6 +304,7 @@ class ErrorInfoTest {
             setOf(
                 "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
                 "platformRefusal", "message", "batchIntent", "batchMayStillExecute", "documentActionNotPermitted",
+                "refusalReceipt",
             ),
             map.keys,
         )

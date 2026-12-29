@@ -956,6 +956,7 @@ mod tests {
             code: 1,
             message: "rejected".to_string(),
             cause: Some(cause),
+            receipt: None,
         })
     }
 
@@ -2026,6 +2027,7 @@ mod tests {
                 code: 2,
                 message: "connection reset".to_string(),
                 cause: None,
+                receipt: None,
             });
         assert!(!is_voting_key_failure(&transport));
     }

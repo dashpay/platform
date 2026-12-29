@@ -107,7 +107,8 @@ final class ErrorResultCodeTests: XCTestCase {
                 message: nil,
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
-                consensus_detail: nil
+                consensus_detail: nil,
+                refusal_receipt: nil
             ))
             XCTAssertEqual(error.resultCode, raw, "code \(raw), decoded as \(error)")
         }
@@ -121,7 +122,8 @@ final class ErrorResultCodeTests: XCTestCase {
             message: nil,
             consensus_code: 10422,
             consensus_kind: ConsensusErrorKindBasic,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil
         ))
         guard case .consensusRejection = verdict else {
             return XCTFail("expected consensusRejection, got \(verdict)")
@@ -134,7 +136,8 @@ final class ErrorResultCodeTests: XCTestCase {
             message: nil,
             consensus_code: 0,
             consensus_kind: ConsensusErrorKindNone,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil
         ))
         guard case .unknown = unnamed else {
             return XCTFail("expected unknown, got \(unnamed)")
