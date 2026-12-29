@@ -588,6 +588,31 @@ pub struct SweepBatchFFI {
     pub winner_mined_height: u32,
 }
 
+/// A chain fork for a host's store to follow: the C form of
+/// [`ChainTruncation`](platform_wallet::changeset::ChainTruncation), delivered
+/// through `PersistenceCallbacksExtension::on_persist_chain_truncation_fn`,
+/// whose doc says what a host does with it.
+///
+/// The lists are what the running wallet changed, and after a restart they can
+/// miss rows of the replaced blocks: `height` alone says which blocks are gone.
+///
+/// The struct crosses by bare pointer, so its layout is frozen. Each list
+/// pointer is null when its count is zero, and none outlives the call.
+#[repr(C)]
+pub struct ChainTruncationFFI {
+    /// The last block the fork keeps.
+    pub height: u32,
+    /// Transactions the wallet dropped with their blocks, raw 32-byte txids.
+    pub txids: *const [u8; 32],
+    pub txids_count: usize,
+    /// InstantSend-locked transactions the wallet kept as unconfirmed.
+    pub unconfirmed_txids: *const [u8; 32],
+    pub unconfirmed_txids_count: usize,
+    /// Coins the wallet holds again.
+    pub restored_outpoints: *const OutPointFFI,
+    pub restored_outpoints_count: usize,
+}
+
 // ---------------------------------------------------------------------------
 // Conversion
 // ---------------------------------------------------------------------------
@@ -941,6 +966,56 @@ pub(crate) fn build_sweep_batches_for_callback(
         .collect();
 
     (batches, storage)
+}
+
+/// Backing storage of a [`ChainTruncationFFI`], kept alive by the caller for
+/// the callback window like [`SweepBatchStorage`].
+pub(crate) struct ChainTruncationStorage {
+    height: u32,
+    txids: Vec<[u8; 32]>,
+    unconfirmed_txids: Vec<[u8; 32]>,
+    restored_outpoints: Vec<OutPointFFI>,
+}
+
+impl From<&platform_wallet::changeset::ChainTruncation> for ChainTruncationStorage {
+    fn from(truncation: &platform_wallet::changeset::ChainTruncation) -> Self {
+        let raw = |txids: &[dashcore::Txid]| txids.iter().map(|txid| *txid.as_ref()).collect();
+        Self {
+            height: truncation.height,
+            txids: raw(&truncation.txids),
+            unconfirmed_txids: raw(&truncation.unconfirmed_txids),
+            restored_outpoints: truncation
+                .restored_outpoints
+                .iter()
+                .map(OutPointFFI::from)
+                .collect(),
+        }
+    }
+}
+
+impl ChainTruncationStorage {
+    /// The C form, which borrows from `self`.
+    pub(crate) fn as_ffi(&self) -> ChainTruncationFFI {
+        fn list<T>(items: &[T]) -> (*const T, usize) {
+            if items.is_empty() {
+                (std::ptr::null(), 0)
+            } else {
+                (items.as_ptr(), items.len())
+            }
+        }
+        let (txids, txids_count) = list(&self.txids);
+        let (unconfirmed_txids, unconfirmed_txids_count) = list(&self.unconfirmed_txids);
+        let (restored_outpoints, restored_outpoints_count) = list(&self.restored_outpoints);
+        ChainTruncationFFI {
+            height: self.height,
+            txids,
+            txids_count,
+            unconfirmed_txids,
+            unconfirmed_txids_count,
+            restored_outpoints,
+            restored_outpoints_count,
+        }
+    }
 }
 
 /// The text of `AccountChangeSetFFI::account_type_name`: the derived

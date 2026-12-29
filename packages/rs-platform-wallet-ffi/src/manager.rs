@@ -19,9 +19,9 @@ use crate::persistence::{
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
     PersistAssetLockOperationIdFn, PersistAssetLockPlatformAddressRecipientsFn,
-    PersistAssetLockShieldedRecipientFn, PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn,
-    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
-    PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
+    PersistAssetLockShieldedRecipientFn, PersistChainTruncationFn, PersistCoreHistoryAccountedFn,
+    PersistDpnsNameStatesFn, PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn,
+    PersistPrivateContactScanStateFn, PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
     PersistWalletChangesetAccountBalancesFn, PersistWalletChangesetChainLockHeightFn,
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
     PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
@@ -625,6 +625,7 @@ unsafe fn persistence_extension_callbacks(
             on_load_asset_lock_platform_address_recipients_fn,
             LoadAssetLockPlatformAddressRecipientsFn
         ),
+        persist_chain_truncation: slot!(on_persist_chain_truncation_fn, PersistChainTruncationFn),
     }
 }
 
@@ -2060,6 +2061,36 @@ mod tests {
         };
         let read = unsafe { persistence_extension_callbacks(&with) };
         assert!(read.wallet_dashpay_backfill.is_some());
+    }
+
+    /// A host built before the fork slot existed keeps every slot before it.
+    /// The slot is never read there, even with something in its place.
+    #[test]
+    fn should_not_read_the_fork_slot_of_a_host_whose_extension_stops_before_it() {
+        unsafe extern "C" fn follow(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const crate::core_wallet_types::ChainTruncationFFI,
+            _: *mut c_void,
+            _: crate::persistence::TakeRemovedTxidsFn,
+        ) -> i32 {
+            0
+        }
+        let mut extension = PersistenceCallbacksExtension {
+            on_persist_wallet_changeset_sweeps_fn: Some(persist_wallet_changeset_sweeps),
+            on_persist_chain_truncation_fn: Some(follow),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_some());
+
+        extension.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_chain_truncation_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_none());
+        assert!(read.wallet_changeset_sweeps.is_some());
     }
 
     #[test]

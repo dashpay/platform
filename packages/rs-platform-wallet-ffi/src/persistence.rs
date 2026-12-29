@@ -30,9 +30,9 @@ use platform_wallet::changeset::provider_key_account::{
 };
 use platform_wallet::changeset::record_accounting;
 use platform_wallet::changeset::{
-    AccountAddressPoolEntry, AccountRegistrationEntry, ClientStartState, ClientWalletStartState,
-    ContactChangeSet, ListedCoreTxid, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    AccountAddressPoolEntry, AccountRegistrationEntry, ChainTruncation, ClientStartState,
+    ClientWalletStartState, ContactChangeSet, ListedCoreTxid, PersistenceCapabilities,
+    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
     PrivateContactRequestsPosition, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
     UnaccountedHistory, WalletAccounting, PERSISTENCE_CAPABILITIES_VERSION,
 };
@@ -62,11 +62,14 @@ use crate::core_wallet_types::{
     account_type_to_tags, build_account_balances_for_callback,
     build_dashpay_backfill_covered_for_callback, build_outpoint_locks_for_callback,
     build_sweep_batches_for_callback, build_utxo_credit_verdicts_for_callback,
-    free_wallet_changeset_ffi, AccountBalanceChangeFFI, CoreHistoryTransactionFFI,
-    DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI, SweepBatchFFI,
-    TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
+    free_wallet_changeset_ffi, AccountBalanceChangeFFI, ChainTruncationFFI, ChainTruncationStorage,
+    CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI,
+    SweepBatchFFI, TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
 };
-use crate::dashpay_payment::{build_payment_persist_entries, DashpayPaymentPersistEntryFFI};
+use crate::dashpay_payment::{
+    build_payment_persist_entries, DashpayPaymentDirectionFFI, DashpayPaymentPersistEntryFFI,
+    DashpayPaymentStatusFFI,
+};
 use crate::dpns_name_state_persistence::{
     build_dpns_name_state_entries, free_dpns_name_state_entries, DpnsNameStateFFI,
     DpnsNameStateKeyFFI,
@@ -668,6 +671,45 @@ pub type LoadAssetLockPlatformAddressRecipientsFn = unsafe extern "C" fn(
     out_recipients_len: *mut usize,
 ) -> i32;
 
+/// Takes the transactions a host removed while it followed a chain fork:
+/// `txids_count` raw 32-byte txids at `txids`, copied before this returns.
+/// `removed_context` is the one the host was handed with this function.
+pub type TakeRemovedTxidsFn =
+    unsafe extern "C" fn(removed_context: *mut c_void, txids: *const [u8; 32], txids_count: usize);
+
+/// Follow a chain fork: take the blocks above `truncation->height` out of
+/// what the host stores of `wallet_id`. The contract is the one of
+/// [`PlatformWalletPersistence::store_chain_truncation`]; in short:
+///
+/// * Every stored transaction above the height goes with its coins, found by
+///   its height: after a restart the wallet names none. One named in
+///   `unconfirmed_txids`, or named nowhere and known by the host to be
+///   InstantSend-locked, stays as unconfirmed instead. One named in `txids`
+///   goes in any case.
+/// * The `restored_outpoints` become unspent, unless a settled transaction
+///   the host keeps still spends them. No other coin does.
+/// * A DashPay payment the host stores for a removed transaction takes the
+///   status `platform_wallet_dashpay_payment_status_after_fork` gives.
+/// * The stored sync heights come down to the height, never up.
+///
+/// The call is alone between its begin and end callbacks, so the round is the
+/// fork and nothing else. The host hands the transactions it removed to
+/// `on_removed`, with `removed_context`, before it returns: once, in several
+/// calls, or not at all when it removed none. Neither may be used after the
+/// return. The names count only when the end callback has committed.
+///
+/// A non-zero return rolls the round back.
+/// [`PLATFORM_WALLET_PERSIST_RC_TRANSIENT`] has the fork offered again every
+/// second, with every later wallet event waiting for it, so a host returns it
+/// only for a failure that can pass.
+pub type PersistChainTruncationFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    truncation: *const ChainTruncationFFI,
+    removed_context: *mut c_void,
+    on_removed: TakeRemovedTxidsFn,
+) -> i32;
+
 /// Carries a round's `P2pqkh` platform addresses (see
 /// [`P2pqkhAddressEntryFFI`]): newly derived addresses, new proven states,
 /// or both. The host keeps one row per `(wallet_id, account_index,
@@ -1214,6 +1256,24 @@ pub struct PersistenceCallbacksExtension {
             out_recipients_len: *mut usize,
         ) -> i32,
     >,
+    /// Follow a chain fork (see [`PersistChainTruncationFn`]). Appended under
+    /// the same version as every slot above. The host follows forks only with
+    /// the begin/end pair and a declared `ATOMIC_CHANGESETS`: without them, or
+    /// with a `struct_size` that stops before the slot, it is never called and
+    /// the host keeps the replaced blocks until a rescan.
+    pub on_persist_chain_truncation_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            truncation: *const ChainTruncationFFI,
+            removed_context: *mut c_void,
+            on_removed: unsafe extern "C" fn(
+                removed_context: *mut c_void,
+                txids: *const [u8; 32],
+                txids_count: usize,
+            ),
+        ) -> i32,
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -1257,6 +1317,7 @@ impl Default for PersistenceCallbacksExtension {
             on_persist_core_history_accounted_fn: None,
             on_persist_asset_lock_platform_address_recipients_fn: None,
             on_load_asset_lock_platform_address_recipients_fn: None,
+            on_persist_chain_truncation_fn: None,
         }
     }
 }
@@ -1303,6 +1364,7 @@ pub struct PersistenceExtensionCallbacks {
         Option<PersistAssetLockPlatformAddressRecipientsFn>,
     pub load_asset_lock_platform_address_recipients:
         Option<LoadAssetLockPlatformAddressRecipientsFn>,
+    pub persist_chain_truncation: Option<PersistChainTruncationFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
@@ -2186,6 +2248,28 @@ impl Default for PersistenceCallbacks {
     }
 }
 
+/// The [`TakeRemovedTxidsFn`] of [`FFIPersister::store_chain_truncation`].
+///
+/// # Safety
+/// `removed_context` is the `BTreeSet<Txid>` that method passed with this
+/// function, still borrowed by nobody else, and `txids` holds `txids_count`
+/// txids.
+unsafe extern "C" fn take_removed_txids(
+    removed_context: *mut c_void,
+    txids: *const [u8; 32],
+    txids_count: usize,
+) {
+    if txids.is_null() || txids_count == 0 {
+        return;
+    }
+    let removed = &mut *removed_context.cast::<BTreeSet<dashcore::Txid>>();
+    removed.extend(
+        slice::from_raw_parts(txids, txids_count)
+            .iter()
+            .map(|txid| dashcore::Txid::from_byte_array(*txid)),
+    );
+}
+
 /// Defensive state machine for the begin→end FFI callback round, guarded
 /// by [`FFIPersister::round_lock`]. `in_round` is set when a round opens
 /// and cleared once it closes, so a nested begin (or an `end` with no
@@ -2286,6 +2370,9 @@ pub struct FFIPersister {
     load_core_history_for_accounting_callback: Option<LoadCoreHistoryForAccountingFn>,
     load_core_history_for_accounting_free_callback: Option<FreeCoreHistoryForAccountingFn>,
     persist_core_history_accounted_callback: Option<PersistCoreHistoryAccountedFn>,
+    /// Extension-negotiated fork slot. A host without it keeps replaced
+    /// blocks until a rescan.
+    persist_chain_truncation_callback: Option<PersistChainTruncationFn>,
     /// Semantic capability declaration supplied separately from the callback
     /// vtable by the additive manager-create API. Keeping this out of
     /// `PersistenceCallbacks` preserves that established C struct's size.
@@ -2427,6 +2514,7 @@ impl FFIPersister {
             load_core_history_for_accounting_free_callback: extensions
                 .load_core_history_for_accounting_free,
             persist_core_history_accounted_callback: extensions.persist_core_history_accounted,
+            persist_chain_truncation_callback: extensions.persist_chain_truncation,
             declared_capabilities,
             round_lock: Mutex::new(RoundGuardState::default()),
         }
@@ -2449,6 +2537,74 @@ impl FFIPersister {
             }
             kind => kind,
         }
+    }
+
+    /// Run `write` as a round of its own, under `round_lock`: the begin
+    /// callback, `write`, and the end callback, which commits it or, when
+    /// `write` recorded a failure, rolls it back.
+    ///
+    /// `Ok` carries the outcome of the closed round, a failure included. `Err`
+    /// means `write` did not run: the host refused the round, or lacks the
+    /// begin/end pair without which nothing would make it one step. `action`
+    /// names the round in that error.
+    fn run_round(
+        &self,
+        wallet_id: &WalletId,
+        action: &str,
+        write: impl FnOnce(&mut RoundOutcome),
+    ) -> Result<RoundOutcome, PersistenceError> {
+        let (Some(begin), Some(end)) = (
+            self.callbacks.on_changeset_begin_fn,
+            self.callbacks.on_changeset_end_fn,
+        ) else {
+            return Err(PersistenceError::backend(format!(
+                "{action} needs the changeset begin/end pair to commit atomically; nothing was \
+                 written"
+            )));
+        };
+        let mut round = self.round_lock.lock();
+        round.begin_round()?;
+        let result = unsafe { begin(self.callbacks.context, wallet_id.as_ptr()) };
+        if result != 0 {
+            let _ = round.end_round();
+            return Err(persist_callback_error(
+                result,
+                format!(
+                    "changeset-begin callback returned error code {result}; {action} aborted \
+                     before any write"
+                ),
+            ));
+        }
+        let mut outcome = RoundOutcome::default();
+        write(&mut outcome);
+        let result = unsafe {
+            end(
+                self.callbacks.context,
+                wallet_id.as_ptr(),
+                outcome.is_success(),
+            )
+        };
+        if result != 0 {
+            // A failed commit applied nothing, so the host's classification
+            // stands. After a failed rollback nobody knows what is applied,
+            // which is never retryable.
+            if outcome.is_success() {
+                outcome.record(result);
+            } else {
+                outcome.record_fatal();
+            }
+        }
+        round.end_round()?;
+        Ok(outcome)
+    }
+
+    /// The fork slot, when the host follows a fork as one step: only with the
+    /// begin/end pair and a declared atomic round.
+    fn chain_truncation_callback(&self) -> Option<PersistChainTruncationFn> {
+        self.persist_chain_truncation_callback.filter(|_| {
+            self.persistence_capabilities()
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+        })
     }
 
     /// Hand every outpoint lock the host stored for `wallet_id` back to the
@@ -3211,67 +3367,29 @@ impl PlatformWalletPersistence for FFIPersister {
         ) else {
             return Ok(());
         };
-        // Rows and marker must commit as one unit; without the round pair
-        // nothing would make them, so nothing is written.
-        let (Some(begin), Some(end)) = (
-            self.callbacks.on_changeset_begin_fn,
-            self.callbacks.on_changeset_end_fn,
-        ) else {
-            return Err(PersistenceError::backend(
-                "the accounting backfill needs the changeset begin/end pair to commit \
-                 atomically; nothing was written",
-            ));
-        };
-        let mut round = self.round_lock.lock();
-        round.begin_round()?;
-        let result = unsafe { begin(self.callbacks.context, wallet_id.as_ptr()) };
-        if result != 0 {
-            let _ = round.end_round();
-            return Err(persist_callback_error(
-                result,
-                format!(
-                    "changeset-begin callback returned error code {result}; \
-                     accounting backfill aborted before any write"
-                ),
-            ));
-        }
-        let mut outcome = RoundOutcome::default();
-        if !rows.is_empty() {
-            let rows: Vec<TransactionAccountingFFI> =
-                rows.iter().map(TransactionAccountingFFI::from).collect();
-            let result = unsafe {
-                persist_rows(
-                    self.callbacks.context,
-                    wallet_id.as_ptr(),
-                    rows.as_ptr(),
-                    rows.len(),
-                )
-            };
-            if result != 0 {
-                outcome.record(result);
+        let outcome = self.run_round(&wallet_id, "the accounting backfill", |outcome| {
+            if !rows.is_empty() {
+                let rows: Vec<TransactionAccountingFFI> =
+                    rows.iter().map(TransactionAccountingFFI::from).collect();
+                let result = unsafe {
+                    persist_rows(
+                        self.callbacks.context,
+                        wallet_id.as_ptr(),
+                        rows.as_ptr(),
+                        rows.len(),
+                    )
+                };
+                if result != 0 {
+                    outcome.record(result);
+                }
             }
-        }
-        if complete && outcome.is_success() {
-            let result = unsafe { accounted(self.callbacks.context, wallet_id.as_ptr()) };
-            if result != 0 {
-                outcome.record(result);
+            if complete && outcome.is_success() {
+                let result = unsafe { accounted(self.callbacks.context, wallet_id.as_ptr()) };
+                if result != 0 {
+                    outcome.record(result);
+                }
             }
-        }
-        let result = unsafe {
-            end(
-                self.callbacks.context,
-                wallet_id.as_ptr(),
-                outcome.is_success(),
-            )
-        };
-        if result != 0 {
-            if outcome.is_success() {
-                outcome.record(result);
-            } else {
-                outcome.record_fatal();
-            }
-        }
-        round.end_round()?;
+        })?;
         match outcome.failure_kind() {
             Some(kind) => Err(PersistenceError::backend_with_kind(
                 self.reportable_round_kind(kind),
@@ -3386,69 +3504,81 @@ impl PlatformWalletPersistence for FFIPersister {
         out_point: OutPoint,
         identity: Identifier,
     ) -> Result<(), PersistenceError> {
-        let (Some(begin), Some(end), Some(persist_recipient)) = (
-            self.callbacks.on_changeset_begin_fn,
-            self.callbacks.on_changeset_end_fn,
-            self.tracked_masternodes_callbacks
-                .persist_asset_lock_identity_recipient,
-        ) else {
+        let Some(persist_recipient) = self
+            .tracked_masternodes_callbacks
+            .persist_asset_lock_identity_recipient
+        else {
             return Err(PersistenceError::backend_with_kind(
                 PersistenceErrorKind::Fatal,
-                "assigning an asset-lock identity recipient needs the changeset round \
-                 callbacks and the identity-recipient slot",
+                "assigning an asset-lock identity recipient needs the identity-recipient slot",
             ));
         };
-        let mut round = self.round_lock.lock();
-        round.begin_round()?;
-        let result = unsafe { begin(self.callbacks.context, wallet_id.as_ptr()) };
-        if result != 0 {
-            let _ = round.end_round();
-            return Err(persist_callback_error(
-                result,
-                format!(
-                    "changeset-begin callback returned error code {result}; the identity \
-                     recipient was not assigned"
-                ),
-            ));
-        }
-        let mut outcome = RoundOutcome::default();
         let out_point_bytes = outpoint_to_bytes(&out_point);
         let identity_bytes = identity.to_buffer();
-        let result = unsafe {
-            persist_recipient(
-                self.callbacks.context,
-                wallet_id.as_ptr(),
-                out_point_bytes.as_ptr(),
-                identity_bytes.as_ptr(),
-            )
-        };
-        if result != 0 {
-            outcome.record(result);
-        }
-        let result = unsafe {
-            end(
-                self.callbacks.context,
-                wallet_id.as_ptr(),
-                outcome.is_success(),
-            )
-        };
-        if result != 0 {
-            // A failed commit applied nothing; a failed rollback of a round
-            // whose only write was refused has nothing to undo, but its state
-            // is the host's to report, so it is never retryable.
-            if outcome.is_success() {
-                outcome.record(result);
-            } else {
-                outcome.record_fatal();
-            }
-        }
-        round.end_round()?;
+        let outcome = self.run_round(
+            &wallet_id,
+            "assigning an asset-lock identity recipient",
+            |outcome| {
+                let result = unsafe {
+                    persist_recipient(
+                        self.callbacks.context,
+                        wallet_id.as_ptr(),
+                        out_point_bytes.as_ptr(),
+                        identity_bytes.as_ptr(),
+                    )
+                };
+                if result != 0 {
+                    outcome.record(result);
+                }
+            },
+        )?;
         match outcome.failure_kind() {
             Some(kind) => Err(PersistenceError::backend_with_kind(
                 kind,
                 format!("the identity recipient at {out_point} was not assigned"),
             )),
             None => Ok(()),
+        }
+    }
+
+    /// A round of its own that carries the fork alone, so what the host stored
+    /// before it belongs to the replaced blocks and what it stores after it to
+    /// the new ones.
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<dashcore::Txid>>, PersistenceError> {
+        let Some(follow) = self.chain_truncation_callback() else {
+            return Ok(None);
+        };
+        let storage = ChainTruncationStorage::from(truncation);
+        // The host names what it found; the wallet's own list is part of the
+        // answer whether or not the host stored any of it.
+        let mut removed: BTreeSet<dashcore::Txid> = truncation.txids.iter().copied().collect();
+        let outcome = self.run_round(&wallet_id, "following a chain fork", |outcome| {
+            let result = unsafe {
+                follow(
+                    self.callbacks.context,
+                    wallet_id.as_ptr(),
+                    &storage.as_ffi(),
+                    std::ptr::addr_of_mut!(removed).cast(),
+                    take_removed_txids,
+                )
+            };
+            if result != 0 {
+                outcome.record(result);
+            }
+        })?;
+        match outcome.failure_kind() {
+            Some(kind) => Err(PersistenceError::backend_with_kind(
+                kind,
+                format!(
+                    "the host did not follow the chain fork at height {}",
+                    truncation.height
+                ),
+            )),
+            None => Ok(Some(removed.into_iter().collect())),
         }
     }
 
@@ -8544,7 +8674,7 @@ fn apply_ignored_rows(rows: &[[u8; 32]], managed: &mut ManagedIdentity) {
 /// Each row's `txid`/`memo` pointers must be null or point at valid
 /// NUL-terminated c-strings for the call's duration.
 unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut ManagedIdentity) {
-    use platform_wallet::wallet::identity::{PaymentDirection, PaymentEntry, PaymentStatus};
+    use platform_wallet::wallet::identity::PaymentEntry;
 
     for row in rows {
         if row.txid.is_null() {
@@ -8554,25 +8684,19 @@ unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut Mana
             Ok(s) => s.to_string(),
             Err(_) => continue,
         };
-        let direction = match row.direction_raw {
-            0 => PaymentDirection::Sent,
-            1 => PaymentDirection::Received,
-            other => {
-                tracing::warn!(
-                    direction = other,
-                    "skipping payment row with unknown direction"
-                );
-                continue;
-            }
+        let Some(direction) = DashpayPaymentDirectionFFI::from_raw(row.direction_raw) else {
+            tracing::warn!(
+                direction = row.direction_raw,
+                "skipping payment row with unknown direction"
+            );
+            continue;
         };
-        let status = match row.status_raw {
-            0 => PaymentStatus::Pending,
-            1 => PaymentStatus::Confirmed,
-            2 => PaymentStatus::Failed,
-            other => {
-                tracing::warn!(status = other, "skipping payment row with unknown status");
-                continue;
-            }
+        let Some(status) = DashpayPaymentStatusFFI::from_raw(row.status_raw) else {
+            tracing::warn!(
+                status = row.status_raw,
+                "skipping payment row with unknown status"
+            );
+            continue;
         };
         let memo = if row.memo.is_null() {
             None
@@ -14003,6 +14127,278 @@ mod tests {
         assert!(bare.recipients.is_empty() && bare.ends.is_empty());
     }
 
+    /// A host that follows forks, for the tests of the fork slot. It logs
+    /// every callback, and what the slot was handed.
+    #[derive(Default)]
+    struct ForkHost {
+        calls: Vec<&'static str>,
+        begin_rc: i32,
+        follow_rc: i32,
+        end_rc: i32,
+        removes: Vec<[u8; 32]>,
+        seen: Vec<ChainTruncation>,
+    }
+
+    impl ForkHost {
+        unsafe extern "C" fn begin(ctx: *mut c_void, _: *const u8) -> i32 {
+            let host = &mut *(ctx as *mut Self);
+            host.calls.push("begin");
+            host.begin_rc
+        }
+
+        unsafe extern "C" fn end(ctx: *mut c_void, _: *const u8, success: bool) -> i32 {
+            let host = &mut *(ctx as *mut Self);
+            host.calls
+                .push(if success { "commit" } else { "roll back" });
+            host.end_rc
+        }
+
+        unsafe extern "C" fn store(ctx: *mut c_void, _: *const u8) -> i32 {
+            (*(ctx as *mut Self)).calls.push("store");
+            0
+        }
+
+        unsafe extern "C" fn follow(
+            ctx: *mut c_void,
+            wallet_id: *const u8,
+            truncation: *const ChainTruncationFFI,
+            removed_context: *mut c_void,
+            on_removed: TakeRemovedTxidsFn,
+        ) -> i32 {
+            let host = &mut *(ctx as *mut Self);
+            host.calls.push("follow");
+            assert_eq!(slice::from_raw_parts(wallet_id, 32), [42; 32]);
+            let truncation = &*truncation;
+            assert_eq!(truncation.txids.is_null(), truncation.txids_count == 0);
+            let txids = |ptr: *const [u8; 32], count: usize| -> Vec<dashcore::Txid> {
+                if count == 0 {
+                    return Vec::new();
+                }
+                slice::from_raw_parts(ptr, count)
+                    .iter()
+                    .map(|raw| dashcore::Txid::from_byte_array(*raw))
+                    .collect()
+            };
+            host.seen.push(ChainTruncation {
+                height: truncation.height,
+                txids: txids(truncation.txids, truncation.txids_count),
+                unconfirmed_txids: txids(
+                    truncation.unconfirmed_txids,
+                    truncation.unconfirmed_txids_count,
+                ),
+                restored_outpoints: if truncation.restored_outpoints_count == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(
+                        truncation.restored_outpoints,
+                        truncation.restored_outpoints_count,
+                    )
+                    .iter()
+                    .map(|raw| dashcore::OutPoint {
+                        txid: dashcore::Txid::from_byte_array(raw.txid),
+                        vout: raw.vout,
+                    })
+                    .collect()
+                },
+            });
+            // One call each, and an empty one: a host may do either.
+            for txid in &host.removes {
+                on_removed(removed_context, txid, 1);
+            }
+            on_removed(removed_context, std::ptr::null(), 0);
+            host.follow_rc
+        }
+
+        fn callbacks(&mut self) -> PersistenceCallbacks {
+            PersistenceCallbacks {
+                context: std::ptr::from_mut(self).cast(),
+                on_changeset_begin_fn: Some(Self::begin),
+                on_changeset_end_fn: Some(Self::end),
+                on_store_fn: Some(Self::store),
+                ..Default::default()
+            }
+        }
+
+        fn persister(&mut self) -> FFIPersister {
+            FFIPersister::new_with_persistence_capabilities_and_extensions(
+                self.callbacks(),
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                PersistenceExtensionCallbacks {
+                    persist_chain_truncation: Some(Self::follow),
+                    ..Default::default()
+                },
+            )
+        }
+    }
+
+    fn fork_txid(byte: u8) -> dashcore::Txid {
+        dashcore::Txid::from_byte_array([byte; 32])
+    }
+
+    #[test]
+    fn should_have_the_host_follow_a_fork_in_a_round_of_its_own() {
+        let truncation = ChainTruncation {
+            height: 1_234,
+            txids: vec![fork_txid(1), fork_txid(2)],
+            unconfirmed_txids: vec![fork_txid(3)],
+            restored_outpoints: vec![dashcore::OutPoint {
+                txid: fork_txid(4),
+                vout: 7,
+            }],
+        };
+        let mut host = ForkHost {
+            // One the wallet named too, and one it could not name.
+            removes: vec![[1; 32], [9; 32]],
+            ..Default::default()
+        };
+        let persister = host.persister();
+
+        let removed = persister
+            .store_chain_truncation([42; 32], &truncation)
+            .expect("the host follows the fork");
+
+        // The wallet's own list is in the answer whether or not the host
+        // stored it.
+        assert_eq!(
+            removed,
+            Some(vec![fork_txid(1), fork_txid(2), fork_txid(9)])
+        );
+        assert_eq!(host.seen, vec![truncation]);
+        assert_eq!(host.calls, ["begin", "follow", "commit"]);
+    }
+
+    #[test]
+    fn should_hand_a_fork_without_lists_to_the_host_with_null_pointers() {
+        let truncation = ChainTruncation {
+            height: 5,
+            ..Default::default()
+        };
+        let mut host = ForkHost::default();
+        let persister = host.persister();
+
+        assert_eq!(
+            persister
+                .store_chain_truncation([42; 32], &truncation)
+                .expect("the host follows the fork"),
+            Some(Vec::new())
+        );
+        assert_eq!(host.seen, vec![truncation]);
+    }
+
+    /// Without the slot, the round pair or the declared atomic round the host
+    /// cannot follow a fork as one step, and no callback runs.
+    #[test]
+    fn should_call_nothing_for_a_fork_when_the_host_cannot_follow_it() {
+        let with_slot = PersistenceExtensionCallbacks {
+            persist_chain_truncation: Some(ForkHost::follow),
+            ..Default::default()
+        };
+        let mut host = ForkHost::default();
+        let cases = [
+            (
+                "no slot",
+                host.callbacks(),
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                PersistenceExtensionCallbacks::default(),
+            ),
+            (
+                "atomic rounds not declared",
+                host.callbacks(),
+                PersistenceCapabilities::NONE,
+                with_slot,
+            ),
+            (
+                "no begin callback",
+                PersistenceCallbacks {
+                    on_changeset_begin_fn: None,
+                    ..host.callbacks()
+                },
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                with_slot,
+            ),
+            (
+                "no end callback",
+                PersistenceCallbacks {
+                    on_changeset_end_fn: None,
+                    ..host.callbacks()
+                },
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                with_slot,
+            ),
+        ];
+        for (case, callbacks, declared, extensions) in cases {
+            let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                callbacks, declared, extensions,
+            );
+            let answer = persister.store_chain_truncation(
+                [42; 32],
+                &ChainTruncation {
+                    height: 5,
+                    txids: vec![fork_txid(1)],
+                    ..Default::default()
+                },
+            );
+            assert!(matches!(answer, Ok(None)), "{case}: {answer:?}");
+        }
+        assert!(host.calls.is_empty(), "{:?}", host.calls);
+    }
+
+    #[test]
+    fn should_report_a_fork_the_host_did_not_follow_with_the_hosts_own_classification() {
+        use PersistenceErrorKind::{Constraint, Fatal, Transient};
+        const TRANSIENT: i32 = PLATFORM_WALLET_PERSIST_RC_TRANSIENT;
+        const CONSTRAINT: i32 = PLATFORM_WALLET_PERSIST_RC_CONSTRAINT;
+
+        // Return codes of begin, the fork slot and end, the error they make,
+        // and the callbacks that ran.
+        let rolled_back: &[&str] = &["begin", "follow", "roll back"];
+        let committed: &[&str] = &["begin", "follow", "commit"];
+        let refused: &[&str] = &["begin"];
+        let cases = [
+            ((TRANSIENT, 0, 0), Transient, refused),
+            ((1, 0, 0), Fatal, refused),
+            ((0, TRANSIENT, 0), Transient, rolled_back),
+            ((0, CONSTRAINT, 0), Constraint, rolled_back),
+            ((0, 1, 0), Fatal, rolled_back),
+            // A rollback that failed leaves the round's state unknown.
+            ((0, TRANSIENT, TRANSIENT), Fatal, rolled_back),
+            ((0, 0, TRANSIENT), Transient, committed),
+            ((0, 0, CONSTRAINT), Constraint, committed),
+            ((0, 0, 1), Fatal, committed),
+        ];
+        for ((begin_rc, follow_rc, end_rc), kind, calls) in cases {
+            let case = format!("begin {begin_rc}, slot {follow_rc}, end {end_rc}");
+            let mut host = ForkHost {
+                begin_rc,
+                follow_rc,
+                end_rc,
+                removes: vec![[9; 32]],
+                ..Default::default()
+            };
+            let persister = host.persister();
+            let truncation = ChainTruncation {
+                height: 5,
+                ..Default::default()
+            };
+
+            let error = persister
+                .store_chain_truncation([42; 32], &truncation)
+                .expect_err(&case);
+            assert_eq!(error.kind(), Some(kind), "{case}");
+            assert_eq!(host.calls, calls, "{case}");
+
+            // The refused round is closed: the same fork can be offered again.
+            (host.begin_rc, host.follow_rc, host.end_rc) = (0, 0, 0);
+            assert_eq!(
+                persister
+                    .store_chain_truncation([42; 32], &truncation)
+                    .expect(&case),
+                Some(vec![fork_txid(9)]),
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn should_roundtrip_identity_recipients_and_fail_a_round_without_the_slot() {
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -15512,7 +15908,32 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_load_asset_lock_platform_address_recipients_fn
             ) + std::mem::size_of::<Option<LoadAssetLockPlatformAddressRecipientsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_chain_truncation_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_chain_truncation_fn
+            ) + std::mem::size_of::<Option<PersistChainTruncationFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
+        );
+        // It crosses by bare pointer, so a host reads it by these offsets.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            [
+                std::mem::offset_of!(ChainTruncationFFI, height),
+                std::mem::offset_of!(ChainTruncationFFI, txids),
+                std::mem::offset_of!(ChainTruncationFFI, txids_count),
+                std::mem::offset_of!(ChainTruncationFFI, unconfirmed_txids),
+                std::mem::offset_of!(ChainTruncationFFI, unconfirmed_txids_count),
+                std::mem::offset_of!(ChainTruncationFFI, restored_outpoints),
+                std::mem::offset_of!(ChainTruncationFFI, restored_outpoints_count),
+                std::mem::size_of::<ChainTruncationFFI>(),
+            ],
+            [0, 8, 16, 24, 32, 40, 48, 56]
         );
         assert_eq!(
             PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,

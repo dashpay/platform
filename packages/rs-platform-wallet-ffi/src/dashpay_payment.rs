@@ -78,6 +78,17 @@ impl From<PaymentDirection> for DashpayPaymentDirectionFFI {
     }
 }
 
+impl DashpayPaymentDirectionFFI {
+    /// The direction a stored discriminant names, if this build knows it.
+    pub(crate) fn from_raw(raw: u8) -> Option<PaymentDirection> {
+        match raw {
+            0 => Some(PaymentDirection::Sent),
+            1 => Some(PaymentDirection::Received),
+            _ => None,
+        }
+    }
+}
+
 /// Status of a DashPay payment on Core chain. Matches [`PaymentStatus`].
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +109,48 @@ impl From<PaymentStatus> for DashpayPaymentStatusFFI {
             PaymentStatus::Failed => DashpayPaymentStatusFFI::Failed,
         }
     }
+}
+
+impl DashpayPaymentStatusFFI {
+    /// The status a stored discriminant names, if this build knows it.
+    pub(crate) fn from_raw(raw: u8) -> Option<PaymentStatus> {
+        match raw {
+            0 => Some(PaymentStatus::Pending),
+            1 => Some(PaymentStatus::Confirmed),
+            2 => Some(PaymentStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// The status a host stores for a DashPay payment whose transaction a chain
+/// fork removed, given the raw direction and status it holds
+/// ([`PaymentEntry::unconfirm`]). A discriminant this build does not know
+/// leaves the status as it is.
+///
+/// Pure: it reads no wallet and takes no lock, so the host calls it from
+/// inside `on_persist_chain_truncation_fn`, where every call into the wallet
+/// manager is forbidden.
+#[no_mangle]
+pub extern "C" fn platform_wallet_dashpay_payment_status_after_fork(
+    direction_raw: u8,
+    status_raw: u8,
+) -> u8 {
+    let (Some(direction), Some(status)) = (
+        DashpayPaymentDirectionFFI::from_raw(direction_raw),
+        DashpayPaymentStatusFFI::from_raw(status_raw),
+    ) else {
+        return status_raw;
+    };
+    let mut payment = PaymentEntry {
+        counterparty_id: Identifier::default(),
+        amount_duffs: 0,
+        memo: None,
+        direction,
+        status,
+    };
+    payment.unconfirm();
+    DashpayPaymentStatusFFI::from(payment.status) as u8
 }
 
 /// One DashPay payment-history row forwarded to the host by the
@@ -447,5 +500,31 @@ mod tests {
         // Reset to the empty sentinel before the handle lookup failed.
         assert!(array.items.is_null());
         assert_eq!(array.count, 0);
+    }
+
+    /// A fork takes back only the confirmation of a sent payment. A stored
+    /// discriminant this build does not know stays as the host holds it.
+    #[test]
+    fn should_only_take_back_the_confirmation_of_a_sent_payment_after_a_fork() {
+        const SENT: u8 = DashpayPaymentDirectionFFI::Sent as u8;
+        const RECEIVED: u8 = DashpayPaymentDirectionFFI::Received as u8;
+        const PENDING: u8 = DashpayPaymentStatusFFI::Pending as u8;
+        const CONFIRMED: u8 = DashpayPaymentStatusFFI::Confirmed as u8;
+        const FAILED: u8 = DashpayPaymentStatusFFI::Failed as u8;
+        for (direction, status, after) in [
+            (SENT, CONFIRMED, PENDING),
+            (SENT, PENDING, PENDING),
+            (SENT, FAILED, FAILED),
+            (RECEIVED, CONFIRMED, CONFIRMED),
+            (RECEIVED, FAILED, FAILED),
+            (9, CONFIRMED, CONFIRMED),
+            (SENT, 9, 9),
+        ] {
+            assert_eq!(
+                platform_wallet_dashpay_payment_status_after_fork(direction, status),
+                after,
+                "direction {direction}, status {status}"
+            );
+        }
     }
 }
