@@ -499,7 +499,9 @@ pub trait BroadcastStateTransition {
     /// a contract moderation or a contract fee claim that a verified receipt proves refused,
     /// read from the proved block when the answer carried none; any other refusal is
     /// [`Error::StateTransitionResultUnconfirmed`], with the receipt the answer carried inside
-    /// ([`Error::refusal_receipt`]). Any other failure is returned as the wait ended with it.
+    /// ([`Error::refusal_receipt`]). Either way the refusal carries the state around the
+    /// receipt's block ([`Error::refusal_state_around_block`]) when the answer carried it beside
+    /// its receipt; a receipt read from the proved block comes alone, with no such state. Any other failure is returned as the wait ended with it.
     /// Every wait of this trait for an earlier send (`wait_for_response`,
     /// `wait_for_affected_state` and their forms) goes through this.
     async fn wait_for_outcome(
