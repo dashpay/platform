@@ -15,9 +15,11 @@ pub mod v1;
 /// prepays nothing.
 ///
 /// What a removal costs also grows with how many entries the tree it is removed from holds
-/// by then, which nobody knows when the tree is created. The schedule is sized for windows
-/// of tens to hundreds of groups; it is a price, not a bound on the work, which the limit of
-/// removals per block bounds (`max_time_range_ttl_drops_per_block`).
+/// by then, which nobody knows when the tree is created, and with the length of their
+/// values. The schedule is one flat price sized for a large window, a million groups of
+/// 32 byte values, so a write into a small window prepays more than its removal costs. It is
+/// a price, not a bound on the work, which the limit of removals per block bounds
+/// (`max_time_range_ttl_drops_per_block`).
 ///
 /// Every earlier schedule carries the same group; it is unread there, where expired windows
 /// are removed inside the writes that follow and nobody is charged for it.
