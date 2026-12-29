@@ -333,7 +333,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_managed
 /// `platform_wallet_search_dpns_names` — the call path the iOS
 /// `AddContactView` drives; distinct from the SDK-handle-scoped
 /// `QueriesNative.dpnsSearch`). Returns a JSON array of
-/// `{"label":…,"identityId":…hex}` rows; `limit == 0` means no limit.
+/// `{"label":…,"identityId":…hex}` rows; `limit == 0` takes the SDK's default
+/// (currently 10).
 /// Blocking (network). The Rust-owned results are freed here via
 /// `dpns_search_results_free`.
 #[no_mangle]

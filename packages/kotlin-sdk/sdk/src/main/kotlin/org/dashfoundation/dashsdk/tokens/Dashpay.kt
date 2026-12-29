@@ -918,7 +918,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Live DPNS prefix search against Platform (wallet-scoped — the call
      * path iOS `AddContactView` drives). Returns a JSON array string of
-     * `{"label":…,"identityId":…hex}`; [limit] 0 means no limit.
+     * `{"label":…,"identityId":…hex}`; [limit] 0 takes the SDK's default (currently 10).
      * Blocking network call; runs on IO.
      * ← Swift `ManagedPlatformWallet.searchDpnsNames(prefix:limit:)`.
      */

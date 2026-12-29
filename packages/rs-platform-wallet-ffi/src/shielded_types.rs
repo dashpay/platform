@@ -172,9 +172,11 @@ pub struct ShieldedShieldPreflightFFI {
     pub max_shieldable_credits: u64,
 }
 
-/// The most notes a `ShieldedSpendPlanFFI` carries: the transition's action cap
-/// (`max_shielded_transition_actions`) in every protocol version. Planning fails
-/// rather than shorten the list.
+/// The most notes a `ShieldedSpendPlanFFI` carries. This is the capacity of the
+/// C layout, not a protocol limit: it matches the transition's action cap
+/// (`max_shielded_transition_actions`) of every protocol version so far, and a
+/// version that raises the cap must raise it too, which changes the layout.
+/// Planning fails rather than shorten the list.
 pub const SHIELDED_SPEND_PLAN_MAX_NOTES: usize = 16;
 
 /// A shielded spend planned ahead of the spend
