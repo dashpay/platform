@@ -5210,6 +5210,33 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
+    fun shouldReplayASendThatSpendsACoinASweepReleased() = runTest {
+        seedCoinsToSend(coins = 2)
+        val takenCoin = makeOutpoint(sendFundingTxid, 0)
+        val releasedCoin = makeOutpoint(sendFundingTxid, 1)
+        val loser = ByteArray(32) { 99 }
+        val winner = ByteArray(32) { 98 }
+        recordSend(loser, takenCoin + releasedCoin, firstSeen = 1_700_000_100)
+        recordSend(winner, takenCoin, firstSeen = 1_700_000_200, context = 2, blockHeight = 101)
+        sweepRound(walletId, listOf(loser), winner, released = listOf(releasedCoin), winnerMinedHeight = 101)
+
+        val send = ByteArray(32) { 92 }
+        recordSend(send, releasedCoin, firstSeen = 1_700_000_300)
+
+        assertEquals(listOf(send.toHex()), replayedAfterRelaunch())
+    }
+
+    @Test
+    fun shouldReplayASendWithAnInputThatIsNotACoinOfTheWallet() = runTest {
+        seedCoinsToSend(coins = 1)
+        val foreignCoin = makeOutpoint(ByteArray(32) { 97 }, 0)
+        val send = ByteArray(32) { 92 }
+        recordSend(send, foreignCoin + makeOutpoint(sendFundingTxid, 0), firstSeen = 1_700_000_100)
+
+        assertEquals(listOf(send.toHex()), replayedAfterRelaunch())
+    }
+
+    @Test
     fun shouldLeaveOutAFinalizedAssetLockWhoseSpentCoinCouldNotBeMarked() = runTest {
         val faults = useFaultedDatabase("UPDATE txos SET isSpent = 1, lastUpdated = ? WHERE outpoint")
         seedCoinsToSend(coins = 1)
