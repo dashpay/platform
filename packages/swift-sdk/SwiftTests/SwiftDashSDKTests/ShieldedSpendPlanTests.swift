@@ -95,6 +95,17 @@ final class ShieldedSpendPlanTests: XCTestCase {
                 nullifiers: [Data(repeating: 1, count: 32), Data(repeating: 2, count: 32)]))
     }
 
+    func testShouldDecodeEveryNullifierOfAFullPlan() throws {
+        var ffi = ShieldedSpendPlanFFI()
+        ffi.note_count = 16
+        withUnsafeMutableBytes(of: &ffi.nullifiers) { raw in
+            for index in raw.indices { raw[index] = UInt8(index / 32 + 1) }
+        }
+        XCTAssertEqual(
+            try ShieldedSpendPlan(ffi: ffi).nullifiers,
+            (1...16).map { Data(repeating: UInt8($0), count: 32) })
+    }
+
     /// A withdrawal plan without its Core fee rate is refused before the FFI.
     func testShouldRequireTheCoreFeeRateOfAWithdrawalPlan() async {
         let manager = makeManager()

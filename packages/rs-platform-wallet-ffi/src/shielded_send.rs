@@ -5779,6 +5779,25 @@ mod tests {
     }
 
     #[test]
+    fn should_marshal_every_note_of_a_full_plan() {
+        let nullifiers: Vec<[u8; 32]> = (1..=SHIELDED_SPEND_PLAN_MAX_NOTES as u8)
+            .map(|byte| [byte; 32])
+            .collect();
+        let plan = ShieldedSpendPlan {
+            kind: ShieldedSpendKind::Transfer,
+            amount: 10,
+            recipient_amount: 10,
+            fee: 3,
+            total_input: 20,
+            nullifiers: nullifiers.clone(),
+            digest: [9; 32],
+        };
+        let ffi = ShieldedSpendPlanFFI::try_from(&plan).expect("fits");
+        assert_eq!(ffi.note_count as usize, SHIELDED_SPEND_PLAN_MAX_NOTES);
+        assert_eq!(ffi.nullifiers.to_vec(), nullifiers);
+    }
+
+    #[test]
     fn should_refuse_a_plan_with_more_notes_than_the_layout_holds() {
         let plan = ShieldedSpendPlan {
             kind: ShieldedSpendKind::Transfer,
