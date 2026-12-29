@@ -1303,6 +1303,7 @@ mod generations {
     use dpp::prelude::ConsensusValidationResult;
     use dpp::version::DefaultForPlatformVersion;
     use drive::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
+    use drive::state_transition_action::contract::contract_fee_claim::v0::ContractFeeShareClaimSettlement;
     use drive::state_transition_action::StateTransitionAction;
 
     /// Builds the action of `transition` against committed state by generation 0 or 1, with
@@ -1498,11 +1499,8 @@ mod generations {
             &BTreeMap::from([(setup.partner_a.id(), 300)])
         );
         assert_eq!(
-            action
-                .fee_share_settlement()
-                .expect("expected the claim of a holding")
-                .holding_after_claim,
-            held(3, 100)
+            action.fee_share_settlement(),
+            held(3, 100).map(ContractFeeShareClaimSettlement::Updated)
         );
     }
 }
