@@ -95,7 +95,7 @@ describe('Wallet-lib - functional', function suite() {
 
     it('populate balance with dash', async () => {
       const balanceBeforeTopUp = account.getTotalBalance();
-      const amountToTopUp = 20000;
+      const amountToTopUp = 2000000;
 
       await fundWallet(
         faucetWallet,
