@@ -66,6 +66,7 @@ swift-sdk:
 # The stored models, their frozen copies and fixtures, and the sources that the
 # scripts' own tests compile.
 swift-schema:
+  - .github/scripts/run-tests-parallel.py
   - packages/swift-sdk/scripts/**
   - packages/swift-sdk/run_tests.sh
   - packages/swift-sdk/schema-*.json

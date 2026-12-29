@@ -65,9 +65,9 @@ jobs:
         with:
           # Never the pull request's merge commit: the guard is trusted code.
           ref: ${{ github.event.pull_request.base.ref || github.ref }}
-          # Merge bases need history; blobs are fetched as the guard reads them.
+          # Merge bases need history. Only the trusted scripts run from disk.
           fetch-depth: 0
-          filter: blob:none
+          sparse-checkout: packages/swift-sdk/scripts
 
       - name: Set the guard status
         env:

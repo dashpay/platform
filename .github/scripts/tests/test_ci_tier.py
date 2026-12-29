@@ -349,6 +349,22 @@ class WiringTest(unittest.TestCase):
         self.assertNotIn("packages/platform-test-suite", FILTERS)
         self.assertTrue(FILTER_NAMES.isdisjoint({"legacy-js-sdk", "test-suite"}))
 
+    def test_should_run_the_swift_schema_suite_when_its_test_runner_changes(self):
+        inputs = FILTERS.split("\nswift-schema:\n", 1)[1].split("\n\n", 1)[0]
+        runner = ".github/scripts/run-tests-parallel.py"
+        self.assertIn(f"  - {runner}\n", inputs)
+        schema = block(WORKFLOW, "swift-sdk-frozen-schema")
+        self.assertIn(f"python3 {runner} packages/swift-sdk/scripts", schema)
+        self.assertIn("fetch-depth: 0", schema)
+        self.assertIn("freeze_schema_models.py --check", schema)
+        self.assertIn("historical_schema_fixture.py --check", schema)
+
+    def test_should_keep_the_swift_schema_guard_on_the_reviewed_base_with_history(self):
+        guard = (ROOT / ".github/workflows/swift-sdk-schema-freeze-guard.yml").read_text()
+        self.assertIn("ref: ${{ github.event.pull_request.base.ref || github.ref }}", guard)
+        self.assertIn("fetch-depth: 0", guard)
+        self.assertIn("sparse-checkout: packages/swift-sdk/scripts", guard)
+
     def test_should_start_jobs_for_a_change_to_the_planner(self):
         block = FILTERS.split("planner: &planner\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"- (\S+)", block), PLANNER)
