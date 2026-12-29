@@ -394,12 +394,12 @@ mod tests {
     use std::sync::Arc;
 
     use super::GuardedDispatch;
+    use crate::wallet::core::core_transaction_builder;
     use dashcore::{Address as DashAddress, Network, Transaction};
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::signer::Signer;
     use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-    use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
@@ -476,7 +476,7 @@ mod tests {
             ),
         };
 
-        let mut builder = TransactionBuilder::new()
+        let mut builder = core_transaction_builder()
             .set_current_height(current_height)
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_funding(managed_account, account);
@@ -516,7 +516,7 @@ mod tests {
         outputs: &[(DashAddress, u64)],
         signer: &WalletSigner,
     ) -> Result<SignedCoreTransaction, PlatformWalletError> {
-        let mut builder = TransactionBuilder::new();
+        let mut builder = core_transaction_builder();
         for (addr, amount) in outputs {
             builder = builder.add_output(addr, *amount);
         }
