@@ -147,10 +147,11 @@ use super::{
 /// * **The claim of a fee share holding** (not active): the contract fee claim `state` and
 ///   `transform_into_action`, 1 rather than 0, pay the signer of a claim of the owner pot of a
 ///   contract that declares fee shares what its own holding is owed, and nobody else: a signer
-///   without a holding is refused as not allowed (41113), one owed nothing as having nothing
-///   to claim (41112), and an amount that does not fit in 64 bits with
-///   `ContractFeeSharesAmountOverflowError` (41126), each with a fee. The once-per-epoch rule
-///   does not apply and the pot's last claim is neither read nor written. The moderators pot,
+///   without a holding is refused as not allowed (41113) and one owed nothing as having
+///   nothing to claim (41112), each with a fee. No amount is refused for its size: what was
+///   paid out and the index count the pot's whole life in 128 bits, and a sum that does not
+///   fit is corrupted state, an internal error. The once-per-epoch rule does not apply and
+///   the pot's last claim is neither read nor written. The moderators pot,
 ///   and the owner pot of a contract without fee shares, are claimed as in generation 0, with
 ///   the same reads billed. No protocol version admits a contract declaring fee shares, so on
 ///   a network generation 1 does what generation 0 does.

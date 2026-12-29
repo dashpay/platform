@@ -37,8 +37,9 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// which that proof carries once a recipient has claimed and generation 0 refused.
 /// `contract_moderation.verify_contract_fee_share_holding` is `Some(0)` (`None` in every
 /// earlier table): it verifies one identity's holding of a contract's fee shares, or that it
-/// holds none, which the proof of the claim of a holding shows. No protocol version admits a
-/// contract that declares fee shares, so no proof on a network is of one.
+/// holds none, for a caller that asks about a holding alone. The proof of a claim of an owner
+/// pot is read whole by the reader of that proof, not through it. No protocol version admits
+/// a contract that declares fee shares, so no proof on a network is of one.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
