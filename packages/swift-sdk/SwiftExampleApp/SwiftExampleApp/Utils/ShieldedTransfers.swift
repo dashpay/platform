@@ -54,7 +54,9 @@ struct ShieldedTransferNotRecorded: LocalizedError {
 /// form to check it, and the wallet does not refuse a second transfer to the
 /// same address. So no form of that wallet offers one, whichever screen opened
 /// it, until the user releases the first (`ReleasePaymentHoldButton`). Nothing
-/// else ends that: no sync, no balance and no restart of the app.
+/// else ends that: no sync, no balance and no restart of the app. Deleting the
+/// wallet does not either: added again from its phrase it has the same id, and
+/// the transfer may have gone through all the same.
 ///
 /// The app keeps the record itself. The wallet's own (`PersistentShieldedActivity`)
 /// settles by a sync, and so would end the hold without the user.
@@ -67,9 +69,7 @@ final class ShieldedTransfers: ObservableObject {
         directory: URL.applicationSupportDirectory.appending(path: "ShieldedTransfers", directoryHint: .isDirectory))
 
     private enum State {
-        /// The id tells the transfer from one that began after its wallet was deleted and
-        /// added again.
-        case running(UUID)
+        case running
         /// The failure holds its slot (`PaymentFailure.holdsSlot`). No record where it
         /// could not be read.
         case held(PaymentFailure, ShieldedTransferRecord?)
@@ -119,27 +119,21 @@ final class ShieldedTransfers: ObservableObject {
         leftOver.remove(walletId)
     }
 
-    /// Drops what is known of the wallet's transfer: it is over, released, or the wallet
-    /// was deleted. Throws where the file stays. That holds nothing in this run of the
-    /// app, and after a restart it costs the user one more release.
-    func forget(_ walletId: Data) throws {
+    /// Drops what is known of the wallet's transfer: it is over, or released. A file that
+    /// stays although this fails holds nothing in this run of the app, and after a restart
+    /// it costs the user one more release.
+    private func forget(_ walletId: Data) {
         states[walletId] = nil
         guard let file = recordURL(of: walletId), FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             try FileManager.default.removeItem(at: file)
         } catch {
             leftOver.insert(walletId)
-            throw error
         }
     }
 
     func isRunning(_ walletId: Data) -> Bool {
         if case .running? = states[walletId] { return true }
-        return false
-    }
-
-    private func isRunning(_ walletId: Data, as id: UUID) -> Bool {
-        if case .running(let running)? = states[walletId] { return running == id }
         return false
     }
 
@@ -160,7 +154,7 @@ final class ShieldedTransfers: ObservableObject {
     /// Runs `transfer`, described by `record`, as the only one of `walletId`. Returns
     /// false, without running it, while another one runs or may have gone through.
     /// Throws `ShieldedTransferNotRecorded`, without running it, where the record
-    /// cannot be kept. Nothing is kept of it where the wallet is deleted meanwhile.
+    /// cannot be kept.
     func run(
         _ record: ShieldedTransferRecord, from walletId: Data, _ transfer: () async throws -> Void
     ) async throws -> Bool {
@@ -177,14 +171,12 @@ final class ShieldedTransfers: ObservableObject {
         } catch {
             throw ShieldedTransferNotRecorded()
         }
-        let id = UUID()
-        states[walletId] = .running(id)
+        states[walletId] = .running
         do {
             try await transfer()
         } catch {
-            guard isRunning(walletId, as: id) else { throw error }
             guard let failure = PaymentFailure.ofPayment(error), failure.holdsSlot else {
-                try? forget(walletId)
+                forget(walletId)
                 throw error
             }
             var record = record
@@ -196,13 +188,13 @@ final class ShieldedTransfers: ObservableObject {
             states[walletId] = .held(failure, record)
             throw error
         }
-        if isRunning(walletId, as: id) { try? forget(walletId) }
+        forget(walletId)
         return true
     }
 
     /// The user checked the transfer that may have gone through.
     func release(_ walletId: Data) {
         guard failure(of: walletId) != nil else { return }
-        try? forget(walletId)
+        forget(walletId)
     }
 }

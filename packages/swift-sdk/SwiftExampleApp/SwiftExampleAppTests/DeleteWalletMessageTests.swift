@@ -27,30 +27,39 @@ final class DeleteWalletMessageTests: XCTestCase {
         }
     }
 
-    /// Rust lists none for it, and the record goes with the wallet.
-    func testShouldCountAShieldedTransferThatRunsOrMayHaveGoneThrough() async {
+    /// Rust lists none for it. Its record stays, as the wallet can be added again and pay
+    /// a second time, so the confirmation says that and never that it is removed. Also
+    /// where the pending operations could not be read.
+    func testShouldSayThatTheRecordOfAShieldedTransferStays() async {
         let walletId = Data(repeating: 1, count: 32)
         let transfers = ShieldedTransfers()
-        func message(_ listed: Int?, of walletId: Data) -> String {
-            WalletInfoView.deleteWalletMessage(
-                openPendingOperations: listed, shieldedTransferOf: walletId, in: transfers)
-        }
-        func assertCounted(_ state: String) {
-            for (listed, said) in [(0, "1 pending operation "), (2, "3 pending operations ")] {
-                let message = message(listed, of: walletId)
-                XCTAssertTrue(message.contains(said), "\(state): \(message)")
-                XCTAssertTrue(message.contains("may already have executed or may still execute"), message)
+        func assertSaid(_ isSaid: Bool, of walletId: Data, _ state: String) {
+            for (listed, operations) in [(0, nil), (2, "has 2 pending operations "), (nil, "could not be read")]
+                as [(Int?, String?)] {
+                let message = WalletInfoView.deleteWalletMessage(
+                    openPendingOperations: listed, shieldedTransferOf: walletId, in: transfers)
+                XCTAssertEqual(message.contains("shielded transfer"), isSaid, "\(state): \(message)")
+                XCTAssertEqual(
+                    message.contains("This device keeps its amount, recipient and time: if you add the wallet "
+                        + "again, it sends no other shielded transfer until you release this one."), isSaid, state)
+                if let operations {
+                    XCTAssertTrue(message.contains(operations), message)
+                } else {
+                    XCTAssertFalse(message.contains("only removes the records"), message)
+                }
             }
-            XCTAssertFalse(message(0, of: Data(repeating: 2, count: 32)).contains("pending operation"), state)
         }
-        XCTAssertFalse(message(0, of: walletId).contains("pending operation"))
+        assertSaid(false, of: walletId, "none")
 
         let record = ShieldedTransferRecord(credits: 1, recipient: "bob", address: "tdash1x", startedAt: .now)
         _ = try? await transfers.run(record, from: walletId) {
-            assertCounted("running")
+            assertSaid(true, of: walletId, "running")
             throw PlatformWalletError.walletOperation("x", payment: .maybeSent)
         }
-        assertCounted("held")
+        assertSaid(true, of: walletId, "held")
+        assertSaid(false, of: Data(repeating: 2, count: 32), "another wallet")
+        transfers.release(walletId)
+        assertSaid(false, of: walletId, "released")
     }
 
     func testShouldKeepTheWarningWhenThePendingOperationsCouldNotBeRead() {

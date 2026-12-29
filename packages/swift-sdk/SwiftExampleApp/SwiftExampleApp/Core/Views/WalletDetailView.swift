@@ -454,29 +454,35 @@ struct WalletInfoView: View {
 
     /// The Delete Wallet confirmation. With open pending operations it also
     /// says that deleting only removes their records. Rust lists no shielded
-    /// transfer among them, so the one of `walletId` that runs or that may have
-    /// gone through (`ShieldedTransfers`) counts beside them.
+    /// transfer among them, and the record of the one of `walletId` that runs or
+    /// that may have gone through stays (`ShieldedTransfers`), so it says that apart.
     static func deleteWalletMessage(
-        openPendingOperations listed: Int?,
+        openPendingOperations: Int?,
         shieldedTransferOf walletId: Data? = nil, in transfers: ShieldedTransfers = .shared
     ) -> String {
-        let hasShieldedTransfer = walletId.map { !transfers.permitsTransfer(from: $0) } ?? false
-        let openPendingOperations = listed.map { $0 + (hasShieldedTransfer ? 1 : 0) }
-        let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
-        if openPendingOperations == 0 { return base }
-        let subject: String
-        switch openPendingOperations {
-        case nil:
-            // Not listed is not none: the warning stays.
-            subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
-        case 1:
-            subject = "This wallet has 1 pending operation whose outcome is not known. It"
-        case let count?:
-            subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+        var message = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
+        if openPendingOperations != 0 {
+            let subject: String
+            switch openPendingOperations {
+            case nil:
+                // Not listed is not none: the warning stays.
+                subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
+            case 1:
+                subject = "This wallet has 1 pending operation whose outcome is not known. It"
+            case let count?:
+                subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+            }
+            message += "\n\n" + subject + " may already have executed or may still execute. "
+                + "Deleting the wallet does not cancel anything: it only removes the records, and the "
+                + "wallet stops looking for the outcome."
         }
-        return base + "\n\n" + subject + " may already have executed or may still execute. "
-            + "Deleting the wallet does not cancel anything: it only removes the records, and the "
-            + "wallet stops looking for the outcome."
+        if let walletId, !transfers.permitsTransfer(from: walletId) {
+            message += "\n\nA shielded transfer of this wallet may already have gone through or may still do "
+                + "so. Deleting the wallet does not cancel it. This device keeps its amount, recipient and "
+                + "time: if you add the wallet again, it sends no other shielded transfer until you release "
+                + "this one."
+        }
+        return message
     }
     @State private var isDeleting = false
 
@@ -1138,15 +1144,8 @@ struct WalletInfoView: View {
                 "Wallet deleted, but its Max transfer markers were not removed: \(error.localizedDescription)"
             )
         }
-        // App-side too, and it names who was paid.
-        do {
-            try ShieldedTransfers.shared.forget(walletId)
-        } catch {
-            SDKLogger.error(
-                "Wallet deleted, but the record of its shielded transfer was not removed: "
-                    + error.localizedDescription
-            )
-        }
+        // The record of a shielded transfer that may have gone through stays, as the
+        // confirmation said: a re-imported wallet could pay a second time.
 
         await MainActor.run {
             isDeleting = false
