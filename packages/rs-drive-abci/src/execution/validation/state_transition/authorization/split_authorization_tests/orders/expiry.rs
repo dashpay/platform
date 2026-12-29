@@ -236,8 +236,9 @@ async fn should_count_what_documents_create_that_expires() {
     // for the text with its entries, and an entry of the queue.
     assert_eq!(own.trees, 3 * (6 + 1));
     let levels = 3 * 3 * u64::from(costs().index_level_written);
-    let trees = own.trees * u64::from(costs().expiring_tree);
-    assert!(own.total() >= levels + trees, "{own:?}");
+    assert!(own.in_its_own_block() >= levels, "{own:?}");
+    // The note itself stays, so later blocks only remove the windows.
+    assert_eq!(own.later, own.trees * u64::from(costs().expiring_tree));
     add_notes(&p, &contract, 0..60, who.identity.id());
     assert_eq!(run_cost(&p, &one), own);
 

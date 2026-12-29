@@ -686,6 +686,10 @@ pub struct SystemLimits {
     /// create more, so this only keeps a batch from creating many times as much. `None` before
     /// protocol version 18.
     pub max_expiring_trees_per_transition: Option<u32>,
+    /// The most of those trees and entries that a state transition may create to run in every block
+    /// which has room for a long one. One that creates more runs only in each fourth of these blocks,
+    /// so that late blocks can remove as much as comes. `None` before protocol version 18.
+    pub max_expiring_trees_in_each_long_turn: Option<u32>,
     /// Minimum time to live, in seconds, a document type may declare with its `ttl`
     /// keyword, enforced when a contract is registered or updated (full validation only,
     /// like `max_document_ttl_seconds`). A document the cleanup deletes before its writer

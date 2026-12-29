@@ -261,6 +261,7 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     late_time_range_ttl_window_ms: None,      // read only from protocol version 18
     max_time_range_ttl_contract_loads_per_block: None, // read only from protocol version 18
     max_expiring_trees_per_transition: None,  // read only from protocol version 18
+    max_expiring_trees_in_each_long_turn: None, // read only from protocol version 18
     min_document_ttl_seconds: Some(3_600),    // document ttl (new in v14): one hour
     max_document_ttl_seconds: Some(31_536_000), // document ttl (new in v14): one year of 365 days
     max_document_expirations_per_block: 128, // document ttl (new in v14): expired documents deleted per block

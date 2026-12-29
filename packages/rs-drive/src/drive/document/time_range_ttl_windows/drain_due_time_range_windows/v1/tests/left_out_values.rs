@@ -225,10 +225,12 @@ fn check_some_types(seed: u64) -> ([u64; 4], BTreeSet<String>) {
             counted += levels.written;
             allowed += IndexLevels::of_new_document(&contract, document_type, None).written;
 
-            // Once it expires it weighs no more than it counted, with its drawn value too.
+            // Once it expires it weighs no more than counted when these values came, whether with a new
+            // document or a change, and with its drawn value too.
             let mut stored = note.properties().clone();
             stored.insert("drawn".to_string(), Value::U64(1));
-            assert!(own_levels(document_type, Some(&stored)) <= levels.written);
+            let weight = |values| own_levels(document_type, Some(values));
+            assert!(weight(&stored) <= weight(&sent));
             assert!(levels.written <= document_type_weighted_index_levels(document_type));
         }
     }

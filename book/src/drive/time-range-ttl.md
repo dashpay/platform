@@ -184,12 +184,14 @@ removal and the order of the drain stay as above. What differs:
   (`add_time_range_ttl_write_operations` 1), and what goes with a window is
   read from its trees. For entries from before, which hold nothing, a block
   loads four contracts at most and leaves the rest to the next one.
-- **256 in a block** (`max_time_range_ttl_drops_per_block`), and up to 1,024
+- **256 in a block** (`max_time_range_ttl_drops_per_block`), and up to 512
   (`max_time_range_ttl_drops_per_late_block`) while the oldest window has
   been expired for more than ten minutes (`late_time_range_ttl_window_ms`).
 - **Whoever creates counts the removal**: each tree under a TTL'd grid that a
-  document can create, and each queue entry, counts 400 microseconds towards
-  the time of its block (`OrderCosts::expiring_tree`). A `sys.random` value
+  document can create, and each queue entry, counts 600 microseconds towards
+  the room that its order has (`OrderCosts::expiring_tree`). Later blocks take
+  that time, so it does not count towards the 8 seconds that a transition may
+  take itself. A `sys.random` value
   that such an index holds counts too, as the next block files the document
   anew under it.
 - **A limit for one state transition**: all its items together may create
@@ -198,11 +200,15 @@ removal and the order of the drain stay as above. What differs:
   mempool (`StateTransitionMaxExpiringTreesExceededError`, 10605), and a
   block leaves it out.
 - **Turns**: a transition that takes nearly all the time of an order or more
-  runs only in blocks whose height is divisible by 8.
+  runs only in blocks whose height is divisible by 8. One that may create more
+  than 900 trees and entries (`max_expiring_trees_in_each_long_turn`) runs only
+  where the height is divisible by 32.
 
 So blocks remove at least as much as anybody can create: an order that is
-full of documents creates at most about 280, and with a largest one in each
-eighth block fewer than 1,024.
+full of documents creates fewer than 256, and all that 32 heights can bring,
+with one transition that creates 5,316 and three that create 900, is less than
+32 late blocks remove. A test derives this from the constants
+(`should_remove_what_expires_as_fast_as_it_can_come`).
 
 After the commit Drive flushes GroveDB before the storage of dropped trees is
 freed, when that would take longer than the flush (`clean_up_dropped_trees`

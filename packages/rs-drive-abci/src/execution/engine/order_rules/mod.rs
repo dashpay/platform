@@ -177,6 +177,8 @@ pub(crate) enum Length {
         cost_us: u64,
         /// The most that one of the usual kind may cost.
         usual_us: u64,
+        /// Whether it creates so much that expires that it has fewer turns than others.
+        has_many_trees: bool,
     },
     /// None has, as all others would have to wait for it.
     TooLong {
@@ -367,7 +369,8 @@ fn unknown_version(method: &str, version: Option<u16>) -> Error {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    pub(crate) use super::run_cost::{load_of, RunCost};
+    pub(crate) use super::run_cost::{load_of, usual_limit, RunCost};
+    pub(crate) use super::v0::KEPT_SHARE;
     use super::*;
     use crate::abci::check_tx;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;

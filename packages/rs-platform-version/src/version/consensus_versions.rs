@@ -125,6 +125,9 @@ pub struct OrderCosts {
     /// Each tree that a document may create in a window that expires, and each entry of such a window
     /// in the queue: what it takes a later block to remove it, with the cleanup of its storage.
     pub expiring_tree: u32,
+    /// A document that a transition writes and that expires, and each of its index levels, those that
+    /// the draw of a value writes included: what it takes a later block to delete it.
+    pub expiring_weight: u32,
     /// A transition that registers or changes a contract.
     pub contract: u32,
     /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile, and what

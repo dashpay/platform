@@ -46,6 +46,8 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 ///    version 16, but fewer in one block, more when they are late, and all in one batch
 ///    (`DRIVE_VERSION_V13`, `SYSTEM_LIMITS_V8`). Whoever creates what will expire counts the time of
 ///    its removal, and one state transition creates no more than one document can (`OrderCosts`).
+/// 7. **Expired documents go in smaller parts too** (`SYSTEM_LIMITS_V8`), and whoever writes one
+///    counts the time of its deletion (`OrderCosts`).
 pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_18,
     drive: DRIVE_VERSION_V13, // changed: the block schedule (note 1), marks of blocks and anchors by time (note 4), expired time windows (note 6)
@@ -55,7 +57,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
         withdrawal_constants: DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V4, // changed: withdrawals are pooled by time (note 4)
         ..PLATFORM_V17.drive_abci
     },
-    system_limits: SYSTEM_LIMITS_V8, // changed: what goes of expired time windows, and what may come (note 6)
+    system_limits: SYSTEM_LIMITS_V8, // changed: what goes of expired time windows and documents, and what may come (notes 6 and 7)
     // changed: blocks ordered ahead (note 3)
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 5,
@@ -108,7 +110,8 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 passes_of_a_deletion: 3,
                 group_member: 60,
                 claimed_epoch: 110,
-                expiring_tree: 400,
+                expiring_tree: 600,
+                expiring_weight: 600,
                 contract: 20_000,
                 contract_kilobyte: 2_000,
                 contract_unpacked_kilobyte: 600,

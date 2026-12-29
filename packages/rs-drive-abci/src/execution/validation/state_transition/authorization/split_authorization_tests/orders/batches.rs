@@ -144,6 +144,43 @@ async fn signed_with(who: &Sender, items: Vec<BatchedTransition>, increase: u16)
     batch.serialize_to_bytes().unwrap()
 }
 
+/// The replacement of the first one, with the same words.
+async fn replacement(contract: &DataContract, who: &Sender) -> Vec<u8> {
+    let mut document = wide_note(contract, who, 1);
+    document.set_revision(Some(2));
+    let replace = BatchTransition::new_document_replacement_transition_from_document(
+        document,
+        contract.document_type_for_name("note").unwrap(),
+        &who.critical_key,
+        1,
+        0,
+        None,
+        &who.signer,
+        PlatformVersion::latest(),
+        None,
+    );
+    replace.await.unwrap().serialize_to_bytes().unwrap()
+}
+
+/// The first one, as a block wrote it.
+fn store(p: &Platform, contract: &DataContract, who: &Sender) {
+    let mut document = wide_note(contract, who, 1);
+    document.set_created_at(Some(1_000_000));
+    let info = DocumentAndContractInfo {
+        owned_document_info: OwnedDocumentInfo {
+            document_info: DocumentInfo::DocumentRefInfo((&document, None)),
+            owner_id: Some(who.identity.id().to_buffer()),
+        },
+        contract,
+        document_type: contract.document_type_for_name("note").unwrap(),
+    };
+    let block = BlockInfo::default_with_time(1_000_000);
+    let version = PlatformVersion::latest();
+    p.drive
+        .add_document_for_contract(info, false, block, true, None, version)
+        .unwrap();
+}
+
 /// The creation of so many of these at once.
 async fn wide_notes(contract: &DataContract, who: &Sender, count: u8) -> Vec<u8> {
     let mut items = Vec::new();
@@ -198,7 +235,7 @@ async fn should_refuse_documents_that_expire_faster_than_blocks_delete_them() {
     let mut p = platform();
     ready(&mut p, PlatformVersion::latest());
     // Ten levels in each window, and the document itself.
-    let contract = with_indexes(&p, 2, 20, false, true);
+    let contract = with_indexes(&p, 2, 7, false, true);
     let who = sender(&mut p, 45, dash_to_credits!(50.0));
     let (two, three) = (
         wide_notes(&contract, &who, 2).await,
@@ -207,8 +244,8 @@ async fn should_refuse_documents_that_expire_faster_than_blocks_delete_them() {
     let limits = &PlatformVersion::latest().system_limits;
     let most = limits.max_document_expiration_weight_per_block.into();
     let weights = [&two, &three].map(|batch| run_cost(&p, batch).weight);
-    assert_eq!(weights, [802, 1_203]);
-    let said = StateTransitionMaxExpiringWeightExceededError::new(1_203, most);
+    assert_eq!(weights, [282, 423]);
+    let said = StateTransitionMaxExpiringWeightExceededError::new(423, most);
     let said = ConsensusError::from(said);
     let info = said.response_info_with_item_index(None, PlatformVersion::latest());
     assert_eq!(check_transaction(&p, &two, false), (0, FOR_FEW_ORDERS));
@@ -233,6 +270,123 @@ async fn should_refuse_documents_that_expire_faster_than_blocks_delete_them() {
         let one = wide_notes(&contract, &who, count).await;
         assert_eq!(run_cost(&p, &one).weight, 0);
     }
+}
+
+/// What it takes later blocks to delete a document counts whenever one is written, and not for how long
+/// that itself takes.
+#[tokio::test]
+async fn should_count_the_deletion_of_a_document_that_expires() {
+    let count = async |ttl: bool| {
+        let mut p = platform();
+        let who = sender(&mut p, 45, dash_to_credits!(50.0));
+        let contract = with_indexes(&p, 2, 7, false, ttl);
+        let create = wide_notes(&contract, &who, 1).await;
+        let replace = replacement(&contract, &who).await;
+        let change = ContractUserModerationTransitionV0 {
+            data_contract_id: contract.id(),
+            action: ContractUserModerationAction::ChangeDocumentFields {
+                document_type_name: "note".to_string(),
+                document_id: Identifier::from([7; 32]),
+                fields: Default::default(),
+                reason: Default::default(),
+            },
+            ..Default::default()
+        };
+        let change = StateTransition::from(ContractUserModerationTransition::V0(change));
+        let change = change.serialize_to_bytes().unwrap();
+        [create, replace, change].map(|one| run_cost(&p, &one))
+    };
+    let (stays, expires) = (count(false).await, count(true).await);
+    let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
+    for (stays, expires) in stays.into_iter().zip(expires) {
+        // Seven windows of two indexes with ten levels each, and the document.
+        assert_eq!(
+            (stays.later, expires.later),
+            (0, 141 * u64::from(costs.expiring_weight))
+        );
+        assert_eq!(stays.in_its_own_block(), expires.in_its_own_block());
+        assert_eq!(
+            expires.with_later_blocks(),
+            expires.in_its_own_block() + expires.later
+        );
+    }
+}
+
+/// A type from before there was a limit can have documents that take later blocks longer to remove than a
+/// transition may take. Whoever wrote one can still replace it.
+#[tokio::test]
+async fn should_replace_the_largest_document_of_an_older_type() {
+    let mut p = platform();
+    ready(&mut p, PlatformVersion::latest());
+    let contract = with_indexes(&p, 10, 24, true, true);
+    let who = sender(&mut p, 45, dash_to_credits!(50.0));
+    let version = PlatformVersion::latest();
+    store(&p, &contract, &who);
+    let replace = replacement(&contract, &who).await;
+    let (own, longest) = (
+        run_cost(&p, &replace),
+        version.consensus.ordering.unwrap().costs.longest,
+    );
+    assert_eq!((own.trees, own.weight), (5_040, 0));
+    assert!(own.in_its_own_block() <= longest.into(), "{own:?}");
+    assert!(own.with_later_blocks() > longest.into(), "{own:?}");
+    assert_eq!(check_transaction(&p, &replace, false), (0, FOR_FEW_ORDERS));
+    let turn = next_long_turn(&p);
+    let chosen = choose_for(&p, turn, ENDLESS, &[&replace], EarlierOrders::default());
+    assert_eq!(chosen, [0]);
+    let order = order_of(&mut p, &[replace]);
+    let order = in_turn(&p, order);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert_eq!(kept(&built), [0]);
+    assert_eq!(built.tx_results[0].code, 0, "{:?}", built.tx_results[0]);
+}
+
+/// Those that create many trees which expire have only each fourth turn of those that take long, and
+/// others go meanwhile.
+#[tokio::test]
+async fn should_give_fewer_turns_to_what_creates_many_trees() {
+    let mut p = platform();
+    ready(&mut p, PlatformVersion::latest());
+    let contract = wide(&p, 1, true);
+    let who = sender(&mut p, 45, dash_to_credits!(50.0));
+    let other = sender(&mut p, 60, dash_to_credits!(50.0));
+    let many = wide_notes(&contract, &who, 2).await;
+    let few = wide_notes(&contract, &other, 1).await;
+    let version = PlatformVersion::latest();
+    let own = [&many, &few].map(|one| run_cost(&p, one));
+    assert_eq!(own.map(|own| own.trees), [1_008, 504]);
+    assert_eq!(own.map(|own| own.has_many_trees(version)), [true, false]);
+    for one in [&many, &few] {
+        assert_eq!(check_transaction(&p, one, false), (0, FOR_FEW_ORDERS));
+    }
+    let waiting = [&many[..], &few[..]];
+    let turn = next_long_turn(&p);
+    for (height, expected) in [
+        (turn, vec![0]),
+        (turn + 1, vec![]),
+        (turn + 8, vec![1]),
+        (turn + 16, vec![1]),
+        (turn + 24, vec![1]),
+        (turn + 32, vec![0]),
+    ] {
+        let chosen = choose_for(&p, height, ENDLESS, &waiting, EarlierOrders::default());
+        assert_eq!(chosen, expected, "{height}");
+    }
+
+    // Whoever orders it earlier, no block runs it, and nobody is to blame.
+    let ordered = [many, few];
+    let order = order_of(&mut p, &ordered);
+    let height = turn - 8;
+    fast_forward_to_block(&p, 1_003_000, height - 1, 42, 0, false);
+    let order = RequestProcessProposal {
+        height: height as i64,
+        ..order
+    };
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert_eq!(kept(&built), [1]);
+    assert_eq!(crowded_out_at(&p, height, &ordered, &[1]), [0]);
 }
 
 /// A block that left one out without a reason counts against it, as with all others.
@@ -376,7 +530,9 @@ async fn should_give_batches_of_several_items_a_part_of_an_order_while_others_wa
     let picked = picks(&p, &all, &[], &[]);
     let (of_batches, of_payments) = picked.split_at(batches.len());
     let taken = batches.iter().zip(of_batches).filter(|(_, one)| **one);
-    let taken: u64 = taken.map(|(one, _)| run_cost(&p, one).total()).sum();
+    let taken: u64 = taken
+        .map(|(one, _)| run_cost(&p, one).with_later_blocks())
+        .sum();
     assert!(taken <= cost_limit() / 3, "{taken}");
     let left = count(of_payments);
     assert!(left < alone && left >= alone * 3 / 5, "{left} of {alone}");
@@ -423,10 +579,13 @@ async fn should_refuse_a_batch_that_takes_too_long_only_by_the_sum() {
     );
     let (own, all) = (run_cost(&p, &one), run_cost(&p, &ten));
     assert_eq!((own.trees, all.trees), (0, 0));
-    assert!(own.total() < u64::from(costs.longest) / 8, "{own:?}");
+    assert!(
+        own.in_its_own_block() < u64::from(costs.longest) / 8,
+        "{own:?}"
+    );
     assert!(all.is_too_long(&costs), "{all:?}");
     assert_eq!(check_transaction(&p, &one, false), (0, FOR_FEW_ORDERS));
-    let said = StateTransitionTakesTooLongError::new(all.total(), costs.longest.into());
+    let said = StateTransitionTakesTooLongError::new(all.in_its_own_block(), costs.longest.into());
     let said = ConsensusError::from(said);
     let info = said.response_info_with_item_index(None, PlatformVersion::latest());
     assert_eq!(refusal(&p, &ten), (said.code(), info.unwrap()));
@@ -675,7 +834,7 @@ async fn should_take_a_large_batch_into_few_orders_while_others_wait() {
     let large = signed(&who, items).await;
     let own = run_cost(&p, &large);
     assert!(
-        !own.is_long(&costs) && own.total() > cost_limit() / 3,
+        !own.is_long(&costs) && own.with_later_blocks() > cost_limit() / 3,
         "{own:?}"
     );
     assert_eq!(check_transaction(&p, &large, false), (0, 0));

@@ -1,6 +1,7 @@
 //! Orders of blocks: what goes into one, whether to vote for it, and the block that comes of it.
 
 mod batches;
+mod deletions;
 mod expiry;
 
 use super::proposals::{finalize, prepare, process_at, ready};
@@ -1146,7 +1147,7 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     };
     let too_long = replace(11, named.len()).await;
     let own = run_cost(&p, &too_long);
-    let most = own.total();
+    let most = own.in_its_own_block();
     assert!(most > costs.longest.into(), "{own:?}");
     // What it counts and what it may, in the error.
     let said = StateTransitionTakesTooLongError::new(most, costs.longest.into());
@@ -1224,7 +1225,10 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     ];
     for (what, transaction) in ways_out {
         let own = run_cost(&p, &transaction);
-        assert!(own.total() <= costs.longest.into(), "{what}: {own:?}");
+        assert!(
+            own.in_its_own_block() <= costs.longest.into(),
+            "{what}: {own:?}"
+        );
     }
 }
 
@@ -1788,7 +1792,7 @@ async fn should_order_few_top_ups_that_the_locked_coins_do_not_pay_for() {
                 .costs
                 .limit,
         );
-        let own = run_cost(&p, &offered[0]).total();
+        let own = run_cost(&p, &offered[0]).with_later_blocks();
         let most = match most {
             Most::AnOrder => limit / own,
             Most::AShare => limit / 8 / own,
@@ -2146,7 +2150,7 @@ async fn should_run_no_more_documents_of_an_order_than_there_is_time_for() {
         notes.push(indexed_note(&contract, &who, 1).await.1);
     }
     let own = run_cost(&p, &notes[0]);
-    let fitting = (cost_limit() / own.total()) as usize;
+    let fitting = (cost_limit() / own.with_later_blocks()) as usize;
     assert!(
         own.read > 0 && fitting > 1 && fitting < notes.len(),
         "{own:?}"
@@ -2228,7 +2232,7 @@ async fn should_run_one_document_of_an_order_that_takes_longer_than_an_order_may
             .await
             .transaction,
     );
-    assert!(run_cost(&p, &all[0]).total() > cost_limit());
+    assert!(run_cost(&p, &all[0]).with_later_blocks() > cost_limit());
     // In a block whose turn it is not, none runs, whoever ordered it, and nobody is to blame.
     let order = order_of(&mut p, &all);
     let app = ConsensusAbciApplication::new(&p.platform);
@@ -2501,7 +2505,7 @@ async fn should_run_nothing_that_takes_longer_than_all_can_wait() {
             .costs
             .longest,
     );
-    assert!(run_cost(&p, &all).total() > longest);
+    assert!(run_cost(&p, &all).in_its_own_block() > longest);
     let code = ConsensusError::from(StateTransitionTakesTooLongError::new(2, 1)).code();
     for is_again in [false, true] {
         assert_eq!(check_transaction(&p, &all, is_again).0, code);
@@ -2511,13 +2515,13 @@ async fn should_run_nothing_that_takes_longer_than_all_can_wait() {
     let (mut few, mut more) = (Vec::new(), all.clone());
     for count in (10..32).rev() {
         few = order_of_vouchers(&contract, &who, count).await;
-        if run_cost(&p, &few).total() <= longest {
+        if run_cost(&p, &few).in_its_own_block() <= longest {
             break;
         }
         more = few.clone();
     }
-    assert!(run_cost(&p, &few).total() <= longest);
-    assert!(run_cost(&p, &more).total() > longest);
+    assert!(run_cost(&p, &few).in_its_own_block() <= longest);
+    assert!(run_cost(&p, &more).in_its_own_block() > longest);
     assert_eq!(check_transaction(&p, &few, false), (0, FOR_FEW_ORDERS));
     assert_eq!(check_transaction(&p, &more, false).0, code);
 
@@ -2635,10 +2639,11 @@ async fn long_ones(count: u64) -> (Platform, DataContract, Vec<Vec<u8>>) {
     (p, contract, long)
 }
 
-/// The first height from here on whose order may have one of these.
+/// The first height from here on whose order may have any one of these, however many trees it creates that
+/// expire.
 fn next_long_turn(p: &Platform) -> u64 {
     let last = p.state.load().last_committed_block_height();
-    (last / 8 + 1) * 8
+    (last / 32 + 1) * 32
 }
 
 const ENDLESS: Few = Few {
