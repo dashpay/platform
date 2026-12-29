@@ -5159,18 +5159,18 @@ class PlatformWalletPersistenceHandlerTest {
         val otherWallet = ByteArray(32) { 9 }
         seedWalletWithAddress(otherWallet, "yOtherWalletAddr", xpubFill = 31)
         val otherWalletsCoin = makeOutpoint(ByteArray(32) { 96 }, 0)
-        db.txoDao().upsert(
-            TxoEntity(
-                outpoint = otherWalletsCoin, vout = 0, amount = 1, address = "yOtherWalletAddr",
-                walletId = otherWallet, supersededByTxid = ByteArray(32) { 98 },
-            ),
-        )
         val lostCoin = makeOutpoint(sendFundingTxid, 0)
         val keptCoin = makeOutpoint(sendFundingTxid, 1)
         val loser = ByteArray(32) { 99 }
         val winner = ByteArray(32) { 98 }
         val foreignCoin = makeOutpoint(ByteArray(32) { 97 }, 0)
         recordSend(loser, lostCoin + keptCoin + foreignCoin + otherWalletsCoin, firstSeen = 1_700_000_100)
+        db.txoDao().upsert(
+            TxoEntity(
+                outpoint = otherWalletsCoin, vout = 0, amount = 1, address = "yOtherWalletAddr",
+                walletId = otherWallet, spendingTxid = loser,
+            ),
+        )
         // Paid from the coin an old build handed back at a restart.
         recordSend(winner, lostCoin, firstSeen = 1_700_000_200, context = 2, blockHeight = 101)
 
@@ -5185,24 +5185,30 @@ class PlatformWalletPersistenceHandlerTest {
         val kept = rows.getValue(keptCoin.toHex())
         assertEquals(loser.toHex(), kept.spendingTxid.toHex())
         assertEquals(0 to 0, kept.spenderContext to kept.spenderBlockHeight)
-        assertEquals(0, lost.supersededByTxid.size + kept.supersededByTxid.size)
     }
 
+    /** A sweep stamps every coin of the loser that did not come free, also one the winner did not spend. */
     @Test
-    fun shouldHandOverTheWinnerOfASweepOnlyForTheCoinItTook() = runTest {
-        seedCoinsToSend(coins = 2)
-        val takenCoin = makeOutpoint(sendFundingTxid, 0)
-        val releasedCoin = makeOutpoint(sendFundingTxid, 1)
+    fun shouldNotNameTheWinnerOfASweepForACoinThatASurvivingSendClaims() = runTest {
+        seedCoinsToSend(coins = 3)
+        val (takenCoin, sharedCoin, ownCoin) = List(3) { makeOutpoint(sendFundingTxid, it) }
         val loser = ByteArray(32) { 99 }
         val winner = ByteArray(32) { 98 }
-        recordSend(loser, takenCoin + releasedCoin, firstSeen = 1_700_000_100)
-        recordSend(winner, takenCoin, firstSeen = 1_700_000_200, context = 2, blockHeight = 101)
-        sweepRound(walletId, listOf(loser), winner, released = listOf(releasedCoin), winnerMinedHeight = 101)
-        recordSend(ByteArray(32) { 92 }, takenCoin + releasedCoin, firstSeen = 1_700_000_300)
+        val survivor = ByteArray(32) { 92 }
+        recordSend(loser, takenCoin + sharedCoin, firstSeen = 1_700_000_100)
+        recordSend(survivor, sharedCoin + ownCoin, firstSeen = 1_700_000_200)
+        recordSend(winner, takenCoin, firstSeen = 1_700_000_300, context = 2, blockHeight = 101)
+        sweepRound(walletId, listOf(loser), winner, released = emptyList(), winnerMinedHeight = 101)
+        assertEquals(winner.toHex(), db.txoDao().getByOutpoint(sharedCoin)!!.supersededByTxid!!.toHex())
 
-        val rows = newHandler().onLoadWalletList().single().unconfirmedInputCoins.associateBy { it.outpoint.toHex() }
-        assertEquals(winner.toHex(), rows.getValue(takenCoin.toHex()).supersededByTxid.toHex())
-        assertEquals(0, rows.getValue(releasedCoin.toHex()).supersededByTxid.size)
+        val restored = newHandler().onLoadWalletList().single()
+        assertEquals(listOf(survivor.toHex()), restored.unconfirmedOutgoingTxRecords.map { it.txid.toHex() })
+        assertEquals(
+            setOf(sharedCoin, ownCoin).associate { it.toHex() to (survivor.toHex() to 0) },
+            restored.unconfirmedInputCoins.associate {
+                it.outpoint.toHex() to (it.spendingTxid.toHex() to it.spenderContext)
+            },
+        )
     }
 
     @Test

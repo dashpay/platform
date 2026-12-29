@@ -3,20 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dashcore::{OutPoint, Transaction, Txid};
+use key_wallet::managed_account::managed_account_ref::ManagedAccountRefMut;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
 use super::stored_coin::StoredParentState;
+use crate::changeset::ClientWalletStartState;
 use crate::wallet::asset_lock::tracked::TrackedAssetLock;
 
-/// What a store records about a coin of the wallet that an unconfirmed transaction spends.
+/// The spender that a store links to a coin of the wallet, for a coin that an unconfirmed
+/// transaction spends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoredInputCoin {
     /// The coin.
     pub outpoint: OutPoint,
-    /// The transaction the store links as the coin's spender, and what the row of that
-    /// transaction says.
-    pub spender: Option<(Txid, StoredParentState)>,
-    /// The transaction that took the coin when the wallet dropped another spender of it.
-    pub superseded_by: Option<Txid>,
+    /// The linked spender.
+    pub spender: Txid,
+    /// What the store's row of `spender` says.
+    pub spender_state: StoredParentState,
 }
 
 /// Why a transaction can never confirm.
@@ -38,7 +41,13 @@ pub enum CannotConfirm {
 ///
 /// This only finds evidence against a transaction. An input without a row in `coins`, such as
 /// one of another wallet, is none, so a host that hands over no coins gets an empty answer.
-pub fn transactions_that_cannot_confirm<'a>(
+///
+/// The winner that a sweep recorded on a coin is none either, and is not read on purpose. A store
+/// marks every coin with it that did not come free, also one that the winner did not spend and
+/// another unconfirmed transaction still claims: that transaction can confirm. A coin that such a
+/// winner did spend without being its linked spender is missed. Replaying a dead send then is
+/// the smaller harm.
+fn transactions_that_cannot_confirm<'a>(
     unconfirmed: impl IntoIterator<Item = &'a Transaction>,
     coins: &[StoredInputCoin],
     asset_locks: impl IntoIterator<Item = &'a TrackedAssetLock>,
@@ -48,16 +57,13 @@ pub fn transactions_that_cannot_confirm<'a>(
         .filter(|lock| lock.status.is_accepted_by_core())
         .map(|lock| lock.out_point.txid)
         .collect();
-    let holders: BTreeMap<OutPoint, Vec<Txid>> = coins
+    let final_spenders: BTreeMap<OutPoint, Txid> = coins
         .iter()
-        .map(|coin| {
-            let final_spender = coin.spender.and_then(|(txid, state)| {
-                (state != StoredParentState::Unconfirmed || accepted_locks.contains(&txid))
-                    .then_some(txid)
-            });
-            let holders = coin.superseded_by.into_iter().chain(final_spender);
-            (coin.outpoint, holders.collect())
+        .filter(|coin| {
+            coin.spender_state != StoredParentState::Unconfirmed
+                || accepted_locks.contains(&coin.spender)
         })
+        .map(|coin| (coin.outpoint, coin.spender))
         .collect();
 
     let mut lost = BTreeMap::new();
@@ -67,10 +73,7 @@ pub fn transactions_that_cannot_confirm<'a>(
         for input in &transaction.input {
             let coin = input.previous_output;
             children.entry(coin.txid).or_default().push(txid);
-            let rival = holders
-                .get(&coin)
-                .and_then(|holders| holders.iter().find(|holder| **holder != txid));
-            if let Some(by) = rival {
+            if let Some(by) = final_spenders.get(&coin).filter(|by| **by != txid) {
                 lost.insert(txid, CannotConfirm::CoinHeld { coin, by: *by });
             }
         }
@@ -86,6 +89,61 @@ pub fn transactions_that_cannot_confirm<'a>(
         }
     }
     lost
+}
+
+/// What [`leave_out_transactions_that_cannot_confirm`] found and left out.
+#[derive(Debug)]
+pub struct LeftOut {
+    /// Every transaction that can never confirm, a send to replay or not.
+    pub cannot_confirm: BTreeMap<Txid, CannotConfirm>,
+    /// How many of the sends to replay were such a transaction.
+    pub sends: usize,
+    /// How many of the wallet's coins such a transaction created.
+    pub coins: usize,
+}
+
+/// Take the transactions that can never confirm out of a wallet decoded from a store: the sends out
+/// of the list to replay, because replaying one would hold its other coins for good, and the coins
+/// that such a transaction created out of the wallet and its balances. The store keeps its rows.
+///
+/// `related` are the wallet's unconfirmed transactions that are not to be replayed, and `coins`
+/// the wallet's coins that these and the sends spend. Without `coins` nothing changes.
+///
+/// A coin that the store has as confirmed or InstantSend-locked stays. Its row is ahead of the row
+/// of its transaction then, and that transaction is not unconfirmed.
+pub fn leave_out_transactions_that_cannot_confirm(
+    state: &mut ClientWalletStartState,
+    related: &[Transaction],
+    coins: &[StoredInputCoin],
+) -> LeftOut {
+    let sends = &mut state.unconfirmed_outgoing_txs;
+    let cannot_confirm = transactions_that_cannot_confirm(
+        sends.iter().chain(related),
+        coins,
+        state.unused_asset_locks.values().flat_map(BTreeMap::values),
+    );
+    let offered = sends.len();
+    sends.retain(|send| !cannot_confirm.contains_key(&send.txid()));
+    let mut left_out = LeftOut {
+        sends: offered - sends.len(),
+        coins: 0,
+        cannot_confirm,
+    };
+    for account in state.wallet_info.accounts.all_accounts_mut() {
+        if let ManagedAccountRefMut::Funds(account) = account {
+            let held = account.utxos.len();
+            account.utxos.retain(|outpoint, coin| {
+                coin.is_confirmed
+                    || coin.is_instantlocked
+                    || !left_out.cannot_confirm.contains_key(&outpoint.txid)
+            });
+            left_out.coins += held - account.utxos.len();
+        }
+    }
+    if left_out.coins != 0 {
+        state.wallet_info.update_balance();
+    }
+    left_out
 }
 
 #[cfg(test)]
@@ -122,16 +180,8 @@ mod tests {
     fn linked(outpoint: OutPoint, spender: Txid, state: StoredParentState) -> StoredInputCoin {
         StoredInputCoin {
             outpoint,
-            spender: Some((spender, state)),
-            superseded_by: None,
-        }
-    }
-
-    fn stamped(outpoint: OutPoint, winner: Txid) -> StoredInputCoin {
-        StoredInputCoin {
-            outpoint,
-            spender: None,
-            superseded_by: Some(winner),
+            spender,
+            spender_state: state,
         }
     }
 
@@ -184,29 +234,18 @@ mod tests {
         }
     }
 
+    /// `rival` and `send` both want coin 2, and only `rival` lost a coin to a final transaction.
     #[test]
-    fn should_find_a_send_whose_coin_a_dropped_rivals_winner_took() {
-        let send = spending(&[coin(1)]);
-        assert_eq!(
-            verdict(&[&send], &[stamped(coin(1), txid(9))]),
-            BTreeMap::from([(
-                send.txid(),
-                CannotConfirm::CoinHeld {
-                    coin: coin(1),
-                    by: txid(9)
-                }
-            )])
-        );
-    }
-
-    #[test]
-    fn should_find_the_winner_of_a_coin_the_send_itself_is_linked_to() {
-        let send = spending(&[coin(1)]);
-        let coins = [StoredInputCoin {
-            superseded_by: Some(txid(9)),
-            ..linked(coin(1), send.txid(), StoredParentState::InstantLocked)
-        }];
-        assert!(verdict(&[&send], &coins).contains_key(&send.txid()));
+    fn should_keep_a_send_that_shares_a_coin_with_a_lost_one() {
+        let rival = spending(&[coin(1), coin(2)]);
+        let send = spending(&[coin(2), coin(3)]);
+        let coins = [
+            linked(coin(1), txid(9), StoredParentState::InBlock { height: 101 }),
+            linked(coin(2), send.txid(), StoredParentState::Unconfirmed),
+            linked(coin(3), send.txid(), StoredParentState::Unconfirmed),
+        ];
+        let lost = verdict(&[&rival, &send], &coins);
+        assert_eq!(lost.keys().collect::<Vec<_>>(), [&rival.txid()]);
     }
 
     #[test]
@@ -214,7 +253,7 @@ mod tests {
         let send = spending(&[coin(1), coin(2)]);
         let coins = [
             linked(coin(1), send.txid(), StoredParentState::InstantLocked),
-            stamped(coin(2), send.txid()),
+            linked(coin(2), send.txid(), StoredParentState::Unconfirmed),
         ];
         assert_eq!(verdict(&[&send], &coins), BTreeMap::new());
     }

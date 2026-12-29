@@ -5024,10 +5024,9 @@ fn build_unconfirmed_input_coin(
 ) -> Result<UnconfirmedInputCoinFFI, jni::errors::Error> {
     Ok(UnconfirmedInputCoinFFI {
         outpoint: read_bytes_field_fixed::<36>(env, holder, "outpoint")?,
-        spending_txid: read_optional_id32_field(env, holder, "spendingTxid")?,
+        spending_txid: read_bytes_field_fixed::<32>(env, holder, "spendingTxid")?,
         spender_context: env.get_field(holder, "spenderContext", "I")?.i()? as u32,
         spender_block_height: env.get_field(holder, "spenderBlockHeight", "I")?.i()? as u32,
-        superseded_by_txid: read_optional_id32_field(env, holder, "supersededByTxid")?,
     })
 }
 
@@ -7080,7 +7079,7 @@ mod tests {
             ),
             (
                 "UnconfirmedInputCoinData",
-                5,
+                4,
                 "build_unconfirmed_input_coin",
             ),
         ] {
@@ -7143,13 +7142,11 @@ mod tests {
             let lost = send(&[coin(2), coin(3)], 30_000);
             let dropped = send(&[coin(4)], 20_000);
             let built_on_dropped = send(&[OutPoint::new(dropped.txid(), 0)], 10_000);
-            let winner = [9; 32];
-            let row = |coin: OutPoint| UnconfirmedInputCoinFFI {
+            let taken = |coin: OutPoint| UnconfirmedInputCoinFFI {
                 outpoint: outpoint_to_bytes(&coin),
-                spending_txid: [0; 32],
-                spender_context: 0,
-                spender_block_height: 0,
-                superseded_by_txid: [0; 32],
+                spending_txid: [9; 32],
+                spender_context: 2, // in a block
+                spender_block_height: 101,
             };
             let staged = |tx: &Transaction| UnconfirmedTxRecordStaged {
                 entry: UnconfirmedOutgoingTxRecordFFI {
@@ -7178,19 +7175,13 @@ mod tests {
                 unconfirmed_related_tx_records: vec![staged(&dropped)],
                 unconfirmed_input_coins: vec![
                     UnconfirmedInputCoinFFI {
+                        outpoint: outpoint_to_bytes(&coin(2)),
                         spending_txid: *lost.txid().as_byte_array(),
-                        ..row(coin(2))
+                        spender_context: 0,
+                        spender_block_height: 0,
                     },
-                    UnconfirmedInputCoinFFI {
-                        spending_txid: winner,
-                        spender_context: 2, // in a block
-                        spender_block_height: 101,
-                        ..row(coin(3))
-                    },
-                    UnconfirmedInputCoinFFI {
-                        superseded_by_txid: winner,
-                        ..row(coin(4))
-                    },
+                    taken(coin(3)),
+                    taken(coin(4)),
                 ],
                 provider_special_txs: Vec::new(),
                 last_applied_chain_lock: Vec::new(),

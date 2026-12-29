@@ -21,14 +21,12 @@ internal const val ACCOUNT_OWNS_TXO =
         "OR (txos.accountId IS NULL AND COALESCE(txos.coreAddressId, txos.address) IN " +
         "(SELECT address FROM core_addresses WHERE accountId = :accountId))))"
 
-/** Who spent a coin, as far as the store knows: [TxoDao.getClaims]. */
+/** A coin's linked spender and what its `transactions` row says: [TxoDao.getClaims]. */
 class TxoClaim(
     val outpoint: ByteArray,
-    val spendingTxid: ByteArray?,
-    /** `transactions.context` of the spender, null when nothing is linked. */
-    val spenderContext: Int?,
-    val spenderBlockHeight: Int?,
-    val supersededByTxid: ByteArray?,
+    val spendingTxid: ByteArray,
+    val spenderContext: Int,
+    val spenderBlockHeight: Int,
 )
 
 /**
@@ -130,16 +128,15 @@ interface TxoDao {
     suspend fun getByOutpoints(outpoints: List<ByteArray>): List<TxoEntity>
 
     /**
-     * The coins of the wallet among [outpoints] that a transaction has
-     * claimed, by a link or by a sweep's stamp. Chunked by the caller like
-     * [getByOutpoints].
+     * The coins of the wallet among [outpoints] that have a linked spender.
+     * A sweep's stamp alone is no claim: the winner it names need not have
+     * spent the coin. Chunked by the caller like [getByOutpoints].
      */
     @Query(
         "SELECT txos.outpoint, txos.spendingTxid, spender.context AS spenderContext, " +
-            "spender.blockHeight AS spenderBlockHeight, txos.supersededByTxid " +
-            "FROM txos LEFT JOIN transactions spender ON spender.txid = txos.spendingTxid " +
-            "WHERE txos.outpoint IN (:outpoints) AND txos.walletId = :walletId " +
-            "AND (txos.spendingTxid IS NOT NULL OR txos.supersededByTxid IS NOT NULL)",
+            "spender.blockHeight AS spenderBlockHeight " +
+            "FROM txos JOIN transactions spender ON spender.txid = txos.spendingTxid " +
+            "WHERE txos.outpoint IN (:outpoints) AND txos.walletId = :walletId",
     )
     suspend fun getClaims(walletId: ByteArray, outpoints: List<ByteArray>): List<TxoClaim>
 

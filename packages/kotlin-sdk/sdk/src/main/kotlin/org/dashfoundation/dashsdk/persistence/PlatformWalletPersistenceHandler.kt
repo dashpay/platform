@@ -6029,10 +6029,9 @@ class PlatformWalletPersistenceHandler(
             .map {
                 UnconfirmedInputCoinData(
                     outpoint = it.outpoint,
-                    spendingTxid = it.spendingTxid ?: ByteArray(0),
-                    spenderContext = it.spenderContext ?: 0,
-                    spenderBlockHeight = it.spenderBlockHeight ?: 0,
-                    supersededByTxid = it.supersededByTxid ?: ByteArray(0),
+                    spendingTxid = it.spendingTxid,
+                    spenderContext = it.spenderContext,
+                    spenderBlockHeight = it.spenderBlockHeight,
                 )
             }
             .toTypedArray()

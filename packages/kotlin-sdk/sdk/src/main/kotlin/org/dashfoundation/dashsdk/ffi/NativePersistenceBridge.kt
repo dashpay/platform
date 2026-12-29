@@ -1783,21 +1783,19 @@ class UnconfirmedOutgoingTxRecordData(
 )
 
 /**
- * The store's row for one coin an unconfirmed transaction spends — mirror of
- * `UnconfirmedInputCoinFFI`. The values are the row's own; Rust decides what
- * they mean for the transaction.
+ * The spender the store links to one coin that an unconfirmed transaction
+ * spends — mirror of `UnconfirmedInputCoinFFI`. The values are the row's own;
+ * Rust decides what they mean for the transaction.
  */
 class UnconfirmedInputCoinData(
     /** 36 bytes: txid (wire order) + vout LE. */
     @JvmField val outpoint: ByteArray,
-    /** The transaction linked as the coin's spender, wire order; empty when none. */
+    /** The transaction linked as the coin's spender, wire order. */
     @JvmField val spendingTxid: ByteArray,
-    /** That transaction's stored context, as in [UtxoRestoreData.parentContext]; 0 when it has no row. */
+    /** That transaction's stored context, as in [UtxoRestoreData.parentContext]. */
     @JvmField val spenderContext: Int,
     /** That transaction's stored block height; 0 when none. */
     @JvmField val spenderBlockHeight: Int,
-    /** The winner a sweep recorded for the coin, wire order; empty when none. */
-    @JvmField val supersededByTxid: ByteArray,
 )
 
 /**

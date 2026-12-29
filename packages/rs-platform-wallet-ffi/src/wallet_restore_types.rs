@@ -638,24 +638,21 @@ pub struct UnconfirmedOutgoingTxRecordFFI {
     pub first_seen: u64,
 }
 
-/// What the host's store records about one coin of the wallet that an
-/// unconfirmed transaction spends. Hosts copy the rows as they are; the load
-/// decides what they mean for the transaction.
+/// The spender that the host's store links to one coin of the wallet, for a
+/// coin that an unconfirmed transaction spends. Hosts copy the rows as they
+/// are; the load decides what they mean for the transaction. A coin with no
+/// linked spender has no entry, whatever winner a sweep recorded for it.
 #[repr(C)]
 pub struct UnconfirmedInputCoinFFI {
     /// Raw txid bytes followed by a little-endian vout.
     pub outpoint: [u8; 36],
-    /// Wire-order txid of the transaction linked as the coin's spender; zeros
-    /// when there is none.
+    /// Wire-order txid of the transaction linked as the coin's spender.
     pub spending_txid: [u8; 32],
     /// The store's context for that spender, in the
-    /// `TransactionRecordFFI.context` encoding; `0` when it has no row.
+    /// `TransactionRecordFFI.context` encoding.
     pub spender_context: u32,
     /// The store's block height for that spender; `0` when it has none.
     pub spender_block_height: u32,
-    /// Wire-order txid of the winner a sweep recorded for the coin; zeros when
-    /// there is none.
-    pub superseded_by_txid: [u8; 32],
 }
 
 /// Per-wallet entry returned by `on_load_wallet_list_fn`.
@@ -793,15 +790,15 @@ pub struct WalletRestoreEntryFFI {
     /// The wallet's other unconfirmed transactions whose bytes the host has,
     /// in any order: received ones, sends no unspent coin names any more and
     /// the funding transactions of asset locks. They are never replayed. The
-    /// load reads them to find the sends built on one that can never confirm.
+    /// load reads them to find those that can never confirm.
     /// Same ownership as `unconfirmed_outgoing_tx_records`; `null` / `0` when
     /// there are none.
     pub unconfirmed_related_tx_records: *const UnconfirmedOutgoingTxRecordFFI,
     pub unconfirmed_related_tx_records_count: usize,
     /// The host's rows for the wallet's coins that the transactions of the two
-    /// arrays spend. A send whose coin a final transaction has is not
-    /// replayed. `null` / `0` leaves every offered send in, which is also what
-    /// a host gets that does not hand the rows over.
+    /// arrays spend. A transaction whose coin a final transaction has is not
+    /// replayed, and the coins it created are not loaded. With `null` / `0`
+    /// every offered send is replayed and every coin loaded.
     pub unconfirmed_input_coins: *const UnconfirmedInputCoinFFI,
     pub unconfirmed_input_coins_count: usize,
 }
