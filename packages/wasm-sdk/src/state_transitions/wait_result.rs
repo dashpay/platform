@@ -319,6 +319,32 @@ impl BatchRefusalWasm {
         .map(Into::into)
     }
 
+    /// The verified state of the batch's keys around the block of `receipt`, when the wait's
+    /// answer carried it beside that receipt: `before` at the block before and `after` at that
+    /// block, each in the shape of a wait's `stateBeforeBlock.verified`, as
+    /// `WasmSdkError.refusalStateAroundBlock` is for any other refusal. It shows what the block
+    /// changed in those keys, the other transitions of that block included; the cost of the
+    /// batch alone is `receipt.gasUsed`. `undefined` without a receipt and when the answer
+    /// carried no pair. Converted for JavaScript when read.
+    #[wasm_bindgen(getter = stateAroundBlock)]
+    pub fn state_around_block(&self) -> Result<Option<RefusalStateAroundBlockWasm>, WasmSdkError> {
+        self.state_around_block_as_returned()
+            .cloned()
+            .map(RefusalStateAroundBlockWasm::try_from)
+            .transpose()
+    }
+
+    /// The state around the block as the SDK returned it with the refusal.
+    pub(crate) fn state_around_block_as_returned(&self) -> Option<&RefusalStateAroundBlock> {
+        match self.0.as_ref() {
+            BatchError::Refused(refusal) => refusal.state_around_block.as_deref(),
+            BatchError::MissingDetail {
+                state_around_block, ..
+            } => state_around_block.as_deref(),
+            _ => None,
+        }
+    }
+
     #[wasm_bindgen(getter = provedIncludedPaid)]
     pub fn proved_included_paid(&self) -> bool {
         match self.0.as_ref() {
@@ -659,12 +685,14 @@ mod tests {
                     error,
                     item_index: Some(4),
                     receipt,
+                    state_around_block: None,
                 })),
                 None => BatchError::MissingDetail {
                     code: 10,
                     message: "node hint".into(),
                     item_index: Some(4),
                     receipt,
+                    state_around_block: None,
                 },
             })
         };
@@ -702,5 +730,96 @@ mod tests {
         });
         assert_eq!(reserve.kind(), "InsufficientBalance");
         assert_eq!((reserve.required(), reserve.found()), (Some(42), Some(7)));
+    }
+
+    /// A refused batch's keys at block `height`, as one side of its pair is read.
+    fn batch_side_at(height: u64) -> StateBeforeBlock {
+        StateBeforeBlock {
+            state: StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+                items: vec![],
+                batch_entries: vec![],
+            }),
+            owner_balance: Some(height * 100),
+            metadata: ResponseMetadata {
+                height,
+                ..Default::default()
+            },
+            proof: Default::default(),
+        }
+    }
+
+    fn batch_pair() -> RefusalStateAroundBlock {
+        RefusalStateAroundBlock {
+            before: batch_side_at(41),
+            after: batch_side_at(42),
+        }
+    }
+
+    /// A refused batch's error keeps the state around its receipt's block, in both refusal
+    /// forms, as the SDK returned it; a refusal without one has none.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_the_state_around_a_refused_batchs_block_beside_its_receipt() {
+        let with_pair = |cause: Option<_>, pair: Option<RefusalStateAroundBlock>| {
+            let state_around_block = pair.map(Box::new);
+            BatchErrorWasm::from(match cause {
+                Some(error) => BatchError::Refused(Box::new(BatchRefusal {
+                    error,
+                    item_index: None,
+                    receipt: Some(receipt(9)),
+                    state_around_block,
+                })),
+                None => BatchError::MissingDetail {
+                    code: 9,
+                    message: "node hint".into(),
+                    item_index: None,
+                    receipt: Some(receipt(9)),
+                    state_around_block,
+                },
+            })
+        };
+        for cause in [None, Some(BatchDocumentEraseError::new(1).into())] {
+            let refusal = with_pair(cause.clone(), Some(batch_pair()))
+                .refusal()
+                .unwrap();
+            assert_eq!(
+                refusal.state_around_block_as_returned(),
+                Some(&batch_pair())
+            );
+            assert_eq!(refusal.receipt().unwrap().code, 9);
+
+            let without = with_pair(cause, None).refusal().unwrap();
+            assert!(without.state_around_block_as_returned().is_none());
+            assert!(without.state_around_block().unwrap().is_none());
+        }
+        // The error JavaScript gets keeps the batch error that holds it
+        let error = WasmSdkError::from(BatchError::Refused(Box::new(BatchRefusal {
+            error: BatchDocumentEraseError::new(1).into(),
+            item_index: None,
+            receipt: Some(receipt(9)),
+            state_around_block: Some(Box::new(batch_pair())),
+        })));
+        let refusal = error.batch_error().unwrap().refusal().unwrap();
+        assert_eq!(
+            refusal.state_around_block_as_returned(),
+            Some(&batch_pair())
+        );
+    }
+
+    /// Read from JavaScript, a refused batch's pair has both sides with their blocks.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn should_hand_javascript_both_sides_of_a_refused_batchs_block() {
+        let refusal = BatchErrorWasm::from(BatchError::Refused(Box::new(BatchRefusal {
+            error: BatchDocumentEraseError::new(1).into(),
+            item_index: None,
+            receipt: Some(receipt(9)),
+            state_around_block: Some(Box::new(batch_pair())),
+        })))
+        .refusal()
+        .unwrap();
+        let state = refusal.state_around_block().unwrap().expect("the pair");
+        assert_eq!(state.before.metadata.height(), 41);
+        assert_eq!(state.after.metadata.height(), 42);
     }
 }

@@ -383,7 +383,8 @@ transitions of that block included; the cost of the refusal alone is
 state before the block, the network runs a protocol version before 16, or the
 node did not prove it), which is an ordinary answer; a pair that does not
 verify fails the whole answer instead. Like the receipt, it settles nothing:
-read `isResultUnconfirmed` first.
+read `isResultUnconfirmed` first. A batch intent's refusal carries its pair in
+`batchError.refusal.stateAroundBlock`, beside `batchError.refusal.receipt`.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can
