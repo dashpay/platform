@@ -21,7 +21,7 @@ mod action_fee_tests {
     };
     use crate::test::helpers::state_mutation_guard::assert_check_tx_valid_at_all_levels;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult::{
-        PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
+        InternalError, PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
     };
     use dpp::balances::credits::MAX_CREDITS;
     use dpp::block::epoch::Epoch;
@@ -43,6 +43,7 @@ mod action_fee_tests {
     };
     use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
     use dpp::data_contract::DataContract;
+    use dpp::document::property_names::PRICE;
     use dpp::document::Document;
     use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -89,8 +90,8 @@ mod action_fee_tests {
         document_type_name: &str,
         action_fees: Value,
         moderated: bool,
+        platform_version: &PlatformVersion,
     ) {
-        let platform_version = PlatformVersion::latest();
         if moderated {
             contract.set_config(contract.config().clone().with_moderation(Some(
                 ContractModerationConfig {
@@ -164,7 +165,15 @@ mod action_fee_tests {
             user_credits,
             user_gold,
             user_key_budget,
-            move |contract| declare_action_fees(contract, "card", card_action_fees(pricing), true),
+            move |contract| {
+                declare_action_fees(
+                    contract,
+                    "card",
+                    card_action_fees(pricing),
+                    true,
+                    PlatformVersion::latest(),
+                )
+            },
         )
     }
 
@@ -849,6 +858,7 @@ mod action_fee_tests {
                 "create": {"owner": OWNER_PART, "moderators": MODERATORS_PART + 1},
             }),
             true,
+            setup.platform_version,
         );
         raised.increment_version();
         setup
@@ -1103,6 +1113,7 @@ mod action_fee_tests {
                 "purchase": {"owner": PURCHASE_FEE},
             }),
             false,
+            platform_version,
         );
         platform
             .drive
@@ -1344,13 +1355,23 @@ mod action_fee_tests {
         })
     }
 
-    /// The card game of the sponsorship tests with a card `seller` created and put up for
-    /// sale, committed so that check tx sees it, and the card as a purchase of it carries it.
-    /// A purchase charges `purchase_fee` to whoever pays the gas, and its token cost offers
-    /// that the contract owner pays it.
+    /// `card_priced_at` with a price of `CARD_PRICE`, at the latest protocol version
     async fn card_for_sale(seller: Seller, purchase_fee: Value) -> (Sponsorship, Document) {
+        card_priced_at(CARD_PRICE, seller, purchase_fee, PlatformVersion::latest()).await
+    }
+
+    /// The card game of the sponsorship tests, on a chain running `platform_version`, with a
+    /// card `seller` created and priced at `price`, committed so that check tx sees it, and the
+    /// card as a purchase of it carries it. A purchase charges `purchase_fee` to whoever pays the
+    /// gas, and its token cost offers that the contract owner pays it.
+    async fn card_priced_at(
+        price: Credits,
+        seller: Seller,
+        purchase_fee: Value,
+        platform_version: &'static PlatformVersion,
+    ) -> (Sponsorship, Document) {
         let setup = Sponsorship::build_customized(
-            PlatformVersion::latest(),
+            platform_version,
             GasFeesPaidBy::DocumentOwner,
             false,
             dash_to_credits!(0.1),
@@ -1372,7 +1393,7 @@ mod action_fee_tests {
                     .expect("expected the purchase token cost to be set")
                     .set_value("gasFeesPaidBy", offered.into())
                     .expect("expected to offer that the contract owner pays the gas");
-                declare_action_fees(contract, "card", purchase_fee, true);
+                declare_action_fees(contract, "card", purchase_fee, true, platform_version);
             },
         );
         let (seller, seller_key, seller_signer) = match seller {
@@ -1415,7 +1436,7 @@ mod action_fee_tests {
         let price_update = BatchTransition::new_document_update_price_transition_from_document(
             card.clone(),
             card_type,
-            CARD_PRICE,
+            price,
             seller_key,
             3,
             0,
@@ -1466,6 +1487,7 @@ mod action_fee_tests {
                 "pricing": "fixed", "purchase": {"owner": action},
             }),
             false,
+            v,
         );
         platform
             .drive
@@ -1688,17 +1710,19 @@ mod action_fee_tests {
             setup,
             card,
             (&setup.user, &setup.user_key, &setup.user_signer),
+            CARD_PRICE,
             requested,
         )
         .await
     }
 
-    /// `buyer`'s purchase of `card`, with their first identity contract nonce, asking
-    /// `requested` for the gas
+    /// `buyer`'s purchase of `card` for `price`, with their first identity contract nonce,
+    /// asking `requested` for the gas
     async fn purchase_by(
         setup: &Sponsorship,
         card: Document,
         (buyer, buyer_key, buyer_signer): (&Identity, &IdentityPublicKey, &SimpleSigner),
+        price: Credits,
         requested: GasFeesPaidBy,
     ) -> StateTransition {
         let card_type = setup
@@ -1709,7 +1733,7 @@ mod action_fee_tests {
             card,
             card_type,
             buyer.id(),
-            CARD_PRICE,
+            price,
             buyer_key,
             2,
             0,
@@ -1857,6 +1881,7 @@ mod action_fee_tests {
             &setup,
             card,
             (&buyer, &buyer_key, &buyer_signer),
+            CARD_PRICE,
             GasFeesPaidBy::PreferContractOwner,
         )
         .await;
@@ -1968,6 +1993,237 @@ mod action_fee_tests {
         assert_eq!(pots(&setup, &tx), (0, 0));
     }
 
+    /// A purchase for 0 credits of `card` by a third party who asks the contract owner to pay the
+    /// gas, and that buyer
+    async fn sponsored_purchase_at_zero(
+        setup: &mut Sponsorship,
+        card: Document,
+    ) -> (StateTransition, Identity) {
+        let (buyer, buyer_signer, buyer_key) =
+            setup_identity(&mut setup.platform, 777, dash_to_credits!(0.1));
+        add_tokens_to_identity(
+            &setup.platform,
+            calculate_token_id(setup.contract.id().as_bytes(), 0).into(),
+            buyer.id(),
+            3,
+        );
+        let purchase = purchase_by(
+            setup,
+            card,
+            (&buyer, &buyer_key, &buyer_signer),
+            0,
+            GasFeesPaidBy::ContractOwner,
+        )
+        .await;
+        (purchase, buyer)
+    }
+
+    /// The owner stored for the only card in `tx`, and its price
+    fn stored_owner_and_price(
+        setup: &Sponsorship,
+        tx: &Transaction,
+    ) -> (Identifier, Option<Credits>) {
+        let card_type = setup
+            .contract
+            .document_type_for_name("card")
+            .expect("expected the card document type");
+        let mut cards = setup
+            .platform
+            .drive
+            .query_documents(
+                DriveDocumentQuery::all_items_query(&setup.contract, card_type, None),
+                None,
+                false,
+                Some(tx),
+                Some(setup.platform_version.protocol_version),
+            )
+            .expect("expected to query the cards")
+            .documents_owned();
+        assert_eq!(cards.len(), 1);
+        let card = cards.remove(0);
+        let price = card
+            .properties()
+            .get_optional_integer(PRICE)
+            .expect("expected a price to be an integer");
+        (card.owner_id(), price)
+    }
+
+    /// The purchase fee and the price of 0 leave the buyer's balance as one removal, which Drive
+    /// can estimate at protocol version 15 too.
+    #[tokio::test]
+    async fn should_sell_at_zero_with_a_purchase_fee_at_protocol_version_15() {
+        purchase_at_zero_owing_a_purchase_fee(
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_sell_at_zero_with_a_purchase_fee_from_protocol_version_16() {
+        purchase_at_zero_owing_a_purchase_fee(PlatformVersion::latest()).await;
+    }
+
+    /// The user buys a card priced at 0 from the contract owner, paying the gas and the purchase
+    /// fee and nothing else
+    async fn purchase_at_zero_owing_a_purchase_fee(platform_version: &'static PlatformVersion) {
+        let (setup, card) = card_priced_at(
+            0,
+            Seller::ContractOwner,
+            purchase_fee(OWNER_PART),
+            platform_version,
+        )
+        .await;
+        let purchase = purchase_by(
+            &setup,
+            card,
+            (&setup.user, &setup.user_key, &setup.user_signer),
+            0,
+            GasFeesPaidBy::DocumentOwner,
+        )
+        .await;
+        assert_check_tx_valid_at_all_levels(
+            &setup.platform,
+            &purchase
+                .serialize_to_bytes()
+                .expect("expected to serialize"),
+            "a purchase at 0 owing a purchase fee",
+        );
+        let tx = setup.platform.drive.grove.start_transaction();
+        let buyer_before = setup.credits(&setup.user, &tx);
+        assert_eq!(
+            stored_owner_and_price(&setup, &tx),
+            (setup.contract_owner.id(), Some(0))
+        );
+
+        let result = setup.process(&purchase, &tx);
+
+        assert_matches!(result, SuccessfulExecution { .. });
+        assert_eq!(
+            stored_owner_and_price(&setup, &tx),
+            (setup.user.id(), None),
+            "the buyer owns the card, which is no longer listed"
+        );
+        assert_eq!(
+            setup.credits(&setup.user, &tx),
+            buyer_before - OWNER_PART - MODERATORS_PART - total_fee(&result),
+            "the buyer pays the purchase fee and the gas"
+        );
+        assert_eq!(pots(&setup, &tx), (OWNER_PART, MODERATORS_PART));
+    }
+
+    /// With a sponsor other than the buyer owing the purchase fee, nothing merges with the
+    /// removal of 0 credits from the buyer's balance, which Drive fails to estimate before
+    /// protocol version 16: an internal error, never a sale.
+    #[tokio::test]
+    async fn should_not_sell_at_zero_when_a_sponsor_owes_the_purchase_fee_at_protocol_version_15() {
+        let (mut setup, card) = card_priced_at(
+            0,
+            Seller::User,
+            purchase_fee(OWNER_PART),
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+        )
+        .await;
+        let (purchase, buyer) = sponsored_purchase_at_zero(&mut setup, card).await;
+        let tx = setup.platform.drive.grove.start_transaction();
+        let root_before = root_hash(&setup, &tx);
+
+        let result = setup.process(&purchase, &tx);
+
+        assert_matches!(
+            result,
+            InternalError(message) if message.contains("critical balance overflow")
+        );
+        assert_eq!(root_hash(&setup, &tx), root_before, "nothing is written");
+        assert_eq!(
+            balance_of(&setup.platform, &buyer, &tx, setup.platform_version),
+            dash_to_credits!(0.1)
+        );
+    }
+
+    /// The sponsor pays the gas and the purchase fee, less the owner part it would pay to itself,
+    /// so a buyer without any credits gets a free card too.
+    #[tokio::test]
+    async fn should_sell_at_zero_when_a_sponsor_owes_the_purchase_fee_from_protocol_version_16() {
+        for buyers_credits in [dash_to_credits!(0.1), 0] {
+            let (mut setup, card) = card_priced_at(
+                0,
+                Seller::User,
+                purchase_fee(OWNER_PART),
+                PlatformVersion::latest(),
+            )
+            .await;
+            let (purchase, buyer) = sponsored_purchase_at_zero(&mut setup, card).await;
+            setup
+                .platform
+                .drive
+                .remove_from_identity_balance(
+                    buyer.id().to_buffer(),
+                    dash_to_credits!(0.1) - buyers_credits,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    setup.platform_version,
+                )
+                .expect("expected to leave the buyer its credits");
+            assert_check_tx_valid_at_all_levels(
+                &setup.platform,
+                &purchase
+                    .serialize_to_bytes()
+                    .expect("expected to serialize"),
+                "a sponsored purchase at 0",
+            );
+            let tx = setup.platform.drive.grove.start_transaction();
+            let sponsor_before = setup.credits(&setup.contract_owner, &tx);
+            let seller_before = setup.credits(&setup.user, &tx);
+            let credits_before = credits_in_trees(&setup, &tx);
+
+            let result = setup.process(&purchase, &tx);
+
+            let SuccessfulExecution { fee_result, .. } = &result else {
+                panic!("expected the purchase to execute, got {result:?}");
+            };
+            let gas = fee_result.total_base_fee();
+            let refunded_to_seller = fee_result
+                .fee_refunds
+                .calculate_refunds_amount_for_identity(setup.user.id())
+                .unwrap_or_default();
+            assert_eq!(
+                stored_owner_and_price(&setup, &tx),
+                (buyer.id(), None),
+                "the buyer owns the card, which is no longer listed"
+            );
+            assert_eq!(
+                balance_of(&setup.platform, &buyer, &tx, setup.platform_version),
+                buyers_credits,
+                "the buyer pays nothing"
+            );
+            assert_eq!(
+                setup.credits(&setup.user, &tx),
+                seller_before + refunded_to_seller,
+                "the seller gets a storage refund and no price"
+            );
+            assert_eq!(
+                setup.credits(&setup.contract_owner, &tx),
+                sponsor_before - MODERATORS_PART - gas
+            );
+            assert_eq!(pots(&setup, &tx), (0, MODERATORS_PART));
+            assert_eq!(
+                credits_in_trees(&setup, &tx),
+                credits_before - gas + refunded_to_seller
+            );
+        }
+    }
+
+    fn root_hash(setup: &Sponsorship, tx: &Transaction) -> [u8; 32] {
+        setup
+            .platform
+            .drive
+            .grove
+            .root_hash(Some(tx), &setup.platform_version.drive.grove_version)
+            .unwrap()
+            .expect("expected the root hash")
+    }
+
     /// The user buys the card for sale, with an owner part of `owner_part`, from the contract
     /// owner, who sponsors the gas; checks it through check tx and what execution moves
     async fn purchase_from_a_seller_who_sponsors_the_gas(owner_part: Credits) {
@@ -2043,6 +2299,7 @@ mod action_fee_tests {
                 "create": {"owner": OWNER_PART, "moderators": MODERATORS_PART},
             }),
             true,
+            platform_version,
         );
         platform
             .drive

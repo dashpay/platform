@@ -126,10 +126,26 @@ extension UnfinishedAssetLocksModel {
         var topUps: [Row] = []
     }
 
+    /// Whether a registration this app is running pays with the row's lock:
+    /// by its slot (`runningRegistrations`) or as the lock it resumes
+    /// (`resumedLocks`). Never for a top-up's lock.
+    nonisolated static func isRunning(
+        _ row: Row,
+        runningRegistrations: Set<RegistrationCoordinator.SlotKey>,
+        resumedLocks: Set<AssetLockBuiltOutPoint>
+    ) -> Bool {
+        switch row.lock.action {
+        case .registerIdentity(let identityIndex), .registrationSlotTaken(let identityIndex):
+            return runningRegistrations.contains(.init(walletId: row.walletId, identityIndex: identityIndex))
+                || resumedLocks.contains(row.lock.outPoint)
+        case .topUpIdentity, .loadIdentity, .assignRecipient:
+            return false
+        }
+    }
+
     /// Splits the rows by Rust's action. Leaves out one thing only: the lock
-    /// of a registration this app is running, by its slot
-    /// (`runningRegistrations`) or as the lock it resumes (`resumedLocks`).
-    /// Rust lists it too, and it is already under Pending Registrations.
+    /// of a registration this app is running (`isRunning`). Rust lists it
+    /// too, and it is already under Pending Registrations.
     nonisolated static func sections(
         of rows: [Row],
         runningRegistrations: Set<RegistrationCoordinator.SlotKey>,
@@ -138,9 +154,8 @@ extension UnfinishedAssetLocksModel {
         var sections = Sections()
         for row in rows {
             switch row.lock.action {
-            case .registerIdentity(let identityIndex), .registrationSlotTaken(let identityIndex):
-                let slot = RegistrationCoordinator.SlotKey(walletId: row.walletId, identityIndex: identityIndex)
-                if !runningRegistrations.contains(slot) && !resumedLocks.contains(row.lock.outPoint) {
+            case .registerIdentity, .registrationSlotTaken:
+                if !isRunning(row, runningRegistrations: runningRegistrations, resumedLocks: resumedLocks) {
                     sections.registrations.append(row)
                 }
             case .topUpIdentity, .loadIdentity, .assignRecipient:

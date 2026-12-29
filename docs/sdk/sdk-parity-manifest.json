@@ -145,6 +145,7 @@
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_invitation_amount_check": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_claim_status_for_identity": "packages/rs-platform-wallet-ffi/src/invitation.rs",
+    "platform_wallet_invitation_link": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_minimum_duffs": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_manager_accept_contact_request_replying_in_kind": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_accept_private_contact_request": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
@@ -189,6 +190,7 @@
     "platform_wallet_top_up_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_top_up_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_topup_identity_with_existing_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
+    "platform_wallet_acknowledge_unfinished_asset_lock": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "platform_wallet_refresh_unfinished_asset_locks": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "platform_wallet_tracked_asset_locks_free": "packages/rs-platform-wallet-ffi/src/manager_diagnostics.rs",
     "platform_wallet_tracked_asset_locks_list": "packages/rs-platform-wallet-ffi/src/manager_diagnostics.rs",
@@ -846,6 +848,7 @@
       "area": "persistence",
       "shared_apis": [
         "platform_wallet_create_invitation",
+        "platform_wallet_invitation_link",
         "platform_wallet_invitation_minimum_duffs",
         "platform_wallet_claim_invitation",
         "platform_wallet_manager_create_with_persistence_capabilities",
@@ -856,6 +859,7 @@
         "asset_lock_funding_indices",
         "atomic_changesets",
         "invitations",
+        "tracked_asset_locks",
         "wallet_restore"
       ],
       "hosts": {
@@ -1426,7 +1430,8 @@
         "platform_wallet_tracked_asset_locks_free",
         "platform_wallet_unfinished_asset_locks",
         "platform_wallet_unfinished_asset_locks_free",
-        "platform_wallet_refresh_unfinished_asset_locks"
+        "platform_wallet_refresh_unfinished_asset_locks",
+        "platform_wallet_acknowledge_unfinished_asset_lock"
       ],
       "required_persistence_capabilities": [
         "asset_lock_funding_indices",
@@ -1438,13 +1443,13 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "The example app lists the registration and top-up locks Rust returns as unfinished (platform_wallet_unfinished_asset_locks, after a refresh against Platform), Built ones and ones to load or assign an identity for among them, and resumes each as Rust's action says; it filters none itself, except the registrations it is running. Remaining gate: the interrupted runs across process death of ID-40 and ID-49, and ID-16, have not been recorded."
+          "reason": "The example app lists the registration and top-up locks Rust returns as unfinished (platform_wallet_unfinished_asset_locks, after a refresh against Platform), Built ones and ones to load or assign an identity for among them, and resumes each as Rust's action says; it filters none itself, except the registrations it is running. A new Core-funded registration or top-up that Rust refuses beside such locks (code 132) shows a warning that names them, with a resume and a way to pay anyway (platform_wallet_acknowledge_unfinished_asset_lock). Remaining gate: the interrupted runs across process death of ID-40 and ID-49 to ID-51, and ID-16, have not been recorded."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
+          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. A new Core-funded registration or top-up refused beside unfinished locks (code 132) reaches Kotlin as an untyped error, and nothing calls platform_wallet_acknowledge_unfinished_asset_lock, so the app offers no way to pay anyway; it needs both before a release that contains the refusal. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
         }
       },
       "verification": [
@@ -1483,6 +1488,28 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "ID-49",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/UnfinishedLockWarningTests.swift",
+          "id": "testShouldAcknowledgeEveryLockAndPassOverTheOnesThatAreGone",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-50",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-51",
           "covers_restart": false
         },
         {

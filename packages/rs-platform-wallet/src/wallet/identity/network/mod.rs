@@ -97,6 +97,9 @@ pub(crate) use register_from_addresses::{
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 pub use registration::RegisteredAtSlot;
+pub(crate) use registration::{
+    refuse_keys_without_a_master, FundedRegistration, RegistrationFunding,
+};
 mod state_transition_summary;
 mod temporary_key_bounds;
 mod top_up;
@@ -142,8 +145,8 @@ mod dashpay_view;
 mod invitation;
 pub use invitation::{
     invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
-    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
-    MIN_INVITATION_DUFFS,
+    InvitationAmountCheck, InvitationClaimStatus, InvitationLink, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.

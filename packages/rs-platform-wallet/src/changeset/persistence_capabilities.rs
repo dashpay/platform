@@ -161,10 +161,14 @@ impl PersistenceCapabilities {
     /// a bit added without bumping this.
     const HIGHEST_DECLARED_BIT: u32 = 19;
 
-    /// Capabilities required before exporting and funding an invitation voucher.
+    /// Capabilities required before funding an invitation voucher and exporting its key: the
+    /// invitation's record, the funding lock's row it belongs to and the funding indices, stored
+    /// in one atomic changeset before the lock is sent, and the restore that hands them back. A
+    /// backend without the rows would show an invitation whose link cannot be rebuilt.
     pub const INVITATION_CREATION: Self = Self(
         Self::ATOMIC_CHANGESETS.0
             | Self::INVITATIONS.0
+            | Self::TRACKED_ASSET_LOCKS.0
             | Self::ASSET_LOCK_FUNDING_INDICES.0
             | Self::WALLET_RESTORE.0,
     );
@@ -419,7 +423,11 @@ mod tests {
         let missing = actual.missing(PersistenceCapabilities::INVITATION_CREATION);
         assert_eq!(
             missing.names(),
-            vec!["asset_lock_funding_indices", "wallet_restore"]
+            vec![
+                "asset_lock_funding_indices",
+                "wallet_restore",
+                "tracked_asset_locks"
+            ]
         );
     }
 
