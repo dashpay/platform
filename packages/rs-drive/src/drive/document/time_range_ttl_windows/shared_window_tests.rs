@@ -596,8 +596,13 @@ fn should_change_documents_of_random_types_as_if_created_afresh() {
                 assert_eq!(fee.storage_fee, fee_apart.storage_fee, "seed {seed}");
                 if root_hash(&drive, None, platform_version) == root_apart {
                     // Looking for a remaining entry may read past one the others deleted
-                    let more = fee.processing_fee - fee_apart.processing_fee;
-                    assert!(more < 10_000, "seed {seed}: {more}");
+                    let more = fee.processing_fee.checked_sub(fee_apart.processing_fee);
+                    assert!(
+                        more.is_some_and(|more| more < 10_000),
+                        "seed {seed}: {} after {}",
+                        fee.processing_fee,
+                        fee_apart.processing_fee
+                    );
                     the_same += 1;
                 } else {
                     let now_indexed = indexed(&drive, &contract, None, platform_version);
