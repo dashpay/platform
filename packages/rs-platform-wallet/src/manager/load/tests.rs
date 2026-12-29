@@ -12,7 +12,7 @@ const MANAGER_PERSISTER_HOLDERS: usize = 3;
 struct FailingLoadPersister;
 
 impl PlatformWalletPersistence for FailingLoadPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Err(PersistenceError::backend("simulated load failure"))
@@ -24,7 +24,7 @@ struct TransientOnceLoadPersister {
 }
 
 impl PlatformWalletPersistence for TransientOnceLoadPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         if self.load_calls.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -44,7 +44,7 @@ struct FatalOnceLoadPersister {
 }
 
 impl PlatformWalletPersistence for FatalOnceLoadPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         if self.load_calls.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -89,8 +89,8 @@ async fn adapter_holds_no_strong_persister_reference() {
         Arc::strong_count(&probe),
         MANAGER_PERSISTER_HOLDERS + 1,
         "expected exactly {} strong persister references — the manager's \
-         own `persister` field, the DashPayPaymentHandler on the event \
-         fan-out, the IdentitySyncManager, and this test's probe. The idle \
+         own `persister` field, its CommitQueue, the IdentitySyncManager's \
+         commits, and this test's probe. The idle \
          wallet-event adapter must not be among them: it holds a Weak<P> \
          and upgrades it per batch",
         MANAGER_PERSISTER_HOLDERS + 1

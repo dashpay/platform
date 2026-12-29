@@ -93,7 +93,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodeVotingKeyNa
     text_utf8: JByteArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        let Some(text) = read_text_zeroizing(env, &text_utf8) else {
+        let Some(text) = read_text_zeroizing(env, &text_utf8, "textUtf8", "the private key") else {
             return ptr::null_mut();
         };
         let mut secret = Zeroizing::new([0u8; 32]);
@@ -114,16 +114,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodeVotingKeyNa
 }
 
 /// The bytes of `text_utf8` followed by a NUL, in a buffer zeroed on drop. Throws and
-/// returns `None` for a null array, or for text holding a NUL byte.
+/// returns `None` for a null array, or for text holding a NUL byte. `field` names the Kotlin
+/// parameter and `what` the text ("the private key") in those two messages, which never
+/// contain the text.
 ///
 /// The buffer is allocated once with room for the terminator and filled straight from the
 /// JVM array (`get_byte_array_region`), so no reallocation leaves an unscrubbed copy behind.
-fn read_text_zeroizing(env: &mut JNIEnv, text_utf8: &JByteArray) -> Option<Zeroizing<Vec<u8>>> {
+pub(crate) fn read_text_zeroizing(
+    env: &mut JNIEnv,
+    text_utf8: &JByteArray,
+    field: &str,
+    what: &str,
+) -> Option<Zeroizing<Vec<u8>>> {
     let len = match env.get_array_length(text_utf8) {
         Ok(len) if len >= 0 => len as usize,
         _ => {
             let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, "textUtf8 byte[] was null/invalid");
+            throw_sdk_exception(env, 1, &format!("{field} byte[] was null/invalid"));
             return None;
         }
     };
@@ -134,7 +141,7 @@ fn read_text_zeroizing(env: &mut JNIEnv, text_utf8: &JByteArray) -> Option<Zeroi
         let dst = unsafe { std::slice::from_raw_parts_mut(text.as_mut_ptr().cast::<i8>(), len) };
         if env.get_byte_array_region(text_utf8, 0, dst).is_err() {
             let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, "textUtf8 byte[] was null/invalid");
+            throw_sdk_exception(env, 1, &format!("{field} byte[] was null/invalid"));
             return None;
         }
     }
@@ -142,7 +149,7 @@ fn read_text_zeroizing(env: &mut JNIEnv, text_utf8: &JByteArray) -> Option<Zeroi
         throw_sdk_exception(
             env,
             1,
-            "the private key contains a NUL character, which a C string cannot carry",
+            &format!("{what} contains a NUL character, which a C string cannot carry"),
         );
         return None;
     }

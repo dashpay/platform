@@ -119,6 +119,13 @@ fn base_refusal(
     }
     let judge =
         |network| consensus_refusal(transition.validate_base_structure(network, platform_version));
+    refusal_on_network(network, judge)
+}
+
+pub(super) fn refusal_on_network(
+    network: Option<Network>,
+    judge: impl Fn(Network) -> Option<Error>,
+) -> Option<Error> {
     if let Some(network) = network {
         return judge(network);
     }

@@ -6,19 +6,21 @@ import androidx.room.Index
 import java.util.Date
 
 /**
- * Port of `PersistentDPNSName.swift` — one confirmed DPNS label owned by
- * an identity (pure label cache).
+ * Port of `PersistentDPNSName.swift`: one DPNS name as one identity on this
+ * device sees it, with its marketplace state.
  *
- * Swift `#Unique([\.networkRaw, \.normalizedParentDomainName,
- * \.normalizedLabel])` → composite primary key (mirrors the DPNS
- * `parentNameAndLabel` unique index scoped by network).
+ * One row per name and identity, so a name sold or transferred between two
+ * identities of the device has two: the seller's, kept as history with
+ * [isOwned] false and the sale status, and the buyer's, owned. A lookup by
+ * name alone can therefore match several rows; the owner's is the one with
+ * [isOwned] set.
  *
  * [identityId] materializes the NON-optional `identity` relationship with
  * CASCADE (Swift `PersistentIdentity.dpnsNames` declares `.cascade`).
  */
 @Entity(
     tableName = "dpns_names",
-    primaryKeys = ["networkRaw", "normalizedParentDomainName", "normalizedLabel"],
+    primaryKeys = ["networkRaw", "normalizedParentDomainName", "normalizedLabel", "identityId"],
     indices = [Index(value = ["identityId"]), Index(value = ["documentId"])],
     foreignKeys = [
         ForeignKey(
@@ -41,7 +43,7 @@ data class DpnsNameEntity(
     val normalizedParentDomainName: String = "dash",
     /** Unix millis first observed; Swift `UInt64` → [Long]. 0 = unknown. */
     val acquiredAt: Long = 0,
-    /** Owning identity (32 bytes) — non-optional in Swift. */
+    /** The identity this row is tracked for (32 bytes): the owner, or the one the name left. */
     val identityId: ByteArray,
     /** Stable DPNS domain-document id; null for legacy label-only rows. */
     val documentId: ByteArray? = null,

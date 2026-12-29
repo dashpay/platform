@@ -1,0 +1,60 @@
+on:
+  workflow_call:
+    inputs:
+      tier:
+        description: Platform Test Suite tier (smoke or full)
+        type: string
+        required: true
+
+# A fetch that stalls for a minute fails, and actions/checkout tries again. Git
+# otherwise waits until the time limit of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
+jobs:
+  platform-test-suite:
+    name: Run ${{ inputs.tier }} tier
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.tier == 'smoke' && 45 || 90 }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Login to GHCR
+        id: registry
+        uses: ./.github/actions/ghcr_login
+
+      - name: Start local network
+        uses: ./.github/actions/local-network
+        with:
+          image_org: ${{ steps.registry.outputs.image_org }}
+
+      - name: Run Platform Test Suite
+        id: runner
+        env:
+          TIER: ${{ inputs.tier }}
+          # Leave time for network setup, JUnit upload and failure logs within the job timeout.
+          DEADLINE: ${{ inputs.tier == 'smoke' && 600 || 4200 }}
+          IMAGE_ORG: ${{ steps.registry.outputs.image_org }}
+        run: |
+          docker run --rm --network host \
+            --env-file packages/rs-test-suite/.env -v "$PWD/logs:/logs" \
+            "$IMAGE_ORG/platform-test-suite:sha-$GITHUB_SHA" \
+            --tier "$TIER" --strict --junit /logs/platform-test-suite.xml --deadline "$DEADLINE"
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-test-suite-${{ inputs.tier }}
+          path: logs/platform-test-suite.xml
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Show Docker logs
+        if: ${{ failure() }}
+        uses: jwalton/gh-docker-logs@v2

@@ -3,6 +3,7 @@ use crate::test_support::{
     NoopTestPersister, RecordingPersister,
 };
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
@@ -76,8 +77,8 @@ async fn should_create_the_wallet_of_the_passphrase_seed_and_keep_the_id_without
         )
         .await
         .unwrap();
-    let seed_wallet = Wallet::from_seed_bytes(
-        *mnemonic.to_seed("TREZOR"),
+    let seed_wallet = Wallet::from_seed(
+        Seed::new(*mnemonic.to_seed("TREZOR")),
         network,
         WalletAccountCreationOptions::Default,
     )

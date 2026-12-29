@@ -135,12 +135,13 @@ use drive::query::{
     SelectProjection, TimeRangeSelector, WhereClause as DriveWhereClause, WhereOperator,
 };
 use drive_proof_verifier::types::{
-    ContestedResource, Documents, IdentityWithKeys, MostRecentShieldedAnchor, ShieldedAnchors,
-    ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses, ShieldedPoolState,
+    ContestedResource, Documents, ExtendedEpochInfos, IdentityWithKeys, MostRecentShieldedAnchor,
+    ShieldedAnchors, ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses,
+    ShieldedPoolState,
 };
 use drive_proof_verifier::{
     DocumentAverage, DocumentCount, DocumentHavingEntries, DocumentRankedEntries,
-    DocumentSplitAverages, DocumentSplitCounts, DocumentSplitSums, DocumentSum,
+    DocumentSplitAverages, DocumentSplitCounts, DocumentSplitSums, DocumentSum, FromProof,
 };
 use rs_dapi_client::transport::{TransportError, TransportRequest};
 use rs_dapi_client::CanRetry;
@@ -2208,10 +2209,12 @@ fn should_learn_nothing_from_metadata_it_did_not_verify() {
             &ResponseMetadata {
                 protocol_version: V14,
                 height: 10,
+                time_ms: 123,
                 ..Default::default()
             },
         )
         .expect("fresh");
+        assert_eq!(sdk.verified_block_time_ms(), None);
         assert_eq!(sdk.protocol_version_number(), V13, "pinned {pinned}");
         assert_eq!(verified(&sdk), 0, "pinned {pinned}");
     }
@@ -2644,6 +2647,93 @@ async fn should_ask_again_once_the_probed_epoch_can_have_ended() {
     }
     assert_eq!(probes(&sdk).await, 2);
     assert_eq!(sent(&sdk, &current_epoch_request()).await, 2);
+}
+
+/// The confirmation the SDK sends when the probe answer names epoch 27,391, the last one before
+/// the root key `l` of the pools: three epochs, since the key takes a row of the limit.
+fn epoch_before_pool_key_request() -> GetEpochsInfoRequest {
+    GetEpochsInfoRequest {
+        version: Some(get_epochs_info_request::Version::V0(
+            get_epochs_info_request::GetEpochsInfoRequestV0 {
+                start_epoch: Some(27_391),
+                count: 3,
+                ascending: true,
+                prove: true,
+            },
+        )),
+    }
+}
+
+/// An SDK at 14 that asks for a method protocol 15 added twice, on a network that answers the
+/// probe in epoch 27,391 and the confirmation with `confirmation`. Returns how many probes the
+/// two calls took and the epoch the SDK holds further probes for.
+async fn probes_beside_a_pool_key(confirmation: GetEpochsInfoResponse) -> (usize, Option<u16>) {
+    let sdk = mock_sdk(V14, false, 0);
+    answer(
+        &sdk,
+        &probe_request(),
+        Ok(vector("epoch-probe-pv14-before-pool-key.bin")),
+    )
+    .await;
+    answer(&sdk, &epoch_before_pool_key_request(), Ok(confirmation)).await;
+    let request =
+        proved_version_0!(get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest);
+    for call in 0..2 {
+        let result = MasternodeYesNoVote::fetch(&sdk, request.clone()).await;
+        assert!(
+            matches!(
+                result,
+                Err(Error::ProtocolVersionNotActive {
+                    required: PROTOCOL_VERSION_15,
+                    network: V14,
+                    cause: None,
+                    ..
+                })
+            ),
+            "call {call}: {result:?}"
+        );
+    }
+    let probes = probes(&sdk).await;
+    // An answer the mock does not have sets no hold either, so the request must have been sent.
+    assert_eq!(
+        sent(&sdk, &epoch_before_pool_key_request()).await,
+        probes,
+        "each probe asks for three epochs"
+    );
+    (probes, sdk.probe_hold.get().map(|hold| hold.epoch))
+}
+
+/// The started epochs `response` proves as the answer to [`epoch_before_pool_key_request`].
+fn epochs_from_before_the_pool_key(response: GetEpochsInfoResponse) -> Vec<u16> {
+    let epochs = <ExtendedEpochInfos as FromProof<GetEpochsInfoRequest>>::maybe_from_proof(
+        epoch_before_pool_key_request(),
+        response,
+        dpp::dashcore::Network::Testnet,
+        PlatformVersion::get(V14).unwrap(),
+        &Provider,
+    )
+    .unwrap()
+    .unwrap();
+    epochs
+        .into_iter()
+        .filter_map(|(index, epoch)| epoch.map(|_| index))
+        .collect()
+}
+
+/// An epoch that ends between the probe and the confirmation is not held as the current one,
+/// also when a pool key sorts between it and the epoch after it.
+#[tokio::test]
+async fn should_hold_probes_beside_a_pool_key_only_while_the_probed_epoch_is_current() {
+    let current: GetEpochsInfoResponse = vector("current-epoch-pv14-before-pool-key.bin");
+    assert_eq!(epochs_from_before_the_pool_key(current.clone()), [27_391]);
+    assert_eq!(probes_beside_a_pool_key(current).await, (1, Some(27_391)));
+
+    let rolled_over: GetEpochsInfoResponse = vector("current-epoch-pv14-after-pool-key.bin");
+    assert_eq!(
+        epochs_from_before_the_pool_key(rolled_over.clone()),
+        [27_391, 27_392]
+    );
+    assert_eq!(probes_beside_a_pool_key(rolled_over).await, (2, None));
 }
 
 /// Once the network is proven at 14, a node still at 13 that answers a composite query is
@@ -3220,6 +3310,14 @@ async fn should_read_the_network_version_now_past_a_probe_hold() {
         );
         assert_eq!(probes(&sdk).await, 1, "{context}");
         assert_eq!(verified(&sdk), V14, "{context}");
+        let probe: GetEpochsInfoResponse = vector("epoch-probe-pv14.bin");
+        let Some(get_epochs_info_response::Version::V0(response)) = probe.version else {
+            panic!("expected the signed epoch probe");
+        };
+        assert_eq!(
+            sdk.clone().verified_block_time_ms(),
+            Some(response.metadata.unwrap().time_ms)
+        );
         let own = if pinned { V13 } else { V14 };
         assert_eq!(sdk.protocol_version_number(), own, "{context}");
     }

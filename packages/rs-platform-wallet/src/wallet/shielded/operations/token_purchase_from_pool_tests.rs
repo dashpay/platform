@@ -539,6 +539,7 @@ async fn should_keep_an_unconfirmed_purchase_pending_and_report_it() {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: TOKEN_PURCHASE_OPERATION,
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             },
         )),
     )

@@ -5,9 +5,15 @@ struct KeysListView: View {
   struct IdentifiableInt: Identifiable { let id: Int }
   let identity: PersistentIdentity
   @Environment(\.modelContext) private var modelContext
+  @Environment(\.scenePhase) private var scenePhase
   @EnvironmentObject var appState: AppState
   @EnvironmentObject var walletManager: PlatformWalletManager
   @State private var showingPrivateKey: IdentifiableInt? = nil
+  /// How this device can use each key, by key id. Read when the list appears
+  /// (also after a key's detail), when a sheet closes that can store or forget
+  /// a private key, when the identity's keys change and when the app becomes
+  /// active.
+  @State private var availability: [KeyID: IdentityKeyAvailability] = [:]
   @State private var copiedKeyId: Int? = nil
   /// Drives the Add-Key sheet. Bool flag rather than presentation
   /// state because the sheet's content is parameter-free — the
@@ -20,6 +26,8 @@ struct KeysListView: View {
   @State private var pendingDisableKey: IdentityPublicKey?
   @State private var isDisabling = false
   @State private var disableError: String?
+  /// The enabled keys the wallet lets be disabled, asked of Rust.
+  @State private var disableableKeyIds: Set<KeyID> = []
   /// What Platform says is left of each budgeted key, fetched once for the
   /// whole list. Absent while loading or when the query failed.
   @State private var remainingBudgets: [UInt32: (forTotal: UInt64, remaining: UInt64?)] = [:]
@@ -32,10 +40,8 @@ struct KeysListView: View {
     identity.identityPublicKeys
   }
 
-  private var privateKeysAvailableCount: Int {
-    publicKeys.filter { publicKey in
-      hasPrivateKey(for: publicKey)
-    }.count
+  private var managedWallet: ManagedPlatformWallet? {
+    identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
   }
 
   var body: some View {
@@ -43,15 +49,15 @@ struct KeysListView: View {
       // Public Keys Section
       Section("Public Keys") {
         ForEach(publicKeys.sorted(by: { $0.id < $1.id }), id: \.id) { publicKey in
-          if hasPrivateKey(for: publicKey) {
-            // For keys with private keys, use a button instead of NavigationLink
+          if availability[publicKey.id] == .stored {
+            // A stored private key can be shown: a button instead of NavigationLink
             Button(action: {
               print("🔑 View Private button pressed for key \(publicKey.id)")
               showingPrivateKey = IdentifiableInt(id: Int(publicKey.id))
             }) {
               KeyRowView(
                 publicKey: publicKey,
-                privateKeyAvailable: true,
+                availability: .stored,
                 remainingBudget: remainingBudget(for: publicKey)
               )
             }
@@ -63,11 +69,11 @@ struct KeysListView: View {
               updateLimitsSwipeButton(for: publicKey)
             }
           } else {
-            // For keys without private keys, use NavigationLink
+            // Nothing to show for the others, derived ones included: use NavigationLink
             NavigationLink(destination: KeyDetailView(identity: identity, publicKey: publicKey)) {
               KeyRowView(
                 publicKey: publicKey,
-                privateKeyAvailable: false,
+                availability: availability[publicKey.id],
                 remainingBudget: remainingBudget(for: publicKey)
               )
             }
@@ -93,11 +99,11 @@ struct KeysListView: View {
         HStack {
           Label("Private Keys Available", systemImage: "key.fill")
           Spacer()
-          Text("\(privateKeysAvailableCount)")
+          Text("\(availability.count)")
             .foregroundColor(.green)
         }
 
-        if identity.votingPrivateKeyIdentifier != nil {
+        if identity.hasStoredMasternodeKey(.voting) {
           HStack {
             Label("Voting Key", systemImage: "hand.raised.fill")
             Spacer()
@@ -106,7 +112,7 @@ struct KeysListView: View {
           }
         }
 
-        if identity.ownerPrivateKeyIdentifier != nil {
+        if identity.hasStoredMasternodeKey(.owner) {
           HStack {
             Label("Owner Key", systemImage: "person.badge.key.fill")
             Spacer()
@@ -115,6 +121,14 @@ struct KeysListView: View {
           }
         }
       }
+    }
+    .onAppear(perform: readAvailability)
+    .onChange(of: identity.keyAvailabilityInputs) { readAvailability() }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active { readAvailability() }
+    }
+    .task(id: KeyDisableGate.Inputs(keys: publicKeys, wallet: managedWallet)) {
+      await loadDisableableKeys()
     }
     .navigationTitle("Identity Keys")
     // Keyed on each budgeted key's total too: a raise makes the old
@@ -133,7 +147,7 @@ struct KeysListView: View {
         .accessibilityLabel("Add Identity Key")
       }
     }
-    .sheet(isPresented: $showingAddKey) {
+    .sheet(isPresented: $showingAddKey, onDismiss: readAvailability) {
       AddIdentityKeyView(identity: identity)
     }
     .sheet(item: $limitsKey) { selected in
@@ -143,7 +157,7 @@ struct KeysListView: View {
         UpdateKeyLimitsView(identity: identity, publicKey: key)
       }
     }
-    .sheet(item: $showingPrivateKey) { keyId in
+    .sheet(item: $showingPrivateKey, onDismiss: readAvailability) { keyId in
       PrivateKeyView(
         identity: identity,
         keyId: UInt32(keyId.id),
@@ -193,15 +207,26 @@ struct KeysListView: View {
     }
   }
 
-  /// Trailing-edge swipe button for a row. Only shown for keys that
-  /// pass the disable gate; already-disabled or gate-failing keys get
-  /// no swipe action (the full reason is surfaced in `KeyDetailView`).
+  @MainActor
+  private func loadDisableableKeys() async {
+    var allowed: Set<KeyID> = []
+    for key in publicKeys where key.disabledAt == nil {
+      if await askDisableGate(key.id) == .allowed { allowed.insert(key.id) }
+    }
+    guard !Task.isCancelled else { return }
+    disableableKeyIds = allowed
+  }
+
+  private func askDisableGate(_ keyId: KeyID) async -> KeyDisableGate {
+    await KeyDisableGate.ask(managedWallet, identityId: identity.identityId, keyId: keyId)
+  }
+
+  /// Trailing-edge swipe button for a row. Only shown for keys the wallet
+  /// lets be disabled; the others get no swipe action (the reason is shown
+  /// in `KeyDetailView`).
   @ViewBuilder
   private func disableSwipeButton(for publicKey: IdentityPublicKey) -> some View {
-    if case .allowed = KeyDisableGate.evaluate(
-      target: publicKey,
-      allKeys: publicKeys
-    ) {
+    if disableableKeyIds.contains(publicKey.id) {
       Button(role: .destructive) {
         pendingDisableKey = publicKey
       } label: {
@@ -235,12 +260,12 @@ struct KeysListView: View {
   private func disableKey(_ publicKey: IdentityPublicKey) async {
     pendingDisableKey = nil
 
-    // Re-check the gate at submit time — the key set could have
-    // changed since the swipe (background sync, a sibling disable).
-    guard case .allowed = KeyDisableGate.evaluate(
-      target: publicKey,
-      allKeys: publicKeys
-    ) else { return }
+    // Ask again at submit time: the key set could have changed since the
+    // swipe (background sync, a sibling disable).
+    if case .refused(let reason) = await askDisableGate(publicKey.id) {
+      disableError = reason
+      return
+    }
 
     guard let walletId = identity.wallet?.walletId else {
       disableError = "Identity has no wallet linkage; cannot sign the disable transition."
@@ -314,6 +339,10 @@ struct KeysListView: View {
     }
   }
 
+  private func readAvailability() {
+    availability = identity.keyAvailability()
+  }
+
   /// What is left of `publicKey`'s budget, only when it was read for the
   /// total the row shows. Platform's answer may lag a block behind that
   /// total, so the row shows it as reported and derives nothing from it.
@@ -323,28 +352,11 @@ struct KeysListView: View {
           reading.forTotal == total else { return nil }
     return reading.remaining
   }
-
-  private func hasPrivateKey(for publicKey: IdentityPublicKey) -> Bool {
-    // Two private-key storage schemes coexist on the device. The
-    // legacy scheme is keyed by `(identityId, keyIndex)`; the new
-    // wallet-derived scheme is keyed by `identity_privkey.<derivation
-    // path>` with the public-key hex carried in metadata. Wallet-
-    // derived keys (the modern flow) only show up under the second
-    // scheme — checking only the first produces a confusing "we
-    // definitely have them but the UI says we don't" diagnostic
-    // mismatch.
-    let km = KeychainManager.shared
-    if km.hasPrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: publicKey.id)) {
-      return true
-    }
-    let publicKeyHex = publicKey.data.toHexString()
-    return km.hasIdentityPrivateKey(publicKeyHex: publicKeyHex)
-  }
 }
 
 struct KeyRowView: View {
   let publicKey: IdentityPublicKey
-  let privateKeyAvailable: Bool
+  let availability: IdentityKeyAvailability?
   /// What Platform says is left of the key's budget, when known.
   var remainingBudget: UInt64? = nil
 
@@ -364,10 +376,17 @@ struct KeyRowView: View {
 
         VStack(alignment: .trailing, spacing: 2) {
           SecurityLevelBadge(level: publicKey.securityLevel)
-          if privateKeyAvailable {
+          switch availability {
+          case .stored:
             Label("View Private", systemImage: "eye.fill")
               .font(.caption2)
               .foregroundColor(.blue)
+          case .derived:
+            Label("Available", systemImage: "key.fill")
+              .font(.caption2)
+              .foregroundColor(.green)
+          case nil:
+            EmptyView()
           }
         }
       }
@@ -550,11 +569,10 @@ struct PrivateKeyView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.black.opacity(0.05))
                     .cornerRadius(8)
-                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
 
                   Button(action: {
-                    UIPasteboard.general.string = privateKeyData.toHexString()
+                    UIPasteboard.general.setSecret(privateKeyData.toHexString())
                     onCopy(Int(keyId))
                   }) {
                     Label("Copy Hex", systemImage: "doc.on.doc")
@@ -577,11 +595,10 @@ struct PrivateKeyView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.black.opacity(0.05))
                         .cornerRadius(8)
-                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
 
                       Button(action: {
-                        UIPasteboard.general.string = wif
+                        UIPasteboard.general.setSecret(wif)
                         onCopy(Int(keyId))
                       }) {
                         Label("Copy WIF", systemImage: "doc.on.doc")
@@ -686,7 +703,7 @@ struct PrivateKeyView: View {
   @MainActor
   private func getPrivateKey(for keyId: UInt32) -> Data? {
     // Two private-key storage schemes coexist on the device — see
-    // `KeysListView.hasPrivateKey(for:)` for the long-form note.
+    // `KeychainManager.storedIdentityKeyIds`.
     // Try the legacy `(identityId, keyIndex)` lookup first; if it
     // misses, fall back to the wallet-derived `identity_privkey.*`
     // scheme keyed by public-key hex.

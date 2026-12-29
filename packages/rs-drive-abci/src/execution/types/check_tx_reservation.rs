@@ -7,14 +7,13 @@ use dpp::fee::Credits;
 /// fills a block's gas with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::execution) struct CheckTxReservation {
-    /// Work a block bills whenever it accepts the transition: a `refersTo` lookup's key hash
-    /// when the lookup is sure to be checked, and the delete of the document it consumes when
-    /// the lookup is sure to hold, a `chooseFirst` check's own hashes, an erase's refund work,
-    /// the read of a transfer's recipient.
+    /// Work a block bills whenever it accepts the transition. This includes guaranteed
+    /// identity and key reads, lookup key hashes and deletes of consumed documents, a
+    /// `chooseFirst` check's own hashes, erase refund work and the transfer recipient read.
     pub(in crate::execution) billed: Vec<ValidationOperation>,
-    /// Bounds on work a block bills at most as much as: a lookup query's allowance, the key
-    /// hash and the consumed delete of a lookup an expression may leave out, the `chooseFirst`
-    /// competitor scan's budget and its competitors' hashes.
+    /// Allowances and estimates for work that depends on state. These cover a create's by-id
+    /// read or index probes, document and token queries, contract fetches, identity reads,
+    /// hashes and deletes an expression may skip, and the `chooseFirst` scan and its hashes.
     pub(in crate::execution) bounds: Vec<ValidationOperation>,
     /// For a batch a gas sponsor is asked to pay, a bound on the reads a block may bill that
     /// neither part covers. It is not reserved: only whether the signer could pay for a refusal

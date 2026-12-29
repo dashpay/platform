@@ -50,9 +50,9 @@ use key_wallet_manager::WalletManager;
 
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
-    persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CoreChangeSet,
-    DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+    persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CommitQueue,
+    CoreChangeSet, DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
+    PlatformWalletPersistence, Settlement, WalletCommits,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{PlatformEventHandler, PlatformEventManager};
@@ -75,10 +75,13 @@ use crate::wallet::core::{
     BalanceUpdateHandler, CoreWallet, SpendObservationHandler, WalletGeneration,
 };
 use crate::wallet::identity::network::DashPayPaymentHandler;
-use crate::wallet::persister::WalletPersister;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::network::{ConfiguredBatchStore, PendingBatchStore};
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::balance_emitter::spawn_balance_emitter;
+use crate::wallet::shielded::balance_emitter::run_balance_emitter;
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::operations::learn_network_version;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedBalanceUpdate};
 use crate::wallet::PlatformWallet;
@@ -119,6 +122,11 @@ pub enum WalletWorker {
     /// The shielded balance emitter task, which pushes each wallet's local
     /// shielded balance state to the event handlers whenever it changes.
     ShieldedBalanceEmitter,
+    /// The last attempt to store what the persister refused for now. Not clean while a store has
+    /// not returned or the persister still refuses: another shutdown tries again, and dropping the
+    /// manager gives the changes up. Not clean either once the persister refused one of them for
+    /// good, which no later shutdown changes.
+    StoreSettlement,
 }
 
 pub(crate) const COORDINATOR_DRAIN_BUDGET: Duration = Duration::from_secs(10);
@@ -130,6 +138,9 @@ pub(crate) const PAYMENT_DRAIN_BUDGET: Duration = Duration::from_secs(10);
 pub(crate) const PAYMENT_ABORT_GRACE: Duration = Duration::from_secs(1);
 
 const EVENT_ADAPTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
+
+/// How long [`PlatformWalletManager::shutdown`] waits for the store to take what it refused before.
+const STORE_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 
 #[cfg(feature = "shielded")]
 const SHIELDED_BALANCE_EMITTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
@@ -251,7 +262,7 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) lock_notify: Arc<Notify>,
     pub(super) spv_manager: Arc<SpvRuntime>,
     pub(super) platform_address_sync_manager: Arc<PlatformAddressSyncManager>,
-    pub(super) identity_sync_manager: Arc<IdentitySyncManager<P>>,
+    pub(super) identity_sync_manager: Arc<IdentitySyncManager>,
     /// Periodic DashPay sync coordinator. Drives `dashpay_sync()` (contact requests + profiles) on
     /// **every** registered wallet each sweep — wallet-driven, not token-registry-driven, so
     /// DashPay-only identities are never skipped. Shares the same `wallets` map as
@@ -268,6 +279,12 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     #[cfg(feature = "shielded")]
     pub(super) shielded_coordinator:
         Arc<RwLock<Option<Arc<crate::wallet::shielded::NetworkShieldedCoordinator>>>>,
+    /// The coordinator's store as every wallet of this manager reads it for the batches it signs.
+    /// Each wallet [`Self::wallet_session`] builds shares it, which is every wallet this manager
+    /// creates or loads, so `configure_shielded` reaches the wallets added before it and after it
+    /// alike. It holds the store weakly: the coordinator above owns it.
+    #[cfg(feature = "shielded")]
+    pub(super) configured_batch_store: Arc<ConfiguredBatchStore>,
     /// Cancellation token + join handle of the shielded balance emitter `configure_shielded` spawns
     /// for the coordinator. The token is never replaced: [`shutdown`](Self::shutdown) cancels it
     /// for good, and `configure_shielded` spawns nothing once it is cancelled. A spawn stores its
@@ -282,6 +299,8 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     #[cfg(any(test, feature = "shielded"))]
     pub(super) event_manager: Arc<PlatformEventManager>,
     pub(super) persister: Arc<P>,
+    /// The one way changes reach `persister`: every write of a wallet goes through it.
+    pub(super) commits: Arc<CommitQueue>,
     /// The operations this manager's wallets sent and do not know the
     /// outcome of. A removed wallet's records are purged from it.
     pub(super) outbox: Arc<Outbox>,
@@ -332,7 +351,12 @@ pub(crate) fn retain_coverage_for_held_accounts(
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    fn wallet_session(&self, id: WalletId, generation: Arc<WalletGeneration>) -> PlatformWallet {
+    fn wallet_session(
+        &self,
+        id: WalletId,
+        generation: Arc<WalletGeneration>,
+        commits: Arc<WalletCommits>,
+    ) -> PlatformWallet {
         let broadcaster = Arc::new(SpvBroadcaster::new(Arc::clone(&self.spv_manager)));
         let core = CoreWallet::new(
             Arc::clone(&self.sdk),
@@ -345,9 +369,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         PlatformWallet::from_core(
             core,
             Arc::clone(&self.lock_notify),
-            self.persister.clone(),
+            commits,
             Arc::clone(&self.sync_fault),
             Arc::clone(&self.durable_cursors),
+            #[cfg(feature = "shielded")]
+            Arc::clone(&self.configured_batch_store),
         )
     }
 
@@ -399,10 +425,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let sync_fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let durable_cursors = DurableCursors::default();
 
+        let commits = Arc::new(CommitQueue::new(
+            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>
+        ));
+
         let event_adapter_cancel = CancellationToken::new();
         let event_adapter_join = spawn_wallet_event_adapter_with_durable_cursors(
             Arc::clone(&wallet_manager),
-            Arc::downgrade(&persister),
+            Arc::downgrade(&commits),
             event_receiver,
             Arc::clone(&sync_fault),
             Arc::clone(&durable_cursors),
@@ -414,7 +444,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let spend_observation_handler = Arc::new(SpendObservationHandler::new(&wallets));
         let dashpay_payment_handler = Arc::new(DashPayPaymentHandler::new(
             Arc::clone(&wallet_manager),
-            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+            Arc::clone(&commits),
         ));
         let event_manager = Arc::new(PlatformEventManager::new(vec![
             app_handler,
@@ -424,10 +454,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&dashpay_payment_handler) as Arc<dyn PlatformEventHandler>,
         ]));
 
-        let spv = Arc::new(SpvRuntime::new(
-            Arc::clone(&wallet_manager),
-            Arc::clone(&event_manager),
-        ));
+        let spv = Arc::new(
+            SpvRuntime::new(Arc::clone(&wallet_manager), Arc::clone(&event_manager))
+                .checking_scan_heights_of(&wallets),
+        );
         let platform_address_sync = Arc::new(PlatformAddressSyncManager::new(
             Arc::clone(&wallets),
             Arc::clone(&event_manager),
@@ -435,7 +465,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         ));
         let identity_sync = Arc::new(IdentitySyncManager::new(
             Arc::clone(&sdk),
-            Arc::clone(&persister),
+            Arc::clone(&commits),
             Arc::clone(&registry),
         ));
         let dashpay_sync = Arc::new(DashPaySyncManager::new(
@@ -499,6 +529,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(feature = "shielded")]
             shielded_coordinator,
             #[cfg(feature = "shielded")]
+            configured_batch_store: Arc::default(),
+            #[cfg(feature = "shielded")]
             shielded_balance_emitter_cancel: CancellationToken::new(),
             #[cfg(feature = "shielded")]
             shielded_balance_emitter_join: tokio::sync::Mutex::new(None),
@@ -507,6 +539,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
+            commits,
             outbox: Arc::new(outbox),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
@@ -533,7 +566,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ) -> Result<(), key_wallet_manager::WalletError> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let (_, info) = wm.remove_wallet(wallet_id)?;
-        info.generation.retire();
+        self.commits.retire(wallet_id);
         self.lock_notify.notify_waiters();
         let retiring = info
             .rewind_barrier
@@ -610,19 +643,18 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dashpay_backfill: Some(record.clone()),
             ..PlatformWalletChangeSet::default()
         };
-        let persister = WalletPersister::new(
-            wallet_id,
-            Arc::clone(&self.persister) as Arc<dyn PlatformWalletPersistence>,
-        );
-        persister.store_durably(changeset).map_err(|not_durable| {
-            tracing::error!(
-                wallet_id = %hex::encode(wallet_id),
-                error = %not_durable,
-                "the replaced DashPay backfill record is not known to be on the host; \
-                 the wallet was not published"
-            );
-            persister.classify_not_durable(not_durable)
-        })?;
+        self.commits
+            .unregistered(wallet_id)
+            .commit(changeset)
+            .map_err(|error| {
+                tracing::error!(
+                    wallet_id = %hex::encode(wallet_id),
+                    %error,
+                    "the replaced DashPay backfill record is not on the host; \
+                     the wallet was not published"
+                );
+                PlatformWalletError::from_store_failure(error)
+            })?;
         if let Some(cursor) = cursor {
             durable_cursors.insert(wallet_id, DurableCursor::at(cursor));
         }
@@ -663,6 +695,25 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// Must be called before any wallet's `bind_shielded` — per-wallet bind looks up the
     /// coordinator from the manager and errors out if it hasn't been configured.
+    ///
+    /// From here on every wallet of this manager keeps the atomic batches it signs in the store
+    /// opened here ([`PlatformWallet::pending_batch_store`]): the wallets it holds now and the
+    /// ones created or loaded later, with no `bind_shielded` and no seed. It is the store a later
+    /// bind uses too, one per database file, so a batch and the pool deposits it carries stay in
+    /// one transaction.
+    ///
+    /// A wallet handle does not keep that store or its file open by itself. The manager's
+    /// coordinator owns the store, and so does any caller that keeps the `Arc` a wallet returned
+    /// from `pending_batch_store`: a wallet handle reaches the store until the last of them
+    /// releases it, and has no store for its batches after that.
+    ///
+    /// A wallet has one coordinator, this manager's. Configure before binding: the call is
+    /// refused while a wallet of the manager is bound on a coordinator built elsewhere that
+    /// still exists, and once it has begun, a bind of such a wallet on any other coordinator is
+    /// refused ([`PlatformWallet::bind_shielded`]).
+    ///
+    /// It also starts to learn the network's protocol version in the background, without waiting
+    /// for it: a fee estimate makes no request, so the version has to be known before the first.
     #[cfg(feature = "shielded")]
     pub async fn configure_shielded(
         &self,
@@ -685,6 +736,21 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 existing.db_path().display(),
                 db_path.display(),
             )));
+        }
+
+        // A wallet has one coordinator. From the claim on, no wallet of this manager starts a
+        // bind on another one; a bind that started before holds its wallet's configuration lock,
+        // so reading each wallet's coordinator under that lock finds it. Refused before the
+        // store is opened: nothing of this configuration is left behind.
+        let claim = self.configured_batch_store.claim();
+        for wallet in self.wallets.load_full().values() {
+            if wallet.settled_coordinator().await.is_some() {
+                return Err(PlatformWalletError::InvalidParameter(format!(
+                    "wallet {} is bound on another shielded coordinator, which still exists; a \
+                     wallet has one coordinator",
+                    hex::encode(wallet.wallet_id()),
+                )));
+            }
         }
 
         let store =
@@ -718,15 +784,30 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 );
             } else {
                 let event_manager_for_balance = Arc::clone(&self.event_manager);
-                *join = Some(spawn_balance_emitter(
+                let cancel = self.shielded_balance_emitter_cancel.clone();
+                let emitter = run_balance_emitter(
                     Arc::clone(&coordinator),
                     Arc::new(move |update: &ShieldedBalanceUpdate| {
                         event_manager_for_balance.on_shielded_balance_changed(update);
                     }),
-                    self.shielded_balance_emitter_cancel.clone(),
-                ));
+                    cancel.clone(),
+                );
+                let sdk = Arc::clone(&self.sdk);
+                // A task of its own, so that a panic in it (it may call a host's context
+                // provider) does not stop the balance updates. The emitter's waits for it, so
+                // shutdown's join of the emitter also ends the version read.
+                let version_read = tokio::spawn(async move {
+                    cancel
+                        .run_until_cancelled(learn_network_version(&sdk))
+                        .await;
+                });
+                *join = Some(tokio::spawn(async move {
+                    let _ = tokio::join!(emitter, version_read);
+                }));
             }
         }
+        let batch_store: Arc<dyn PendingBatchStore> = coordinator.store().clone();
+        claim.publish(&batch_store);
         *slot = Some(Arc::clone(&coordinator));
         drop(slot);
         // The store was registered with the SDK when the coordinator was built; read it now,
@@ -905,8 +986,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`PersisterStore`](crate::error::PlatformWalletError::PersisterStore) when a wallet's store
     /// refused the reset, with the store's own error kind. That wallet and the ones after it are
     /// not reset, in the store or in memory; the ones before it are reset in both; and the call can
-    /// be made again. Writes that were pending in the refusing store may have been committed or
-    /// dropped on the way, by its rules for a flush.
+    /// be made again.
     ///
     /// Quiesces the platform-address sync manager first so no in-flight pass can call
     /// `update_sync_state` and re-write the watermark (or re-seed balances) *after* the reset. Does
@@ -1017,6 +1097,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///    worker is not a clean shutdown.
     /// 4. Join the shielded balance emitter when enabled. Drain the wallet-event adapter last,
     ///    after its producers stop.
+    /// 5. Store once more what the persister refused for now.
     ///
     /// SPV can wait without a bound for concurrent start/stop and outstanding query locks. Its
     /// teardown wait and the remaining phases are bounded. A timeout or cancellation leaves
@@ -1166,6 +1247,24 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .per_worker
             .insert(WalletWorker::EventAdapter, adapter_status);
 
+        let commits = Arc::clone(&self.commits);
+        let settling = tokio::task::spawn_blocking(move || commits.settle_all());
+        let settled = match tokio::time::timeout(STORE_SETTLE_BUDGET, settling).await {
+            Ok(Ok(Settlement::Stored)) => WorkerStatus::Ok,
+            Ok(Ok(Settlement::Owed)) => WorkerStatus::Error(
+                "the store still refuses changes, which go with the manager".to_string(),
+            ),
+            Ok(Ok(Settlement::Lost)) => WorkerStatus::Error(
+                "the store refused for good changes it was to take later; they are lost"
+                    .to_string(),
+            ),
+            Ok(Ok(Settlement::Running)) | Err(_) => WorkerStatus::Timeout,
+            Ok(Err(error)) => WorkerStatus::Panicked(error.to_string()),
+        };
+        report
+            .per_worker
+            .insert(WalletWorker::StoreSettlement, settled);
+
         report
     }
 }
@@ -1214,3 +1313,6 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod saved_scan_height_tests;

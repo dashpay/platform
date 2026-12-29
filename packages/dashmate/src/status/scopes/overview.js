@@ -1,3 +1,5 @@
+import { inactiveReason } from '../../update/autoUpdateScheduler.js';
+import { configChainId, validObservation } from '../../update/probeLockIn.js';
 import { NETWORK_LOCAL } from '../../constants.js';
 import { parseVersion } from '../../util/remoteInput.js';
 import { PACKAGE_STATE } from '../../update/upgradePackage.js';
@@ -5,13 +7,17 @@ import { AUTO_UPDATE_STATE, getRecoveryMessage, INTERRUPTED_RESTART, readState }
 
 export function getAutoUpdateStatus(config, homeDir) {
   const status = {
-    mode: 'off', lastTickAt: null, outcome: null, newerOutsidePolicy: null, packageOutcome: null,
+    isDefault: config.getStored ? config.getStored('dashmate.autoUpdate.mode') === null : !config.get('dashmate.autoUpdate.mode'),
+    inactive: null,
+    lockIn: null,
+    mode: 'off',
+    lastTickAt: null,
+    outcome: null,
+    newerOutsidePolicy: null,
+    packageOutcome: null,
   };
-  if (config.get('network') === NETWORK_LOCAL) {
-    return status;
-  }
-
-  status.mode = config.get('dashmate.autoUpdate.mode') ?? 'off';
+  const local = config.get('network') === NETWORK_LOCAL;
+  if (!local) { status.mode = config.get('dashmate.autoUpdate.mode') ?? 'off'; }
   let state = {};
   try {
     if (homeDir) {
@@ -22,11 +28,23 @@ export function getAutoUpdateStatus(config, homeDir) {
   }
   const name = config.getName?.();
   const configStatus = Object.hasOwn(state.configs ?? {}, name) ? state.configs[name] : null;
+  if (local && configStatus?.outcome !== INTERRUPTED_RESTART) { return status; }
+  const observation = state.lockIn?.[name];
+  if (validObservation(observation) && observation.network === config.get('network')
+    && observation.chainId === configChainId(config)) {
+    status.lockIn = observation;
+  }
   const packageState = state.package?.packageState;
   const interrupted = configStatus?.outcome === INTERRUPTED_RESTART;
   const deferred = state.deferredBeforeConfigChecks === true && state.outcome === 'deferred';
   return {
     ...status,
+    ...(configStatus?.reason && { reason: configStatus.reason }),
+    ...(configStatus?.chainNextEpoch && { chainNextEpoch: configStatus.chainNextEpoch }),
+    ...(state.package?.version && { version: state.package.version }),
+    ...(state.package?.blocker && { blocker: state.package.blocker }),
+    ...(state.package?.approved !== undefined && { approved: state.package.approved }),
+    ...(state.installedVersion && { installedVersion: state.installedVersion }),
     ...(state.package?.outcome === 'failed' && Object.values(PACKAGE_STATE).includes(packageState)
       ? { packageState } : {}),
     lastTickAt: typeof state.lastTickAt === 'string' ? state.lastTickAt : null,
@@ -115,6 +133,7 @@ export default function getOverviewScopeFactory(
     }
 
     const autoUpdate = getAutoUpdateStatus(config, homeDir);
+    if (autoUpdate.mode !== 'off') { autoUpdate.inactive = await inactiveReason(config, homeDir); }
     if (autoUpdate.outcome === INTERRUPTED_RESTART && dockerCompose) {
       try {
         const containers = await dockerCompose.getContainersList(config, { signal: AbortSignal.timeout(5000) });

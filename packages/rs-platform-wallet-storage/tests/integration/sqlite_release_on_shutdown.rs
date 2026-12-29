@@ -17,7 +17,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet::{PlatformEventHandler, PlatformWalletManager};
 use platform_wallet_storage::WalletStorageError;
 
-use crate::common::{secure_tempdir, FlushMode, SqlitePersister, SqlitePersisterConfig};
+use crate::common::{secure_tempdir, SqlitePersister, SqlitePersisterConfig};
 
 const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
@@ -27,7 +27,7 @@ impl platform_wallet::events::EventHandler for Noop {}
 impl PlatformEventHandler for Noop {}
 
 fn open(path: &Path) -> Result<SqlitePersister, WalletStorageError> {
-    SqlitePersister::open(SqlitePersisterConfig::new(path).with_flush_mode(FlushMode::Immediate))
+    SqlitePersister::open(SqlitePersisterConfig::new(path))
 }
 
 fn manager(persister: &Arc<SqlitePersister>) -> PlatformWalletManager<SqlitePersister> {
@@ -53,7 +53,6 @@ async fn shut_down_and_drop(manager: PlatformWalletManager<SqlitePersister>) {
 /// and drop it. Returns the wallet id; the caller keeps its persister handle.
 async fn register_then_shut_down(persister: &Arc<SqlitePersister>) -> WalletId {
     let manager = manager(persister);
-    let without_wallet = Arc::strong_count(persister);
     let wallet = manager
         .create_wallet_from_mnemonic(
             MNEMONIC,
@@ -69,10 +68,6 @@ async fn register_then_shut_down(persister: &Arc<SqlitePersister>) -> WalletId {
     assert!(
         manager.get_wallet(&wallet_id).await.is_some(),
         "the wallet is registered when the manager shuts down"
-    );
-    assert!(
-        Arc::strong_count(persister) > without_wallet,
-        "the registered wallet holds the persister before shutdown"
     );
     shut_down_and_drop(manager).await;
     wallet_id
@@ -126,7 +121,6 @@ async fn should_leave_only_the_host_holding_the_persister_after_a_loaded_wallet_
 
     let persister = Arc::new(open(&path).expect("open the copy"));
     let manager = manager(&persister);
-    let without_wallet = Arc::strong_count(&persister);
     manager
         .load_from_persistor()
         .await
@@ -134,10 +128,6 @@ async fn should_leave_only_the_host_holding_the_persister_after_a_loaded_wallet_
     assert!(
         manager.get_wallet(&wallet_id).await.is_some(),
         "the load registers the stored wallet"
-    );
-    assert!(
-        Arc::strong_count(&persister) > without_wallet,
-        "the loaded wallet holds the persister before shutdown"
     );
     shut_down_and_drop(manager).await;
     assert_eq!(

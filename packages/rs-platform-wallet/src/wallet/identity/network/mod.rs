@@ -10,8 +10,10 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 /// and is merged, never used to drop names — see `ManagedIdentity::apply_fetched_dpns_names`.
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
+mod addable_key_types;
 mod app_transition;
 mod balance;
+pub use addable_key_types::AddableKeyType;
 pub use app_transition::{
     AppTransitionError, AppTransitionOutcome, AppTransitionReview, AppTransitionSigningKey,
     SignedAppTransition,
@@ -21,6 +23,8 @@ mod batch;
 mod test_versions;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::ConfiguredBatchStore;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
@@ -28,6 +32,7 @@ pub use batch::{
     SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES,
     MAX_BATCH_ATTEMPTS, MIN_BATCH_ITEMS,
 };
+mod contact_payment_window;
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
 mod contract_fee_claim;
@@ -60,21 +65,27 @@ mod identity_provisioning;
 pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
+mod key_disable;
+pub use key_disable::KeyDisableRefusal;
 mod key_limits;
 mod key_selection;
+mod latest_key_expiry;
 mod loading;
 pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
+#[cfg(test)]
+pub(crate) use master_key_lookup::test_support as master_key_lookup_test_support;
 mod multiple_choice_proposal;
 mod new_identity_keys;
+mod proposals_contract;
 #[cfg(feature = "shielded")]
 pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{
     classical_new_identity_keys, key_exchange_key, key_exchange_signing_key,
     new_identity_funding_minimum, new_identity_funding_minimum_now, new_identity_keys,
-    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver,
-    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
-    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, ClassicalDashPayKeySlot,
+    IdentityKeySeedResolver, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
+    PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;
@@ -85,6 +96,10 @@ pub(crate) use register_from_addresses::{
 };
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
+pub use registration::RegisteredAtSlot;
+pub(crate) use registration::{
+    refuse_keys_without_a_master, FundedRegistration, RegistrationFunding,
+};
 mod state_transition_summary;
 mod temporary_key_bounds;
 mod top_up;
@@ -107,14 +122,21 @@ pub(crate) use key_selection::{
     token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
     usable_authentication_key,
 };
+mod withdrawal_amounts;
+pub use withdrawal_amounts::IdentityWithdrawalAmounts;
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
     unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
-    SentWithdrawal,
+    SentWithdrawal, WithdrawalAnswer,
 };
 
+// Asking for the pages of a private store's buckets together.
+mod bucket_pages;
 mod contact_claim;
+// The contact code (QR) an identity shows, what a scan of one sends, and which requests came from one.
+mod contact_code;
+pub use contact_code::ShownContactCode;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
@@ -123,15 +145,15 @@ mod dashpay_view;
 mod invitation;
 pub use invitation::{
     invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
-    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
-    MIN_INVITATION_DUFFS,
+    InvitationAmountCheck, InvitationClaimStatus, InvitationLink, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.
 mod key_exchanges;
 pub use key_exchanges::{
-    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
-    KeyExchangeWrappingKey,
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeReadDisposition,
+    KeyExchangeSent, KeyExchangeSyncReport, KeyExchangeWrappingKey,
 };
 // Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
 mod key_exchange_send;
@@ -148,6 +170,24 @@ mod key_exchange_wrap;
 // DashPay's private contact requests through a key exchange, read under the kept exchanges.
 mod private_contact_requests_v2;
 pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
+// Writing one, under an exchange kept or together with a new one.
+#[cfg(feature = "shielded")]
+mod private_contact_request_v2_send;
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_request_v2_send::{
+    KeyExchangeRequestClaim, KeyExchangeRequestVerdict, RequestAskedFor, RequestEvidence,
+    RequestPlace,
+};
+#[cfg(feature = "shielded")]
+pub use private_contact_request_v2_send::{
+    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
+    LatestContactRequests, RotationReadiness,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
+// Which kind of request an identity sends to a contact.
+mod contact_request_route;
+pub use contact_request_route::ContactRequestRoute;
 // The contact requests and contacts those make.
 mod key_exchange_contacts;
 mod payment_handler;
@@ -162,10 +202,14 @@ pub use tokens::TokenConfigUpdateOutcome;
 mod private_contact_requests;
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests::{
-    restore_journaled_private_payments, JournaledPrivatePayment,
+    restore_journaled_private_payments, JournaledPrivatePayment, SavedKeyExchangeRequest,
 };
 pub use private_contact_requests::{
     PaymentStarted, PrivateContactReadiness, PrivateContactSyncReport,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_requests::{
+    POST_SEND_READ_BACK_ATTEMPTS, POST_SEND_READ_BACK_RETRY_DELAY,
 };
 mod private_documents;
 pub use private_documents::{
@@ -192,12 +236,16 @@ pub(crate) use signing_key::credit_signing_key;
 mod tokens;
 
 pub use contact_info::ContactInfoPublishOutcome;
+pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
 pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,
 };
+pub(crate) use contacts::widen_receive_window;
 pub use contacts::{ExternalAccountRegistration, RegisterExternalError};
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;

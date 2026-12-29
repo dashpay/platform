@@ -11,6 +11,7 @@ use key_wallet::account::AccountType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     ProviderKeyAccountEntry, ProviderKeyExtendedPubKey, WalletMetadataEntry,
@@ -26,8 +27,8 @@ use platform_wallet_storage::{
 /// (`WalletAccountCreationOptions::Default` creates every special-purpose
 /// account, BLS operator + EdDSA platform node included).
 fn seed_wallet(seed: u8) -> Wallet {
-    Wallet::from_seed_bytes(
-        [seed; 64],
+    Wallet::from_seed(
+        Seed::new([seed; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

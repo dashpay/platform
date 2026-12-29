@@ -37,6 +37,10 @@ struct CoreContentView: View {
     /// (which only reflects the currently-configured wallet).
     @Query private var platformAddresses: [PersistentPlatformAddress]
 
+    /// The wallets' own post-quantum Platform addresses, counted with
+    /// `platformAddresses` in the Platform Sync Status totals.
+    @Query private var postQuantumAddresses: [PersistentPlatformP2pqkhAddress]
+
     /// All persisted wallets — used as the network-scoping pivot for
     /// `platformAddresses`. `PersistentPlatformAddress` doesn't carry
     /// a `networkRaw` column itself; the canonical join is through
@@ -53,22 +57,17 @@ struct CoreContentView: View {
             .map(\.walletId))
     }
 
-    /// Platform addresses scoped to the active network.
-    private var scopedPlatformAddresses: [PersistentPlatformAddress] {
+    /// Platform credits and funded addresses, of either address type,
+    /// across every wallet on the active network.
+    private var platformAddressTotals: PlatformAddressTotals {
         let ids = walletIdsOnNetwork
-        return platformAddresses.filter { ids.contains($0.walletId) }
-    }
-
-    /// Aggregate platform credit balance across every wallet on the
-    /// active network.
-    private var aggregatePlatformBalance: UInt64 {
-        scopedPlatformAddresses.reduce(0) { $0 + $1.balance }
-    }
-
-    /// Addresses with a non-zero balance across every wallet on the
-    /// active network.
-    private var aggregateActiveAddressCount: Int {
-        scopedPlatformAddresses.reduce(0) { $1.balance > 0 ? $0 + 1 : $0 }
+        let network = platformState.currentNetwork.rawValue
+        return PlatformAddressTotals(
+            classical: platformAddresses.filter { ids.contains($0.walletId) }.map(\.balance),
+            postQuantum: postQuantumAddresses
+                .filter { $0.networkRaw == network && ids.contains($0.walletId) }
+                .map(\.balance)
+        )
     }
 
     // Display helpers
@@ -308,8 +307,9 @@ var body: some View {
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                         Spacer()
-                        if aggregatePlatformBalance > 0 {
-                            Text(formatCredits(aggregatePlatformBalance))
+                        let platformBalance = platformAddressTotals.credits
+                        if platformBalance > 0 {
+                            Text(formatCredits(platformBalance))
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                         } else {
@@ -346,7 +346,7 @@ var body: some View {
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                                 Spacer()
-                                Text("\(aggregateActiveAddressCount)")
+                                Text("\(platformAddressTotals.activeAddresses)")
                                     .font(.subheadline)
                                     .fontWeight(.medium)
                             }
@@ -1060,6 +1060,10 @@ struct WalletRowView: View {
     /// addresses (no identities) showed "Empty".
     @Query private var addressBalances: [PersistentPlatformAddress]
 
+    /// The wallet's own post-quantum Platform addresses, which hold every
+    /// credit a new wallet receives from protocol version 16.
+    @Query private var postQuantumAddresses: [PersistentPlatformP2pqkhAddress]
+
     /// Per-wallet unspent shielded note rows, every account. They only
     /// mark the wallet as not empty (identity-account notes are not in the
     /// shielded balance); the balance itself is Rust's pushed number.
@@ -1070,6 +1074,9 @@ struct WalletRowView: View {
         let walletId = wallet.walletId
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
+        )
+        _postQuantumAddresses = Query(
+            filter: #Predicate<PersistentPlatformP2pqkhAddress> { $0.walletId == walletId }
         )
         _shieldedNotes = Query(
             filter: #Predicate<PersistentShieldedNote> {
@@ -1085,9 +1092,9 @@ struct WalletRowView: View {
         wallet.identities
     }
 
-    /// Platform balance in credits: prefer BLAST address sync, fall
-    /// back to summing identity credits when no addresses have been
-    /// synced yet.
+    /// Platform balance in credits: prefer BLAST address sync (both
+    /// address types), fall back to summing identity credits when no
+    /// addresses have been synced yet.
     ///
     /// Skips identities whose `modelContext` is nil — that's
     /// SwiftData's marker for an invalidated row (e.g. mid-wallet-
@@ -1097,7 +1104,10 @@ struct WalletRowView: View {
     /// model crashes with `BackingData.swift:866: This model
     /// instance was invalidated…`.
     private var platformBalance: UInt64 {
-        let blastBalance = addressBalances.reduce(UInt64(0)) { $0 + $1.balance }
+        let blastBalance = PlatformAddressTotals(
+            classical: addressBalances.map(\.balance),
+            postQuantum: postQuantumAddresses.map(\.balance)
+        ).credits
         if blastBalance > 0 { return blastBalance }
         return identitiesForWallet
             .filter { $0.modelContext != nil }

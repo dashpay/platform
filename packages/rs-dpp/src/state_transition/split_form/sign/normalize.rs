@@ -3,6 +3,7 @@
 use super::invalid_signature;
 use crate::identity::KeyType;
 use crate::util::ml_dsa_65;
+use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::ProtocolError;
 use dashcore_crypto::ecdsa::ECDSA_REC_SIG_LEN;
 
@@ -61,6 +62,10 @@ pub(super) fn p384(ty: KeyType, sig: &mut [u8]) -> Result<(), ProtocolError> {
         KeyType::ECDSA_P384 => sig,
         KeyType::ML_DSA_65_ECDSA_P384 => sig
             .get_mut(ml_dsa_65::SIGNATURE_SIZE..)
+            .ok_or_else(invalid_signature)?,
+        // The public key stands in front of the composite signature.
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256 => sig
+            .get_mut(ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE + ml_dsa_65::SIGNATURE_SIZE..)
             .ok_or_else(invalid_signature)?,
         _ => return Ok(()),
     };

@@ -144,9 +144,27 @@ class MarshalTest {
         assertEquals(Sdk.ContextProviderKind.ADAPTIVE, OpenOptions.of("testnet", "adaptive", null).contextProvider)
         assertEquals(KeySecurityPolicy.AUTH_GATED, OpenOptions.of("testnet", null, "authGated").keySecurityPolicy)
 
-        assertBridgeError("options.network must be") { OpenOptions.of("devnet", null, null) }
+        assertBridgeError("options.network must be") { OpenOptions.of("regtest", null, null) }
         assertBridgeError("options.contextProvider must be") { OpenOptions.of("testnet", "spv", null) }
         assertBridgeError("options.androidKeySecurityPolicy must be") { OpenOptions.of("testnet", null, "DEVICE_BOUND") }
+    }
+
+    /** The devnet's name and URL pass as given: the Kotlin SDK checks them. */
+    @Test
+    fun shouldTakeADevnetWithItsNameAndRefuseOneWithoutOrOnAnotherNetwork() {
+        val named = OpenOptions.of("devnet", null, null, devnet = DevnetOptions("mezcal", null))
+        assertEquals(Network.DEVNET, named.network)
+        assertEquals(DevnetOptions("mezcal", null), named.devnet)
+        val withUrl = DevnetOptions("", "http://192.0.2.1")
+        assertEquals(withUrl, OpenOptions.of("devnet", null, null, devnet = withUrl).devnet)
+        assertNull(OpenOptions.of("testnet", null, null).devnet)
+
+        assertBridgeError("options.devnet is missing") { OpenOptions.of("devnet", null, null) }
+        for (network in listOf("testnet", "mainnet")) {
+            assertBridgeError("options.devnet is only for network 'devnet'") {
+                OpenOptions.of(network, null, null, devnet = DevnetOptions("mezcal", null))
+            }
+        }
     }
 
     private fun assertBridgeError(expected: String, block: () -> Unit) {

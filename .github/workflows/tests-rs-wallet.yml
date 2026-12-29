@@ -6,7 +6,8 @@
 # Rust workspace). Fork PRs and push/schedule runs always take the full
 # `tests-rs-workspace.yml` path. In the wallet case this workflow runs in
 # place of the full one, compiling and testing only the wallet crates plus
-# their in-workspace dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`, and
+# their in-workspace dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`,
+# `shielded-wallet-ffi`, and
 # `platform-wallet-admission-tests`, which holds the wallet's fee reserve to Drive's check
 # and so builds Drive) instead of the whole workspace.
 #
@@ -28,6 +29,10 @@
 on:
   workflow_call:
     inputs:
+      runner-labels:
+        description: JSON labels of the runner the caller chose; empty selects one in a job of its own
+        type: string
+        default: ''
       doctests-changed:
         description: Whether doc comments with code examples have changed
         type: boolean
@@ -43,9 +48,10 @@ jobs:
   select-runner:
     name: Select compatible runner image
     if: >-
-      github.event_name != 'pull_request'
+      inputs.runner-labels == ''
+      && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
     # Light pool unless this job may wait for a candidate image; see
     # tests-rs-workspace.yml.
     runs-on: ${{ !inputs.runner-image-changed && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
@@ -70,11 +76,13 @@ jobs:
   test-mac:
     name: Wallet tests (Linux image)
     needs: select-runner
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
+    runs-on: ${{ fromJSON(inputs.runner-labels || needs.select-runner.outputs.labels) }}
     if: >-
-      github.event_name != 'pull_request'
+      !cancelled()
+      && (inputs.runner-labels != '' || needs.select-runner.result == 'success')
+      && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
     # Matches the full workspace job: after a disk prune deletes target/, the
     # scoped build still cold-compiles ~77% of the workspace dependency graph
     # (dpp, dash-sdk, drive, dashcore, the orchard/halo2 stack) in two profiles.
@@ -225,7 +233,7 @@ jobs:
 
       # Scoped clippy over the wallet crates plus their in-workspace
       # dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`,
-      # `platform-wallet-admission-tests`) — this preserves
+      # `shielded-wallet-ffi`, `platform-wallet-admission-tests`) — this preserves
       # the downstream compile check the full `clippy --workspace` would
       # otherwise provide.
       - name: Clippy lints (wallet crates + dependents)
@@ -236,6 +244,7 @@ jobs:
             --package platform-wallet-ffi \
             --package rs-unified-sdk-ffi \
             --package rs-unified-sdk-jni \
+            --package shielded-wallet-ffi \
             --package platform-wallet-admission-tests \
             --all-targets \
             --all-features \
@@ -260,6 +269,7 @@ jobs:
             --package platform-wallet-ffi \
             --package platform-wallet-admission-tests \
             --package rs-unified-sdk-jni \
+            --package shielded-wallet-ffi \
             --all-features \
             --locked \
             --no-tests fail \
@@ -279,6 +289,7 @@ jobs:
             --package platform-wallet \
             --package platform-wallet-storage \
             --package platform-wallet-ffi \
+            --package shielded-wallet-ffi \
             --all-features \
             --locked
         env:

@@ -3,9 +3,11 @@ use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{Anchor, FullViewingKey, SpendAuthorizingKey};
 
 use crate::address_funds::OrchardAddress;
+use crate::consensus::ConsensusError;
 use crate::fee::Credits;
 use crate::identity::core_script::CoreScript;
 use crate::shielded::compute_shielded_withdrawal_fee;
+use crate::state_transition::identity_credit_withdrawal_transition::methods::check_withdrawal_output_script_kind;
 use crate::state_transition::shielded_withdrawal_transition::methods::ShieldedWithdrawalTransitionMethodsV0;
 use crate::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use crate::state_transition::split_form::RawStateTransition;
@@ -180,6 +182,9 @@ fn withdrawal_amounts(
     form: StateTransitionForm,
     platform_version: &PlatformVersion,
 ) -> Result<(Quote, u64, u64), ProtocolError> {
+    if let PoolSpend::Withdrawal { script, .. } = &spend {
+        check_withdrawal_output_script_kind(script).map_err(ConsensusError::from)?;
+    }
     let withdrawal_amount = match request {
         SpendAmount::Net(x) | SpendAmount::Gross(x) => x,
     };
@@ -241,9 +246,11 @@ fn withdrawal_amounts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consensus::basic::BasicError;
     use crate::shielded::builder::test_helpers::{
         test_orchard_address, test_spendable_note, TestProver,
     };
+    use dashcore::{ScriptBuf, ScriptMerkleRoot};
 
     #[test]
     fn test_shielded_withdrawal_insufficient_funds() {
@@ -280,6 +287,43 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+
+    #[test]
+    fn should_refuse_a_script_no_withdrawal_pays_before_proving() {
+        let sk = grovedb_commitment_tree::SpendingKey::from_bytes([42u8; 32])
+            .expect("valid spending key bytes");
+        let fvk = FullViewingKey::from(&sk);
+        let script = CoreScript::new(ScriptBuf::new_p2mr(&ScriptMerkleRoot::from_byte_array(
+            [7; 32],
+        )));
+
+        let error = build_shielded_withdrawal_transition(
+            vec![test_spendable_note(u32::MAX as u64)],
+            2_000_000,
+            script,
+            1,
+            Pooling::Never,
+            &test_orchard_address(),
+            &fvk,
+            &SpendAuthorizingKey::from(&sk),
+            Anchor::empty_tree(),
+            &TestProver,
+            [0u8; 36],
+            PlatformVersion::latest(),
+        )
+        .expect_err("no withdrawal pays a post-quantum output");
+
+        assert!(matches!(
+            error,
+            ProtocolError::ConsensusError(error)
+                if matches!(
+                    *error,
+                    ConsensusError::BasicError(
+                        BasicError::InvalidCreditWithdrawalTransitionOutputScriptError(_)
+                    )
+                )
+        ));
     }
 
     // --------------------------------------------------------------

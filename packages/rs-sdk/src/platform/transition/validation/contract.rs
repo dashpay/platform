@@ -1,10 +1,15 @@
-use super::{structure::consensus_refusal, LocalValidation};
+use super::{
+    refusal::NetworkRules,
+    structure::{consensus_refusal, refusal_on_network},
+    LocalValidation,
+};
 use crate::platform::block_info_from_metadata::block_info_from_metadata;
 use crate::platform::transition::put_contract::ensure_private_document_entries_fit;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Fetch;
 use crate::{Error, Sdk};
 use dpp::block::block_info::BlockInfo;
+use dpp::dashcore::Network;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::accessors::v1::{DataContractV1Getters, DataContractV1Setters};
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
@@ -48,6 +53,16 @@ pub fn contract_update_refusal(
     proved_at: &BlockInfo,
     platform_version: &PlatformVersion,
 ) -> Option<Error> {
+    contract_update_refusal_on_network(stored, updated, proved_at, None, platform_version)
+}
+
+fn contract_update_refusal_on_network(
+    stored: &DataContract,
+    updated: &DataContract,
+    proved_at: &BlockInfo,
+    network: Option<Network>,
+    platform_version: &PlatformVersion,
+) -> Option<Error> {
     if !full_validation_is_built_in(platform_version)
         || updated.version() > stored.version().checked_add(1)?
     {
@@ -82,9 +97,35 @@ pub fn contract_update_refusal(
         rebuilt.set_created_at_block_height(stored.created_at_block_height());
         rebuilt.validate_compiled_size(&mut vec![], platform_version)
     })())
+    .or_else(|| {
+        // Only the proved contract tells us which tokens are new. Older tokens
+        // may predate the rules for a distribution interval on this network.
+        refusal_on_network(network, |network| {
+            consensus_refusal(stored.validate_added_tokens(updated, network, platform_version))
+        })
+    })
 }
 
 impl Sdk {
+    /// Check a proved update against the network and the version used to build it.
+    pub fn proved_contract_update_refusal(
+        &self,
+        stored: &DataContract,
+        updated: &DataContract,
+        proved_at: &BlockInfo,
+        platform_version: &PlatformVersion,
+    ) -> Option<Error> {
+        self.network_refusal(platform_version, |version| {
+            contract_update_refusal_on_network(
+                stored,
+                updated,
+                proved_at,
+                self.validation_network(),
+                version,
+            )
+        })
+    }
+
     /// Check a contract update against a single proved read. The SDK's private
     /// entry size rule applies independently of optional consensus checks.
     pub async fn ensure_contract_update_valid(
@@ -128,10 +169,8 @@ impl Sdk {
                 return Ok(());
             }
         };
-        self.network_refusal(network, |version| {
-            contract_update_refusal(&stored, updated, &block, version)
-        })
-        .map_or(Ok(()), Err)
+        self.proved_contract_update_refusal(&stored, updated, &block, network)
+            .map_or(Ok(()), Err)
     }
 
     /// What `judge` refuses under the rules of `network`, unless this SDK's own version, which

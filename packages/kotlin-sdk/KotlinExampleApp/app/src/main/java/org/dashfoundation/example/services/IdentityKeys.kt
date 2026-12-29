@@ -27,6 +27,7 @@ object IdentityKeys {
         "BIP13_SCRIPT_HASH", "EDDSA_25519_HASH160", "ML_DSA_65",
         "ML_KEM_768", "ML_KEM_1024", "SLH_DSA_SHA2_128S", "ML_DSA_65_HASH256",
         "ECDSA_P384", "ML_DSA_65_ECDSA_P384", "ML_DSA_44", "ML_KEM_768_ECDH_P384",
+        "ML_DSA_65_ECDSA_P384_HASH256",
     )
 
     /** Canonical DPP purpose name for a raw Room value ("0" or "AUTHENTICATION"). */
@@ -51,6 +52,7 @@ object IdentityKeys {
         "ECDSA secp256k1", "BLS12-381", "ECDSA Hash160", "BIP13 Script Hash", "EdDSA 25519 Hash160",
         "ML-DSA-65", "ML-KEM-768", "ML-KEM-1024", "SLH-DSA-SHA2-128s", "ML-DSA-65 Hash256",
         "ECDSA P-384", "ML-DSA-65 ECDSA P-384", "ML-DSA-44", "ML-KEM-768 ECDH P-384",
+        "ML-DSA-65 ECDSA P-384 Hash256",
     )
 
     /**

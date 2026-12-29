@@ -1,4 +1,5 @@
 use super::*;
+use crate::consensus_detail::tests::refusal as document_refusal;
 use crate::sdk::SDKWrapper;
 use crate::test_utils::test_utils::{
     create_mock_identity_public_key, create_mock_sdk_handle,
@@ -13,6 +14,7 @@ use dash_sdk::dapi_grpc::platform::v0::Proof;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
+use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::document::{Document, DocumentV0};
@@ -28,6 +30,7 @@ use dash_sdk::dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
+use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::transition::batch::{
     BatchError, BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey,
     StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
@@ -53,7 +56,6 @@ fn b58(bytes: [u8; 32]) -> String {
 fn latest_contract() -> DataContract {
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::platform_value::platform_value;
-    use dash_sdk::dpp::version::PlatformVersion;
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
         .create_with_value_config(
@@ -354,9 +356,17 @@ fn should_refuse_null_and_malformed_inputs_at_the_boundary() {
     destroy_mock_sdk_handle(sdk);
 }
 
+fn oversized_batch(contract: &str) -> CString {
+    let cap = PlatformVersion::latest()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = vec![mint(contract); usize::from(cap) + 1];
+    CString::new(json!(items).to_string()).unwrap()
+}
+
 #[test]
 fn should_carry_a_typed_refusal_across_the_boundary() {
-    // The latest protocol version holds a batch to one item: the SDK refuses two before
+    // The SDK refuses an oversized batch before
     // reserving a nonce or signing, and the typed refusal reaches the host.
     let sdk = create_mock_sdk_handle_at_latest_version();
     let contract = latest_contract();
@@ -381,7 +391,7 @@ fn should_carry_a_typed_refusal_across_the_boundary() {
     let key = create_mock_identity_public_key();
     let signer = create_mock_signer();
     let contract_id = contract_id.to_string(Encoding::Base58);
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let items = oversized_batch(&contract_id);
     let mut error_json: *mut c_char = ptr::null_mut();
     let mut result = unsafe {
         dash_sdk_batch_execute(
@@ -747,6 +757,40 @@ fn refusal(receipt: Option<VerifiedTransactionReceipt>, item_index: Option<u32>)
 }
 
 #[test]
+fn should_forward_consensus_detail_in_both_batch_error_forms() {
+    let denied = BatchError::Refused(Box::new(BatchRefusal {
+        error: document_refusal(0, "page", DocumentActionRefusal::NotPermitted),
+        item_index: Some(0),
+        receipt: None,
+    }));
+    let bare = BatchError::MissingDetail {
+        code: 40156,
+        message: "refused".into(),
+        item_index: None,
+        receipt: None,
+    };
+    let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
+    for (batch, typed, expected_code) in [
+        (denied, true, 40156),
+        (bare, false, 40156),
+        (refusal(None, None), false, erase.code()),
+    ] {
+        let json = batch_error_to_json(&batch).unwrap();
+        let error = batch_error_to_dash_sdk_error(batch, Identifier::new(OWNER));
+        let detail = error
+            .consensus_detail()
+            .map(|s| serde_json::from_slice::<Value>(s.to_bytes()).unwrap());
+        let (_, code, _) = unsafe { into_parts(error) };
+        assert_eq!(detail.is_some(), typed);
+        assert_eq!(json["consensus_detail"], detail.unwrap_or(Value::Null));
+        if typed {
+            assert_eq!(json["consensus_detail"]["reason"], "NotPermitted");
+        }
+        assert_eq!(code, expected_code);
+    }
+}
+
+#[test]
 fn should_write_each_typed_batch_error() {
     let paid = VerifiedTransactionReceipt {
         block_height: 42,
@@ -766,6 +810,7 @@ fn should_write_each_typed_batch_error() {
     let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
     let proved = batch_error_to_json(&refusal(Some(paid), Some(1))).unwrap();
     assert_eq!(proved["type"], "refused");
+    assert_eq!(proved.get("consensus_detail"), Some(&Value::Null));
     assert_eq!(proved["consensus_code"], erase.code());
     assert_eq!(proved["consensus_kind"], "basic");
     assert_eq!(proved["item_index"], 1);
@@ -877,7 +922,6 @@ fn should_free_a_string_result_and_its_error_once() {
 /// Allow several items and keep the legacy wire form for the signed-batch error response.
 /// Register the version because the SDK reads its version tables by number.
 pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
-    use dash_sdk::dpp::version::PlatformVersion;
     use platform_version::version::mocks::{
         v8_test::TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_SHIFT_BYTES,
     };
@@ -1085,9 +1129,9 @@ fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
     let key = critical_key();
     let signer = create_mock_signer();
     let contract_id = contract_id.to_string(Encoding::Base58);
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let items = oversized_batch(&contract_id);
     let host = tokio::runtime::Runtime::new().unwrap();
-    // The latest protocol holds a batch to one item: the call answers with that refusal
+    // The call returns the count refusal for the oversized batch
     // instead of panicking on the host's runtime.
     let mut result = host.block_on(async {
         let mut error_json: *mut c_char = ptr::null_mut();

@@ -14,6 +14,12 @@ on:
         description: Load local network data from cache
         default: false
 
+# A fetch that stalls for a minute fails, and actions/checkout tries again. Git
+# otherwise waits until the time limit of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   dashmate-test:
     name: Run ${{ inputs.name }} tests
@@ -27,8 +33,6 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Login to GHCR
         id: registry
@@ -42,6 +46,13 @@ jobs:
         with:
           name: js-build-${{ github.sha }}
           path: packages
+
+      - name: Resolve the Core image for the local network cache
+        id: core
+        if: inputs.restore_local_network_data
+        env:
+          NODE_COUNT: '3'
+        run: yarn node packages/dashmate/scripts/resolve-local-core.js
 
       - name: Replace with pre-built images
         env:
@@ -70,14 +81,15 @@ jobs:
 
       - name: Get dashmate fingerprint
         id: dashmate-fingerprint
-        run: echo "sha=$(git log -1 --format="%h" -- packages/dashmate)" >> $GITHUB_OUTPUT
+        run: |
+          echo "sha=$(git rev-parse HEAD:packages/dashmate)" >> "$GITHUB_OUTPUT"
         if: inputs.restore_local_network_data == true
 
       - name: Set HOME variable to github context
         shell: bash
-        run: echo "HOME=$HOME" >> $GITHUB_ENV
+        run: echo "HOME=$HOME" >> "$GITHUB_ENV"
 
-      - name: Restore test suite local network data to speed up dashmate local network tests
+      - name: Restore cached local network data for dashmate tests
         id: local-network-data
         uses: actions/cache/restore@v5
         with:
@@ -85,7 +97,7 @@ jobs:
             ${{ env.HOME }}/.dashmate
             **/.env
             dashmate_volumes_dump
-          key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/configure_test_suite.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
+          key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/3/60/${{ steps.core.outputs.digest }}/${{ steps.core.outputs.profile }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/get_local_seed.sh', 'packages/dashmate/scripts/resolve-local-core.js', 'scripts/configure_legacy_js_faucet.sh', 'scripts/configure_e2e.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
         if: inputs.restore_local_network_data == true
 
       - name: Restore dashmate volumes

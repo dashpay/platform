@@ -356,11 +356,10 @@ impl PlatformAddressWallet {
     /// not have the address type yet the addresses derived here are held and stored, and stay
     /// dormant until it does ([`Self::p2pqkh_addresses_active`]).
     ///
-    /// Derivation runs outside the wallet's locks. The new addresses are stored, and committed to
-    /// disk on a backend that buffers its writes, before the wallet holds them: when that fails,
-    /// the call fails, the wallet holds none of them and offers none, and the same call derives and
-    /// stores them again. An address is therefore never shown to be received at while no stored row
-    /// would make a restarted wallet watch it.
+    /// Derivation runs outside the wallet's locks. The new addresses are stored before the wallet
+    /// holds them: when that fails, the call fails, the wallet holds none of them and offers none,
+    /// and the same call derives and stores them again. An address is therefore never shown to be
+    /// received at while no stored row would make a restarted wallet watch it.
     ///
     /// # Errors
     /// - [`PlatformWalletError::SeedMismatch`] when `seed` is not the seed of this wallet:
@@ -370,8 +369,7 @@ impl PlatformAddressWallet {
     ///   may use.
     /// - [`PlatformWalletError::AddressOperation`] when a derived address disagrees with one
     ///   the wallet holds.
-    /// - [`PlatformWalletError::PersisterStore`] or [`PlatformWalletError::PersisterFlush`]
-    ///   when the new addresses could not be stored and committed.
+    /// - [`PlatformWalletError::PersisterStore`] when the new addresses could not be stored.
     /// - [`PlatformWalletError::P2pqkhAddressStorageUnsupported`] when the wallet's backend
     ///   does not store `P2pqkh` addresses at all.
     /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
@@ -422,11 +420,9 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
         let state = self.ledger.read().await?;
-        self.store_registered(&state, |persister| {
-            persister.store_durably(changeset.into())
-        })
-        .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
-        .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+        self.store_registered(&state, |persister| persister.store(changeset.into()))
+            .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
+            .map_err(PlatformWalletError::from_store_failure)?;
         drop(state);
 
         let mut book = self.p2pqkh_book_mut();

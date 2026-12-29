@@ -12,11 +12,11 @@ import broadcastStateTransition from '../../broadcastStateTransition';
  * @param {{add: IdentityPublicKey[]; disable: IdentityPublicKey[]}} publicKeys - public keys to add
  * @param {Object<string, any>} privateKeys - the private key of each key to add that proves
  *  possession of it, by key id: a `PrivateKey` of a secp256k1 key, or the bytes dpp signs with for
- *  any key type (for a post-quantum key, its 32 byte seed, as
- *  `Identities#getIdentityPrivateKeyById` gives it). Such a key signs in the scheme of its own
- *  type. Only a key of a unique type proves possession (dpp's rule, `isUniqueKeyType`): a hash key
- *  (`ECDSA_HASH160`, `ML_DSA_65_HASH256`) or an ML-KEM key is added without a proof and needs no
- *  private key, and Platform refuses one that carries a proof.
+ *  any key type (for a post-quantum key, its 32 byte seed, or the 80 bytes of an
+ *  ML_DSA_65_ECDSA_P384 key, as `Identities#getIdentityPrivateKeyById` gives them). Such a key
+ *  signs in the scheme of its own type. Only a key of a unique type proves possession (dpp's
+ *  rule, `isUniqueKeyType`): a hash key (`ECDSA_HASH160`, `ML_DSA_65_HASH256`) or an ML-KEM key is
+ *  added without a proof and needs no private key, and Platform refuses one that carries a proof.
  *
  * @returns {boolean}
  */

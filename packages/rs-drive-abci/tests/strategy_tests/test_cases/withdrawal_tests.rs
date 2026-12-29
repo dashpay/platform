@@ -3105,6 +3105,8 @@ mod tests {
             rotate_quorums: false,
             failure_testing: None,
             query_testing: None,
+            // Ten identity creates of about 6 KB each, for their post-quantum master keys.
+            max_tx_bytes_per_block: 100_000,
             verify_state_transition_results: true,
             ..Default::default()
         };

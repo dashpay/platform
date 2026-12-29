@@ -22,8 +22,8 @@ pub type PlatformGrpcClient = PlatformClient<WasmClient>;
 /// Core Client using gRPC transport.
 pub type CoreGrpcClient = CoreClient<WasmClient>;
 
-/// Create a Platform client over `channel`. Browsers negotiate HTTP compression
-/// themselves, and `grpc-accept-encoding` would fail the gateway's CORS preflight.
+/// Create a Platform client over `channel`. The gateway's CORS preflight
+/// rejects the `grpc-accept-encoding` header.
 pub fn new_platform_client(channel: WasmClient) -> PlatformGrpcClient {
     PlatformClient::new(channel)
 }

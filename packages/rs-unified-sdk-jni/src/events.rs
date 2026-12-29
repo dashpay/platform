@@ -26,6 +26,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::pending_operations::encode_single_row;
 use crate::support::JVM;
 use jni::objects::{GlobalRef, JByteArray, JObject, JValue};
 use jni::JNIEnv;
@@ -36,6 +37,7 @@ use platform_wallet_ffi::platform_address_sync::PlatformAddressSyncWalletResultF
 use platform_wallet_ffi::shielded_types::{
     ShieldedBalanceAccountFFI, ShieldedBalanceUpdateFFI, ShieldedSyncWalletResultFFI,
 };
+use platform_wallet_ffi::PendingOperationFFI;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -369,14 +371,15 @@ unsafe extern "C" fn tramp_shielded_tree_progress(
 
 /// Number of `long` values per account row handed to
 /// `onShieldedBalanceChanged`: account index, spendable credits, established
-/// (0 or 1), has last scanned index (0 or 1), last scanned index, source.
-const SHIELDED_BALANCE_ACCOUNT_LONGS: usize = 6;
+/// (0 or 1), has last scanned index (0 or 1), last scanned index, source,
+/// reserved credits.
+const SHIELDED_BALANCE_ACCOUNT_LONGS: usize = 7;
 
 /// JNI descriptor of `NativeWalletEventBridge.onShieldedBalanceChanged`:
-/// wallet id, revision, status, ordinary spendable credits, ordinary balance
-/// established, account rows. The Kotlin unit test
+/// wallet id, revision, status, ordinary spendable credits, ordinary reserved
+/// credits, ordinary balance established, account rows. The Kotlin unit test
 /// `NativeWalletEventBridgeTest` pins the same signature on its side.
-const SHIELDED_BALANCE_CHANGED_DESCRIPTOR: &str = "([BJIJZ[J)V";
+const SHIELDED_BALANCE_CHANGED_DESCRIPTOR: &str = "([BJIJJZ[J)V";
 
 /// One wallet's shielded balance state after it changed. The update and its
 /// account array are only valid during this call, so the accounts are copied
@@ -421,6 +424,7 @@ unsafe extern "C" fn tramp_shielded_balance_changed(
                     JValue::Long(revision),
                     JValue::Int(update.status as i32),
                     JValue::Long(ordinary_credits),
+                    JValue::Long(kotlin_reserved(update.ordinary_reserved_credits)),
                     JValue::Bool(ordinary_established as u8),
                     (&accounts).into(),
                 ],
@@ -439,6 +443,12 @@ fn kotlin_amount(credits: u64, established: bool) -> (i64, bool) {
         Ok(credits) => (credits, established),
         Err(_) => (0, false),
     }
+}
+
+/// A reserved amount as Kotlin receives it: one past `i64::MAX`, more credits
+/// than exist, goes over as zero, in place of a negative number.
+fn kotlin_reserved(credits: u64) -> i64 {
+    i64::try_from(credits).unwrap_or(0)
 }
 
 /// A scan index as Kotlin receives it: one past `i64::MAX` goes over as "no
@@ -463,8 +473,41 @@ fn shielded_balance_account_longs(accounts: &[ShieldedBalanceAccountFFI]) -> Vec
         values.push(i64::from(has_last_scanned_index));
         values.push(last_scanned_index);
         values.push(account.source as i64);
+        values.push(kotlin_reserved(account.reserved_credits));
     }
     values
+}
+
+// ── on_pending_operation_resolved (versioned extension) ──────────────
+
+/// Descriptor of `NativeWalletEventBridge.onPendingOperationResolved`: the
+/// closed operation as one row of the BLOB `pending_operations.rs` documents.
+const PENDING_OPERATION_RESOLVED_DESCRIPTOR: &str = "([B)V";
+
+/// A pending operation was closed. The row is copied into a `byte[]` and
+/// handed over; Kotlin decodes it and publishes it, and never calls the
+/// manager from the callback (the FFI forbids it: the wallet's lifecycle
+/// gate can be held here).
+unsafe extern "C" fn tramp_pending_operation_resolved(
+    context: *mut c_void,
+    operation: *const PendingOperationFFI,
+) {
+    if operation.is_null() {
+        return;
+    }
+    with_bridge(context, |env, bridge| {
+        // Read inside the guard, so nothing this callback does can unwind
+        // into Rust's caller.
+        let row = encode_single_row(&*operation);
+        let row = env.byte_array_from_slice(&row)?;
+        env.call_method(
+            bridge,
+            "onPendingOperationResolved",
+            PENDING_OPERATION_RESOLVED_DESCRIPTOR,
+            &[(&row).into()],
+        )?;
+        Ok(())
+    });
 }
 
 // ── Vtable ────────────────────────────────────────────────────────────
@@ -502,6 +545,7 @@ pub(crate) fn build_event_extension() -> EventHandlerCallbacksExtension {
         on_platform_address_sync_pass_completed_fn: Some(
             tramp_platform_address_sync_pass_completed,
         ),
+        on_pending_operation_resolved_fn: Some(tramp_pending_operation_resolved),
         ..EventHandlerCallbacksExtension::default()
     }
 }
@@ -532,6 +576,7 @@ mod shielded_balance_tests {
             ShieldedBalanceAccountFFI {
                 account_index: 0,
                 spendable_credits: 100,
+                reserved_credits: 7,
                 established: false,
                 last_scanned_index: 0,
                 has_last_scanned_index: false,
@@ -540,6 +585,7 @@ mod shielded_balance_tests {
             ShieldedBalanceAccountFFI {
                 account_index: 0x4000_0000,
                 spendable_credits: u64::MAX,
+                reserved_credits: u64::MAX,
                 established: true,
                 last_scanned_index: 42,
                 has_last_scanned_index: true,
@@ -548,7 +594,7 @@ mod shielded_balance_tests {
         ];
         assert_eq!(
             shielded_balance_account_longs(&accounts),
-            vec![0, 100, 0, 0, 0, 0, 0x4000_0000, 0, 0, 1, 42, 2]
+            vec![0, 100, 0, 0, 0, 0, 7, 0x4000_0000, 0, 0, 1, 42, 2, 0]
         );
         assert!(shielded_balance_account_longs(&[]).is_empty());
     }
@@ -594,9 +640,19 @@ mod shielded_balance_tests {
     }
 
     #[test]
+    fn should_deliver_a_resolved_pending_operation_as_one_byte_array() {
+        assert!(build_event_extension()
+            .on_pending_operation_resolved_fn
+            .is_some());
+        // byte[] row, returning void.
+        assert_eq!(PENDING_OPERATION_RESOLVED_DESCRIPTOR, "([B)V");
+    }
+
+    #[test]
     fn should_call_the_bridge_with_the_signature_kotlin_declares() {
-        // byte[] walletId, long revision, int status, long credits,
-        // boolean established, long[] accounts, returning void.
-        assert_eq!(SHIELDED_BALANCE_CHANGED_DESCRIPTOR, "([BJIJZ[J)V");
+        // byte[] walletId, long revision, int status, long spendable credits,
+        // long reserved credits, boolean established, long[] accounts,
+        // returning void.
+        assert_eq!(SHIELDED_BALANCE_CHANGED_DESCRIPTOR, "([BJIJJZ[J)V");
     }
 }

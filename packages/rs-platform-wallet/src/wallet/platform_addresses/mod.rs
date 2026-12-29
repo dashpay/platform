@@ -20,6 +20,7 @@ pub(crate) use fund_from_asset_lock::minimum_address_funding_asset_lock_duffs;
 #[cfg(test)]
 mod lock_order_tests;
 pub mod p2pqkh;
+mod preflight;
 pub(crate) mod provider;
 #[cfg(test)]
 mod registration_tests;

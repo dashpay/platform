@@ -1,10 +1,12 @@
 import Foundation
 import SwiftDashSDK
+import SwiftUI
 
 /// How the app presents a failed payment: the text to show and the one
 /// action Rust's class allows. Every payment screen builds its failed state
 /// from this, so none of them decides "retry", "resume" or "wait" from an
-/// error's case, code or text.
+/// error's case, code or text. One refusal has a way on that no class names,
+/// and is known by its case: `unfinishedLocks`.
 ///
 /// The class is the error's `payment` (delivery, `isRetryable`, the held
 /// lock), read through `Recovery`. The SDK only carries the class; this
@@ -18,7 +20,9 @@ import SwiftDashSDK
 ///   retried).
 ///
 /// Whether the failure keeps its slot is `holdsSlot`: only a `.notSent` one
-/// releases it.
+/// releases it. A failure Rust marked as Platform's refusal
+/// (`platformRefusal`) says so in its `message`; its class, and so its title,
+/// action and hold, stay as they are.
 struct PaymentFailure: Equatable {
     /// The one thing a screen may offer after the failure.
     enum Action: Equatable {
@@ -95,27 +99,50 @@ struct PaymentFailure: Equatable {
 
     let recovery: Recovery
     /// The error's wording (`PlatformRefusalText.detail(for:)`: plain words
-    /// for a typed refusal, else its own description), shown after the
-    /// class's text.
+    /// for a typed refusal, else its own description, then the consensus code
+    /// when there is one), shown after the class's text.
     let detail: String
     /// Whether the operation that failed created an invitation, so a held
     /// lock is the invitation's voucher: its funds come back through the
     /// voucher's reclaim, not the generic resume (which refuses a voucher).
     /// Known from the operation, never from the error.
     let invitationVoucher: Bool
+    /// Whether Rust marked the failure as Platform's refusal
+    /// (`PlatformPaymentClass.isPlatformRefusal`): `message` then says
+    /// "Platform refused this" instead of "may have gone through". Read from
+    /// the class, never derived; nothing else here reads it.
+    let platformRefusal: Bool
+    /// The unfinished asset locks (`<txid>:<vout>`) beside which Rust refused
+    /// the payment (`PlatformWalletError.unfinishedAssetLocks`), else empty.
+    /// The one thing read from the error's case: the class cannot say it, and
+    /// the way on is a warning (`UnfinishedLockWarningView`), not the class's
+    /// action. The class still decides whether the failure holds its slot.
+    let unfinishedLocks: [String]
 
     init(_ error: Error, invitationVoucher: Bool = false) {
+        var unfinishedLocks: [String] = []
+        if case PlatformWalletError.unfinishedAssetLocks(let outPoints, _) = error {
+            unfinishedLocks = outPoints
+        }
         self.init(
             payment: Self.paymentClass(of: error),
             detail: PlatformRefusalText.detail(for: error),
-            invitationVoucher: invitationVoucher
+            invitationVoucher: invitationVoucher,
+            unfinishedLocks: unfinishedLocks
         )
     }
 
-    init(payment: PlatformPaymentClass?, detail: String, invitationVoucher: Bool = false) {
+    init(
+        payment: PlatformPaymentClass?,
+        detail: String,
+        invitationVoucher: Bool = false,
+        unfinishedLocks: [String] = []
+    ) {
         self.recovery = Recovery(payment)
         self.detail = detail
         self.invitationVoucher = invitationVoucher
+        self.unfinishedLocks = unfinishedLocks
+        self.platformRefusal = payment?.isPlatformRefusal ?? false
     }
 
     /// The failure a payment screen's `error` stands for, or `nil` when no
@@ -182,6 +209,7 @@ struct PaymentFailure: Equatable {
 
     /// A short heading for the failed state.
     var title: String {
+        guard unfinishedLocks.isEmpty else { return "Earlier payment unfinished" }
         switch recovery {
         case .retry: return "Failed"
         case .wait: return "Not sent"
@@ -192,8 +220,12 @@ struct PaymentFailure: Equatable {
         }
     }
 
-    /// The class's text, the held lock when there is one, then the detail.
+    /// The class's text (or `PlatformRefusalText.platformRefusalNote` for a
+    /// failure marked as Platform's refusal), the held lock when there is
+    /// one, then the detail. Beside unfinished locks the detail alone, which
+    /// says that nothing was sent and names them.
     var message: String {
+        guard unfinishedLocks.isEmpty else { return detail }
         if let heldLock, invitationVoucher {
             return "\(recovery.invitationVoucherSuggestion) Voucher lock \(heldLock.outPointHex) is "
                 + "listed under Sent invitations. \(detail)"
@@ -202,7 +234,8 @@ struct PaymentFailure: Equatable {
             return "\(recovery.suggestion) Asset lock \(heldLock.outPointHex) is listed with the "
                 + "wallet's resumable asset locks. \(detail)"
         }
-        return "\(recovery.suggestion) \(detail)"
+        let suggestion = platformRefusal ? PlatformRefusalText.platformRefusalNote : recovery.suggestion
+        return "\(suggestion) \(detail)"
     }
 
     /// Whether the failure holds its slot (the screen's form, the
@@ -256,6 +289,33 @@ extension PaymentFailure {
     static func holdsSubmission(after error: Error) -> Bool {
         ofPayment(error)?.holdsSlot ?? false
     }
+}
+
+/// The icon a list gives an attempt that ended without success. "Failed" is
+/// kept for one that sent nothing: an attempt that may have gone through, or
+/// whose funds are held in a lock, still needs the user's attention, but the
+/// icon must not tell them that it was not paid.
+enum FailureMark: Equatable {
+    case failed
+    case unsettled
+
+    var icon: String {
+        switch self {
+        case .failed: return "xmark.octagon.fill"
+        case .unsettled: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .failed: return .red
+        case .unsettled: return .orange
+        }
+    }
+}
+
+extension PaymentFailure {
+    var mark: FailureMark { holdsSlot ? .unsettled : .failed }
 }
 
 extension AssetLockBuiltOutPoint {

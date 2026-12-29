@@ -113,6 +113,13 @@ const MAX_PATH_QUERY_BYTES: usize = 64 * 1024;
 /// sees a transport error instead of the original status and may retry it on other nodes.
 /// A message can echo a request field of any length, such as a document type name.
 const MAX_STATUS_MESSAGE_BYTES: usize = 1024;
+/// How long a query waits before it checks again that the platform state and the committed
+/// Drive state are of the same block.
+const COMMITTED_STATE_WAIT_INTERVAL: Duration = Duration::from_millis(10);
+/// How many times one query waits, 4 seconds in total, before it is refused. This stays well
+/// under the default 10 second request timeout of the clients, so they get the error and can
+/// retry on another node.
+const MAX_COMMITTED_STATE_WAITS: usize = 400;
 
 /// Service to handle platform queries
 pub struct QueryService {
@@ -136,7 +143,7 @@ impl QueryService {
         &self,
         request: Request<RQ>,
         query_method: QueryMethod<RQ, RS>,
-        endpoint_name: &str,
+        endpoint_name: &'static str,
     ) -> Result<Response<RS>, Status>
     where
         RS: Clone + Send + 'static,
@@ -152,6 +159,7 @@ impl QueryService {
             let query_request = request.into_inner();
 
             let mut query_counter = 0;
+            let mut wait_counter = 0;
 
             loop {
                 let platform_state = platform.state.load();
@@ -166,36 +174,27 @@ impl QueryService {
                 // them could lead to data races. `committed_block_height_guard` counter that represents
                 // the latest the height of latest committed Drive state and logic bellow ensures
                 // that query is executed only after/before both states are updated.
-                let mut needs_restart = false;
+                let committed_block_height_guard = platform
+                    .committed_block_height_guard
+                    .load(Ordering::Relaxed);
 
-                loop {
-                    let committed_block_height_guard = platform
-                        .committed_block_height_guard
-                        .load(Ordering::Relaxed);
-                    let mut counter = 0;
-                    if platform_state.last_committed_block_height() == committed_block_height_guard
-                    {
-                        break;
-                    } else {
-                        counter += 1;
-                        sleep(Duration::from_millis(10))
+                if platform_state.last_committed_block_height() != committed_block_height_guard {
+                    if wait_counter >= MAX_COMMITTED_STATE_WAITS {
+                        tracing::warn!(
+                            endpoint_name,
+                            state_block_height = platform_state.last_committed_block_height(),
+                            committed_block_height = committed_block_height_guard,
+                            "query refused: the platform state and the committed Drive state \
+                             stayed at different blocks",
+                        );
+                        return Err(query_error_into_status(QueryError::NotServiceable(
+                            "platform is saturated (did not attempt query)".to_string(),
+                        )));
                     }
 
-                    // We try for up to 1 second
-                    if counter >= 100 {
-                        query_counter += 1;
-                        needs_restart = true;
-                        break;
-                    }
-                }
-
-                if query_counter > 3 {
-                    return Err(query_error_into_status(QueryError::NotServiceable(
-                        "platform is saturated (did not attempt query)".to_string(),
-                    )));
-                }
-
-                if needs_restart {
+                    // The loaded state may be the outdated one, so it is loaded again after the wait
+                    wait_counter += 1;
+                    sleep(COMMITTED_STATE_WAIT_INTERVAL);
                     continue;
                 }
 
@@ -1650,6 +1649,116 @@ mod tests {
                 assert_eq!(status.code(), Code::InvalidArgument);
             }
             assert!(!proofs.has_registered());
+        }
+    }
+
+    mod committed_state_wait {
+        use super::*;
+        use crate::config::PlatformConfig;
+        use crate::test::helpers::setup::TestPlatformBuilder;
+        use dpp::block::block_info::BlockInfo;
+        use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
+        use std::future::Future;
+
+        fn last_committed_block_height(
+            _: &Platform<DefaultCoreRPC>,
+            _: (),
+            state: &PlatformState,
+            _: &PlatformVersion,
+        ) -> Result<QueryValidationResult<u64>, Error> {
+            Ok(QueryValidationResult::new_with_data(
+                state.last_committed_block_height(),
+            ))
+        }
+
+        fn store_state_of_block(platform: &Platform<DefaultCoreRPC>, height: u64) {
+            let mut state = platform.state.load().as_ref().clone();
+            state.set_last_committed_block_info(Some(
+                ExtendedBlockInfoV0 {
+                    basic_info: BlockInfo {
+                        height,
+                        ..Default::default()
+                    },
+                    app_hash: [0; 32],
+                    quorum_hash: [0; 32],
+                    block_id_hash: [0; 32],
+                    proposer_pro_tx_hash: [0; 32],
+                    signature: [0; 96],
+                    round: 0,
+                }
+                .into(),
+            ));
+            platform.state.store(Arc::new(state));
+        }
+
+        /// Queries a platform whose state is of block 0 and whose guard is of block 1, while
+        /// `during_query` runs beside the query. A query that never ends fails the test instead
+        /// of blocking it: the runtime does not wait for the query thread.
+        fn query_with_guard_ahead_of_state<F: Future<Output = ()>>(
+            during_query: impl FnOnce(Arc<Platform<DefaultCoreRPC>>) -> F,
+        ) -> Result<u64, Status> {
+            let mut config = PlatformConfig::default_testnet();
+            // The query never calls Core
+            config.core.consensus_rpc.host = "http://127.0.0.1".to_owned();
+            config.core.consensus_rpc.port = 1;
+            let temp_platform = TestPlatformBuilder::new()
+                .with_config(config)
+                .build_with_default_rpc();
+            let platform = Arc::new(temp_platform.platform);
+            assert_eq!(platform.state.load().last_committed_block_height(), 0);
+            platform
+                .committed_block_height_guard
+                .store(1, Ordering::Relaxed);
+            let service = QueryService::new(Arc::clone(&platform));
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("expected a runtime");
+            let answer = runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    tokio::join!(
+                        service.handle_blocking_query(
+                            Request::new(()),
+                            last_committed_block_height,
+                            "test",
+                        ),
+                        during_query(platform),
+                    )
+                    .0
+                })
+                .await
+            });
+            runtime.shutdown_background();
+
+            answer
+                .expect("expected the query to end in bounded time")
+                .map(Response::into_inner)
+        }
+
+        #[test]
+        fn should_refuse_a_query_when_the_guard_never_matches_the_state() {
+            let status = query_with_guard_ahead_of_state(|_| async {}).unwrap_err();
+
+            assert_eq!(status.code(), Code::Unknown);
+            assert!(
+                status
+                    .message()
+                    .contains("platform is saturated (did not attempt query)"),
+                "{status}"
+            );
+        }
+
+        #[test]
+        fn should_answer_from_the_reloaded_state_when_the_guard_is_ahead_of_the_first_one() {
+            let height = query_with_guard_ahead_of_state(|platform| async move {
+                // Long enough for the query to load the state of block 0 first
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                store_state_of_block(&platform, 1);
+            })
+            .expect("expected an answer");
+
+            assert_eq!(height, 1);
         }
     }
 

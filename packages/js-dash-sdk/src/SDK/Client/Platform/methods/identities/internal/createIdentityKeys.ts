@@ -26,11 +26,12 @@ export interface IdentityKeys {
  *
  * Every identity registers four keys, the key id being the key's index in the wallet:
  * AUTHENTICATION MASTER (0), AUTHENTICATION HIGH (1), AUTHENTICATION CRITICAL (2) and
- * TRANSFER CRITICAL (3). They are ML_DSA_65 keys on a network at the protocol version that key
- * type exists from (`getKeyTypeInitialProtocolVersion`) or later, derived from the wallet's
- * BIP39 seed as the Rust wallet derives them, and secp256k1 keys on a network at an earlier
- * version, which knows no ML_DSA_65 keys. A wallet made from an HD private key has no BIP39 seed
- * and is refused at the later versions.
+ * TRANSFER CRITICAL (3). On a network at the protocol version the post-quantum key types exist
+ * from (`getKeyTypeInitialProtocolVersion`) or later, the MASTER key is an ML_DSA_65_ECDSA_P384
+ * key, since Platform takes no new ML_DSA_65 key at MASTER, and the others are ML_DSA_65 keys, all
+ * derived from the wallet's BIP39 seed as the Rust wallet derives them. On a network at an earlier
+ * version, which knows none of these types, all four are secp256k1 keys. A wallet made from an HD
+ * private key has no BIP39 seed and is refused at the later versions.
  *
  * A protocol version the bundled DPP does not know is refused: its rules for the keys are not
  * known, so the keys cannot be checked.
@@ -63,32 +64,37 @@ export async function createIdentityKeys(
 
   const { TYPES, PURPOSES, SECURITY_LEVELS } = IdentityPublicKey;
 
-  const keyType = protocolVersion >= getKeyTypeInitialProtocolVersion(TYPES.ML_DSA_65)
-    ? TYPES.ML_DSA_65
-    : TYPES.ECDSA_SECP256K1;
+  const [masterKeyType, keyType] = protocolVersion
+    >= getKeyTypeInitialProtocolVersion(TYPES.ML_DSA_65_ECDSA_P384)
+    ? [TYPES.ML_DSA_65_ECDSA_P384, TYPES.ML_DSA_65]
+    : [TYPES.ECDSA_SECP256K1, TYPES.ECDSA_SECP256K1];
 
   const keySlots = [
-    { purpose: PURPOSES.AUTHENTICATION, securityLevel: SECURITY_LEVELS.MASTER },
-    { purpose: PURPOSES.AUTHENTICATION, securityLevel: SECURITY_LEVELS.HIGH },
-    { purpose: PURPOSES.AUTHENTICATION, securityLevel: SECURITY_LEVELS.CRITICAL },
-    { purpose: PURPOSES.TRANSFER, securityLevel: SECURITY_LEVELS.CRITICAL },
+    {
+      purpose: PURPOSES.AUTHENTICATION,
+      securityLevel: SECURITY_LEVELS.MASTER,
+      type: masterKeyType,
+    },
+    { purpose: PURPOSES.AUTHENTICATION, securityLevel: SECURITY_LEVELS.HIGH, type: keyType },
+    { purpose: PURPOSES.AUTHENTICATION, securityLevel: SECURITY_LEVELS.CRITICAL, type: keyType },
+    { purpose: PURPOSES.TRANSFER, securityLevel: SECURITY_LEVELS.CRITICAL, type: keyType },
   ];
 
   const publicKeys: IdentityPublicKey[] = [];
   const privateKeys: Buffer[] = [];
 
   for (let keyId = 0; keyId < keySlots.length; keyId += 1) {
-    const { purpose, securityLevel } = keySlots[keyId];
+    const { purpose, securityLevel, type } = keySlots[keyId];
 
     const privateKey = await walletAccount.identities
-      .getIdentityPrivateKeyByIndex(identityIndex, keyId, keyType);
+      .getIdentityPrivateKeyByIndex(identityIndex, keyId, type);
 
     const publicKey = new IdentityPublicKey(1);
     publicKey.setId(keyId);
-    publicKey.setType(keyType);
+    publicKey.setType(type);
     publicKey.setPurpose(purpose);
     publicKey.setSecurityLevel(securityLevel);
-    publicKey.setData(Buffer.from(publicKeyDataFromPrivateKey(keyType, privateKey)));
+    publicKey.setData(Buffer.from(publicKeyDataFromPrivateKey(type, privateKey)));
 
     publicKeys.push(publicKey);
     privateKeys.push(privateKey);

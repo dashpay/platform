@@ -12,7 +12,7 @@ class NativeWalletEventBridgeTest {
 
     @Test
     fun shouldDeclareTheShieldedBalanceCallbackWithTheDescriptorRustCalls() {
-        // `([BJIJZ[J)V` in `rs-unified-sdk-jni/src/events.rs`
+        // `([BJIJJZ[J)V` in `rs-unified-sdk-jni/src/events.rs`
         // (`SHIELDED_BALANCE_CHANGED_DESCRIPTOR`).
         val method = NativeWalletEventBridge::class.java.getMethod(
             "onShieldedBalanceChanged",
@@ -20,8 +20,20 @@ class NativeWalletEventBridgeTest {
             Long::class.javaPrimitiveType,
             Int::class.javaPrimitiveType,
             Long::class.javaPrimitiveType,
+            Long::class.javaPrimitiveType,
             Boolean::class.javaPrimitiveType,
             LongArray::class.java,
+        )
+        assertEquals(Void.TYPE, method.returnType)
+    }
+
+    @Test
+    fun shouldDeclareThePendingOperationResolvedCallbackWithTheDescriptorRustCalls() {
+        // `([B)V` in `rs-unified-sdk-jni/src/events.rs`
+        // (`PENDING_OPERATION_RESOLVED_DESCRIPTOR`).
+        val method = NativeWalletEventBridge::class.java.getMethod(
+            "onPendingOperationResolved",
+            ByteArray::class.java,
         )
         assertEquals(Void.TYPE, method.returnType)
     }

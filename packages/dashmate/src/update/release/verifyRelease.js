@@ -35,7 +35,13 @@ export function verifyAttached(manifest, signatures, {
 }
 
 export default function verifyRelease(manifest, signatures, options) {
+  const { threshold = RELEASE_POLICY.threshold } = options;
+  if (!Number.isSafeInteger(threshold) || threshold < RELEASE_POLICY.threshold) { throw new Error('Invalid signature threshold'); }
   const { files, approved } = verifyAttached(manifest, signatures, options);
-  if (approved.length < RELEASE_POLICY.threshold) { throw new Error('Insufficient hybrid release signatures'); }
+  if (approved.length < threshold) {
+    throw Object.assign(new Error('Insufficient hybrid release signatures'), {
+      code: 'INSUFFICIENT_SIGNATURES', approved, required: threshold,
+    });
+  }
   return { files, approved };
 }

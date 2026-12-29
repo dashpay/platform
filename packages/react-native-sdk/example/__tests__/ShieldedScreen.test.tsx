@@ -86,6 +86,7 @@ test('balances, activity and addresses use the session handles and show the resu
     state: {
       kind: 'ready',
       ordinarySpendableCredits: '100000000000',
+      ordinaryReservedCredits: '0',
       ordinaryBalanceEstablished: true,
       accounts: [],
     },
@@ -304,6 +305,7 @@ test('a maybeSent tip rejection shows every raw field', async () => {
       consensusKind: null,
       delivery: 'maybeSent',
       retryable: false,
+      platformRefusal: false,
       message: 'spend unconfirmed',
     },
   });

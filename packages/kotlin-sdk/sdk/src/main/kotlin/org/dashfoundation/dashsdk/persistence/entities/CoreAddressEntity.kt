@@ -9,10 +9,10 @@ import java.util.Date
  * Port of `PersistentCoreAddress.swift` — a single on-chain address in a
  * wallet's address pool (external / internal / absent).
  *
- * Keyed by `(walletId, address)`, not by the address alone as Swift's
- * `@Attribute(.unique)` is. Two wallets can hold the same address: testnet,
- * devnet and regtest share address strings, so one phrase imported on two of
- * them derives the same ones. Under a key of the address alone the wallet
+ * Keyed by `(walletId, address)`, as Swift's model is, not by the address
+ * alone. Two wallets can hold the same address: testnet, devnet and regtest
+ * share address strings, so one phrase imported on two of them derives the
+ * same ones. Under a key of the address alone the wallet
  * stored last took the other's rows, and deleting it deleted them. Every
  * lookup by address names its wallet.
  *

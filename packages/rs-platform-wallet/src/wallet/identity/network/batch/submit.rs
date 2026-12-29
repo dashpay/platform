@@ -26,7 +26,7 @@ use tracing::warn;
 
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::super::signing_key::SignerRef;
-use super::attached::replaced_store_error;
+use super::attached::other_store_error;
 use super::pending::{is_pool_deposit, PendingBatch, PendingBatchState, PendingBatchStore};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
@@ -246,10 +246,10 @@ impl IdentityWallet {
             )
             .into());
         }
-        // A store the wallet's batches moved away from keeps no new one: refused before
+        // A store other than the one attached to the wallet keeps no new batch: refused before
         // anything is signed.
-        if self.operations.attached_batch_store.is_replaced(store) {
-            return Err(replaced_store_error().into());
+        if self.operations.attached_batch_store.keeps_elsewhere(store) {
+            return Err(other_store_error().into());
         }
         // A batch kept before a restart still holds its nonces: none is handed out again.
         self.restore_pending_batch_nonces(identity_id, store)
@@ -558,8 +558,8 @@ impl IdentityWallet {
 
     /// Write `record` into `store`, with the signed `transitions` it gained when there are
     /// any. An unresolved record is written under the shared side of the gate a replacement
-    /// of the wallet's store holds exclusively, and is refused in a store a replacement moved
-    /// this wallet's batches away from, where nothing reads it after a restart.
+    /// of the wallet's store holds exclusively, and is refused in a store other than the one
+    /// attached to the wallet, where nothing reads it after a restart.
     async fn write_record(
         &self,
         store: &dyn PendingBatchStore,

@@ -48,6 +48,7 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
@@ -70,6 +71,9 @@ import org.dashfoundation.example.util.truncateMiddle
  * - Otherwise (and when a price is set) the buyer path purchases via
  *   `DocumentTransactions.purchase` (`platform_wallet_document_purchase`);
  *   consensus rejects self-buys, so the UI gates the owner out of it.
+ * - A type without a trade mode takes neither ([refusesTrading]): both
+ *   buttons stay off and say why, as Transfer does on [DocumentActionsScreen]
+ *   (← iOS offers Set Price… and Purchase… only for `tradeMode == 1`).
  *
  * The submits resolve only the acting identity's wallet (like iOS
  * `DocumentActionRunner.resolveWallet`); the Rust wallet picks the signing
@@ -95,6 +99,13 @@ fun DocumentWithPriceScreen(
 
     val contractIdBytes = remember(contractIdHex) { contractIdHex.hexToBytes() }
     val contractIdBase58 = remember(contractIdHex) { Base58.encode(contractIdBytes) }
+
+    val contract by remember(contractIdHex) {
+        container.database.dataContractDao().observeById(contractIdBytes)
+    }.collectEachAsStateWithLifecycle(initialValue = null)
+    val noTrading = remember(contract?.lastUpdated, typeName) {
+        refusesTrading(contract?.let { ParsedContract.from(it)?.documentTypes?.get(typeName) })
+    }
 
     val identities by remember(network.ffiValue) {
         container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
@@ -239,7 +250,9 @@ fun DocumentWithPriceScreen(
                         onSelected = { actingIdentity = it },
                     )
                     Text(
-                        if (isOwner) {
+                        if (isOwner && noTrading) {
+                            "You own this document."
+                        } else if (isOwner) {
                             "You own this document — set or update its trade price below."
                         } else {
                             "The identity that buys and becomes the new owner. Must " +
@@ -261,6 +274,7 @@ fun DocumentWithPriceScreen(
 
             if (isOwner) {
                 FormSection(title = "Set Price") {
+                    if (noTrading) NoTradingWarning()
                     OutlinedTextField(
                         value = newPriceText,
                         onValueChange = { newPriceText = it.filter(Char::isDigit) },
@@ -275,7 +289,7 @@ fun DocumentWithPriceScreen(
                         text = "Set Price",
                         isLoading = isSubmitting,
                         enabled = !isSubmitting && !isHeld && manager != null &&
-                            newPriceText.toLongOrNull() != null && probed != null,
+                            newPriceText.toLongOrNull() != null && probed != null && !noTrading,
                         modifier = Modifier.fillMaxWidth().testTag("documentWithPrice.setPrice"),
                     ) {
                         val owner = actingIdentity ?: return@SubmitButton
@@ -307,7 +321,9 @@ fun DocumentWithPriceScreen(
             } else {
                 FormSection(title = "Purchase") {
                     val purchasable = price != null && price > 0
-                    if (!purchasable && probed != null) {
+                    if (noTrading) {
+                        NoTradingWarning()
+                    } else if (!purchasable && probed != null) {
                         Text(
                             "This document is not currently for sale.",
                             style = MaterialTheme.typography.bodySmall,
@@ -319,7 +335,7 @@ fun DocumentWithPriceScreen(
                             ?.let { " for ${formatCredits(it)}" } ?: ""),
                         isLoading = isSubmitting,
                         enabled = !isSubmitting && !isHeld && manager != null && purchasable &&
-                            actingIdentity != null,
+                            actingIdentity != null && !noTrading,
                         modifier = Modifier.fillMaxWidth().testTag("documentWithPrice.purchase"),
                     ) {
                         val purchaser = actingIdentity ?: return@SubmitButton
@@ -355,6 +371,18 @@ fun DocumentWithPriceScreen(
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
+/** Why neither a price nor a purchase is offered on a type [refusesTrading] names. */
+@Composable
+private fun NoTradingWarning() {
+    Text(
+        "This document type has no trade mode — a price or a purchase will be " +
+            "rejected by consensus.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.testTag("documentWithPrice.noTrading"),
+    )
+}
+
 /**
  * Launch [body] with begin/end/hold/fail plumbing shared by the document
  * submits. [end] always runs when the submit finishes, so the spinner stops
@@ -378,7 +406,7 @@ internal fun submitDocumentTransaction(
                 hold()
                 fail(mayHaveGoneThroughMessage(e))
             } else {
-                fail(e.message ?: "Transaction failed")
+                fail(errorMessageWithCode(e) ?: "Transaction failed")
             }
         } finally {
             end()

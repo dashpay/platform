@@ -41,9 +41,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.wallet.CoreAddressPrivateKey
-import org.dashfoundation.example.LocalSecureScreen
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.util.SensitiveClipboard
 
@@ -122,13 +122,7 @@ fun CoreAddressDetailScreen(
     }
 
     // FLAG_SECURE while a key is shown.
-    if (privateKey != null) {
-        val setSecure = LocalSecureScreen.current
-        DisposableEffect(Unit) {
-            setSecure(true)
-            onDispose { setSecure(false) }
-        }
-    }
+    if (privateKey != null) HoldSecureWindow()
 
     fun authorizeAndReveal() {
         val token = session.begin() ?: return

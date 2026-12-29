@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 ASSET = "image-lock-bundle.json"
+# dashmate-release.json is derived again from the tagged sources on restore.
 FILES = ("image-lock.json", "image-core.digest", "image-core.payload", "image-core.cosig",
          "image-drive.payload", "image-rs-dapi.payload", "image-dashmate-helper.payload")
 

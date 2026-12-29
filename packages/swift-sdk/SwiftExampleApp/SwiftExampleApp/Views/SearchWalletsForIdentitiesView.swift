@@ -269,12 +269,11 @@ struct SearchWalletsForIdentitiesView: View {
                         .foregroundColor(.secondary)
                     Text(preview.privateKeyWIF)
                         .font(.system(.caption2, design: .monospaced))
-                        .textSelection(.enabled)
                         .padding(6)
                         .background(Color(.secondarySystemBackground))
                         .cornerRadius(6)
                     Button {
-                        UIPasteboard.general.string = preview.privateKeyWIF
+                        UIPasteboard.general.setSecret(preview.privateKeyWIF)
                     } label: {
                         Label("Copy Private Key", systemImage: "doc.on.doc")
                             .font(.caption)

@@ -16,10 +16,12 @@ import SwiftDashSDK
 /// Which key an identity may add is Rust's to say: the wallet refuses
 /// before signing (`PlatformWalletError.identityKeysUpdateRefused`).
 enum IdentityKeyAddition {
-    /// The key types the add-key form offers: the signing types
-    /// `deriveIdentityAuthKeyAtSlot` documents the wallet as deriving and
-    /// `KeychainSigner` as signing with, and the hash of the secp256k1 key.
-    /// Not a list of what the network accepts; no SDK call reports that.
+    /// The key types the add-key form offers while it could not read the ones
+    /// the network takes (`ManagedPlatformWallet.addableIdentityKeyTypes`):
+    /// the signing types `deriveIdentityAuthKeyAtSlot` documents the wallet as
+    /// deriving and `KeychainSigner` as signing with, and the hash of the
+    /// secp256k1 key. Not a list of what the network accepts, and none of them
+    /// is preselected.
     static let offeredKeyTypes: [KeyType] = [
         .mlDsa65, .mlDsa44, .mlDsa65Hash256, .slhDsaSha2128s, .mlDsa65EcdsaP384,
         .ecdsaP384, .ecdsaSecp256k1, .ecdsaHash160,
@@ -283,6 +285,7 @@ extension KeyType {
         case "MLDSA65ECDSAP384": self = .mlDsa65EcdsaP384
         case "MLDSA44": self = .mlDsa44
         case "MLKEM768ECDHP384": self = .mlKem768EcdhP384
+        case "MLDSA65ECDSAP384HASH256": self = .mlDsa65EcdsaP384Hash256
         default: return nil
         }
     }

@@ -107,6 +107,13 @@ class DataManager internal constructor(
                 // The post-quantum address rows name their wallet without a
                 // foreign key, so they go with the wallets explicitly.
                 db.platformP2pqkhAddressDao().deleteAll()
+                // Pending operations name their wallet without a foreign
+                // key too, so the closed ones go here. An open one stays:
+                // the native wallet may still be sending it, and its row is
+                // the only record of what was sent and the hold on its keys.
+                // Rust closes or removes it; until then it holds those keys
+                // against the same wallet imported again.
+                db.pendingOperationDao().deleteClosed()
                 db.accountDao().deleteAll()
                 db.walletDao().deleteAll()
                 db.walletManagerMetadataDao().deleteAll()

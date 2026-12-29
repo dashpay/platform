@@ -3257,7 +3257,12 @@ mod tests {
         // The signer started with no identity key and no change address key: it holds those
         // of the creations emitted, and none of a skipped one's.
         assert_eq!(
-            signer.private_keys.keys().cloned().collect::<BTreeSet<_>>(),
+            signer
+                .private_keys
+                .keys()
+                .chain(signer.private_keys_of_other_sizes.keys())
+                .cloned()
+                .collect::<BTreeSet<_>>(),
             current_identities
                 .iter()
                 .flat_map(|identity| identity.public_keys().values().cloned())

@@ -420,7 +420,7 @@ async fn should_check_a_config_without_roles_only_on_a_fresh_known_version() {
     for (height, version, refuse) in [
         (10, latest, true),
         (9, latest, false),
-        (10, u32::MAX, false),
+        (10, latest + 1, false),
     ] {
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
             .with_version(PlatformVersion::latest())
@@ -466,7 +466,7 @@ async fn should_still_refuse_a_new_undersized_private_type_when_the_network_s_ve
     let contract = registered_contract();
     let mut sdk = fixtures::latest_sdk();
     sdk.mock()
-        .set_response_protocol_version(u32::MAX)
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version + 1)
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
         .unwrap();
@@ -1121,47 +1121,9 @@ async fn wallet_on_a_network_at(
     started_at: u32,
     network_at: u32,
 ) -> (Arc<PlatformWallet>, MismatchedStoredKeys) {
-    use dash_sdk::platform::types::epoch::EpochQuery;
-    use dash_sdk::platform::LimitQuery;
-    use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
-    use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-    use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+    use dash_sdk::query_types::IdentityNonceFetcher;
 
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::get(started_at).expect("a known version"))
-        .build()
-        .expect("mock sdk");
-    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
-        index: 0,
-        first_block_time: 0,
-        first_block_height: 0,
-        first_core_block_height: 0,
-        fee_multiplier_permille: 0,
-        protocol_version: network_at,
-    });
-    sdk.mock().set_response_protocol_version(network_at);
-    sdk.mock()
-        .expect_fetch::<ExtendedEpochInfo, _>(
-            LimitQuery {
-                query: EpochQuery::genesis(),
-                limit: Some(1),
-                start_info: None,
-            },
-            Some(epoch.clone()),
-        )
-        .await
-        .expect("expects the epoch probe");
-    sdk.mock()
-        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
-            LimitQuery {
-                query: EpochQuery::ascending_from(0),
-                limit: Some(2),
-                start_info: None,
-            },
-            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
-        )
-        .await
-        .expect("expects the epoch refresh");
+    let mut sdk = fixtures::sdk_behind_its_network(started_at, network_at).await;
     sdk.mock()
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await

@@ -15,7 +15,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,10 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.ui.components.BackArrow
+import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
 import java.text.DateFormat
@@ -53,7 +55,7 @@ import java.util.Date
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InvitationsScreen(activeIdentityIdHex: String? = null) {
+fun InvitationsScreen(navController: NavHostController, activeIdentityIdHex: String? = null) {
     val container = LocalAppContainer.current
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val walletsMap by remember(manager) {
@@ -81,6 +83,7 @@ fun InvitationsScreen(activeIdentityIdHex: String? = null) {
         topBar = {
             TopAppBar(
                 title = { Text("Sent Invitations") },
+                navigationIcon = { BackArrow(navController) },
                 actions = {
                     IconButton(
                         onClick = { showCreateSheet = true },
@@ -124,7 +127,8 @@ fun InvitationsScreen(activeIdentityIdHex: String? = null) {
     }
 
     if (showCreateSheet) {
-        ModalBottomSheet(onDismissRequest = { if (!sheetBusy) showCreateSheet = false }) {
+        // Secure: its last stage shows the only copy of the bearer link.
+        GatedBottomSheet(busy = { sheetBusy }, onDismiss = { showCreateSheet = false }, secure = true) {
             CreateInvitationSheet(
                 preferredIdentityIdHex = activeIdentityIdHex,
                 onBusyChange = { sheetBusy = it },
@@ -138,7 +142,7 @@ fun InvitationsScreen(activeIdentityIdHex: String? = null) {
     reclaimTarget?.let { invitation ->
         val wallet = walletsMap[invitation.walletId.toHex()]
         if (wallet != null) {
-            ModalBottomSheet(onDismissRequest = { if (!sheetBusy) reclaimTarget = null }) {
+            GatedBottomSheet(busy = { sheetBusy }, onDismiss = { reclaimTarget = null }) {
                 ReclaimInvitationSheet(
                     invitation = invitation,
                     wallet = wallet,

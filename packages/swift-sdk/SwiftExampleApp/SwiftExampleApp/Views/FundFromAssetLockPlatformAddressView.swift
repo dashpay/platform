@@ -12,7 +12,9 @@
 //   4. Mark the asset lock `Consumed` on success.
 //
 // In resume mode it finishes a tracked lock instead: a lock that recorded
-// who it pays is paid to exactly those recipients, never to this wallet.
+// who it pays is paid to exactly those recipients. Only when the network can
+// no longer credit them, and the user confirmed that they will not be paid, is
+// it given back to this wallet.
 //
 // No private keys cross the FFI boundary on this path — both
 // Core-side derivation (inside the wallet's asset-lock manager) and
@@ -43,7 +45,9 @@ struct FundFromAssetLockPlatformAddressView: View {
     /// platform address because the lock of a top-up doesn't carry that
     /// information — it's set at ST-submission time. A lock built to pay
     /// someone else recorded its recipients: they are shown instead, and
-    /// `resumeFundFromAssetLockToRecordedRecipients` pays them.
+    /// `resumeFundFromAssetLockToRecordedRecipients` pays them, or
+    /// `refundUnpayableExternalFunding` takes the money back when the network
+    /// can no longer pay them.
     var resumeFromLock: PersistentAssetLock? = nil
 
     /// All persisted accounts. Filtered down to the wallet's Core
@@ -91,6 +95,13 @@ struct FundFromAssetLockPlatformAddressView: View {
     /// The user's word that a lock without recorded recipients was not a
     /// payment to someone else. Asked again each time the form opens.
     @State private var confirmedOwn = false
+    /// Whether the shown payees can still be paid.
+    @State private var payability: PaymentPayability = .checking
+    /// Bumped by Retry to ask again.
+    @State private var payabilityAttempt = 0
+    /// The user's word that the shown payees will not be paid. Asked again
+    /// each time the form opens.
+    @State private var refundConfirmation: RefundConfirmation? = nil
 
     /// 1 DASH = 1e8 duffs (Core side). The asset-lock builder takes
     /// duffs; we convert here for display ergonomics only.
@@ -140,6 +151,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 resumeFromAssetLockSection
                 if isPaymentToSomeoneElse {
                     recordedPayeesSection
+                    payabilitySection
                 } else {
                     unrecordedRecipientSection
                     if confirmedOwn {
@@ -173,7 +185,7 @@ struct FundFromAssetLockPlatformAddressView: View {
         }
         .alert(item: $submitError) { err in
             Alert(
-                title: Text(isPaymentToSomeoneElse ? "Could not finish the payment" : "Could not top up address"),
+                title: Text(alertTitle),
                 message: Text(err.message),
                 dismissButton: .default(Text("OK"))
             )
@@ -185,6 +197,14 @@ struct FundFromAssetLockPlatformAddressView: View {
         .task(id: PayeesRead(walletLoaded: isWalletLoaded, attempt: payeesReadAttempt)) {
             await loadRecordedPayees()
         }
+        .task(id: PayabilityCheck(payeesShown: recordedPayees.payees != nil, attempt: payabilityAttempt)) {
+            await checkPayability()
+        }
+    }
+
+    private var alertTitle: String {
+        guard isPaymentToSomeoneElse else { return "Could not top up address" }
+        return payability == .unpayable ? "Could not take the money back" : "Could not finish the payment"
     }
 
     // MARK: - Sections
@@ -359,6 +379,7 @@ struct FundFromAssetLockPlatformAddressView: View {
             }
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.accentColor)
+            .accessibilityIdentifier("fundPlatformAddress.submit")
         }
     }
 
@@ -417,7 +438,9 @@ struct FundFromAssetLockPlatformAddressView: View {
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
                         Text(payee.credits.map { "\($0) credits (≈ \(formatCredits($0)))" }
-                            ?? "The rest, back to this wallet")
+                            ?? (payability == .unpayable
+                                ? "The rest, to this address of this wallet"
+                                : "The rest, back to this wallet"))
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .textSelection(.enabled)
@@ -435,10 +458,61 @@ struct FundFromAssetLockPlatformAddressView: View {
                 .accessibilityIdentifier("fundPlatformAddress.retryPayees")
             }
         } header: {
-            Text("Recipients")
+            Text(payability == .unpayable ? "Recipients Who Will Not Be Paid" : "Recipients")
         } footer: {
-            Text("This lock was built to pay someone else. Finishing it pays exactly these recipients.")
+            Text(payability == .unpayable
+                ? "This lock was built to pay someone else. None of these addresses receives anything from it."
+                : "This lock was built to pay someone else. Finishing it pays exactly these recipients.")
         }
+    }
+
+    /// Shown only when the payment can no longer be made, or that could not be
+    /// checked.
+    @ViewBuilder
+    private var payabilitySection: some View {
+        switch payability {
+        case .checking, .payable:
+            EmptyView()
+        case .checkFailed(let message):
+            Section {
+                Label(
+                    "Could not check whether this payment can still be made: \(message)",
+                    systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("fundPlatformAddress.payabilityError")
+                Button("Check Again") {
+                    payability = .checking
+                    payabilityAttempt += 1
+                }
+                .accessibilityIdentifier("fundPlatformAddress.retryPayability")
+            } footer: {
+                Text("You can still try to finish it. If the network no longer credits a recorded address, the payment will be refused.")
+            }
+        case .unpayable:
+            Section {
+                Toggle("I understand that these recipients will not be paid", isOn: refundConfirmed)
+                    .accessibilityIdentifier("fundPlatformAddress.confirmRefund")
+            } header: {
+                Text("This Payment Can No Longer Be Made")
+            } footer: {
+                Text("The network no longer credits one or more of these addresses, and this lock can pay nobody else. You can take the locked money back: all of it, less the network fee, goes to a post-quantum address of this wallet. To pay these recipients, ask them for a new address.")
+            }
+        }
+    }
+
+    /// Turning the switch on keeps the payees that are on screen now.
+    private var refundConfirmed: Binding<Bool> {
+        Binding(
+            get: { refundConfirmation != nil },
+            set: { isOn in
+                guard isOn, let lock = resumeFromLock, let payees = recordedPayees.payees else {
+                    refundConfirmation = nil
+                    return
+                }
+                refundConfirmation = RefundConfirmation(lock: lock.outPointHex, payees: payees)
+            }
+        )
     }
 
     /// A lock that does not say who it pays. Nothing is credited to this
@@ -580,9 +654,13 @@ struct FundFromAssetLockPlatformAddressView: View {
     /// What the button resumes, `nil` while the form is not ready for it. The
     /// lock + amount + funding account are fixed by the original build.
     private var resumeAction: PlatformAddressLockResume? {
-        PlatformAddressLockResume(
+        guard let lock = resumeFromLock else { return nil }
+        return PlatformAddressLockResume(
+            lock: lock.outPointHex,
             recordsPayees: isPaymentToSomeoneElse,
             payees: recordedPayees,
+            payability: payability,
+            refundConfirmation: refundConfirmation,
             confirmedOwn: confirmedOwn,
             hasOwnRecipient: platformAccountIndex != nil && resolvedRecipient != nil
         )
@@ -590,7 +668,11 @@ struct FundFromAssetLockPlatformAddressView: View {
 
     private var submitTitle: String {
         if resumeFromLock == nil { return "Top Up" }
-        return isPaymentToSomeoneElse ? "Finish Payment" : "Resume Top Up"
+        switch resumeAction {
+        case .takeBack: return "Take the Money Back"
+        case .payRecordedPayees: return "Finish Payment"
+        case .creditOwnAddress, nil: return "Resume Top Up"
+        }
     }
 
     private var canSubmit: Bool {
@@ -627,7 +709,13 @@ struct FundFromAssetLockPlatformAddressView: View {
     }
 
     private func ownAddressWallet() throws -> ManagedPlatformAddressWallet {
-        guard let managedHolder = walletManager.wallet(for: wallet.walletId) else {
+        try Self.addressWallet(of: wallet.walletId, in: walletManager)
+    }
+
+    private static func addressWallet(
+        of walletId: Data, in walletManager: PlatformWalletManager?
+    ) throws -> ManagedPlatformAddressWallet {
+        guard let managedHolder = walletManager?.wallet(for: walletId) else {
             throw PlatformWalletError.walletOperation("Wallet handle not found in the wallet manager.")
         }
         return try managedHolder.platformAddressWallet()
@@ -655,6 +743,33 @@ struct FundFromAssetLockPlatformAddressView: View {
         }.value
         guard !Task.isCancelled else { return }
         recordedPayees = RecordedPayeesLoad(read)
+    }
+
+    /// When to ask whether the payees can still be paid: once they are on
+    /// screen, and on Check Again.
+    private struct PayabilityCheck: Equatable {
+        let payeesShown: Bool
+        let attempt: Int
+    }
+
+    private func checkPayability() async {
+        guard let lock = resumeFromLock, recordedPayees.payees != nil,
+              let outPoint = parseOutPoint(lock.outPointHex) else { return }
+        let isUnpayable: Result<Bool, Error>
+        do {
+            isUnpayable = .success(try await ownAddressWallet().externalFundingIsUnpayable(
+                outPointTxid: outPoint.txid, outPointVout: outPoint.vout))
+        } catch {
+            isUnpayable = .failure(error)
+        }
+        guard !Task.isCancelled else { return }
+        payability = PaymentPayability(isUnpayable)
+        if case .checkFailed = payability,
+           let lock = AssetLockBuiltOutPoint.resuming(txid: outPoint.txid, vout: outPoint.vout),
+           let refund = walletManager.addressFundFromAssetLockCoordinator
+               .refundToTryAgain(walletId: wallet.walletId, of: lock) {
+            activeController = refund
+        }
     }
 
     /// Ask Rust which of the wallet's own addresses to fund on the selected
@@ -700,6 +815,7 @@ struct FundFromAssetLockPlatformAddressView: View {
     }
 
     private func submit() {
+        Keyboard.close()
         // A rebuild counts this funding before it stops SPV, so neither a
         // fresh nor a resumed funding may start once it has reserved its
         // slot: it would wait for a ChainLock that never comes.
@@ -711,6 +827,9 @@ struct FundFromAssetLockPlatformAddressView: View {
             switch resumeAction {
             case .payRecordedPayees:
                 payRecordedPayees(of: lock)
+                return
+            case .takeBack(let confirmed):
+                takeBack(lock, confirmed: confirmed)
                 return
             case .creditOwnAddress:
                 break
@@ -771,6 +890,8 @@ struct FundFromAssetLockPlatformAddressView: View {
         // surface a meaningful number.
         let body: () async throws -> UInt64?
         var resuming: AssetLockBuiltOutPoint?
+        // Ties a fresh lock's row to this attempt, whatever its outcome.
+        let builtLock = BuiltOutPointRecorder()
         if let lock = resumeFromLock {
             // Resume path: outpoint is decoded from the persisted
             // `outPointHex` (canonical `<txid display hex>:<vout>`
@@ -805,7 +926,8 @@ struct FundFromAssetLockPlatformAddressView: View {
                     fundingAccountIndex: fundingAccountIndex,
                     platformAccountIndex: platformAcct,
                     destinations: destinations,
-                    signer: signer
+                    signer: signer,
+                    onAssetLockBuilt: { builtLock.record($0.outPointHex) }
                 )
                 return newBalance(updates)
             }
@@ -830,6 +952,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 platformAccountIndex: platformAcct, hash: recipientHash, type: recipientType),
             resuming: resuming,
             preSubmitConsumedOutpoints: preSubmitOutpoints,
+            builtLock: builtLock,
             body: body
         )
 
@@ -842,14 +965,44 @@ struct FundFromAssetLockPlatformAddressView: View {
         activeController = controller
     }
 
-    /// Finish a payment to someone else: Rust pays exactly the recipients the
-    /// lock recorded, so no account or address of this wallet is involved.
-    private func payRecordedPayees(of lock: PersistentAssetLock) {
+    /// The lock as the coordinator names it, `nil` after telling the user that
+    /// it cannot be read.
+    private func outPoint(of lock: PersistentAssetLock) -> AssetLockBuiltOutPoint? {
         guard let parsed = parseOutPoint(lock.outPointHex),
               let outPoint = AssetLockBuiltOutPoint.resuming(txid: parsed.txid, vout: parsed.vout) else {
             submitError = SubmitError(message: "Could not parse asset lock outpoint: \(lock.outPointHex)")
-            return
+            return nil
         }
+        return outPoint
+    }
+
+    /// Take back a payment the network can no longer make. `confirmed` are the
+    /// payees the user confirmed will not be paid.
+    private func takeBack(_ lock: PersistentAssetLock, confirmed: [PlatformAddressDestinationFunding]) {
+        guard let outPoint = outPoint(of: lock) else { return }
+        let signer = KeychainSigner(
+            modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
+        let walletId = wallet.walletId
+        // Weak: the manager holds the coordinator, which keeps this call for a
+        // second try.
+        activeController = walletManager.addressFundFromAssetLockCoordinator.startRefund(
+            walletId: walletId, of: outPoint
+        ) { [weak walletManager] in
+            try await UnpayablePaymentRefund.run(
+                findWallet: { try Self.addressWallet(of: walletId, in: walletManager) },
+                deriveAddresses: { _ = try await $0.deriveP2pqkhAddresses() },
+                refund: {
+                    try await $0.refundUnpayableExternalFunding(
+                        outPointTxid: outPoint.txid, outPointVout: outPoint.vout,
+                        confirmedRecipients: confirmed, signer: signer)
+                })
+        }
+    }
+
+    /// Finish a payment to someone else: Rust pays exactly the recipients the
+    /// lock recorded, so no account or address of this wallet is involved.
+    private func payRecordedPayees(of lock: PersistentAssetLock) {
+        guard let outPoint = outPoint(of: lock) else { return }
         let addressWallet: ManagedPlatformAddressWallet
         do {
             addressWallet = try ownAddressWallet()

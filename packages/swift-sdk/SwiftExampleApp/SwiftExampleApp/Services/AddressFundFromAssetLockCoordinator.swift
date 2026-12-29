@@ -102,6 +102,56 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         destination: Destination,
         resuming: AssetLockBuiltOutPoint? = nil,
         preSubmitConsumedOutpoints: Set<String>? = nil,
+        builtLock: BuiltOutPointRecorder? = nil,
+        body: @escaping () async throws -> UInt64?
+    ) -> AddressFundFromAssetLockController {
+        start(
+            .funding, walletId: walletId, destination: destination, resuming: resuming,
+            preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, builtLock: builtLock, body: body)
+    }
+
+    /// Start taking back the payment `lock` was built for, or reuse the
+    /// controller of the lock's slot: the slot of `.recordedPayees`, so it
+    /// never runs beside the payment itself.
+    func startRefund(
+        walletId: Data,
+        of lock: AssetLockBuiltOutPoint,
+        body: @escaping () async throws -> Void
+    ) -> AddressFundFromAssetLockController {
+        start(.refund, walletId: walletId, destination: .recordedPayees(of: lock), resuming: lock) {
+            try await body()
+            // Rust reports no balance for a refund.
+            return nil
+        }
+    }
+
+    /// The failed refund of `lock` that Try Again can run, `nil` when there is
+    /// none. The form shows it when it cannot check the payment: Rust answers
+    /// that check with "already used" for a refund that went through and could
+    /// not be stored, and only running the refund again stores it.
+    func refundToTryAgain(walletId: Data, of lock: AssetLockBuiltOutPoint) -> AddressFundFromAssetLockController? {
+        guard let controller = controller(walletId: walletId, destination: .recordedPayees(of: lock)),
+              case .refundFailed = controller.phase else { return nil }
+        return controller
+    }
+
+    /// Run a failed refund again in its slot. A no-op once another controller
+    /// took the slot. Returns whether it started.
+    @discardableResult
+    func retryRefund(_ controller: AddressFundFromAssetLockController) -> Bool {
+        let key = SlotKey(walletId: controller.walletId, destination: controller.destination)
+        guard controllers[key] === controller, controller.submitRefundAgain() else { return false }
+        scheduleRetentionSweep(key: key, controller: controller)
+        return true
+    }
+
+    private func start(
+        _ operation: AddressFundFromAssetLockController.Operation,
+        walletId: Data,
+        destination: Destination,
+        resuming: AssetLockBuiltOutPoint?,
+        preSubmitConsumedOutpoints: Set<String>? = nil,
+        builtLock: BuiltOutPointRecorder? = nil,
         body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
         let key = SlotKey(walletId: walletId, destination: destination)
@@ -112,16 +162,18 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
                 // the existing controller lets the caller bind to its
                 // progress / terminal state without disrupting it.
                 return existing
-            case .failed where !existing.phase.permitsSubmit(resuming: resuming):
+            case .failed where !existing.permitsSubmit(operation, resuming: resuming),
+                 .refundFailed where !existing.permitsSubmit(operation, resuming: resuming):
                 // The failure's class forbids this operation (the payment
                 // may have left, or it holds a lock this call does not
                 // resume): keep the failed state instead of paying again.
                 return existing
-            case .idle, .failed:
+            case .idle, .failed, .refundFailed:
                 // Legitimate restart paths: a retry the failure's class
-                // allows, or the resume of the lock it holds.
+                // allows, the resume of the lock it holds, or a refund.
                 existing.submit(
-                    resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
+                    operation, resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints,
+                    builtLock: builtLock, body: body)
                 // The first attempt's sweep ends when it sees `.failed`,
                 // so the retry needs its own: without one, a retry that
                 // succeeds would hold the slot until the user taps Done.
@@ -144,7 +196,8 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
             self?.objectWillChange.send()
         }
         controller.submit(
-            resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
+            operation, resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints,
+            builtLock: builtLock, body: body)
         scheduleRetentionSweep(key: key, controller: controller)
         return controller
     }
@@ -160,18 +213,18 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// have left, holds a lock, or has no class would let a fresh lock be
     /// funded for the same recipient. Such a slot stays until its lock is
     /// resumed, the user releases it after reconciling (`release`), or the
-    /// app restarts. A funding in flight is never dropped either: a retry may
-    /// have started since the button was drawn, and a second funding could
-    /// then run beside it. A no-op once another controller took the slot. Returns
-    /// whether the controller was dropped
+    /// app restarts. A failed refund is kept while it, or the payment before
+    /// it, may have gone through and no used lock was reported
+    /// (`isDismissible`). A funding in flight is
+    /// never dropped either: a retry may have started since the button was
+    /// drawn, and a second funding could then run beside it. A no-op once
+    /// another controller took the slot. Returns whether the controller was
+    /// dropped
     /// (← `ShieldedFundFromAssetLockCoordinator.dismiss`).
     @discardableResult
     func dismiss(_ controller: AddressFundFromAssetLockController) -> Bool {
         let key = SlotKey(walletId: controller.walletId, destination: controller.destination)
-        guard controllers[key] === controller, !controller.phase.isActive else { return false }
-        if case .failed(let failure) = controller.phase, failure.holdsSlot {
-            return false
-        }
+        guard controllers[key] === controller, controller.isDismissible else { return false }
         controllers.removeValue(forKey: key)
         phaseObservers.removeValue(forKey: key)
         return true
@@ -233,7 +286,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
                         coordinator.controllers.removeValue(forKey: key)
                         coordinator.phaseObservers.removeValue(forKey: key)
                         return .stop
-                    case .failed:
+                    case .failed, .refundFailed:
                         return .stop
                     case .idle, .inFlight:
                         return .watch(completedAt: nil)

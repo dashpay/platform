@@ -58,17 +58,21 @@
 
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
+use dash_sdk::dpp::identity::dashpay_address_roots::{
+    derive_dashpay_address_roots, DASHPAY_ADDRESS_ROOTS_PER_REQUEST,
+};
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID};
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
-    seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
+    is_contact_code_key_path, is_older_contact_code_path, seal_private_contact_request,
+    PrivateContactRequest, PrivateContactRequestSender,
 };
 use dash_sdk::platform::identity_keys::{
-    decapsulate_with_seed_identity_key, sender_recovery_path, sign_with_seed_identity_key,
-    SeedIdentityKeyDecapsulation,
+    decapsulate_with_seed_identity_key, master_key_hash_of_type, sender_recovery_path,
+    sign_with_seed_identity_key, SeedIdentityKeyDecapsulation,
 };
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::{PrivateDocumentScan, PrivateDocumentScanKeys};
@@ -79,8 +83,7 @@ use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey
 use key_wallet::dashcore::ecdsa::{EcdsaError, EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
 use key_wallet::dip9::{
     DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
-    FEATURE_PURPOSE, FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT, FEATURE_PURPOSE_IDENTITIES,
-    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+    FEATURE_PURPOSE, FEATURE_PURPOSE_IDENTITIES, FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
 };
 use key_wallet::signer::{ExtendedPubKeySigner, Signer, SignerMethod};
 use key_wallet::Network;
@@ -434,26 +437,46 @@ impl MnemonicResolverCoreSigner {
     /// The auto-accept key is a shareable, expiry-bounded bearer credential the
     /// owner embeds in a QR (`dapk`), so it must leave the signer.
     ///
-    /// Scoped by defense-in-depth: `path` MUST be an auto-accept path
-    /// (`m/9'/coin_type'/16'/expiry'`, 4 components with `9'` purpose + `16'`
-    /// feature) — otherwise this errors, so it cannot be repurposed to
-    /// exfiltrate a signing or identity key. Returns the 32-byte scalar
-    /// `Zeroizing`-wrapped (the QR encoder copies it; the wrapper wipes the
-    /// temporary on drop).
+    /// Scoped by defense-in-depth: `path` MUST be an auto-accept path of this
+    /// signer's network (`m/9'/coin_type'/16'/expiry'`, all hardened; the SDK's
+    /// one definition, [`is_older_contact_code_path`]). Any other errors, so this
+    /// cannot be repurposed to exfiltrate a signing or identity key.
+    /// Returns the 32-byte scalar `Zeroizing`-wrapped (the QR encoder copies it;
+    /// the wrapper wipes the temporary on drop).
     pub fn export_auto_accept_private_key(
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
-        let feature16 =
-            ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT));
-        let comps: &[ChildNumber] = path.as_ref();
-        if comps.len() != 4 || comps[0] != purpose9 || comps[2] != feature16 {
+        if !is_older_contact_code_path(self.network, path) {
             return Err(MnemonicResolverSignerError::DerivationFailed(
                 "export_auto_accept_private_key: path is not an auto-accept path".to_string(),
             ));
         }
         self.derive_priv(path)
+    }
+
+    /// The key a contact code carries for requests through a key exchange
+    /// (`platform_encryption::AutoAcceptKey`), derived from the private key at `path`. The private
+    /// key never leaves the signer, and the key, a one-way hash of it, does not give it away.
+    ///
+    /// `path` MUST be that of such a key on this signer's network, `m/9'/coin_type'/16'/expiry'/0'`
+    /// (the SDK's one definition, [`is_contact_code_key_path`]): one step below the path
+    /// [`Self::export_auto_accept_private_key`] hands a private key out at, and refused there.
+    pub fn auto_accept_key(
+        &self,
+        path: &DerivationPath,
+        owner_id: &[u8; 32],
+    ) -> Result<platform_encryption::AutoAcceptKey, MnemonicResolverSignerError> {
+        if !is_contact_code_key_path(self.network, path) {
+            return Err(MnemonicResolverSignerError::DerivationFailed(
+                "auto_accept_key: path is not that of a contact code's key".to_string(),
+            ));
+        }
+        let private_key = self.derive_priv(path)?;
+        Ok(platform_encryption::AutoAcceptKey::derive(
+            &private_key,
+            owner_id,
+        ))
     }
 
     /// Export the raw DIP-13 invitation-funding private scalar at `path`
@@ -619,7 +642,7 @@ impl MnemonicResolverCoreSigner {
     /// SDK's one definition of the path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
     /// for this signer's network. Private: the secret opens every key exchange the identity
     /// wrote, so it is only ever used inside this signer ([`Self::key_exchange_row`],
-    /// [`Self::open_key_exchange_recovery`]).
+    /// [`Self::open_key_exchange_recovery`], [`Self::contact_request_v2_keys`]).
     fn sender_recovery_secret(
         &self,
         identity_index: u32,
@@ -641,6 +664,37 @@ impl MnemonicResolverCoreSigner {
     ) -> Result<u8, MnemonicResolverSignerError> {
         let secret = self.sender_recovery_secret(identity_index)?;
         Ok(platform_encryption::key_exchange_row(&secret, identity_id))
+    }
+
+    /// The keys the identity at `identity_index` makes its DashPay contact requests through key
+    /// exchanges with, and knows them by (`platform_encryption::ContactRequestV2Keys`), derived from
+    /// its sender recovery secret. The secret never leaves the signer, and the two keys, one-way
+    /// hashes of it, give nothing of it away. They stay in Rust: no C function returns them.
+    pub fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::ContactRequestV2Keys::derive(&secret))
+    }
+
+    /// The script tree roots of the 16 Core addresses a DashPay contact request through a key
+    /// exchange carries: those of the request of `version` from the identity `own_id` to
+    /// `contact_id`, for `account`, derived by dpp's one rule (`derive_dashpay_address_roots`). The
+    /// request gives them to the contact; no key leaves the signer. Making them takes some 0.2
+    /// seconds of processor time, over several threads: call it where that may block. No C function
+    /// returns them.
+    pub fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            derive_dashpay_address_roots(seed, self.network, account, own_id, contact_id, version)
+                .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))
+        })
     }
 
     /// The secret of the key exchange `entry`, opened with the sender recovery secret of the
@@ -683,6 +737,29 @@ impl MnemonicResolverCoreSigner {
             kem_ciphertext,
             shared_secret,
         ))
+    }
+
+    /// The hash of the MASTER key of `key_type` the wallet's seed derives at `identity_index` on
+    /// `network`: what proves that an identity the wallet holds at that index is its own. The key
+    /// and its hash are the SDK's (`dash_sdk::platform::identity_keys::master_key_hash_of_type`):
+    /// this resolves the seed and decides nothing itself. A post-quantum key comes from the seed's
+    /// hardened trees, which no path of [`ExtendedPubKeySigner::extended_public_key`] reaches.
+    /// Only the hash crosses the boundary; the key pair is wiped before this returns.
+    ///
+    /// Any failure of the SDK's is [`MnemonicResolverSignerError::DerivationFailed`].
+    pub fn identity_master_key_hash(
+        &self,
+        network: Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> Result<[u8; 20], MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            master_key_hash_of_type(seed, network, key_type, identity_index).map_err(|e| {
+                MnemonicResolverSignerError::DerivationFailed(format!(
+                    "{key_type} master key at identity index {identity_index}: {e}"
+                ))
+            })
+        })
     }
 
     /// `message`, the 32 bytes a key exchange's initiator signs
@@ -1065,6 +1142,7 @@ mod tests {
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dash_sdk::dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
+    use key_wallet::Seed;
     use std::ffi::c_void;
     use std::os::raw::c_char;
     use std::str::FromStr;
@@ -1285,7 +1363,11 @@ mod tests {
             "m/8'/1'/16'/0'",         // wrong purpose (comps[0] != 9')
             "m/9'/1'/15'/0'",         // wrong feature (comps[2] != 16')
             "m/9'/1'/16'",            // too short (len != 4)
-            "m/9'/1'/16'/0'/0'",      // too long (len != 4)
+            "m/9'/1'/16'/123'/0'",    // the key a new contact code is made from
+            "m/9'/1'/16'/123'/1'",    // too long (len != 4)
+            "m/9'/1/16'/123'",        // coin type not hardened
+            "m/9'/1'/16'/123",        // expiry not hardened
+            "m/9'/5'/16'/123'",       // mainnet's, asked of a testnet wallet
         ] {
             let path = DerivationPath::from_str(bad).expect("valid path string");
             assert!(
@@ -1294,6 +1376,82 @@ mod tests {
                     Err(MnemonicResolverSignerError::DerivationFailed(_))
                 ),
                 "non-auto-accept path {bad} must be rejected, not exported"
+            );
+        }
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The path every release since v4.1.0 passes for the older code is still taken, on its own network:
+    /// the coin type is 5 on mainnet and 1 on every other.
+    #[test]
+    fn should_export_the_older_codes_key_at_the_path_released_wallets_pass() {
+        let resolver = make_resolver(english_resolve);
+        for (network, coin_type, others) in [
+            (Network::Mainnet, 5, 1),
+            (Network::Testnet, 1, 5),
+            (Network::Devnet, 1, 5),
+            (Network::Regtest, 1, 5),
+        ] {
+            let signer = unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], network) };
+            let at = |coin_type: u32| {
+                let path = format!("m/9'/{coin_type}'/16'/1798243200'");
+                let path = DerivationPath::from_str(&path).expect("valid path string");
+                signer.export_auto_accept_private_key(&path)
+            };
+            assert!(at(coin_type).is_ok(), "{network}");
+            assert!(at(others).is_err(), "{network}");
+        }
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The key of a contact code for requests through a key exchange comes from the hardened child 0 of
+    /// the older code's path, and from no other path: not from the one whose private key the older code
+    /// hands out. The key is a check value of this recovery phrase, computed outside Rust.
+    #[test]
+    fn should_derive_the_key_of_a_contact_code_at_its_own_path_only() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let owner = [0x44; 32];
+        let at = |path: &str| {
+            let path = DerivationPath::from_str(path).expect("valid path string");
+            signer.auto_accept_key(&path, &owner)
+        };
+        let expiry = 1_798_243_200;
+
+        let code = at("m/9'/1'/16'/1798243200'/0'")
+            .expect("the path of a code's key")
+            .to_code(expiry);
+        assert_eq!(
+            hex::encode(&code[6..]),
+            "a7dc18b4354c963bd2ec45fb3a83b9ebb965812480b31c07a109f79b16f60414"
+        );
+        let older = DerivationPath::from_str("m/9'/1'/16'/1798243200'").expect("valid path");
+        let handed_out = signer
+            .export_auto_accept_private_key(&older)
+            .expect("the older code's private key");
+        let led_to = platform_encryption::AutoAcceptKey::derive(&handed_out, &owner);
+        assert_ne!(*led_to.to_code(expiry), *code);
+
+        for bad in [
+            "m/9'/1'/16'/1798243200'",       // the older code's
+            "m/9'/1'/16'/1798243200'/1'",    // another child
+            "m/9'/1'/16'/1798243200'/0",     // the child must be hardened
+            "m/9'/5'/16'/1798243200'/0'",    // mainnet's, asked of a testnet wallet
+            "m/9'/1'/16'/1798243200/0'",     // a path no code has
+            "m/9'/1/16'/1798243200'/0'",     // a path no code has
+            "m/9'/1'/16'/1798243200'/0'/0'", // too long
+            "m/8'/1'/16'/1798243200'/0'",    // another purpose
+            "m/9'/1'/15'/1798243200'/0'",    // another feature
+            "m/9'/1'/5'/3'/0'",              // an invitation's
+        ] {
+            assert!(
+                matches!(
+                    at(bad),
+                    Err(MnemonicResolverSignerError::DerivationFailed(_))
+                ),
+                "no code key of {bad}"
             );
         }
 
@@ -1408,6 +1566,28 @@ mod tests {
             signer.key_exchange_row(2, &identity_id).expect("a row"),
             platform_encryption::key_exchange_row(&secret, &identity_id)
         );
+        // The keys of the identity's contact requests are of the same secret
+        let salt = |keys: platform_encryption::ContactRequestV2Keys| {
+            keys.entry_salt(&[0x55; 32], 3, 1, &[0x66; 32])
+        };
+        assert_eq!(
+            salt(signer.contact_request_v2_keys(2).expect("keys")),
+            salt(platform_encryption::ContactRequestV2Keys::derive(&secret))
+        );
+        assert!(signer.contact_request_v2_keys(1 << 31).is_err());
+
+        let (own, contact) = (Identifier::new([0x11; 32]), Identifier::new([0x22; 32]));
+        let roots = signer
+            .contact_request_v2_address_roots(3, &own, &contact, 1)
+            .expect("roots");
+        // Testnet, account 3, index 17 of `dashpay_address_roots`' vectors, of the same phrase
+        assert_eq!(
+            hex::encode(roots[1]),
+            "e614ba6cd68438e54e5f154696cfa75501c6d6626b45573bcec27f10acb1e672"
+        );
+        assert!(signer
+            .contact_request_v2_address_roots(3, &own, &contact, 16)
+            .is_err());
         // The ECDSA identity key at slot 8 of the identity, an identity key slot with the same
         // number, is not the secret
         let slot_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/8'").expect("path");
@@ -1749,9 +1929,12 @@ mod tests {
         // Old route: resident-seed wallet from the same mnemonic.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let expected = wallet
             .derive_extended_public_key(&path)
             .expect("wallet derives DashPay xpub");
@@ -1800,9 +1983,12 @@ mod tests {
         // scalar at `path` → ECDH through the single crypto source.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let xprv = wallet
             .derive_extended_private_key(&path)
             .expect("wallet derives the private key at path");
@@ -1856,9 +2042,12 @@ mod tests {
         // scalar at `path` → mask through the single accountReference source.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let secret = wallet
             .derive_extended_private_key(&path)
             .expect("wallet derives the private key at path")
@@ -1943,9 +2132,12 @@ mod tests {
         // Parity: encToUserId equals a resident wallet's derive+encrypt.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let enc_key: Zeroizing<[u8; 32]> = {
             let path = root_path.clone().extend([
                 ChildNumber::Hardened(ChildIndex::new_const(65536)),
@@ -2084,8 +2276,8 @@ mod tests {
             let seed = Mnemonic::from_phrase(ENGLISH_PHRASE)
                 .expect("valid mnemonic")
                 .to_seed("");
-            let wallet = Wallet::from_seed_bytes(
-                *seed,
+            let wallet = Wallet::from_seed(
+                Seed::new(*seed),
                 Network::Testnet,
                 WalletAccountCreationOptions::None,
             )

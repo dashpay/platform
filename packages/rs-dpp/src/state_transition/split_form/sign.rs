@@ -112,6 +112,9 @@ fn identity_entry(
         KeyType::ML_DSA_65_ECDSA_P384 => {
             strict::verify_ml_dsa_65_ecdsa_p384(data, sig, pk, &[]).is_ok()
         }
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+            strict::verify_ml_dsa_65_ecdsa_p384_hash256(data, sig, pk).is_ok()
+        }
         _ => false,
     };
     valid.then_some(signature).ok_or_else(invalid_signature)

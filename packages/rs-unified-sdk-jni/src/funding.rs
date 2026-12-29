@@ -52,9 +52,17 @@ use crate::wallet_manager::asset_lock_built_trampoline;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use platform_wallet_ffi::error::{
+    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::platform_wallet_string_free;
+use platform_wallet_ffi::received_shielded_payments::{
+    platform_wallet_manager_received_shielded_payments,
+    platform_wallet_received_shielded_payments_free, PaidShieldedAddressFFI,
+    ReceivedShieldedPaymentFFI, ReceivedShieldedPaymentsFFI,
+};
 use platform_wallet_ffi::shielded_activity::platform_wallet_shielded_memo_text;
 use platform_wallet_ffi::shielded_tip::{
     platform_wallet_manager_review_shielded_tip, platform_wallet_manager_send_shielded_tip,
@@ -1121,8 +1129,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
 /// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
 /// and the new 32-byte identity id; on an unconfirmed create
-/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `1` tag, the 32-byte derived
-/// id and an optional UTF-8 diagnostic. Every other failure throws without a
+/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `4` tag, the 32-byte derived
+/// id, the result's classes, its Platform refusal marker and an optional
+/// UTF-8 diagnostic ([`shielded_create_payload`] has the layout). Every other failure throws without a
 /// payload, including a create proven to have its inputs consumed without its
 /// identity (`ErrorShieldedIdentityCreateInputsConsumed`, 91, one possible
 /// cause being the penalty path).
@@ -1205,45 +1214,86 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         // take_pwffi_error: the C ABI writes `out_id` on that outcome too —
         // the identity may already be live on-chain, so the host must
         // retain the id and hold its derivation slot instead of retrying
-        // into a duplicate. Return a tagged variable-length payload
-        // (`[0|2] || identity_id || delivery || retryable || diagnostic_utf8`)
-        // so Kotlin can surface a typed unconfirmed result without losing the
-        // id, the native error, the result's payment-delivery class (the
-        // `PlatformWalletFFIPaymentDelivery` discriminant, `None` = 0 on
-        // success) or whether the wallet allows a retry (`0|1`). The
-        // unconfirmed tag is 2, not the earlier layout's 1 (whose diagnostic
-        // started right after the id), so Kotlin never reads a stale
-        // library's diagnostic bytes as a delivery class and a retry.
-        let unconfirmed = result.code
-            == platform_wallet_ffi::error::PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed;
-        let delivery = result.payment_delivery as u8;
-        let retryable = u8::from(result.retryable);
-        let mut diagnostic = Vec::new();
-        if unconfirmed {
-            // Preserve the native diagnostic (the underlying DAPI /
-            // result-proof confirmation failure) before freeing — the
-            // registration controller surfaces it, and Swift keeps both
-            // fields.
-            let mut result = result;
-            if !result.message.is_null() {
-                diagnostic = unsafe { std::ffi::CStr::from_ptr(result.message) }
-                    .to_bytes()
-                    .to_vec();
-            }
-            unsafe { platform_wallet_ffi::error::platform_wallet_ffi_result_free(&mut result) };
-        } else if take_pwffi_error(env, result) {
+        // into a duplicate. It and the success get a tagged payload
+        // (`shielded_create_payload`), packed before the result is freed
+        // because it copies the result's message (the underlying DAPI /
+        // result-proof confirmation failure, which the registration
+        // controller surfaces, as Swift does).
+        let Some(packed) = shielded_create_payload(&out_id, &result) else {
+            // Every other failure throws without a payload.
+            take_pwffi_error(env, result);
             return ptr::null_mut();
-        }
-        let mut packed = Vec::with_capacity(35 + diagnostic.len());
-        packed.push(if unconfirmed { 2 } else { 0 });
-        packed.extend_from_slice(&out_id);
-        packed.push(delivery);
-        packed.push(retryable);
-        packed.extend_from_slice(&diagnostic);
+        };
+        let mut result = result;
+        // SAFETY: `result` is the fresh result of the call above, already
+        // copied into `packed`; free its message.
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
         // The create already ran: a result the JVM cannot hold is a
         // handback failure.
         paid_byte_array(env, &packed)
     })
+}
+
+/// The unconfirmed tag of the shielded identity create payload, the layout
+/// with the Platform refusal marker. Each layout took a new tag, so Kotlin
+/// never reads a stale library's bytes as fields: `1` put the diagnostic
+/// right after the id, `2` right after the retry, `3` right after the
+/// consensus kind.
+const SHIELDED_CREATE_UNCONFIRMED_TAG: u8 = 4;
+
+/// Bytes of an unconfirmed shielded identity create payload before its
+/// diagnostic: tag (1), identity id (32), delivery (1), retryable (1),
+/// consensus code (4), consensus kind (1), Platform refusal (1).
+const SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN: usize = 1 + 32 + 1 + 1 + 4 + 1 + 1;
+
+/// The tagged payload [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedIdentityCreateFromPool`]
+/// returns and Kotlin's `decodeShieldedCreatePayload` reads, from the create's
+/// `result` and the `identity_id` the C ABI wrote:
+///
+/// - success: `0 || identity_id[32] || delivery || retryable`;
+/// - unconfirmed (`ErrorShieldedBroadcastUnconfirmed`, 17):
+///   `4 || identity_id[32] || delivery || retryable || consensus_code_le[4]
+///   || consensus_kind || platform_refusal || diagnostic_utf8`.
+///
+/// `delivery` is the `PlatformWalletFFIPaymentDelivery` discriminant (`None`
+/// = 0 on success), `retryable` and `platform_refusal` are `0|1`, the
+/// consensus code and kind are a node's consensus refusal (both 0 without
+/// one), and the diagnostic is the result's message, empty when it has none.
+/// Every value is the result's, read and never decided here. `None` for any
+/// other failure, which throws without a payload.
+fn shielded_create_payload(
+    identity_id: &[u8; 32],
+    result: &PlatformWalletFFIResult,
+) -> Option<Vec<u8>> {
+    let unconfirmed = match result.code {
+        PlatformWalletFFIResultCode::Success => false,
+        PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed => true,
+        _ => return None,
+    };
+    let diagnostic: &[u8] = if unconfirmed && !result.message.is_null() {
+        // SAFETY: a result's non-null message is a NUL-terminated string the
+        // result owns until it is freed, and `result` is borrowed for as
+        // long as the bytes are read.
+        unsafe { CStr::from_ptr(result.message) }.to_bytes()
+    } else {
+        &[]
+    };
+    let mut packed = Vec::with_capacity(SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN + diagnostic.len());
+    packed.push(if unconfirmed {
+        SHIELDED_CREATE_UNCONFIRMED_TAG
+    } else {
+        0
+    });
+    packed.extend_from_slice(identity_id);
+    packed.push(result.payment_delivery as u8);
+    packed.push(u8::from(result.retryable));
+    if unconfirmed {
+        packed.extend_from_slice(&result.consensus_code.to_le_bytes());
+        packed.push(result.consensus_kind as u8);
+        packed.push(u8::from(result.platform_refusal));
+        packed.extend_from_slice(diagnostic);
+    }
+    Some(packed)
 }
 
 /// Read the optional 32-byte plan digest of a `…WithPlan` spend: `None` for
@@ -2103,6 +2153,52 @@ fn identity_balance_blob(balance: &ShieldedIdentityBalanceFFI) -> Vec<u8> {
     blob
 }
 
+/// The received payments as one big-endian BLOB: `u8 isEstablished,
+/// u8 isAccountProved, u8 isEveryContactKnown, u64 loneTransferFee,
+/// u64 movableCredits, u64 unspentFromContacts, u32 count`, then for each payment
+/// `u8[32] noteCommitment, u8 paidTo (0 other, 1 a contact, 2 an unknown
+/// contact), u8[32] contactId, u64 credits, u64 seenAtHeight, u64 firstSeenMs
+/// (0 unknown), u8 isSpent, u8 needsOthersToSpend`.
+fn received_payments_blob(
+    received: &ReceivedShieldedPaymentsFFI,
+    payments: &[ReceivedShieldedPaymentFFI],
+) -> Vec<u8> {
+    let mut blob = vec![
+        u8::from(received.is_established),
+        u8::from(received.is_account_proved),
+        u8::from(received.is_every_contact_known),
+    ];
+    for value in [
+        received.lone_transfer_fee,
+        received.movable_credits,
+        received.unspent_from_contacts,
+    ] {
+        blob.extend_from_slice(&value.to_be_bytes());
+    }
+    // An account holds far fewer notes than a u32 counts
+    blob.extend_from_slice(&(payments.len() as u32).to_be_bytes());
+    for payment in payments {
+        blob.extend_from_slice(&payment.note_commitment);
+        // Matched in full, as the review's change is.
+        blob.push(match payment.paid_to {
+            PaidShieldedAddressFFI::Other => 0,
+            PaidShieldedAddressFFI::OfContact => 1,
+            PaidShieldedAddressFFI::OfUnknownContact => 2,
+        });
+        blob.extend_from_slice(&payment.contact_id);
+        for value in [
+            payment.credits,
+            payment.seen_at_height,
+            payment.first_seen_ms,
+        ] {
+            blob.extend_from_slice(&value.to_be_bytes());
+        }
+        blob.push(u8::from(payment.is_spent));
+        blob.push(u8::from(payment.needs_others_to_spend));
+    }
+    blob
+}
+
 /// Parse a tip amount the user typed in DASH into exact credits. Bridges
 /// `platform_wallet_parse_shielded_tip_amount`; a pure parse with no handle.
 /// Throws the wallet's refusal of the text (`ErrorInvalidParameter`, shifted
@@ -2520,9 +2616,130 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     })
 }
 
+/// The shielded payments a wallet identity received in its own account, each
+/// with the contact whose address was paid. Bridges
+/// `platform_wallet_manager_received_shielded_payments`; reads local state
+/// only. Returns the BLOB [`received_payments_blob`] documents. Throws on
+/// failure and returns null.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_receivedShieldedPayments(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    identity_id: JByteArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut received = ReceivedShieldedPaymentsFFI::EMPTY;
+        let result = unsafe {
+            platform_wallet_manager_received_shielded_payments(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                id.as_ptr(),
+                &mut received,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let payments = if received.payments.is_null() {
+            &[]
+        } else {
+            // SAFETY: a non-null `payments` is the array of `count` payments the
+            // call wrote, released right after it is read.
+            unsafe { std::slice::from_raw_parts(received.payments, received.count) }
+        };
+        let blob = received_payments_blob(&received, payments);
+        unsafe { platform_wallet_received_shielded_payments_free(&mut received) };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use platform_wallet_ffi::error::{
+        PlatformWalletFFIConsensusErrorKind, PlatformWalletFFIPaymentDelivery,
+    };
+
+    /// The unconfirmed layout `decodeShieldedCreatePayload` reads on the
+    /// Kotlin side: tag 4, the id, the result's classes, its consensus
+    /// refusal, its Platform refusal marker, then its message.
+    #[test]
+    fn should_pack_the_platform_refusal_marker_of_an_unconfirmed_create() {
+        let mut result = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed,
+            "refusé",
+        );
+        result.consensus_code = 40_719;
+        result.consensus_kind = PlatformWalletFFIConsensusErrorKind::State;
+        result.payment_delivery = PlatformWalletFFIPaymentDelivery::MaybeSent;
+        result.platform_refusal = true;
+        let packed = shielded_create_payload(&[7; 32], &result)
+            .expect("an unconfirmed create has a payload");
+        assert_eq!(packed[0], 4, "tag");
+        assert_eq!(packed[1..33], [7; 32]);
+        assert_eq!(packed[33], 2, "MaybeSent");
+        assert_eq!(packed[34], 0, "not retryable");
+        assert_eq!(packed[35..39], 40_719u32.to_le_bytes());
+        assert_eq!(packed[39], 4, "State");
+        assert_eq!(packed[40], 1, "Platform's refusal");
+        assert_eq!(
+            &packed[SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN..],
+            "refusé".as_bytes()
+        );
+
+        // The marker and the retry are the result's, whatever the rest.
+        result.platform_refusal = false;
+        result.retryable = true;
+        let unmarked = shielded_create_payload(&[7; 32], &result)
+            .expect("an unconfirmed create has a payload");
+        assert_eq!(unmarked[34], 1, "retryable");
+        assert_eq!(unmarked[40], 0, "not marked");
+    }
+
+    /// An unconfirmed create without a message ends at the header.
+    #[test]
+    fn should_pack_an_unconfirmed_create_without_a_message() {
+        let mut result = PlatformWalletFFIResult::ok();
+        result.code = PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed;
+        result.payment_delivery = PlatformWalletFFIPaymentDelivery::MaybeSent;
+        let packed = shielded_create_payload(&[7; 32], &result)
+            .expect("an unconfirmed create has a payload");
+        assert_eq!(packed.len(), SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN);
+        assert_eq!(packed[0], 4);
+        assert_eq!(packed[35..], [0; 6], "no consensus refusal, not marked");
+    }
+
+    /// A success is its tag, the id and the result's classes, nothing more.
+    #[test]
+    fn should_pack_a_success_as_the_id_and_its_classes() {
+        let packed = shielded_create_payload(&[7; 32], &PlatformWalletFFIResult::ok())
+            .expect("a success has a payload");
+        let mut expected = vec![0];
+        expected.extend_from_slice(&[7; 32]);
+        expected.extend_from_slice(&[0, 0]);
+        assert_eq!(packed, expected);
+    }
+
+    /// Every other failure throws instead, so it gets no payload.
+    #[test]
+    fn should_give_no_payload_for_any_other_failure() {
+        let mut consumed = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed,
+            "inputs consumed",
+        );
+        consumed.platform_refusal = true;
+        assert_eq!(shielded_create_payload(&[7; 32], &consumed), None);
+    }
 
     /// The layout `decodeShieldedTipReview` reads on the Kotlin side.
     #[test]
@@ -2578,5 +2795,54 @@ mod tests {
             identity_balance_blob(&ShieldedIdentityBalanceFFI::default()),
             vec![0; IDENTITY_BALANCE_BLOB_LEN],
         );
+    }
+
+    /// The bytes `decodeReceivedShieldedPayments` reads on the Kotlin side
+    /// (`ReceivedShieldedPaymentsTest`).
+    #[test]
+    fn should_lay_out_received_payments_as_the_jvm_reads_them() {
+        let received = ReceivedShieldedPaymentsFFI {
+            lone_transfer_fee: 5,
+            movable_credits: 6,
+            unspent_from_contacts: 7,
+            is_established: true,
+            is_every_contact_known: true,
+            ..ReceivedShieldedPaymentsFFI::EMPTY
+        };
+        let payment = ReceivedShieldedPaymentFFI {
+            note_commitment: [0xC1; 32],
+            paid_to: PaidShieldedAddressFFI::OfContact,
+            contact_id: [0x22; 32],
+            credits: 123_000_000,
+            seen_at_height: 77,
+            first_seen_ms: 1_700,
+            is_spent: true,
+            needs_others_to_spend: false,
+        };
+        let mut expected = vec![1, 0, 1];
+        for value in [5u64, 6, 7] {
+            expected.extend_from_slice(&value.to_be_bytes());
+        }
+        expected.extend_from_slice(&1u32.to_be_bytes());
+        expected.extend_from_slice(&[0xC1; 32]);
+        expected.push(1);
+        expected.extend_from_slice(&[0x22; 32]);
+        for value in [123_000_000u64, 77, 1_700] {
+            expected.extend_from_slice(&value.to_be_bytes());
+        }
+        expected.extend_from_slice(&[1, 0]);
+        assert_eq!(received_payments_blob(&received, &[payment]), expected);
+
+        assert_eq!(received_payments_blob(&received, &[]).len(), 31);
+        for (paid_to, tag) in [
+            (PaidShieldedAddressFFI::Other, 0),
+            (PaidShieldedAddressFFI::OfUnknownContact, 2),
+        ] {
+            let blob = received_payments_blob(
+                &received,
+                &[ReceivedShieldedPaymentFFI { paid_to, ..payment }],
+            );
+            assert_eq!(blob[31 + 32], tag);
+        }
     }
 }

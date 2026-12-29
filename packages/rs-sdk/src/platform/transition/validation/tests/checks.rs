@@ -63,7 +63,7 @@ use dpp::{version::PlatformVersion, ProtocolError};
 use std::cell::RefCell;
 use std::future::ready;
 
-fn distribution_contract(
+pub(super) fn distribution_contract(
     interval: u64,
     platform_version: &PlatformVersion,
 ) -> DataContractInSerializationFormat {
@@ -178,7 +178,20 @@ pub(super) fn invalid_transfer() -> StateTransition {
 #[tokio::test]
 async fn should_refuse_each_kind_the_old_helper_let_through() {
     let sdk = sdk(latest(), latest());
-    let [create, update] = contracts(distribution_contract(0, sdk.version()));
+    let [create, _] = contracts(distribution_contract(0, sdk.version()));
+    // An excessive base supply is invalid even without the stored contract.
+    let mut invalid =
+        get_data_contract_fixture(None, 1, sdk.version().protocol_version).data_contract_owned();
+    let mut token = TokenConfigurationV0::default_most_restrictive();
+    token.base_supply = u64::MAX;
+    invalid.set_tokens([(0, TokenConfiguration::V0(token))].into());
+    let [_, update] = contracts(
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &invalid,
+            sdk.version(),
+        )
+        .unwrap(),
+    );
     let mut proof = raw_instant_asset_lock_proof_fixture(None, None);
     proof.output_index = 1;
     let proof = AssetLockProof::Instant(proof);

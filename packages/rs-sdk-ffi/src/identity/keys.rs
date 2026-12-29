@@ -1,120 +1,30 @@
-//! Identity key selection operations
+//! Identity public key operations
 
 use crate::types::{IdentityHandle, IdentityPublicKeyHandle};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
-use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dash_sdk::dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-use dash_sdk::dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
-use dash_sdk::dpp::prelude::Identity;
+use dash_sdk::dpp::identity::{IdentityPublicKey, SecurityLevel};
 
-/// State transition type for key selection
-#[repr(C)]
-pub enum StateTransitionType {
-    IdentityUpdate = 0,
-    IdentityTopUp = 1,
-    IdentityCreditTransfer = 2,
-    IdentityCreditWithdrawal = 3,
-    DocumentsBatch = 4,
-    DataContractCreate = 5,
-    DataContractUpdate = 6,
-}
-
-/// Get the appropriate signing key for a state transition
+/// Whether an authentication key at `key_level` may sign a document whose type
+/// requires `required_level`
+/// ([`SecurityLevel::document_signing_levels`](dash_sdk::dpp::identity::SecurityLevel::document_signing_levels)):
+/// a `MASTER` key signs only for a requirement of `MASTER`, although it is the
+/// strongest.
 ///
-/// This function finds a key that meets the purpose and security level requirements
-/// for the specified state transition type.
-///
-/// # Parameters
-/// - `identity_handle`: Handle to the identity
-/// - `transition_type`: Type of state transition to be signed
-///
-/// # Returns
-/// - Handle to the identity public key on success
-/// - Error if no suitable key is found
-///
-/// # Safety
-/// - `identity_handle` must be a valid, non-null pointer to an `IdentityHandle` that remains valid for the duration of the call.
-/// - On success, the returned `DashSDKResult` contains a heap-allocated handle which must be destroyed with the SDK's
-///   corresponding destroy function.
-/// - Passing invalid or dangling pointers results in undefined behavior.
+/// Both are security level numbers (0 = MASTER, 1 = CRITICAL, 2 = HIGH,
+/// 3 = MEDIUM); `false` for any other number.
 #[no_mangle]
-pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
-    identity_handle: *const IdentityHandle,
-    transition_type: StateTransitionType,
-) -> DashSDKResult {
-    if identity_handle.is_null() {
-        return DashSDKResult::error(DashSDKError::new(
-            DashSDKErrorCode::InvalidParameter,
-            "Identity handle is null".to_string(),
-        ));
+pub extern "C" fn dash_sdk_document_signing_level_allowed(
+    required_level: u8,
+    key_level: u8,
+) -> bool {
+    match (
+        SecurityLevel::try_from(required_level),
+        SecurityLevel::try_from(key_level),
+    ) {
+        (Ok(required), Ok(key)) => required.document_signing_levels().contains(&key),
+        _ => false,
     }
-
-    let identity = &*(identity_handle as *const Identity);
-
-    // Determine purpose and security level requirements based on transition type
-    let (required_purposes, required_security_levels) = match transition_type {
-        StateTransitionType::IdentityCreditTransfer
-        | StateTransitionType::IdentityCreditWithdrawal => {
-            // Transfer and withdrawal require TRANSFER purpose at CRITICAL level
-            (vec![Purpose::TRANSFER], vec![SecurityLevel::CRITICAL])
-        }
-        _ => {
-            // All other transitions use AUTHENTICATION purpose
-            // and can use HIGH or CRITICAL security levels
-            (
-                vec![Purpose::AUTHENTICATION],
-                vec![SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-            )
-        }
-    };
-
-    // A key whose expiry has passed the wall clock cannot sign any more (the block time
-    // trails the wall clock by seconds at most).
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or_default();
-
-    // Search for keys matching the requirements, preferring lower security levels
-    for security_level in required_security_levels.iter() {
-        for purpose in required_purposes.iter() {
-            let matching_keys: Vec<&IdentityPublicKey> = identity
-                .public_keys()
-                .values()
-                .filter(|key| {
-                    key.purpose() == *purpose
-                        && key.security_level() == *security_level
-                        && key.disabled_at().is_none() // Only consider enabled keys
-                        && !key.is_expired_at(now_ms)
-                })
-                .collect();
-
-            if !matching_keys.is_empty() {
-                // A key without limits first: a key with a budget or an expiry is an
-                // application key, taken only when nothing else qualifies.
-                let key = matching_keys
-                    .iter()
-                    .find(|key| !key.has_limits())
-                    .copied()
-                    .unwrap_or(matching_keys[0])
-                    .clone();
-                let handle = Box::into_raw(Box::new(key)) as *mut IdentityPublicKeyHandle;
-                return DashSDKResult::success(handle as *mut std::os::raw::c_void);
-            }
-        }
-    }
-
-    // If no suitable key found, return error
-    let error_msg = match transition_type {
-        StateTransitionType::IdentityCreditTransfer
-        | StateTransitionType::IdentityCreditWithdrawal => {
-            "No TRANSFER key found at CRITICAL security level".to_string()
-        }
-        _ => "No AUTHENTICATION key found at HIGH or CRITICAL security level".to_string(),
-    };
-
-    DashSDKResult::error(DashSDKError::new(DashSDKErrorCode::NotFound, error_msg))
 }
 
 /// Get the private key data for a transfer key
@@ -393,5 +303,21 @@ mod tests {
             ));
             unsafe { dash_sdk_error_free(result.error) };
         }
+    }
+
+    /// A `MASTER` key signs no document whose type requires another level, and a
+    /// number that is no level allows nothing.
+    #[test]
+    fn should_allow_the_levels_that_sign_a_document_of_the_required_level() {
+        let allowed = |required| -> Vec<u8> {
+            (0..=4)
+                .filter(|key| dash_sdk_document_signing_level_allowed(required, *key))
+                .collect()
+        };
+        assert_eq!(allowed(0), [0]);
+        assert_eq!(allowed(1), [1]);
+        assert_eq!(allowed(2), [1, 2]);
+        assert_eq!(allowed(3), [1, 2, 3]);
+        assert!(allowed(4).is_empty());
     }
 }

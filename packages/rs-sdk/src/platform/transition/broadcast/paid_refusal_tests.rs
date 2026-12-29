@@ -30,14 +30,20 @@ use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::consensus::ConsensusError;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
+use dpp::state_transition::contract_fee_claim_transition::v0::ContractFeeClaimTransitionV0;
+use dpp::state_transition::contract_user_moderation_transition::v0::ContractUserModerationTransitionV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee::{
+    self, AffectedState, ExecutionProved,
+};
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
@@ -52,6 +58,15 @@ enum ReceiptFrom {
     /// The answer carries none; the block the node reports holds the transition with the code.
     Block,
 }
+
+/// Every way a proved refusal reaches a wait: where its receipt comes from, and what the wait
+/// asks of the result.
+const WAITS: [(ReceiptFrom, StateTransitionProofGuarantee); 4] = [
+    (ReceiptFrom::Answer, ExecutionProved),
+    (ReceiptFrom::Block, ExecutionProved),
+    (ReceiptFrom::Answer, AffectedState),
+    (ReceiptFrom::Block, AffectedState),
+];
 
 fn cause() -> ConsensusError {
     IdentityNotFoundError::new(Identifier::from([1; 32])).into()
@@ -87,6 +102,58 @@ fn contract_update() -> StateTransition {
 
 fn batch() -> StateTransition {
     document_create(Identifier::from([5; 32]), "note")
+}
+
+fn identity_update() -> StateTransition {
+    StateTransition::IdentityUpdate(
+        IdentityUpdateTransitionV0 {
+            identity_id: Identifier::from([1; 32]),
+            revision: 2,
+            nonce: 1,
+            disable_public_keys: vec![3],
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn key_limits_update() -> StateTransition {
+    StateTransition::IdentityKeyLimitsUpdate(
+        IdentityKeyLimitsUpdateTransitionV0 {
+            identity_id: Identifier::from([1; 32]),
+            nonce: 1,
+            key_id: 3,
+            total_budget: Some(1_000),
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn moderation() -> StateTransition {
+    StateTransition::ContractUserModeration(
+        ContractUserModerationTransitionV0 {
+            owner_id: Identifier::from([1; 32]),
+            identity_contract_nonce: 1,
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn fee_claim() -> StateTransition {
+    StateTransition::ContractFeeClaim(
+        ContractFeeClaimTransitionV0 {
+            owner_id: Identifier::from([1; 32]),
+            identity_contract_nonce: 1,
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
 }
 
 /// The node's answer: `transition` refused in its block with [`cause`]'s code, with the receipt
@@ -163,9 +230,13 @@ async fn expect_block_holding(sdk: &Sdk, transition: &StateTransition, code: u32
     .unwrap();
 }
 
-/// Send `transition` and wait strictly for it, the node refusing it in its block with
-/// [`cause`]'s code and the receipt coming `from` where it says.
-async fn strict_send_and_wait(transition: &StateTransition, from: ReceiptFrom) -> Error {
+/// Send `transition` and wait for what `require` asks of its result, the node refusing it in its
+/// block with [`cause`]'s code and the receipt coming `from` where it says.
+async fn send_and_wait(
+    transition: &StateTransition,
+    from: ReceiptFrom,
+    require: StateTransitionProofGuarantee,
+) -> Error {
     let sdk = sdk();
     let settings = one_attempt(None);
     let submission = TransitionSubmission::for_legacy_wait(transition).unwrap();
@@ -182,15 +253,15 @@ async fn strict_send_and_wait(transition: &StateTransition, from: ReceiptFrom) -
         expect_block_holding(&sdk, transition, cause().code()).await;
     }
     transition
-        .broadcast_and_wait::<StateTransitionProofResult>(&sdk, Some(settings))
+        .broadcast_and_wait_for_outcome(&sdk, require, Some(settings))
         .await
         .expect_err("refused in its block")
 }
 
 /// Asset-lock and address-funded flows read a returned refusal as one that charged nothing, and
-/// an identity-signed one is not among the kinds that settle a paid refusal: a strict wait for
-/// any of them stays unconfirmed when a receipt proves the refusal paid, whether its answer or
-/// its block carried the receipt.
+/// a payment of an identity's credits is not among the kinds that settle a paid refusal: a wait
+/// for any of them, strict or for the affected state, stays unconfirmed when a receipt proves the
+/// refusal paid, whether its answer or its block carried the receipt.
 #[tokio::test]
 async fn should_keep_a_proved_paid_refusal_unconfirmed_for_kinds_that_cannot_account_for_it() {
     let kinds = [
@@ -200,34 +271,40 @@ async fn should_keep_a_proved_paid_refusal_unconfirmed_for_kinds_that_cannot_acc
         ("credit transfer", transfer()),
     ];
     for (kind, transition) in kinds {
-        for from in [ReceiptFrom::Answer, ReceiptFrom::Block] {
-            let error = strict_send_and_wait(&transition, from).await;
+        for (from, require) in WAITS {
+            let error = send_and_wait(&transition, from, require).await;
 
             assert!(
                 error.is_state_transition_result_unconfirmed(),
-                "{kind}, receipt from the {from:?}: {error:?}"
+                "{kind}, {require:?}, receipt from the {from:?}: {error:?}"
             );
             assert!(error.consensus_error().is_none(), "{kind}: {error:?}");
         }
     }
 }
 
-/// A batch's and a data contract update's paid refusal moves nothing but the owner's balance
-/// and the nonce the SDK already moved past: a receipt that proves it settles a strict wait as
-/// Platform's verdict, whether the wait's answer or the block carried the receipt.
+/// The paid refusal of a change an identity signs and pays for itself moves nothing but its
+/// balance and the nonce the SDK already moved past: a receipt that proves it settles a wait as
+/// Platform's verdict, whether the wait's answer or the block carried the receipt. A strict wait
+/// and one for the affected state, which the typed writes of most of these kinds use, settle it
+/// alike.
 #[tokio::test]
-async fn should_settle_a_proved_paid_refusal_of_a_batch_or_a_contract_update() {
+async fn should_settle_a_proved_paid_refusal_of_a_change_its_identity_pays_for() {
     let kinds = [
         ("document batch", batch()),
         ("data contract update", contract_update()),
+        ("identity update", identity_update()),
+        ("key limits update", key_limits_update()),
+        ("contract moderation", moderation()),
+        ("contract fee claim", fee_claim()),
     ];
     for (kind, transition) in kinds {
-        for from in [ReceiptFrom::Answer, ReceiptFrom::Block] {
-            let error = strict_send_and_wait(&transition, from).await;
+        for (from, require) in WAITS {
+            let error = send_and_wait(&transition, from, require).await;
 
             assert!(
                 matches!(&error, Error::StateTransitionBroadcastError(refusal) if refusal.code == cause().code()),
-                "{kind}, receipt from the {from:?}: {error:?}"
+                "{kind}, {require:?}, receipt from the {from:?}: {error:?}"
             );
             assert_eq!(error.consensus_error(), Some(&cause()), "{kind}");
         }

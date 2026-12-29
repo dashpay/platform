@@ -11,7 +11,7 @@ use platform_wallet::masternode::{
 
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{check_ptr, unwrap_result_or_return};
 
 /// One masternode the locator text names — the list's view of it plus how it
@@ -135,8 +135,10 @@ fn write_matches(
 /// Errors: `ErrorInvalidParameter` with a user-facing message when the text
 /// can't be read (empty, unrecognized, a WIF for the other network, a node
 /// key whose public half doesn't match); `ErrorMasternodeListUnavailable`
-/// when the DML hasn't synced yet. An empty match list with `Success` means
-/// "nothing on the list by that locator".
+/// when SPV cannot supply a current list, including when the header tip
+/// is stale; `ErrorWalletOperation` when called inside a Tokio runtime, as
+/// from one of the wallet's callbacks. An empty match list with `Success`
+/// means no entry matched.
 ///
 /// # Safety
 /// `text` must be a valid NUL-terminated UTF-8 string; `out_matches`,
@@ -165,6 +167,8 @@ pub unsafe extern "C" fn platform_wallet_manager_locate_masternode(
     }
 
     let text = unwrap_result_or_return!(CStr::from_ptr(text).to_str()).to_string();
+
+    unwrap_result_or_return!(ensure_not_on_runtime("locate a masternode"));
 
     // Snapshot the locator (SPV / SDK handles + the wallets' own masternodes)
     // under the handle guard, then run the lookup — which may round-trip to
@@ -240,10 +244,9 @@ pub unsafe extern "C" fn platform_wallet_manager_free_masternode_matches(
 ///
 /// The reference comes from the DML entry (voting / operator / platform
 /// node) merged with the owning wallet's record (owner / payout) when the
-/// node is one of a loaded wallet's masternodes. While the list does not
-/// follow the chain (still syncing, or more than two blocks behind the
-/// header tip), voting / operator / platform node are unverifiable for
-/// every masternode, a wallet's own included.
+/// node is one of a loaded wallet's masternodes. When the list is unavailable
+/// or the header tip is stale, the voting, operator and platform node roles
+/// are unverifiable even for a wallet's own masternodes.
 ///
 /// Errors: `ErrorInvalidParameter` when `key_text` isn't a key of the
 /// role's curve (or is a WIF for the other network), or `role` is out of
@@ -252,7 +255,10 @@ pub unsafe extern "C" fn platform_wallet_manager_free_masternode_matches(
 /// `ErrorMasternodeListUnavailable` when neither a wallet nor the tracked
 /// registry knows it and the list does not follow the chain, so its absence
 /// cannot be told.
-/// That error clears once sync catches up.
+/// Check that SPV and masternode sync are enabled. A stale tip may require
+/// a new block or clock correction even after sync catches up.
+/// `ErrorWalletOperation` when called inside a Tokio runtime, as from one of
+/// the wallet's callbacks.
 ///
 /// # Safety
 /// `pro_tx_hash` must point at 32 readable bytes; `key_text` must be a valid
@@ -278,6 +284,7 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_verify_key(
     };
     let target: [u8; 32] = std::ptr::read(pro_tx_hash as *const [u8; 32]);
     let key_text = unwrap_result_or_return!(CStr::from_ptr(key_text).to_str()).to_string();
+    unwrap_result_or_return!(ensure_not_on_runtime("check a masternode key"));
 
     let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
         (
@@ -315,7 +322,49 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_verify_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::runtime;
+    use crate::test_fixtures::mock_manager;
     use platform_wallet::masternode::{LocatorMatchKind, MasternodeListSummary};
+    use std::ptr;
+
+    /// A wallet callback runs inside the runtime, where these calls can not wait for a lock.
+    #[test]
+    fn should_refuse_a_locate_and_a_key_check_inside_the_runtime() {
+        let manager = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+        let (locate, check) = runtime().block_on(async {
+            let mut matches: *const MasternodeLocateMatchFFI = ptr::null();
+            let (mut count, mut lookup, mut verification) = (0, 0, 0);
+            unsafe {
+                (
+                    platform_wallet_manager_locate_masternode(
+                        manager,
+                        c"1.2.3.4".as_ptr(),
+                        false,
+                        &mut matches,
+                        &mut count,
+                        &mut lookup,
+                        ptr::null_mut(),
+                    ),
+                    platform_wallet_manager_masternode_verify_key(
+                        manager,
+                        [7u8; 32].as_ptr(),
+                        MasternodeKeyRole::Owner.as_u8(),
+                        c"xyz".as_ptr(),
+                        &mut verification,
+                    ),
+                )
+            }
+        });
+        assert_eq!(
+            locate.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            check.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(manager));
+    }
 
     fn summary() -> MasternodeListSummary {
         MasternodeListSummary {

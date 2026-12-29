@@ -5,6 +5,10 @@ pub enum ContextProviderError {
     #[error("Context provider error: {0}")]
     Generic(String),
 
+    /// The provider lacks masternode list history for this Core height.
+    #[error("no masternode list history for Core height {0}")]
+    QuorumHistoryNotCovered(u32),
+
     /// Configuration error
     #[error("Configuration error: {0}")]
     Config(String),

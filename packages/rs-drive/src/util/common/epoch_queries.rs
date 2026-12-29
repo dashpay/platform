@@ -1,16 +1,25 @@
+#[cfg(feature = "server")]
 use crate::drive::credit_pools::epochs::epoch_key_constants::{
     KEY_FEE_MULTIPLIER, KEY_PROTOCOL_VERSION, KEY_START_BLOCK_CORE_HEIGHT, KEY_START_BLOCK_HEIGHT,
     KEY_START_TIME,
 };
 use crate::drive::credit_pools::epochs::paths::encode_epoch_index_key;
+#[cfg(feature = "server")]
 use crate::drive::credit_pools::pools_vec_path;
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
-use crate::query::{Query, QueryItem};
-use dpp::block::epoch::{EpochIndex, EPOCH_KEY_OFFSET};
+#[cfg(feature = "server")]
+use crate::query::Query;
+use crate::query::QueryItem;
+use dpp::block::epoch::EpochIndex;
+#[cfg(feature = "server")]
+use dpp::block::epoch::EPOCH_KEY_OFFSET;
+#[cfg(feature = "server")]
 use dpp::ProtocolError;
-use grovedb::{PathQuery, SizedQuery};
+use grovedb::PathQuery;
+#[cfg(feature = "server")]
+use grovedb::SizedQuery;
 
 pub(crate) fn epoch_info_limit(count: u16) -> Result<u16, Error> {
     count.checked_mul(5).ok_or_else(|| {
@@ -22,6 +31,7 @@ pub(crate) fn epoch_info_limit(count: u16) -> Result<u16, Error> {
 
 // A one-byte key sorts immediately before the two-byte keys with that prefix.
 // Keep it out of the query so it cannot consume a row of the storage limit.
+#[cfg(feature = "server")]
 pub(crate) fn epoch_range_query(first: u16, last: u16, ascending: bool) -> Query {
     let mut query = Query::new_with_direction(ascending);
     let [first_prefix, _] = first.to_be_bytes();
@@ -36,6 +46,7 @@ pub(crate) fn epoch_range_query(first: u16, last: u16, ascending: bool) -> Query
     query
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn epochs_from(start: EpochIndex, ascending: bool) -> Result<Query, Error> {
     let index_with_offset = start
         .checked_add(EPOCH_KEY_OFFSET)
@@ -47,6 +58,7 @@ pub(crate) fn epochs_from(start: EpochIndex, ascending: bool) -> Result<Query, E
     })
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn epoch_infos_query(
     start: EpochIndex,
     count: u16,

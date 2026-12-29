@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.wallet
 
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.nio.ByteBuffer
 
 /**
  * A Platform address to pay, carried whole: its storage bytes, the type byte
@@ -112,4 +113,34 @@ internal fun encodeDestinationFundings(fundings: List<PlatformAddressDestination
         dos.writeLong(funding.credits ?: 0L)
     }
     return out.toByteArray()
+}
+
+/**
+ * The fundings [encodeDestinationFundings] writes, read back in their order:
+ * how Rust hands over the recipients a tracked lock recorded. Throws unless
+ * [blob] holds exactly its declared rows, so a cut one never shows fewer
+ * recipients than the lock pays.
+ */
+internal fun decodeDestinationFundings(blob: ByteArray): List<PlatformAddressDestinationFunding> {
+    val buffer = ByteBuffer.wrap(blob)
+    fun need(bytes: Int) = require(buffer.remaining() >= bytes) {
+        "recipient rows end early in ${blob.size} bytes"
+    }
+    need(Int.SIZE_BYTES)
+    val count = buffer.int.toUInt().toLong()
+    val rows = ArrayList<PlatformAddressDestinationFunding>()
+    for (row in 0 until count) {
+        need(1)
+        val address = ByteArray(buffer.get().toInt() and 0xFF)
+        need(address.size + 1 + Long.SIZE_BYTES)
+        buffer.get(address)
+        val hasCredits = buffer.get().toInt() != 0
+        val credits = buffer.long
+        rows += PlatformAddressDestinationFunding(
+            PlatformAddressDestination(address),
+            credits.takeIf { hasCredits },
+        )
+    }
+    require(!buffer.hasRemaining()) { "recipient rows leave ${buffer.remaining()} bytes unread" }
+    return rows
 }

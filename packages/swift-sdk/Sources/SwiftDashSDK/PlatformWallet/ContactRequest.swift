@@ -36,6 +36,21 @@ public final class ContactRequest: @unchecked Sendable {
         return throughKeyExchange
     }
 
+    /// Whether the request carries the proof of a contact code of its own kind that
+    /// was valid when the request was sent. Bridges
+    /// `contact_request_has_contact_code_proof`.
+    ///
+    /// Read it of the request that a send from a scanned code returned. False then
+    /// means that the code holds a key for the other kind of request
+    /// (`ManagedPlatformWallet.contactCodeKind(_:)`), that it had expired, or that
+    /// the request had been sent before without one: its recipient sees an ordinary
+    /// request. A failed read says nothing about the send, which is over.
+    public func hasContactCodeProof() throws -> Bool {
+        var hasProof = false
+        try contact_request_has_contact_code_proof(handle, &hasProof).check()
+        return hasProof
+    }
+
     /// Create a new contact request
     public static func create(
         senderId: Identifier,

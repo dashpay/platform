@@ -1,5 +1,5 @@
 [Unit]
-Description=Dashmate automatic update timer for %i
+Description=Register the custom Dashmate home of %i for host updates
 
 [Timer]
 OnCalendar=00/6:00:00

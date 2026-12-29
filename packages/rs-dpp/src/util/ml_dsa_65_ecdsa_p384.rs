@@ -23,6 +23,16 @@
 //! The functions that take a context are for other uses of the scheme, each under a context of
 //! its own, so a signature made for one use does not verify for another.
 //!
+//! An ML_DSA_65_ECDSA_P384_HASH256 identity key stores the SHA-256 of the public key in place of
+//! the key, as an ML_DSA_65_HASH256 key does for an ML-DSA-65 key ([`crate::util::ml_dsa_65`]).
+//! A signature by such a key carries the public key: the encoded public key followed by the
+//! signature, 5,406 bytes. Verifying one hashes the key it carries, compares the hash with the
+//! stored one, and then verifies both halves of the signature with the carried key. That
+//! signature is made under a context string of its own, [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`]:
+//! one identity may hold a key pair in both forms, and a transition does not sign the id of the
+//! key that signed it, so the context is what keeps a signature made for one form from being
+//! handed in under the other, with that key's purpose, security level, budget and expiry.
+//!
 //! The scheme comes from `dashcore-crypto` (`dashcore_crypto::ml_dsa_ecdsa_p384`), the crypto
 //! library Dash Core's Rust crates share, so a wallet signs with the code a node verifies with.
 //! What is Platform's stays here: the sizes key data must have, the errors a consensus error is
@@ -31,6 +41,7 @@
 //! and check each half against the scheme it is made with.
 
 use crate::util::ecdsa_p384::{self, EcdsaP384Error};
+use crate::util::hash::hash_single;
 use crate::util::ml_dsa_65::{self, MlDsa65Error};
 use dashcore_crypto::ml_dsa_ecdsa_p384::{
     MlDsa65EcdsaP384Error as LibraryError, MlDsa65EcdsaP384PublicKey, MlDsa65EcdsaP384SecretKey,
@@ -50,6 +61,21 @@ pub const PRIVATE_KEY_SIZE: usize = ml_dsa_65::SEED_SIZE + ecdsa_p384::PRIVATE_K
 /// The context string an identity key signs and is verified under: the empty one.
 pub const IDENTITY_KEY_SIGNING_CONTEXT: &[u8] = &[];
 
+/// The size of the hash of a public key: the data of an ML_DSA_65_ECDSA_P384_HASH256 identity
+/// key.
+pub const PUBLIC_KEY_HASH_SIZE: usize = 32;
+
+/// The size of a signature that carries its public key, the form an
+/// ML_DSA_65_ECDSA_P384_HASH256 identity key signs in: the encoded public key followed by the
+/// encoded signature.
+pub const SIGNATURE_WITH_PUBLIC_KEY_SIZE: usize = PUBLIC_KEY_SIZE + SIGNATURE_SIZE;
+
+/// The context string a signature by an ML_DSA_65_ECDSA_P384_HASH256 key is made and verified
+/// under: the name of the key type. It is the `ctx` of the composite, inside the message both
+/// halves sign, so it binds both. An ML_DSA_65_ECDSA_P384 key signs under the empty one
+/// ([`IDENTITY_KEY_SIGNING_CONTEXT`]), so neither verifies as the other.
+pub const PUBLIC_KEY_HASH_SIGNING_CONTEXT: &[u8] = b"ML_DSA_65_ECDSA_P384_HASH256";
+
 // The sizes above are Platform's: key data of any other size is refused before a signature is
 // read. They are built from the sizes of the two halves dpp already fixes, and checked against
 // `dashcore-crypto`, so a release of it with other sizes fails to build instead of changing
@@ -57,6 +83,7 @@ pub const IDENTITY_KEY_SIGNING_CONTEXT: &[u8] = &[];
 const _: () = assert!(PUBLIC_KEY_SIZE == 2001);
 const _: () = assert!(SIGNATURE_SIZE == 3405);
 const _: () = assert!(PRIVATE_KEY_SIZE == 80);
+const _: () = assert!(SIGNATURE_WITH_PUBLIC_KEY_SIZE == 5406);
 const _: () = assert!(PUBLIC_KEY_SIZE == ML_DSA_65_ECDSA_P384_PK_LEN);
 const _: () = assert!(SIGNATURE_SIZE == ML_DSA_65_ECDSA_P384_SIG_LEN);
 const _: () = assert!(PRIVATE_KEY_SIZE == ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN);
@@ -89,6 +116,20 @@ pub enum MlDsa65EcdsaP384Error {
     /// [`crate::util::ecdsa_p384`] refuses them.
     #[error("ECDSA P-384 half: {0}")]
     EcdsaP384(EcdsaP384Error),
+    /// The hash a signature is checked against does not have the size of a public key hash.
+    #[error(
+        "the public key hash is {0} bytes, the hash of an ML-DSA-65 + ECDSA P-384 public key is {PUBLIC_KEY_HASH_SIZE} bytes"
+    )]
+    InvalidPublicKeyHashSize(usize),
+    /// The signature does not have the size of an encoded public key followed by an encoded
+    /// signature.
+    #[error(
+        "the signature is {0} bytes, an ML-DSA-65 + ECDSA P-384 public key followed by its signature is {SIGNATURE_WITH_PUBLIC_KEY_SIZE} bytes"
+    )]
+    InvalidSignatureWithPublicKeySize(usize),
+    /// The public key the signature carries is not the one the hash was taken of.
+    #[error("the public key the signature carries does not have the hash of the key")]
+    PublicKeyHashMismatch,
 }
 
 impl MlDsa65EcdsaP384Error {
@@ -183,6 +224,22 @@ impl KeyPair {
                 MlDsa65EcdsaP384Error::from_library(error, MlDsa65Error::SigningFailed)
             })
     }
+
+    /// The hash an ML_DSA_65_ECDSA_P384_HASH256 identity key stores for this key pair: the
+    /// SHA-256 of its encoded public key.
+    pub fn public_key_hash(&self) -> [u8; PUBLIC_KEY_HASH_SIZE] {
+        hash_single(self.public_key())
+    }
+
+    /// Signs `data` as an ML_DSA_65_ECDSA_P384_HASH256 identity key does: under
+    /// [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`], with the public key put in front of the signature.
+    pub fn sign_with_public_key(&self, data: &[u8]) -> Result<Vec<u8>, MlDsa65EcdsaP384Error> {
+        let signature = self.sign_under_context(data, PUBLIC_KEY_HASH_SIGNING_CONTEXT)?;
+        let mut signature_with_public_key = Vec::with_capacity(SIGNATURE_WITH_PUBLIC_KEY_SIZE);
+        signature_with_public_key.extend_from_slice(&self.public_key());
+        signature_with_public_key.extend_from_slice(&signature);
+        Ok(signature_with_public_key)
+    }
 }
 
 /// The encoded public key of `private_key`.
@@ -198,6 +255,34 @@ pub fn sign(
     private_key: &[u8; PRIVATE_KEY_SIZE],
 ) -> Result<Vec<u8>, MlDsa65EcdsaP384Error> {
     KeyPair::from_private_key(private_key)?.sign(data)
+}
+
+/// The hash an ML_DSA_65_ECDSA_P384_HASH256 identity key stores for `public_key`: the plain
+/// SHA-256 of the 2,001 encoded bytes, without a domain tag, so any SHA-256 tool gives it. Bytes
+/// that are not an encoded public key ([`validate_public_key`]) are refused: a key still in a
+/// wrapper, a truncated one or one whose last 49 bytes are no compressed point has a digest too,
+/// and it would register as a key nobody can sign for.
+pub fn public_key_hash(
+    public_key: &[u8],
+) -> Result<[u8; PUBLIC_KEY_HASH_SIZE], MlDsa65EcdsaP384Error> {
+    validate_public_key(public_key)?;
+    Ok(hash_single(public_key))
+}
+
+/// The hash of the public key of `private_key`.
+pub fn public_key_hash_from_private_key(
+    private_key: &[u8; PRIVATE_KEY_SIZE],
+) -> Result<[u8; PUBLIC_KEY_HASH_SIZE], MlDsa65EcdsaP384Error> {
+    Ok(KeyPair::from_private_key(private_key)?.public_key_hash())
+}
+
+/// Signs `data` with `private_key` as an ML_DSA_65_ECDSA_P384_HASH256 identity key does: the
+/// public key, then the signature under [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`].
+pub fn sign_with_public_key(
+    data: &[u8],
+    private_key: &[u8; PRIVATE_KEY_SIZE],
+) -> Result<Vec<u8>, MlDsa65EcdsaP384Error> {
+    KeyPair::from_private_key(private_key)?.sign_with_public_key(data)
 }
 
 /// Whether `public_key` is an encoded public key: 2,001 bytes whose last 49 are a compressed
@@ -251,6 +336,44 @@ pub fn verify_data_signature_under_context(
         .map_err(|error| MlDsa65EcdsaP384Error::from_library(error, MlDsa65Error::VerifyFailed))
 }
 
+/// Verifies that `signature_with_public_key` is a public key whose hash is
+/// `expected_public_key_hash`, followed by a signature over `data` made by the owner of that key
+/// under [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`].
+///
+/// The sizes are checked first and the hash before the signature, so bytes of the wrong size
+/// cost nothing and a key that is not the hashed one costs one SHA-256.
+pub fn verify_data_signature_with_public_key(
+    data: &[u8],
+    signature_with_public_key: &[u8],
+    expected_public_key_hash: &[u8],
+) -> Result<(), MlDsa65EcdsaP384Error> {
+    if expected_public_key_hash.len() != PUBLIC_KEY_HASH_SIZE {
+        return Err(MlDsa65EcdsaP384Error::InvalidPublicKeyHashSize(
+            expected_public_key_hash.len(),
+        ));
+    }
+    if signature_with_public_key.len() != SIGNATURE_WITH_PUBLIC_KEY_SIZE {
+        return Err(MlDsa65EcdsaP384Error::InvalidSignatureWithPublicKeySize(
+            signature_with_public_key.len(),
+        ));
+    }
+    let Some((public_key, signature)) = signature_with_public_key.split_at_checked(PUBLIC_KEY_SIZE)
+    else {
+        return Err(MlDsa65EcdsaP384Error::InvalidSignatureWithPublicKeySize(
+            signature_with_public_key.len(),
+        ));
+    };
+    if hash_single(public_key).as_slice() != expected_public_key_hash {
+        return Err(MlDsa65EcdsaP384Error::PublicKeyHashMismatch);
+    }
+    verify_data_signature_under_context(
+        data,
+        signature,
+        public_key,
+        PUBLIC_KEY_HASH_SIGNING_CONTEXT,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +396,17 @@ mod tests {
     /// The SHA-256 of the signature of [`PRIVATE_KEY`] over `message`.
     const SIGNATURE_SHA256: &str =
         "fffbd59e3da0e01551c424b79e618fa4e534f636627e4df20c7d2ed4277e6ed5";
+
+    /// The SHA-256 of the public key of [`PRIVATE_KEY`] followed by its signature over `message`
+    /// under [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`]. OpenSSL 4.1.0, which has no composite scheme,
+    /// gives the same public key half by half from the seed and the scalar, makes the same
+    /// ML-DSA-65 half over `M'` and verifies the P-384 half over it.
+    const SIGNATURE_WITH_PUBLIC_KEY_SHA256: &str =
+        "f13b4721bf4dcc0ba491fc6074d024eb7b9797c5f86105c8b0ac84448239ab44";
+
+    fn hash_of(private_key: &[u8; PRIVATE_KEY_SIZE]) -> [u8; PUBLIC_KEY_HASH_SIZE] {
+        public_key_hash_from_private_key(private_key).expect("expected the hash of a public key")
+    }
 
     fn public_key() -> Vec<u8> {
         public_key_from_private_key(&PRIVATE_KEY).expect("expected a public key")
@@ -556,6 +690,248 @@ mod tests {
                 ))
             ));
         }
+    }
+
+    /// The hash of a key is the plain SHA-256 of its 2,001 bytes, and only an encoded public key
+    /// has one: a key in a wrapper, a half of a key, a truncated key and one whose P-384 half is
+    /// no compressed point are refused, where their digest would be a key nobody can sign for.
+    #[test]
+    fn should_hash_only_an_encoded_public_key() {
+        let public_key = public_key();
+        let hash = public_key_hash(&public_key).expect("expected the hash of the key");
+        assert_eq!(hex::encode(hash), PUBLIC_KEY_SHA256);
+        assert_eq!(
+            public_key_hash_from_private_key(&PRIVATE_KEY),
+            Ok(hash),
+            "the hash of the public key of the private key"
+        );
+        assert_ne!(
+            public_key_hash_from_private_key(&[8; PRIVATE_KEY_SIZE]),
+            Ok(hash)
+        );
+
+        let wrapped = [&[0x30, 0x82, 0x07, 0xe3][..], &public_key].concat();
+        for bytes in [
+            &[][..],
+            &public_key[..ml_dsa_65::PUBLIC_KEY_SIZE],
+            &public_key[ml_dsa_65::PUBLIC_KEY_SIZE..],
+            &public_key[1..],
+            &wrapped,
+        ] {
+            assert_eq!(
+                public_key_hash(bytes),
+                Err(MlDsa65EcdsaP384Error::InvalidPublicKeySize(bytes.len())),
+                "{} bytes",
+                bytes.len()
+            );
+        }
+        let mut no_point = public_key;
+        no_point[ml_dsa_65::PUBLIC_KEY_SIZE] = 0x04;
+        assert_eq!(
+            public_key_hash(&no_point),
+            Err(MlDsa65EcdsaP384Error::EcdsaP384(
+                EcdsaP384Error::InvalidPublicKey
+            ))
+        );
+    }
+
+    /// A signature by a hashed key is the public key, then the signature under the context
+    /// string of the key type. Pinned: a release of `dashcore-crypto` that signed differently
+    /// would make wallets disagree and fails here. Each half is also checked by its own scheme
+    /// over `M'` written out from RFC 10073, apart from the code that composes them.
+    #[test]
+    fn should_sign_with_the_public_key_in_front_of_a_signature_under_its_own_context() {
+        assert_eq!(
+            PUBLIC_KEY_HASH_SIGNING_CONTEXT,
+            b"ML_DSA_65_ECDSA_P384_HASH256"
+        );
+        let signed = sign_with_public_key(b"message", &PRIVATE_KEY).expect("expected to sign");
+        assert_eq!(signed.len(), 5406);
+        assert_eq!(
+            sha256::Hash::hash(&signed).to_string(),
+            SIGNATURE_WITH_PUBLIC_KEY_SHA256
+        );
+        let (carried_key, signature) = signed.split_at(PUBLIC_KEY_SIZE);
+        assert_eq!(carried_key, public_key());
+
+        let representative = message_representative(b"message", b"ML_DSA_65_ECDSA_P384_HASH256");
+        let (ml_dsa_key, p384_key) = carried_key.split_at(ml_dsa_65::PUBLIC_KEY_SIZE);
+        let (ml_dsa_half, p384_half) = signature.split_at(ml_dsa_65::SIGNATURE_SIZE);
+        MlDsa65PublicKey::from_bytes(ml_dsa_key)
+            .expect("expected an ML-DSA-65 key")
+            .verify(&representative, LABEL, ml_dsa_half)
+            .expect("expected the ML-DSA-65 half to verify over M'");
+        assert_eq!(
+            ecdsa_p384::verify_data_signature(&representative, p384_half, p384_key),
+            Ok(())
+        );
+
+        assert_eq!(
+            verify_data_signature_with_public_key(b"message", &signed, &hash_of(&PRIVATE_KEY)),
+            Ok(())
+        );
+    }
+
+    /// One identity may hold a key pair in both forms, and a transition does not sign which of
+    /// its keys signed it, so a signature made for one form must not verify for the other. The
+    /// same holds against the ML_DSA_65_HASH256 key of the same seed, whose signature is made
+    /// under a context string of its own too.
+    #[test]
+    fn should_not_verify_a_signature_made_for_one_form_of_a_key_as_the_other() {
+        let public_key = public_key();
+        let hash = hash_of(&PRIVATE_KEY);
+        let for_the_full_key = sign(b"message", &PRIVATE_KEY).expect("expected to sign");
+        let for_the_hashed_key =
+            sign_with_public_key(b"message", &PRIVATE_KEY).expect("expected to sign");
+
+        let full_behind_the_key = [&public_key[..], &for_the_full_key].concat();
+        assert_eq!(
+            verify_data_signature_with_public_key(b"message", &full_behind_the_key, &hash),
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
+        );
+        assert_eq!(
+            verify_data_signature(
+                b"message",
+                &for_the_hashed_key[PUBLIC_KEY_SIZE..],
+                &public_key
+            ),
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
+        );
+        assert_eq!(
+            verify_data_signature(b"message", &for_the_full_key, &public_key),
+            Ok(())
+        );
+        assert_eq!(
+            verify_data_signature_with_public_key(b"message", &for_the_hashed_key, &hash),
+            Ok(())
+        );
+
+        // Against the hashed ML-DSA-65 key of the same seed, both ways.
+        let by_ml_dsa_65 =
+            ml_dsa_65::sign_with_public_key(b"message", &seed()).expect("expected to sign");
+        let ml_dsa_65_hash = ml_dsa_65::public_key_hash_from_seed(&seed());
+        assert_eq!(
+            verify_data_signature_with_public_key(b"message", &by_ml_dsa_65, &hash),
+            Err(MlDsa65EcdsaP384Error::InvalidSignatureWithPublicKeySize(
+                by_ml_dsa_65.len()
+            ))
+        );
+        assert_eq!(
+            ml_dsa_65::verify_data_signature_with_public_key(
+                b"message",
+                &for_the_hashed_key,
+                &ml_dsa_65_hash
+            ),
+            Err(MlDsa65Error::InvalidSignatureWithPublicKeySize(
+                for_the_hashed_key.len()
+            ))
+        );
+        // The halves cut out and put in the other form's places: the ML-DSA-65 half of either
+        // is over another message and under another context.
+        let ml_dsa_half = &for_the_hashed_key[PUBLIC_KEY_SIZE..][..ml_dsa_65::SIGNATURE_SIZE];
+        let as_ml_dsa_65 = [&public_key[..ml_dsa_65::PUBLIC_KEY_SIZE], ml_dsa_half].concat();
+        assert_eq!(
+            ml_dsa_65::verify_data_signature_with_public_key(
+                b"message",
+                &as_ml_dsa_65,
+                &ml_dsa_65_hash
+            ),
+            Err(MlDsa65Error::VerifyFailed)
+        );
+        let mut as_composite = for_the_hashed_key.clone();
+        as_composite[PUBLIC_KEY_SIZE..][..ml_dsa_65::SIGNATURE_SIZE]
+            .copy_from_slice(&by_ml_dsa_65[ml_dsa_65::PUBLIC_KEY_SIZE..]);
+        assert_eq!(
+            verify_data_signature_with_public_key(b"message", &as_composite, &hash),
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
+        );
+    }
+
+    /// The sizes are checked first, then the hash, then the signature: each refusal names the
+    /// first check that fails, and either half of the key or of the signature altered alone is
+    /// refused.
+    #[test]
+    fn should_check_the_sizes_then_the_hash_then_both_halves_of_a_signature_carrying_its_key() {
+        let hash = hash_of(&PRIVATE_KEY);
+        let signed = sign_with_public_key(b"message", &PRIVATE_KEY).expect("expected to sign");
+        let verify = |bytes: &[u8]| verify_data_signature_with_public_key(b"message", bytes, &hash);
+
+        for size in [0, 20, 31, 33, PUBLIC_KEY_SIZE] {
+            assert_eq!(
+                verify_data_signature_with_public_key(b"message", &signed[1..], &vec![0; size]),
+                Err(MlDsa65EcdsaP384Error::InvalidPublicKeyHashSize(size)),
+                "a hash of {size} bytes"
+            );
+        }
+        let one_byte_more = [&signed[..], &[0]].concat();
+        for bytes in [
+            &[][..],
+            &signed[..PUBLIC_KEY_SIZE],
+            &signed[PUBLIC_KEY_SIZE..],
+            &signed[1..],
+            &one_byte_more,
+            &[0; 65_535],
+        ] {
+            assert_eq!(
+                verify(bytes),
+                Err(MlDsa65EcdsaP384Error::InvalidSignatureWithPublicKeySize(
+                    bytes.len()
+                )),
+                "{} bytes",
+                bytes.len()
+            );
+        }
+
+        let altered = |position: usize| {
+            let mut bytes = signed.clone();
+            bytes[position] ^= 0x01;
+            bytes
+        };
+        // The carried key: its ML-DSA-65 half, its P-384 half, and another key pair's whole.
+        let by_another_key =
+            sign_with_public_key(b"message", &[8; PRIVATE_KEY_SIZE]).expect("expected to sign");
+        for bytes in [
+            altered(100),
+            altered(ml_dsa_65::PUBLIC_KEY_SIZE + 10),
+            by_another_key.clone(),
+            vec![0xff; SIGNATURE_WITH_PUBLIC_KEY_SIZE],
+        ] {
+            assert_eq!(
+                verify(&bytes),
+                Err(MlDsa65EcdsaP384Error::PublicKeyHashMismatch)
+            );
+        }
+        // The signature: either half altered, and either half taken from another valid
+        // signature.
+        assert!(matches!(
+            verify(&altered(PUBLIC_KEY_SIZE + 100)),
+            Err(MlDsa65EcdsaP384Error::MlDsa65(_))
+        ));
+        assert!(matches!(
+            verify(&altered(PUBLIC_KEY_SIZE + ml_dsa_65::SIGNATURE_SIZE + 10)),
+            Err(MlDsa65EcdsaP384Error::EcdsaP384(_))
+        ));
+        let p384_half = PUBLIC_KEY_SIZE + ml_dsa_65::SIGNATURE_SIZE;
+        let mut p384_half_of_another = signed.clone();
+        p384_half_of_another[p384_half..].copy_from_slice(&by_another_key[p384_half..]);
+        assert_eq!(
+            verify(&p384_half_of_another),
+            Err(MlDsa65EcdsaP384Error::EcdsaP384(
+                EcdsaP384Error::VerifyFailed
+            ))
+        );
+        let mut ml_dsa_half_of_another = signed.clone();
+        ml_dsa_half_of_another[PUBLIC_KEY_SIZE..p384_half]
+            .copy_from_slice(&by_another_key[PUBLIC_KEY_SIZE..p384_half]);
+        assert_eq!(
+            verify(&ml_dsa_half_of_another),
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
+        );
+        // Another message.
+        assert_eq!(
+            verify_data_signature_with_public_key(b"another message", &signed, &hash),
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
+        );
     }
 
     /// Verification is what meets arbitrary bytes from a state transition. It answers each

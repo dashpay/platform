@@ -1735,8 +1735,7 @@ struct TransferAddressFundsView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $viewModel.inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -1957,8 +1956,7 @@ struct WithdrawAddressFundsView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $viewModel.inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -2335,8 +2333,7 @@ struct TopUpAddressFromAssetLockView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $viewModel.assetLockPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -2351,6 +2348,7 @@ struct TopUpAddressFromAssetLockView: View {
         // Top Up Button
         Button {
           guard let sdk = appState.sdk else { return }
+          Keyboard.close()
           Task { await viewModel.executeTopUp(sdk: sdk) }
         } label: {
           HStack {
@@ -2539,8 +2537,7 @@ struct TopUpIdentityFromAddressesView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -2821,8 +2818,7 @@ struct TransferIdentityToAddressesView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $identityPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -3000,6 +2996,7 @@ struct TransferIdentityToAddressesView: View {
 
   private func executeTransfer() {
     guard !isLoading, permitsTransfer else { return }
+    Keyboard.close()
     guard let outputAddress, let amount = UInt64(outputAmount) else {
       errorMessage = "Invalid input data"
       showResult = true
@@ -3184,8 +3181,7 @@ struct CreateIdentityFromAddressesView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -3241,8 +3237,7 @@ struct CreateIdentityFromAddressesView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $identityPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)

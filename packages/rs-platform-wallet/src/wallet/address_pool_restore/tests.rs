@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use key_wallet::Seed;
 use key_wallet::{
     bip32::{ChildNumber, DerivationPath},
     managed_account::address_pool::{AddressState, PublicKeyType},
@@ -10,8 +11,8 @@ use key_wallet::{
 const BIP44_0: AccountType = fixtures::BIP44;
 
 fn external_pool() -> (AddressPool, KeySource) {
-    let wallet = Wallet::from_seed_bytes(
-        [7u8; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([7u8; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
