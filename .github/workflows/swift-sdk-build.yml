@@ -125,4 +125,32 @@ jobs:
           # Keep only one Apple architecture's intermediates at a time.
           PRUNE_CARGO_TARGETS: "1"
         run: |
+          # Keep compressed compiler outputs when build_ios.sh removes each
+          # architecture's intermediates. Only this job owns the server.
+          cache_tools=$(mktemp -d /tmp/swift-sccache.XXXXXXXX)
+          export SCCACHE_SERVER_UDS="$cache_tools/server"
+          export SCCACHE_MULTILEVEL_CHAIN=disk
+          export SCCACHE_DIR="$PWD/target/swift-sccache"
+          export SCCACHE_CACHE_SIZE=4G
+          export SCCACHE_IGNORE_SERVER_IO_ERROR=1
+          cleanup() {
+            if [ "${RUSTC_WRAPPER:-}" = "$cache_tools/sccache" ]; then
+              "$cache_tools/sccache" --stop-server || true
+            fi
+            rm -rf "$cache_tools"
+          }
+          trap cleanup EXIT
+
+          version=v0.19.0
+          archive="sccache-$version-aarch64-apple-darwin"
+          checksum=a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af
+          url="https://github.com/mozilla/sccache/releases/download/$version/$archive.tar.gz"
+          if curl -fsSL --max-time 20 "$url" -o "$cache_tools/cache.tgz" &&
+             echo "$checksum  $cache_tools/cache.tgz" | shasum -a 256 -c - &&
+             tar -xzf "$cache_tools/cache.tgz" -C "$cache_tools" --strip-components=1 "$archive/sccache" &&
+             "$cache_tools/sccache" --start-server; then
+            export RUSTC_WRAPPER="$cache_tools/sccache"
+          else
+            echo "::warning::Local compiler cache unavailable, building without it"
+          fi
           bash packages/swift-sdk/run_tests.sh
