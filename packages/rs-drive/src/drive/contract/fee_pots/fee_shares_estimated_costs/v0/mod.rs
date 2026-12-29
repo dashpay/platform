@@ -34,7 +34,7 @@ impl Drive {
         );
 
         // The fee shares tree (`[64, id, 2, 80]`): the holdings and the offers, two trees with
-        // the contract's flags, and what was paid out, an eight byte item without flags.
+        // the contract's flags, and what was paid out, a sixteen byte item without flags.
         estimated_costs_only_with_layer_info.insert(
             KeyInfoPath::from_known_path(contract_fee_shares_path(&contract_id)),
             EstimatedLayerInformation {

@@ -555,7 +555,6 @@ impl ErrorWithCode for StateError {
             Self::DocumentFieldNotChangeableByModeratorsError(_) => 41123,
             Self::DocumentModeratorFieldNotWritableError(_) => 41124,
             Self::ContractFeeShareIdentityNotFoundError(_) => 41125,
-            Self::ContractFeeSharesAmountOverflowError(_) => 41126,
 
             // Contract moderation team errors: 41200-41299
             Self::ContractModeratedDocumentTypeNotYetUsableError(_) => 41200,

@@ -31,7 +31,8 @@ impl Drive {
     ///
     /// * `Ok(Vec<LowLevelDriveOperation>)` with the read and the write.
     /// * `Err(Error)` when the version is unknown or not active, a read fails, the contract
-    ///   has no fee shares tree, or the total would not fit in credits.
+    ///   has no fee shares tree, or the total would not fit in 128 bits, which no number of
+    ///   payouts reaches.
     pub fn add_to_contract_fee_shares_paid_out_operations(
         &self,
         contract_id: Identifier,

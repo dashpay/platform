@@ -12,8 +12,8 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::document::DataContractNotPresentError;
 use dpp::consensus::state::contract_moderation::{
-    ContractFeeClaimNotAllowedError, ContractFeeSharesAmountOverflowError,
-    ContractFeesAlreadyClaimedThisEpochError, ContractFeesNothingToClaimError,
+    ContractFeeClaimNotAllowedError, ContractFeesAlreadyClaimedThisEpochError,
+    ContractFeesNothingToClaimError,
 };
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -233,10 +233,15 @@ impl ContractFeeClaimStateTransitionStateValidationV1 for ContractFeeClaimTransi
 /// * A signer without a holding, the contract owner included, is refused as not allowed
 ///   (41113), before the pot is read.
 /// * A holder owed nothing is refused as having nothing to claim (41112).
-/// * An amount that does not fit in 64 bits is refused (41126), so that no write Drive cannot
-///   apply is ever built.
 ///
 /// Every refusal is paid for by bumping the signer's contract nonce and changes nothing else.
+///
+/// No amount is refused for its size. What was paid out and the index grow for the contract's
+/// whole life and are 128 bits wide, which no number of claims fills; what a holding is owed
+/// is never more than the pot holds. A sum that does not fit, a contract without shares, a
+/// holding settled above the index and a holding owed more than the pot are therefore state
+/// that nothing writes: an internal error of the transition, never a payout, a refusal the
+/// signer pays for, or a panic. So no write Drive cannot apply is ever built.
 ///
 /// The once-per-epoch rule does not apply: each holder claims for itself, whenever it is owed
 /// something, and pays for its own claim. The pot's last claim is neither read here nor
@@ -269,19 +274,12 @@ fn claim_fee_share_holding_v1<C: CoreRPCLike>(
             vec![error],
         ))
     };
-    // A value that does not fit is the signer's to be told about, as a consensus error. State
-    // that holds what nothing writes (no shares, a holding settled above the index) is not.
+    // Every failure of the accounting is state that holds what nothing writes: see above.
     let unaccountable = |error: FeeSharesAccountingError| {
-        if error.is_overflow() {
-            refuse(ContractFeeSharesAmountOverflowError::new(contract_id, claimant_id).into())
-        } else {
-            Err(Error::Execution(ExecutionError::CorruptedDriveResponse(
-                format!(
-                    "the fee shares of contract {} cannot be accounted for identity {}: {}",
-                    contract_id, claimant_id, error
-                ),
-            )))
-        }
+        Error::Execution(ExecutionError::CorruptedDriveResponse(format!(
+            "the fee shares of contract {} cannot be accounted for identity {}: {}",
+            contract_id, claimant_id, error
+        )))
     };
 
     let (fee, holding) = platform.drive.fetch_contract_fee_share_holding_with_fee(
@@ -321,23 +319,16 @@ fn claim_fee_share_holding_v1<C: CoreRPCLike>(
             ),
         )))?;
 
-    let index = match fee_shares_index(pot_credits, paid_out, fee_shares.total()) {
-        Ok(index) => index,
-        Err(error) => return unaccountable(error),
-    };
-    let (owed, holding_after_claim) = match holding.claimed_at(index) {
-        Ok(claimed) => claimed,
-        Err(error) => return unaccountable(error),
-    };
+    let index =
+        fee_shares_index(pot_credits, paid_out, fee_shares.total()).map_err(unaccountable)?;
+    let (owed, holding_after_claim) = holding.claimed_at(index).map_err(unaccountable)?;
     if owed == 0 {
         return refuse(ContractFeesNothingToClaimError::new(contract_id, pot).into());
     }
     // The writes that could fail when applied are ruled out here. The claimant's balance takes
     // credits the sum of all credits already counts, as in every other claim. What was paid
-    // out with this payout has to fit:
-    if let Err(error) = fee_shares_paid_out_after(paid_out, owed) {
-        return unaccountable(error);
-    }
+    // out with this payout has to fit in its 128 bits:
+    fee_shares_paid_out_after(paid_out, owed).map_err(unaccountable)?;
     // and the pot has to hold the payout. The holdings add up to the contract's shares, and
     // each is owed its shares of an index rounded down, so together they are owed no more than
     // the pot holds: a pot that cannot pay one of them is state nothing writes.

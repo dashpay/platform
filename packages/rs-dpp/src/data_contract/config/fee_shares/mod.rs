@@ -45,7 +45,9 @@ mod release;
 pub mod v0;
 mod validate;
 
-pub use accounting::{ContractFeeShareHolding, FeeSharesAccountingError};
+pub use accounting::{
+    ContractFeeShareHolding, FeeSharesAccountingError, FeeSharesIndex, FeeSharesPaidOut,
+};
 pub use allocation::ContractFeeShareAllocation;
 pub use release::{FeeShareReleaseRule, GradualFeeShareRelease};
 
