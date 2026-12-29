@@ -332,7 +332,7 @@ mod tests {
             schema
                 .insert(
                     "indices".to_string(),
-                    platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }]),
+                    platform_value!([{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }]),
                 )
                 .expect("the schema is a map");
         }
@@ -348,7 +348,8 @@ mod tests {
                 "indices".to_string(),
                 platform_value!([{
                     "name": "byRarityAndSetName",
-                    "properties": [{ "rarity": "asc" }, { "setId.name": "asc" }]
+                    "properties": [{ "rarity": "asc" }, { "setId.name": "asc" }],
+                    "skipIfAbsent": ["rarity"]
                 }]),
             )
             .expect("the schema is a map");
@@ -445,7 +446,8 @@ mod tests {
                 "indices".to_string(),
                 platform_value!([{
                     "name": "byRarityAndName",
-                    "properties": [{ "rarity": "asc" }, { "name": "asc" }]
+                    "properties": [{ "rarity": "asc" }, { "name": "asc" }],
+                    "skipIfAbsent": ["rarity"]
                 }]),
             )
             .expect("the schema is a map");
@@ -542,7 +544,7 @@ mod tests {
             indexed,
             FeeResult {
                 storage_fee: 13_392_000 + GROWTH_STORAGE_FEE,
-                processing_fee: 6_650_100 + draw_processing_fee(3),
+                processing_fee: 6_650_100 + draw_processing_fee(4),
                 ..Default::default()
             }
         );
@@ -566,7 +568,7 @@ mod tests {
             fee,
             FeeResult {
                 storage_fee: 20_574_000 + GROWTH_STORAGE_FEE,
-                processing_fee: 9_003_340 + draw_processing_fee(4),
+                processing_fee: 9_003_340 + draw_processing_fee(6),
                 ..Default::default()
             }
         );
@@ -574,7 +576,7 @@ mod tests {
 
     #[test]
     fn should_build_the_action_of_a_create_whose_values_the_schema_refuses() {
-        // Building the action reads no value of the indexes a draw moves: a name of the wrong
+        // Building the action reads no value of the indexes a draw writes to: a name of the wrong
         // type, or a set reference that is no identifier, builds the action, unbilled, and the
         // schema refuses it later, bumping the nonce
         for (contract, document_type_name, data) in [
@@ -636,7 +638,7 @@ mod tests {
             prepayment("looseCard"),
             FeeResult {
                 storage_fee: GROWTH_STORAGE_FEE,
-                processing_fee: draw_processing_fee(1),
+                processing_fee: draw_processing_fee(2),
                 ..Default::default()
             }
         );

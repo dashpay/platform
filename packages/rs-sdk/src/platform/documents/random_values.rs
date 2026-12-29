@@ -4,6 +4,9 @@
 //! from the seed the quorum signs once that block is final. Until then the document lacks
 //! them. [`Sdk::wait_for_random_values`] does not wait for that next block: it takes the seed
 //! as soon as the quorum has signed it and computes the values itself, both verified.
+//!
+//! Such early values hold once the next block is committed: Platform writes them then, and
+//! where it cannot, the document stays without them.
 
 use crate::platform::{DocumentQuery, Fetch};
 use crate::sync::retry;
@@ -37,13 +40,25 @@ impl Sdk {
     /// Fetch the document `document_id` of the type `document_type_name` in `data_contract`
     /// with the values Platform draws for it, as soon as they can be known.
     ///
-    /// Call it once the state transition that creates the document was executed. The document
-    /// is proved. While it still waits for its values, they are drawn here from the seed of
-    /// the block it was created in, which is checked with the key of the quorum that signed
-    /// the document's proof. They are the ones the next block writes. If no node gives the
-    /// seed, the values are read once the next block has written them.
+    /// Call it as soon as the state transition that creates the document was executed. Called
+    /// later for a document that lost its values, it can only tell if the document says when it
+    /// was created (`$createdAt` or `$createdAtBlockHeight`), and may otherwise take the seed of
+    /// another block for its own.
+    ///
+    /// The document is proved. While it still waits for its values, they are drawn here from the
+    /// seed of the block it was created in, which is checked with the key of the quorum that
+    /// signed the document's proof. If no node gives the seed, the values are read once the next
+    /// block has written them.
+    ///
+    /// Values drawn here are early: they hold once the next block is committed, which writes
+    /// the same ones into the document, or none at all where it cannot. Do not present them as
+    /// final before that. Fetch the document again once that block is there and compare it
+    /// ([`Sdk::fetch_document_with_pending_random_values`] tells whether it still waits).
     ///
     /// # Errors
+    /// [`Error::RandomValuesNotWritten`] if the document still waits in a state later than that
+    /// of the block that created it: it lost its values.
+    ///
     /// [`Error::Config`] if the document still waits for its values and its block ran at a
     /// protocol version newer than this build knows, whose seeds it cannot verify. Fetch the
     /// document again after the next block, or update the SDK.
@@ -87,7 +102,8 @@ impl Sdk {
     /// `None` if it does not exist.
     ///
     /// The document lacks these properties. The block after the one that created it writes
-    /// them. [`Sdk::wait_for_random_values`] gives them earlier.
+    /// them; one that lacks them later has lost them. [`Sdk::wait_for_random_values`] gives them
+    /// earlier.
     pub async fn fetch_document_with_pending_random_values(
         &self,
         data_contract: Arc<DataContract>,
@@ -176,6 +192,7 @@ where
     S: Future<Output = Result<Option<[u8; BLOCK_SEED_LENGTH]>, Error>>,
 {
     let mut delay = MIN_RETRY_DELAY;
+    let mut waited_at = None;
     loop {
         // A node that is behind may not hold the document yet
         if let (Some(document), metadata, proof) = read_document().await? {
@@ -185,10 +202,16 @@ where
             {
                 return Ok(document);
             }
-            // The values are pending at the height of the proof only in the state the
-            // creating block left: the next block starts with drawing them. They are drawn at
-            // the version of the creating block. No node is asked for a seed at a version this
-            // build does not know: it would be blamed for an answer nobody here can judge
+            // A document waits only in the state the block that created it left: the next one
+            // starts with drawing its values. One that waits later has lost them, and no other
+            // block's seed may be taken for its own
+            let first_waited_at = *waited_at.get_or_insert(metadata.height);
+            if first_waited_at != metadata.height || created_before(&document, &metadata) {
+                return Err(Error::RandomValuesNotWritten(document.id()));
+            }
+            // They are drawn at the version of the creating block. No node is asked for a seed
+            // at a version this build does not know: it would be blamed for an answer nobody
+            // here can judge
             let platform_version = block_seed_platform_version(&metadata)?;
             match read_seed(proof, metadata).await {
                 Ok(Some(seed)) => {
@@ -208,6 +231,17 @@ where
         sleep(delay).await;
         delay = (delay * 5 / 4).min(MAX_RETRY_DELAY);
     }
+}
+
+/// Whether the block that created `document` came before the one whose state `metadata` is
+/// about, as far as the document says when it was created.
+fn created_before(document: &Document, metadata: &ResponseMetadata) -> bool {
+    document
+        .created_at_block_height()
+        .is_some_and(|height| height < metadata.height)
+        || document
+            .created_at()
+            .is_some_and(|time_ms| time_ms < metadata.time_ms)
 }
 
 #[cfg(test)]
@@ -261,6 +295,16 @@ mod tests {
         documents: Vec<Result<Option<Document>, Error>>,
         seeds: Vec<Result<Option<[u8; BLOCK_SEED_LENGTH]>, Error>>,
     ) -> (Result<Option<u8>, Error>, (usize, usize), Duration) {
+        let documents = documents.into_iter().map(|read| (1, read)).collect();
+        poll_at(protocol_version, documents, seeds).await
+    }
+
+    /// [`poll`], with the height of the state each document is read in. A block takes a second.
+    async fn poll_at(
+        protocol_version: u32,
+        documents: Vec<(u64, Result<Option<Document>, Error>)>,
+        seeds: Vec<Result<Option<[u8; BLOCK_SEED_LENGTH]>, Error>>,
+    ) -> (Result<Option<u8>, Error>, (usize, usize), Duration) {
         let contract = contract();
         let document_type = contract.document_type_for_name("card").expect("the type");
         let documents = RefCell::new(VecDeque::from(documents));
@@ -269,9 +313,11 @@ mod tests {
         let document = poll_for_random_values(
             document_type,
             || {
-                let answer = documents.borrow_mut().pop_front().expect("one more read");
+                let (height, answer) = documents.borrow_mut().pop_front().expect("one more read");
                 let metadata = ResponseMetadata {
                     protocol_version,
+                    height,
+                    time_ms: height * 1_000,
                     ..Default::default()
                 };
                 std::future::ready(answer.map(|document| (document, metadata, Proof::default())))
@@ -336,6 +382,41 @@ mod tests {
         .await;
         assert_eq!(rarity.expect("the document"), Some(42));
         assert_eq!(left, (0, 0));
+    }
+
+    /// The next block could not write the values. No seed is taken for them then, neither where
+    /// the document was seen waiting earlier nor where it says when it was created.
+    #[tokio::test(start_paused = true)]
+    async fn should_stop_waiting_for_values_that_were_not_written() {
+        let created = |height: Option<u64>, time_ms: Option<u64>| {
+            let Document::V0(mut document) = card(None);
+            document.created_at_block_height = height;
+            document.created_at = time_ms;
+            Document::V0(document)
+        };
+        for (documents, asked) in [
+            (
+                vec![(4, Ok(Some(card(None)))), (5, Ok(Some(card(None))))],
+                1,
+            ),
+            (vec![(5, Ok(Some(created(Some(4), None))))], 0),
+            (vec![(5, Ok(Some(created(None, Some(4_000)))))], 0),
+        ] {
+            let (rarity, left, took) = poll_at(17, documents, vec![Ok(None), Ok(Some(SEED))]).await;
+            let error = rarity.expect_err("the values are lost");
+            assert!(
+                matches!(&error, Error::RandomValuesNotWritten(id) if *id == card(None).id()),
+                "{error}"
+            );
+            assert!(!error.can_retry());
+            assert_eq!(left, (0, 2 - asked));
+            assert!(took < Duration::from_secs(1), "{took:?}");
+        }
+
+        // In the state of the block that created it, it waits
+        let document = created(Some(5), Some(5_000));
+        let (rarity, _, _) = poll_at(17, vec![(5, Ok(Some(document)))], vec![Ok(Some(SEED))]).await;
+        assert_eq!(rarity.expect("the document"), drawn_early());
     }
 
     /// A later version may tie a seed to its block in another way. No node is asked for one,

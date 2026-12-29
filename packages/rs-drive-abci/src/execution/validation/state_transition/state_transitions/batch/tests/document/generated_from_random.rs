@@ -66,10 +66,11 @@ mod generated_from_random_tests {
             "type": "object",
             "documentsMutable": true,
             "indices": [
-                { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
+                { "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] },
                 {
                     "name": "byRarityAndName",
-                    "properties": [{ "rarity": "asc" }, { "name": "asc" }]
+                    "properties": [{ "rarity": "asc" }, { "name": "asc" }],
+                    "skipIfAbsent": ["rarity"]
                 }
             ],
             "properties": {
@@ -519,7 +520,7 @@ mod generated_from_random_tests {
                     PlatformVersion::latest(),
                 )
                 .expect("expected the draw to run");
-            assert_eq!(drawn, 1);
+            assert_eq!(drawn.drawn, 1);
         }
 
         /// Proves the committed state `transition` wrote and verifies the proof as a client
@@ -665,6 +666,7 @@ mod generated_from_random_tests {
         schema["indices"] = platform_value!([{
             "name": "byRarityEachHour",
             "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+            "skipIfAbsent": ["rarity"],
             "timeRange": { "on": "$createdAt", "range": 3600, "step": 3600, "ttl": 3600 }
         }]);
         schema["required"] = platform_value!(["name", "$createdAt"]);
@@ -783,7 +785,7 @@ mod generated_from_random_tests {
 
     #[tokio::test]
     async fn should_refuse_a_wrong_typed_indexed_value_with_the_schema_and_bump_the_nonce() {
-        // The create prepays the entries the draw moves in `byRarityAndName`, which key its
+        // The create prepays the entries the draw adds to `byRarityAndName`, which key its
         // name: the prepayment is charged once the schema holds, so a name of the wrong type
         // meets the schema's paid refusal, which bumps the nonce, not an internal error
         let mut fixture = CardFixture::new();
@@ -1055,39 +1057,30 @@ mod generated_from_random_tests {
         }
     }
 
-    /// A card whose draw takes 32 units of work, the most a type may: its rarity, and its
-    /// entries in nine indexes of one to three properties.
+    /// A card whose draw takes 64 units of work, the most a type may: two for itself and its
+    /// rarity, two for its entry by rarity, and three for each of its entries by rarity in the
+    /// 20 windows it was created in.
     fn heavy_card_schema() -> Value {
         let mut schema = card_schema();
-        let index = |properties: &[&str]| {
-            let properties: Vec<Value> = properties
-                .iter()
-                .map(|property| platform_value!({ *property: "asc" }))
-                .collect();
-            platform_value!({ "name": format!("by{}", properties.len()), "properties": properties })
-        };
-        let mut indices: Vec<Value> = [
-            &["rarity"][..],
-            &["rarity", "name"],
-            &["name", "rarity"],
-            &["note", "rarity"],
-            &["rarity", "name", "note"],
-            &["rarity", "note", "name"],
-            &["name", "rarity", "note"],
-            &["note", "rarity", "name"],
-            &["name", "note", "rarity"],
-        ]
-        .into_iter()
-        .map(index)
-        .collect();
-        for (number, index) in indices.iter_mut().enumerate() {
-            index
-                .insert("name".to_string(), Value::Text(format!("index{number}")))
-                .expect("the index is a map");
-        }
+        let indices = platform_value!([
+            {
+                "name": "byRarity",
+                "properties": [{ "rarity": "asc" }],
+                "skipIfAbsent": ["rarity"]
+            },
+            {
+                "name": "byWindowAndRarity",
+                "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+                "timeRange": { "on": "$createdAt", "range": 72_000, "step": 3_600 },
+                "skipIfAbsent": ["rarity"]
+            }
+        ]);
         schema
-            .insert("indices".to_string(), Value::Array(indices))
+            .insert("indices".to_string(), indices)
             .expect("the schema is a map");
+        schema["required"]
+            .push(Value::Text("$createdAt".to_string()))
+            .expect("the required properties are a list");
         schema
     }
 

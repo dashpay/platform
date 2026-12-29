@@ -15,6 +15,8 @@ where
     /// Draws what the last block asked its random seed for (protocol version 17), from the
     /// seed of that block, which the block being run carries: it fills the pending `sys.random`
     /// properties of the documents the last block created and removes the stored requests.
+    /// A document whose values cannot be written stays without them, for good: it is logged as an
+    /// error and counted (`abci_failed_random_draws_total`), and the draw goes on with the next.
     ///
     /// Runs before the block changes anything, the events of a protocol change included, with
     /// the block info and at the protocol version of the block that asked, so nothing happened

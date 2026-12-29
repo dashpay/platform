@@ -1,5 +1,7 @@
 use crate::drive::contract::DataContractFetchInfo;
-use crate::drive::document::draw_random_document_properties::RandomDocumentRequest;
+use crate::drive::document::draw_random_document_properties::{
+    RandomDocumentDraws, RandomDocumentRequest,
+};
 use crate::drive::document::expiration::pricing::{
     document_expiration_cleanup_fee_for_bytes, document_remaining_lifetime_ms, document_ttl_pricing,
 };
@@ -18,13 +20,16 @@ use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use dpp::data_contract::document_type::{indexes_a_random_property, DocumentTypeRef, Index};
+use dpp::data_contract::document_type::{
+    indexes_a_random_property, DecodedValueBudget, DocumentTypeRef, Index,
+};
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use grovedb::{Element, TransactionArg};
 use grovedb_costs::storage_cost::StorageCost;
 use grovedb_costs::OperationCost;
@@ -43,9 +48,9 @@ impl Drive {
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<u32, Error> {
+    ) -> Result<RandomDocumentDraws, Error> {
         let mut contracts: BTreeMap<Identifier, Arc<DataContractFetchInfo>> = BTreeMap::new();
-        let mut drawn = 0u32;
+        let mut draws = RandomDocumentDraws::default();
         for request in requests {
             let contract = match contracts.entry(request.contract_id) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -63,25 +68,41 @@ impl Drive {
                     entry.insert(contract)
                 }
             };
-            if self.draw_random_document_v0(
-                seed,
+            let Some(waiting) = self.fetch_waiting_document_v0(
                 request,
                 &contract.contract,
+                transaction,
+                platform_version,
+            )?
+            else {
+                continue;
+            };
+            if let Some(transaction) = transaction {
+                transaction.set_savepoint();
+            }
+            let written = self.write_drawn_document_v0(
+                seed,
+                waiting,
                 block_info,
                 transaction,
                 platform_version,
-            )? {
-                drawn = drawn.saturating_add(1);
+            );
+            match (written, transaction) {
+                (Ok(()), _) => draws.drawn = draws.drawn.saturating_add(1),
+                (Err(error), Some(transaction)) if follows_from_the_document(&error) => {
+                    transaction
+                        .rollback_to_savepoint()
+                        .map_err(grovedb::Error::StorageError)?;
+                    draws.undrawn.push((request.clone(), error));
+                }
+                (Err(error), _) => return Err(error),
             }
         }
-        Ok(drawn)
+        Ok(draws)
     }
 
-    /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document holding a
-    /// value of its range in the place of each pending one: every value of an integer type
-    /// takes the same bytes, in the document and in an index key. The reduced type of the index
-    /// entries does not tell a tree that only another index ranks, so the higher price of removing
-    /// such a tree from an expired window is not in it.
+    /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document as if drawn
+    /// ([`as_if_drawn`]).
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn prepay_random_document_draw_v0(
@@ -94,31 +115,11 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<FeeResult, Error> {
-        let mut drawn_document = document.clone();
-        if !document_type.write_pending_random_properties(&mut drawn_document, |_, range| {
-            Some(range.minimum())
-        })? {
+        let Some(drawn_document) = as_if_drawn(document, document_type)? else {
             return Ok(FeeResult::default());
-        }
-
-        // A type whose documents expire prices the draw's bytes by the lifetime the document
-        // has left, as its insert prices its own (`add_document_ttl_operations`): they live as
-        // long as the document
-        let ttl_pricing = document_type
-            .documents_ttl_seconds()
-            .map(|ttl_seconds| {
-                document_ttl_pricing(
-                    document_remaining_lifetime_ms(
-                        document.created_at(),
-                        ttl_seconds,
-                        block_info.time_ms,
-                    )?,
-                    self.config.epoch_time_length_s,
-                    self.config.epochs_per_era,
-                    &platform_version.fee_version,
-                )
-            })
-            .transpose()?;
+        };
+        let ttl_pricing =
+            self.drawn_bytes_ttl_pricing(document, document_type, block_info, platform_version)?;
 
         let stored_length = document
             .serialize(document_type, contract, platform_version)?
@@ -178,15 +179,96 @@ impl Drive {
         Ok(prepayment)
     }
 
+    /// Generation 0 of [`Self::prepay_random_document_draw_change`]: what the entries the draw
+    /// adds to the indexes take more for `changed` than for `stored`. The bytes it adds to the
+    /// document itself stay those the creation prepaid, the values and what the lengths written
+    /// beside it may grow by ([`item_growth`]), so neither document is serialized.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(super) fn prepay_random_document_draw_change_v0(
+        &self,
+        stored: Option<&Document>,
+        changed: &Document,
+        owner_id: Identifier,
+        contract: &DataContract,
+        document_type: DocumentTypeRef,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<FeeResult, Error> {
+        let price_entries = |document: &Document| -> Result<FeeResult, Error> {
+            let Some(drawn_document) = as_if_drawn(document, document_type)? else {
+                return Ok(FeeResult::default());
+            };
+            let mut drive_operations = vec![];
+            self.add_estimated_drawn_index_entries_v0(
+                &drawn_document,
+                owner_id,
+                contract,
+                document_type,
+                self.drawn_bytes_ttl_pricing(
+                    document,
+                    document_type,
+                    block_info,
+                    platform_version,
+                )?,
+                block_info,
+                transaction,
+                &mut drive_operations,
+                platform_version,
+            )?;
+            self.calculate_fee(
+                None,
+                Some(drive_operations),
+                &block_info.epoch,
+                platform_version,
+            )
+        };
+        let after = price_entries(changed)?;
+        let before = stored.map(price_entries).transpose()?.unwrap_or_default();
+        Ok(FeeResult::default_with_fees(
+            after.storage_fee.saturating_sub(before.storage_fee),
+            after.processing_fee.saturating_sub(before.processing_fee),
+        ))
+    }
+
+    /// How the bytes the draw writes for `document` are priced when its type's documents expire:
+    /// by the lifetime the document has left, as its insert prices its own
+    /// (`add_document_ttl_operations`), since they live as long as the document.
+    fn drawn_bytes_ttl_pricing(
+        &self,
+        document: &Document,
+        document_type: DocumentTypeRef,
+        block_info: &BlockInfo,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<EphemeralPricing>, Error> {
+        document_type
+            .documents_ttl_seconds()
+            .map(|ttl_seconds| {
+                document_ttl_pricing(
+                    document_remaining_lifetime_ms(
+                        document.created_at(),
+                        ttl_seconds,
+                        block_info.time_ms,
+                    )?,
+                    self.config.epoch_time_length_s,
+                    self.config.epochs_per_era,
+                    &platform_version.fee_version,
+                )
+            })
+            .transpose()
+    }
+
     /// Adds to `drive_operations` the estimated cost of the entries `document` takes in the
-    /// indexes of `document_type` holding a `sys.random` property: those indexes stand alone in
-    /// a copy of the type (`with_only_indexes`), and the entries are gathered as the insert
-    /// gathers a document's index entries in a dry run, with the layers above the type
-    /// estimated as for any document insert and the storage flags the create writes them with.
-    /// As the insert, the dry run first completes the document with the values of the derived
-    /// index properties (`with_derived_index_values`), which a create's document does not carry
-    /// yet, estimated: nothing is read, and the reads are priced by their worst case. Adds
-    /// nothing when no index holds such a property.
+    /// indexes of `document_type` holding a `sys.random` property, on the levels all indexes of
+    /// the type make (`entering_only_indexes`). The entries are gathered as the insert gathers a
+    /// document's index entries in a dry run, with the layers above the type estimated as for
+    /// any document insert and the storage flags the create writes them with.
+    /// As the insert, the dry run takes the values of the derived index properties from the
+    /// document, which carries them when a create or a change writes it, so their keys are priced
+    /// at their size. It completes a document without them (`with_derived_index_values`) with
+    /// values of the typical size, and prices the reads by their worst case: nothing is read.
+    /// Adds nothing when no index holds such a property.
     #[allow(clippy::too_many_arguments)]
     fn add_estimated_drawn_index_entries_v0(
         &self,
@@ -204,7 +286,8 @@ impl Drive {
         if !document_type.indexes().values().any(drawn_into) {
             return Ok(());
         }
-        let indexes_drawn_into = document_type.with_only_indexes(drawn_into, platform_version)?;
+        let entering_drawn_into =
+            document_type.entering_only_indexes(drawn_into, platform_version)?;
         let owner = owner_id.to_buffer();
         // The flags the create writes the document's elements with
         let storage_flags = StorageFlags::new_single_epoch(block_info.epoch.index, Some(owner));
@@ -214,7 +297,7 @@ impl Drive {
                 owner_id: Some(owner),
             },
             contract,
-            document_type: indexes_drawn_into.as_ref(),
+            document_type: entering_drawn_into.as_ref(),
         }
         .without_storage_flags_if_expiring();
 
@@ -257,18 +340,17 @@ impl Drive {
         )
     }
 
-    /// Draws the pending `sys.random` properties of the document `request` names, of
-    /// `contract`, and rewrites it; `false` when there is nothing to draw: its type declares no
-    /// such property, or it was deleted since its creation.
-    fn draw_random_document_v0(
+    /// The document `request` names, of `contract`, when it waits for a value; `None` when it
+    /// was deleted since its creation, or waits for none. An error reading it is never one of
+    /// the document's ([`follows_from_the_document`]), so the document is read apart from its
+    /// write.
+    fn fetch_waiting_document_v0<'a>(
         &self,
-        seed: &[u8],
         request: &RandomDocumentRequest,
-        contract: &DataContract,
-        block_info: &BlockInfo,
+        contract: &'a DataContract,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<DocumentAndContractInfo<'a>>, Error> {
         let document_type = contract
             .document_type_for_name(&request.document_type_name)
             .map_err(|_| {
@@ -277,7 +359,7 @@ impl Drive {
                 ))
             })?;
         if document_type.random_draw_work() == 0 {
-            return Ok(false);
+            return Ok(None);
         }
 
         let primary_key_path = contract_documents_primary_key_path(
@@ -296,22 +378,33 @@ impl Drive {
             Some(Element::Item(serialized, flags))
             | Some(Element::ItemWithSumItem(serialized, _, flags)) => (serialized, flags),
             // Deleted since its creation
-            None => return Ok(false),
+            None => return Ok(None),
             Some(_) => {
                 return Err(Error::Drive(DriveError::CorruptedDocumentNotItem(
                     "a document the block created is stored as an item",
                 )))
             }
         };
-        let mut document = Document::from_bytes(&serialized, document_type, platform_version)?;
+        // The document is written again as it is, so an object without members, which a read drops
+        // otherwise, stays in it
+        let mut budget = DecodedValueBudget::new(usize::MAX).keeping_objects_without_members();
+        let document = Document::from_bytes_with_budget(
+            &serialized,
+            document_type,
+            &mut budget,
+            platform_version,
+        )?;
         let storage_flags = StorageFlags::map_some_element_flags_ref(&element_flags)?;
-
-        if !document_type.draw_pending_random_properties(&mut document, seed, platform_version)? {
-            return Ok(false);
+        if document_type
+            .pending_random_properties(document.properties())
+            .is_empty()
+        {
+            return Ok(None);
         }
 
         let owner_id = document.owner_id().to_buffer();
-        let operations = self.update_stored_document_operations_v1(
+        // The update takes the derived values the document carries, so it reads no other document
+        self.with_derived_index_values(
             DocumentAndContractInfo {
                 owned_document_info: OwnedDocumentInfo {
                     document_info: DocumentOwnedInfo((document, storage_flags.map(Cow::Owned))),
@@ -320,6 +413,36 @@ impl Drive {
                 contract,
                 document_type,
             },
+            false,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+        .map(Some)
+    }
+
+    /// Draws the pending `sys.random` properties of `waiting` and writes the document again.
+    fn write_drawn_document_v0(
+        &self,
+        seed: &[u8],
+        mut waiting: DocumentAndContractInfo,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let DocumentOwnedInfo((document, _)) = &mut waiting.owned_document_info.document_info
+        else {
+            return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                "a document that waits for its draw is owned",
+            )));
+        };
+        #[cfg(test)]
+        let document_id = document.id();
+        waiting
+            .document_type
+            .draw_pending_random_properties(document, seed, platform_version)?;
+        let operations = self.update_stored_document_operations_v1(
+            waiting,
             true,
             false,
             block_info,
@@ -336,8 +459,43 @@ impl Drive {
             &mut vec![],
             &platform_version.drive,
         )?;
-        Ok(true)
+        #[cfg(test)]
+        failing_draw_tests::fail_written(document_id)?;
+        Ok(())
     }
+}
+
+/// Whether `error`, of the write of a drawn document, follows from the document and the state
+/// alone, so that every node meets it: its values cannot be encoded, or GroveDB refuses its
+/// batch. Every other one stops the draw, an error this does not know included: it may come from
+/// the node's storage, its version or its configuration.
+fn follows_from_the_document(error: &Error) -> bool {
+    match error {
+        Error::Protocol(error) => matches!(
+            **error,
+            ProtocolError::DataContractError(_)
+                | ProtocolError::ValueError(_)
+                | ProtocolError::EncodingError(_)
+                | ProtocolError::DecodingError(_)
+                | ProtocolError::Overflow(_)
+                | ProtocolError::CorruptedCodeExecution(_)
+        ),
+        Error::GroveDB(error) => matches!(**error, grovedb::Error::InvalidBatchOperation(_)),
+        _ => false,
+    }
+}
+
+/// `document` holding a value of its range in the place of each pending one: every value of an
+/// integer type takes the same bytes, in the document and in an index key. `None` for a document
+/// that waits for no value.
+fn as_if_drawn(
+    document: &Document,
+    document_type: DocumentTypeRef,
+) -> Result<Option<Document>, Error> {
+    let mut drawn = document.clone();
+    let waited = document_type
+        .write_pending_random_properties(&mut drawn, |_, range| Some(range.minimum()))?;
+    Ok(waited.then_some(drawn))
 }
 
 /// The bytes an item takes more when its value grows from `from` to `to` bytes: the value's,
@@ -355,6 +513,8 @@ fn item_growth(from: usize, to: usize) -> u32 {
     u32::try_from(growth).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
+mod failing_draw_tests;
 #[cfg(test)]
 mod random_block_tests;
 
@@ -403,7 +563,7 @@ mod tests {
                                 "position": 1
                             }
                         },
-                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
                         "required": ["name"],
                         "additionalProperties": false
                     },
@@ -421,7 +581,7 @@ mod tests {
                             }
                         },
                         "indices": [
-                            { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
+                            { "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] },
                             { "name": "byName", "properties": [{ "name": "asc" }] }
                         ],
                         "required": ["name"],
@@ -440,29 +600,9 @@ mod tests {
                             }
                         },
                         "indices": [
-                            { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
+                            { "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] },
                             { "name": "byName", "properties": [{ "name": "asc" }] }
                         ],
-                        "required": ["name"],
-                        "additionalProperties": false
-                    },
-                    "hiddenCard": {
-                        "type": "object",
-                        "properties": {
-                            "name": { "type": "string", "maxLength": 32, "position": 0 },
-                            "rarity": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 100,
-                                "generatedFrom": { "function": "sys.random.uniform", "params": [] },
-                                "position": 1
-                            }
-                        },
-                        "indices": [{
-                            "name": "byRarity",
-                            "properties": [{ "rarity": "asc" }],
-                            "nullSearchable": false
-                        }],
                         "required": ["name"],
                         "additionalProperties": false
                     },
@@ -486,8 +626,8 @@ mod tests {
                             }
                         },
                         "indices": [{
-                            "name": "byRarityAndName",
-                            "properties": [{ "stats.rarity": "asc" }, { "name": "asc" }]
+                            "name": "byName",
+                            "properties": [{ "name": "asc" }]
                         }],
                         "required": ["name", "stats"],
                         "additionalProperties": false
@@ -506,7 +646,8 @@ mod tests {
                         },
                         "indices": [{
                             "name": "byRarityAndOwner",
-                            "properties": [{ "rarity": "asc" }, { "$ownerId": "asc" }]
+                            "properties": [{ "rarity": "asc" }, { "$ownerId": "asc" }],
+                            "skipIfAbsent": ["rarity"]
                         }],
                         "required": ["name"],
                         "additionalProperties": false
@@ -558,7 +699,7 @@ mod tests {
                                 "position": 1
                             }
                         },
-                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
+                        "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
                         "required": ["name", "$createdAt"],
                         "additionalProperties": false
                     }
@@ -602,10 +743,7 @@ mod tests {
         if document_type_name == "nestedCard" {
             pending.set("stats", platform_value!({}));
         }
-        if matches!(
-            document_type_name,
-            "mutableCard" | "hiddenCard" | "nestedCard"
-        ) {
+        if matches!(document_type_name, "mutableCard" | "nestedCard") {
             pending.set_revision(Some(1));
         }
         let path = if document_type_name == "nestedCard" {
@@ -629,13 +767,7 @@ mod tests {
         document
     }
 
-    const DRAWING_TYPES: [&str; 5] = [
-        "card",
-        "namedCard",
-        "mutableCard",
-        "hiddenCard",
-        "nestedCard",
-    ];
+    const DRAWING_TYPES: [&str; 4] = ["card", "namedCard", "mutableCard", "nestedCard"];
 
     /// Inserts `document`, of `document_type_name`, in the first epoch.
     fn insert(
@@ -761,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn should_draw_into_an_immutable_document_and_move_its_index_entry() {
+    fn should_draw_into_an_immutable_document_and_enter_it_into_its_index() {
         let platform_version = PlatformVersion::latest();
         let (drive, contract) = setup(platform_version);
         let id = insert_card(&drive, &contract, 1, platform_version);
@@ -805,7 +937,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn, 1);
+        assert_eq!(drawn.drawn, 1);
 
         let found = cards_with_rarity(&drive, &contract, expected, platform_version);
         assert_eq!(found.len(), 1);
@@ -831,7 +963,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn_again, 0);
+        assert_eq!(drawn_again.drawn, 0);
         assert_eq!(
             cards_with_rarity(&drive, &contract, expected, platform_version).len(),
             1
@@ -846,12 +978,7 @@ mod tests {
     fn should_leave_the_index_elements_an_insert_of_the_drawn_value_writes() {
         let platform_version = PlatformVersion::latest();
         let grove_version = &platform_version.drive.grove_version;
-        // An insert of any document an index with `nullSearchable: false` leaves out writes the
-        // branch of the missing value, empty, which nothing removes: a `hiddenCard` leaves it
-        for document_type_name in DRAWING_TYPES
-            .into_iter()
-            .filter(|document_type_name| *document_type_name != "hiddenCard")
-        {
+        for document_type_name in DRAWING_TYPES {
             let (drawn_drive, contract) = setup(platform_version);
             let (pending, path) = pending_card(document_type_name);
             let request = request(contract.id(), document_type_name, pending.id());
@@ -916,34 +1043,6 @@ mod tests {
                 "removing a drawn {document_type_name} returns what removing an inserted one does"
             );
         }
-    }
-
-    /// The draw enters a card into an index that left it out while its rarity was missing.
-    #[test]
-    fn should_enter_the_document_into_an_index_that_leaves_out_pending_ones() {
-        let platform_version = PlatformVersion::latest();
-        let (drive, contract) = setup(platform_version);
-        let (pending, path) = pending_card("hiddenCard");
-        insert(&drive, &contract, "hiddenCard", &pending, platform_version);
-        let found = |filter: &str| {
-            cards_of_type_where(&drive, &contract, "hiddenCard", filter, platform_version)
-        };
-        assert!(found("rarity >= 1 order by rarity asc").is_empty());
-
-        let request = request(contract.id(), "hiddenCard", pending.id());
-        let expected = draw_v0(&SEED, &request, path, rarity_range()).expect("draws");
-        drive
-            .draw_random_document_properties(
-                &SEED,
-                &[request],
-                &BlockInfo::default(),
-                None,
-                platform_version,
-            )
-            .expect("the draw runs");
-        let cards = found(&format!("rarity = {expected}"));
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0], holding(&pending, path, expected));
     }
 
     #[test]
@@ -1051,7 +1150,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw applies");
-        assert_eq!(drawn, 1);
+        assert_eq!(drawn.drawn, 1);
 
         let found = cards_of_type_where(
             &drive,
@@ -1136,6 +1235,254 @@ mod tests {
         assert_eq!((windows(), queued()), (0, vec![]));
     }
 
+    /// A type whose `rank` index leaves out a card without a kind, while its `rarity` index enters
+    /// it once it is drawn: the draw then makes a tree in the level that only `rank` ranks.
+    fn ranked_beside_a_draw(
+        ranked: bool,
+        expires: bool,
+        platform_version: &PlatformVersion,
+    ) -> DataContract {
+        let mut window = platform_value!({ "on": "$createdAt", "range": 3600, "step": 3600 });
+        if expires {
+            window
+                .insert("ttl".to_string(), Value::U32(3600))
+                .expect("a map");
+        }
+        let mut rank = platform_value!({
+            "name": "rank",
+            "properties": [{ "$createdAt": "asc" }, { "kind": "asc" }, { "name": "asc" }],
+            "timeRange": window.clone(),
+            "countable": "countable",
+            "skipIfAbsent": ["kind"]
+        });
+        if ranked {
+            for keyword in ["rangeCountable", "rankedCountable"] {
+                rank.insert(keyword.to_string(), Value::Bool(true))
+                    .expect("a map");
+            }
+        }
+        DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]),
+                "ownerId": Identifier::from(OWNER),
+                "version": 1u32,
+                "documentSchemas": { "card": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 32, "position": 0 },
+                        "kind": { "type": "string", "maxLength": 32, "position": 1 },
+                        "rarity": {
+                            "type": "integer", "minimum": 1, "maximum": 100, "position": 2,
+                            "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+                        }
+                    },
+                    "indices": [rank, {
+                        "name": "rarity",
+                        "properties": [
+                            { "$createdAt": "asc" }, { "kind": "asc" }, { "name": "asc" }, { "rarity": "asc" }
+                        ],
+                        "timeRange": window,
+                        "skipIfAbsent": ["rarity"]
+                    }],
+                    "required": ["name", "$createdAt"],
+                    "additionalProperties": false
+                }}
+            }),
+            true,
+            platform_version,
+        )
+        .expect("the contract is valid")
+    }
+
+    /// What the create prepays covers what a creation with the value pays more than one without
+    /// it: the trees at the kind of level all indexes make of it, and their removal once their
+    /// window expires.
+    #[test]
+    fn should_prepay_the_trees_of_a_level_that_only_another_index_ranks() {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.fee_version.random_draw = Default::default();
+        let mut without_prepayment = platform_version.clone();
+        without_prepayment
+            .drive
+            .methods
+            .document
+            .draw_random_document_properties = None;
+        let mut pending = card(1);
+        pending.set_created_at(Some(0));
+        let setup = |contract: &DataContract| {
+            let drive = setup_drive_with_initial_state_structure(Some(&platform_version));
+            drive
+                .apply_contract(
+                    contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    &platform_version,
+                )
+                .expect("contract applies");
+            drive
+        };
+        for expires in [false, true] {
+            let prepaid = [false, true].map(|ranked| {
+                let contract = ranked_beside_a_draw(ranked, expires, &platform_version);
+                let created = |document: &Document| {
+                    insert(
+                        &setup(&contract),
+                        &contract,
+                        "card",
+                        document,
+                        &without_prepayment,
+                    )
+                };
+                let without = created(&pending);
+                let with = created(&holding(&pending, "rarity", 73));
+                let prepaid = setup(&contract)
+                    .prepay_random_document_draw(
+                        &pending,
+                        Identifier::from(OWNER),
+                        &contract,
+                        contract.document_type_for_name("card").expect("the type"),
+                        &BlockInfo::default(),
+                        None,
+                        &platform_version,
+                    )
+                    .expect("prepays");
+                assert!(
+                    prepaid.storage_fee >= with.storage_fee - without.storage_fee
+                        && prepaid.processing_fee >= with.processing_fee - without.processing_fee,
+                    "ranked {ranked}, expires {expires}: {prepaid:?} for {with:?} over {without:?}"
+                );
+                prepaid
+            });
+            if expires {
+                let removal = &platform_version.fee_version.time_range_ttl;
+                assert!(
+                    prepaid[1].processing_fee - prepaid[0].processing_fee
+                        >= removal.cleanup_processing_cost_per_ranked_tree
+                );
+            } else {
+                // The ranking takes a row of its own for the tree
+                assert!(prepaid[1].storage_fee > prepaid[0].storage_fee);
+            }
+        }
+    }
+
+    /// Cards of a type with objects beside the drawn value, `extra` in the object that holds one.
+    fn cards_with_objects(platform_version: &PlatformVersion) -> DataContract {
+        let object = |position: u32| {
+            platform_value!({
+                "type": "object",
+                "properties": { "note": { "type": "string", "maxLength": 10, "position": 0 } },
+                "additionalProperties": false,
+                "position": position
+            })
+        };
+        let rarity = |position: u32| {
+            platform_value!({
+                "type": "u8", "minimum": 1, "maximum": 100, "position": position,
+                "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+            })
+        };
+        DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]),
+                "ownerId": Identifier::from(OWNER),
+                "version": 1u32,
+                "documentSchemas": { "card": {
+                    "type": "object",
+                    "properties": {
+                        "rarity": rarity(0),
+                        "meta": object(1),
+                        "stats": {
+                            "type": "object",
+                            "properties": { "luck": rarity(0), "extra": object(1), "more": object(2) },
+                            "required": ["extra"],
+                            "additionalProperties": false,
+                            "position": 2
+                        },
+                        "optional": object(3)
+                    },
+                    "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] }],
+                    "required": ["meta", "stats"],
+                    "additionalProperties": false
+                }}
+            }),
+            true,
+            platform_version,
+        )
+        .expect("the contract is valid")
+    }
+
+    /// An object without members stays in the document, required or not, wherever it stands.
+    #[test]
+    fn should_keep_the_objects_without_members_of_a_drawn_document() {
+        let platform_version = PlatformVersion::latest();
+        let contract = cards_with_objects(platform_version);
+        let document_type = contract.document_type_for_name("card").expect("the type");
+        for properties in [
+            platform_value!({ "meta": {}, "stats": { "extra": {} } }),
+            platform_value!({ "meta": {}, "stats": { "extra": {}, "more": {} }, "optional": {} }),
+            platform_value!({ "meta": { "note": "a" }, "stats": { "extra": { "note": "b" } } }),
+        ] {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    platform_version,
+                )
+                .expect("contract applies");
+            let mut document = card(1);
+            document.set_revision(Some(1));
+            document.set_properties(properties.into_btree_string_map().expect("a map"));
+            insert(&drive, &contract, "card", &document, platform_version);
+
+            let drawn = drive
+                .draw_random_document_properties(
+                    &SEED,
+                    &[request(contract.id(), "card", document.id())],
+                    &BlockInfo::default(),
+                    None,
+                    platform_version,
+                )
+                .expect("the draw runs");
+            assert_eq!(drawn.drawn, 1);
+
+            // Stored as a creation with the drawn values stores it
+            let mut expected = document.clone();
+            document_type
+                .draw_pending_random_properties(&mut expected, &SEED, platform_version)
+                .expect("the values fit");
+            let element = drive
+                .grove_get_raw(
+                    (&contract_documents_primary_key_path(contract.id_ref().as_bytes(), "card"))
+                        .into(),
+                    document.id_ref().as_slice(),
+                    DirectQueryType::StatefulDirectQuery,
+                    None,
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("the card reads");
+            let Some(Element::Item(stored, _)) = element else {
+                panic!("a card is an item");
+            };
+            assert_eq!(
+                stored,
+                expected
+                    .serialize(document_type, &contract, platform_version)
+                    .expect("serializes")
+            );
+        }
+    }
+
     #[test]
     fn should_skip_a_deleted_document_and_a_type_drawing_nothing() {
         let platform_version = PlatformVersion::latest();
@@ -1152,7 +1499,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn, 0);
+        assert_eq!(drawn.drawn, 0);
     }
 
     #[test]
@@ -1183,7 +1530,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn, 0);
+        assert_eq!(drawn.drawn, 0);
         let expected = draw_v0(
             &SEED,
             &request(contract.id(), "card", id),
@@ -1370,7 +1717,7 @@ mod tests {
     }
 
     /// The create pays for every byte the draw adds to an empty state, where no index branch
-    /// exists yet: the value in the document and the entries it moves or creates.
+    /// exists yet: the value in the document and the entries it adds.
     #[test]
     fn should_prepay_at_least_the_storage_the_draw_adds() {
         let platform_version = PlatformVersion::latest();
@@ -1416,6 +1763,125 @@ mod tests {
         }
     }
 
+    /// A change that lengthens a key the draw writes pays for the bytes, in a change and in its
+    /// dry run: the document is in no index on the drawn value yet.
+    #[test]
+    fn should_prepay_the_longer_keys_a_change_gives_a_waiting_document() {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.fee_version.random_draw = Default::default();
+        let mut without_prepayment = platform_version.clone();
+        without_prepayment
+            .drive
+            .methods
+            .document
+            .draw_random_document_properties = None;
+        let contract = DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]),
+                "ownerId": Identifier::from(OWNER),
+                "version": 1u32,
+                "documentSchemas": { "card": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 63, "position": 0 },
+                        "rarity": {
+                            "type": "integer", "minimum": 1, "maximum": 100, "position": 1,
+                            "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+                        }
+                    },
+                    "indices": [{
+                        "name": "byRarity",
+                        "properties": [{ "rarity": "asc" }, { "name": "asc" }],
+                        "skipIfAbsent": ["rarity"]
+                    }],
+                    "required": ["name"],
+                    "additionalProperties": false
+                }}
+            }),
+            true,
+            &platform_version,
+        )
+        .expect("the contract is valid");
+        let document_type = contract.document_type_for_name("card").expect("the type");
+        let mut short = card(1);
+        short.set_revision(Some(1));
+        let mut long = short.clone();
+        long.set("name", Value::Text("\u{1f0a1}".repeat(63)));
+        long.set_revision(Some(2));
+
+        let change = |stored: &Document, changed: &Document, apply, version: &PlatformVersion| {
+            let drive = setup_drive_with_initial_state_structure(Some(version));
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    version,
+                )
+                .expect("contract applies");
+            let inserted = insert(&drive, &contract, "card", stored, version);
+            let changed = drive
+                .update_document_for_contract(
+                    changed,
+                    &contract,
+                    document_type,
+                    Some(OWNER),
+                    BlockInfo::default(),
+                    apply,
+                    Some(Cow::Owned(StorageFlags::new_single_epoch(0, Some(OWNER)))),
+                    None,
+                    version,
+                )
+                .expect("the document changes");
+            (inserted, changed)
+        };
+        let written = |document: &Document| {
+            let mut revised = document.clone();
+            revised.set_revision(Some(3));
+            change(document, &revised, true, &without_prepayment)
+                .0
+                .storage_fee
+        };
+        let drawn = |document: &Document| written(&holding(document, "rarity", 73));
+        let added_by_draw = |document: &Document| drawn(document) - written(document);
+        let longer = added_by_draw(&long) - added_by_draw(&short);
+        // A name of 63 characters of four bytes, for one of a few
+        assert!(longer > 200 * 27_000, "{longer}");
+
+        let (_, unpaid) = change(&short, &long, true, &without_prepayment);
+        let (_, paid) = change(&short, &long, true, &platform_version);
+        assert!(
+            paid.storage_fee >= unpaid.storage_fee + longer,
+            "{paid:?} over {unpaid:?} for {longer}"
+        );
+        let (_, estimated) = change(&short, &long, false, &platform_version);
+        assert!(
+            estimated.storage_fee >= paid.storage_fee
+                && estimated.processing_fee >= paid.processing_fee,
+            "{estimated:?} for {paid:?}"
+        );
+
+        // A change that leaves the keys as they are, or shortens them, prepays nothing, nor does
+        // one of a document that holds its value
+        let mut revised = short.clone();
+        revised.set_revision(Some(2));
+        let [drawn_short, drawn_long] =
+            [&short, &long].map(|document| holding(document, "rarity", 73));
+        for (stored, changed) in [
+            (&short, &revised),
+            (&long, &short),
+            (&drawn_short, &drawn_long),
+        ] {
+            assert_eq!(
+                change(stored, changed, true, &platform_version).1,
+                change(stored, changed, true, &without_prepayment).1
+            );
+        }
+    }
+
     #[test]
     fn should_prepay_the_work_and_the_seed_of_a_draw() {
         let platform_version = PlatformVersion::latest();
@@ -1435,12 +1901,12 @@ mod tests {
                 )
                 .expect("the prepayment is priced")
         };
-        // One value, and one entry of an index of one property
+        // The document with one value, and one entry of an index of one property
         let fees = &platform_version.fee_version.random_draw;
         let (priced, free) = (prepay(platform_version), prepay(&free_draw));
         assert_eq!(
             priced.processing_fee - free.processing_fee,
-            fees.seed_price + 3 * fees.draw_processing_per_work
+            fees.seed_price + 4 * fees.draw_processing_per_work
         );
         assert_eq!(priced.storage_fee, free.storage_fee);
     }

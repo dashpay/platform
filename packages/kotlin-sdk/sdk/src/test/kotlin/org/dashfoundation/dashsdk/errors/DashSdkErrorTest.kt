@@ -364,6 +364,7 @@ class DashSdkErrorTest {
             9 to DashSdkError.NotImplemented::class,
             10 to DashSdkError.DriveInternalError::class,
             11 to DashSdkError.StateTransitionResultUnconfirmed::class,
+            13 to DashSdkError.RandomValuesNotWritten::class,
             99 to DashSdkError.InternalError::class,
         )
         cases.forEach { (code, expected) ->

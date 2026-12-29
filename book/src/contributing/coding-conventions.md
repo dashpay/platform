@@ -397,8 +397,12 @@ Rules that fall out of the table:
   the check in state validation, with a registration rule where that is what
   makes the condition readable before the write, as the bounds on summed
   properties do for `DocumentSumOverflowError`. The block transaction has
-  three rewind sites. Genesis re-proposals and proposer drops of ordinary
-  transitions use native savepoints. A multi-item batch uses nested GroveDB
+  four rewind sites. Genesis re-proposals, proposer drops of ordinary
+  transitions and the draw of random values (`draw_random_document_properties`)
+  use native savepoints. The draw writes what the block before it asked for,
+  when no transition is left to refuse: a document whose values cannot be
+  written stays without them, and only the error kinds its
+  `follows_from_the_document` lists are taken for that. A multi-item batch uses nested GroveDB
   undo scopes because each item must see earlier writes, and a later
   validation refusal must undo that prefix atomically. Its fee rules belong
   in a generation of `execute_event` so the executor does not duplicate them.

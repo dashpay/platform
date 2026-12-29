@@ -3,7 +3,7 @@ mod validate_update;
 mod versioned_methods;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::data_contract::document_type::index::{Index, IndexProperty};
 use crate::data_contract::document_type::index_level::IndexLevel;
@@ -42,6 +42,18 @@ use platform_value::btreemap_extensions::{
     BTreeValueMapInsertionPathHelper, BTreeValueMapPathHelper,
 };
 use platform_value::{Identifier, Value};
+
+/// How much decoding one property of a document counts for, where an element of a list counts
+/// for one ([`DocumentTypeBasicMethods::most_decoding_per_document`]).
+const DECODING_PER_PROPERTY: u64 = 10;
+
+/// How much decoding of the document it draws for one unit of draw work stands for
+/// ([`DocumentTypeBasicMethods::random_draw_work`]).
+const DECODING_PER_DRAW_WORK: u64 = 500;
+
+/// The most decoding a document may take which a draw reads to key an index by one of its
+/// values. The draw reads it once, where it decodes the drawn document twice and writes it again.
+pub const MAX_DECODING_OF_A_REFERENCED_DOCUMENT: u64 = 2_000;
 
 pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
     fn unique_id_for_storage(&self) -> [u8; 32] {
@@ -631,12 +643,44 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         }
     }
 
-    /// The work the draw of one document of this type takes (protocol version 17): the values
-    /// drawn, plus, for each entry the document has in an index holding one of them, the index's
-    /// properties and the entry itself. Zero for a type without a `sys.random` property. A block
-    /// adds it up over the documents it creates (`SystemLimits::max_random_draw_work_per_block`),
-    /// and registration bounds it for one document
-    /// (`SystemLimits::max_random_draw_work_per_document`).
+    /// How much decoding one document of this type may take: one for each element its lists may
+    /// have, and [`DECODING_PER_PROPERTY`] for each property, which has a name and a place of its
+    /// own in the document. The bytes are left out: reading even 64 KB of text once is within a
+    /// unit of draw work, and the bytes of the document drawn for were in the block before.
+    fn most_decoding_per_document(&self) -> u64 {
+        self.flattened_properties()
+            .values()
+            .fold(0u64, |decoding, property| {
+                let elements = match &property.property_type {
+                    DocumentPropertyType::TypedArray(list) => u64::from(list.max_items),
+                    // The schema parser makes neither, and nothing bounds their elements
+                    DocumentPropertyType::Array(_) | DocumentPropertyType::VariableTypeArray(_) => {
+                        u64::from(u32::MAX)
+                    }
+                    _ => 0,
+                };
+                decoding
+                    .saturating_add(DECODING_PER_PROPERTY)
+                    .saturating_add(elements)
+            })
+    }
+
+    /// The work the draw of one document of this type takes (protocol version 17). The draw
+    /// writes the document again, one unit for each [`DECODING_PER_DRAW_WORK`] of its decoding or
+    /// part of it, and one for each value drawn. It reads the documents its indexes take values
+    /// from (`derived_index_properties`), one unit each: registration holds their types to
+    /// [`MAX_DECODING_OF_A_REFERENCED_DOCUMENT`]. And it touches every entry the document has in an index:
+    ///
+    /// - it adds the entries of an index holding a drawn property, each a unit and one for each
+    ///   property of the index;
+    /// - it refreshes those of every other index, since an entry commits to the document it
+    ///   points at, each a unit and one for each four properties of the index or part of them;
+    /// - either way an entry takes one more for each two rankings of the index
+    ///   ([`Index::rankings`]) or part of them.
+    ///
+    /// Zero for a type without a `sys.random` property. A block adds it up over the documents it
+    /// creates (`SystemLimits::max_random_draw_work_per_block`), and registration bounds it for
+    /// one document (`SystemLimits::max_random_draw_work_per_document`).
     fn random_draw_work(&self) -> u32
     where
         Self: DocumentTypeV2Getters,
@@ -650,23 +694,33 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         if drawn.is_empty() {
             return 0;
         }
-        let index_work = self
-            .indexes()
-            .values()
-            .filter(|index| {
+        let index_work = self.indexes().values().fold(0u64, |work, index| {
+            let (properties, rankings) = (index.properties.len() as u64, index.rankings() as u64);
+            let holds_a_drawn_one = index
+                .properties
+                .iter()
+                .any(|property| drawn.contains(&property.name.as_str()));
+            let work_per_entry = if holds_a_drawn_one {
+                1 + properties + rankings.div_ceil(2)
+            } else {
+                1 + properties.div_ceil(4) + rankings.div_ceil(2)
+            };
+            work.saturating_add(
                 index
-                    .properties
-                    .iter()
-                    .any(|property| drawn.contains(&property.name.as_str()))
-            })
-            .fold(0u64, |work, index| {
-                work.saturating_add(
-                    index
-                        .entries_per_document(self.flattened_properties())
-                        .saturating_mul((index.properties.len() as u64).saturating_add(1)),
-                )
-            });
-        u32::try_from(index_work.saturating_add(drawn.len() as u64)).unwrap_or(u32::MAX)
+                    .entries_per_document(self.flattened_properties())
+                    .saturating_mul(work_per_entry),
+            )
+        });
+        let read_through: BTreeSet<&str> = self
+            .derived_index_properties()
+            .values()
+            .map(|derived| derived.reference_property.as_str())
+            .collect();
+        let document_work = self
+            .most_decoding_per_document()
+            .div_ceil(DECODING_PER_DRAW_WORK)
+            .saturating_add((read_through.len() + drawn.len()) as u64);
+        u32::try_from(index_work.saturating_add(document_work)).unwrap_or(u32::MAX)
     }
 
     /// Writes into `data` (a document rebuilt from a create or replace transition) every

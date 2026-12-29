@@ -14,6 +14,27 @@ use dpp::block::block_info::BlockInfo;
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
 
+/// Whether the indexes of a changed document over windows that expire see each other's
+/// operations, so that several over the same grid may share the trees below a window
+/// (`time_range_ttl.share_operations_between_updated_indexes`).
+fn expiring_indexes_see_each_other(platform_version: &PlatformVersion) -> Result<bool, Error> {
+    match platform_version
+        .drive
+        .methods
+        .document
+        .time_range_ttl
+        .share_operations_between_updated_indexes
+    {
+        None => Ok(false),
+        Some(0) => Ok(true),
+        Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            method: "share_operations_between_updated_indexes".to_string(),
+            known_versions: vec![0],
+            received: version,
+        })),
+    }
+}
+
 impl Drive {
     /// Updates a document for contract operations using bincode serialization
     ///

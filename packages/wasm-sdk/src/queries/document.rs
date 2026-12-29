@@ -1297,9 +1297,17 @@ impl WasmSdk {
     }
 
     /// Fetch a document with the values Platform draws for it at random (`sys.random`), as
-    /// soon as they can be known, which is before the next block writes them. Fails when they
-    /// cannot be read within `timeoutMs`, and when they are not written yet and the network
-    /// runs a protocol version newer than this SDK knows.
+    /// soon as they can be known, which is before the next block writes them. Values given
+    /// early hold once that block is committed, which writes the same ones into the document, or
+    /// none at all where it cannot: fetch the document again then and compare it.
+    ///
+    /// Call it as soon as the document was created: asked later about one that lost its values,
+    /// it can only tell if the document says when it was created (`$createdAt` or
+    /// `$createdAtBlockHeight`).
+    ///
+    /// Fails when they cannot be read within `timeoutMs`, when the document lost them
+    /// (`RandomValuesNotWritten`), and when they are not written yet and the network runs a
+    /// protocol version newer than this SDK knows.
     #[wasm_bindgen(js_name = "waitForRandomValues")]
     pub async fn wait_for_random_values(
         &self,

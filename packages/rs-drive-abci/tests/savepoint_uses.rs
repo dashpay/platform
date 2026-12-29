@@ -1,6 +1,6 @@
-//! The block transaction is rewound in three places only. Genesis re-proposals and
-//! proposer drops of ordinary transitions use native savepoints. Multi-item batches
-//! use the undo journal for the item prefix and the proposer's outer scope.
+//! The block transaction is rewound in four places only. Genesis re-proposals, proposer drops
+//! of ordinary transitions and the draw of random values use native savepoints. Multi-item
+//! batches use the undo journal for the item prefix and the proposer's outer scope.
 //!
 //! A write that validation admitted and Drive cannot apply stays an internal error.
 //! It is never rolled back and executed again as a paid refusal.
@@ -22,7 +22,7 @@ const ROLLBACK_TO_SAVEPOINT: &str = "rollback_to_savepoint(";
 
 /// The sources of `drive` and `drive-abci` that name those calls, from `packages/`, each with
 /// how many times it names the first and the second, comments included.
-const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 8] = [
+const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 9] = [
     // The batch journal shares one pair of calls between the inner and outer scopes.
     ("rs-drive-abci/src/execution/platform_events/state_transition_processing/process_batch/v0/scopes.rs", 1, 1),
     // The genesis re-proposal.
@@ -41,6 +41,8 @@ const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 8] = [
         1,
         1,
     ),
+    // The draw of random values leaves out a document it cannot write.
+    ("rs-drive/src/drive/document/draw_random_document_properties/v0/mod.rs", 1, 1),
     // A test of that rollback, and the test harness that plays the ABCI handlers' part.
     (
         "rs-drive-abci/src/execution/validation/state_transition/state_transitions/shield/tests.rs",
