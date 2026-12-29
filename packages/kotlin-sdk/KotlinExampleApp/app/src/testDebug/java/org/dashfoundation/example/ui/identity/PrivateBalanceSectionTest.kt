@@ -48,13 +48,14 @@ class PrivateBalanceSectionTest {
     private var isAccountProved by mutableStateOf(true)
     private var failure by mutableStateOf<String?>(null)
     private var isBusy by mutableStateOf(false)
+    private var isBalanceBusy by mutableStateOf(false)
     private var held by mutableStateOf(0L)
     private var prepares = 0
     private var moves = 0
 
     private fun setContent() = compose.setContent {
         PrivateBalanceSection(
-            balance = ShieldedIdentityBalanceRead(balance),
+            balance = ShieldedIdentityBalanceRead(balance, isBusy = isBalanceBusy),
             held = held,
             received = failure?.let { ReceivedPaymentsRead(failure = it) } ?: ReceivedPaymentsRead(
                 ReceivedShieldedPayments(true, isAccountProved, true, 150_000_000, movable, 0, emptyList()),
@@ -126,9 +127,16 @@ class PrivateBalanceSectionTest {
         compose.waitForIdle()
         node(".belowFee").assertDoesNotExist()
         isBusy = false
+        // An older balance does not go with a newer answer about what can be moved
+        isBalanceBusy = true
+        compose.waitForIdle()
+        node(".belowFee").assertDoesNotExist()
+        node(".busy").assertTextEquals("The shielded store is busy. Reading again shortly.")
+        isBalanceBusy = false
         balance = available(0)
         compose.waitForIdle()
         node(".belowFee").assertDoesNotExist()
+        node(".busy").assertDoesNotExist()
     }
 
     /** The balance can be read before the payments are, which then stand as they were before the account was proved. */

@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -20,12 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedSpendAmount
@@ -36,8 +33,8 @@ import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.dashpay.ShieldedIdentityBalanceRead
-import org.dashfoundation.example.ui.shielded.BUSY_READ_RETRY_MS
 import org.dashfoundation.example.ui.shielded.ReceivedPaymentsRead
+import org.dashfoundation.example.ui.shielded.rememberIdentityBalance
 import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
 import org.dashfoundation.example.ui.wallet.SHIELDED_TRANSFER_NOT_STARTED
 import org.dashfoundation.example.ui.wallet.ShieldedTransferHold
@@ -94,22 +91,7 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
     var isPlanning by remember { mutableStateOf(false) }
 
     val received = rememberReceivedPayments(manager, walletId, identityIdHex, syncPasses, reads, transfer)
-    val balance by produceState(
-        ShieldedIdentityBalanceRead(), manager, walletKeyHex, identityIdHex, syncPasses, reads, transfer,
-    ) {
-        while (true) {
-            try {
-                value = value.applySuccess(manager.shieldedIdentityBalance(walletId, identityId))
-                break
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                value = value.applyFailure(e)
-                if (e !is DashSdkError.PlatformWallet.ShieldedBalanceBusy) break
-                delay(BUSY_READ_RETRY_MS)
-            }
-        }
-    }
+    val balance = rememberIdentityBalance(manager, walletId, identityIdHex, syncPasses, reads, transfer)
 
     // The balance leaves out what an unsettled payment holds, as a move that may have been sent does
     val account = when (val known = balance.balance) {
@@ -258,6 +240,7 @@ internal fun PrivateBalanceSection(
 ) {
     FormSection(title = "Private balance") {
         LabeledContent("Private balance", balance.text, modifier = Modifier.testTag("identity.privateBalance"))
+        balance.busyText?.let { Note(it, "identity.privateBalance.busy") }
         if (held > 0) {
             LabeledContent(
                 "Private, held by an unsettled payment",
@@ -296,11 +279,11 @@ internal fun PrivateBalanceSection(
             payments.movableCredits > 0 -> OutlinedButton(
                 onClick = onMove,
                 // What a busy wallet left standing can be spent by now
-                enabled = canMove && !received.isBusy,
+                enabled = canMove && !received.isBusy && !balance.isBusy,
                 modifier = Modifier.fillMaxWidth().testTag("identity.privateBalance.move"),
             ) { Text("Move to the wallet's shielded balance") }
             // Nor does an older answer that a busy wallet left standing speak for what arrived since
-            received.isBusy -> Unit
+            received.isBusy || balance.isBusy -> Unit
             else -> Note(
                 "This cannot be moved now: the fee would take all of it. A private payment costs at least " +
                     "${formatCreditsExact(payments.loneTransferFee)}, and more when it is made of many small ones.",

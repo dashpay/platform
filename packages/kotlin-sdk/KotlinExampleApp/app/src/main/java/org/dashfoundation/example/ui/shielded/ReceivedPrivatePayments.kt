@@ -19,6 +19,7 @@ import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.example.di.AppContainer
+import org.dashfoundation.example.ui.dashpay.STORE_BUSY_TEXT
 import org.dashfoundation.example.ui.dashpay.dashPayContactNameInText
 import org.dashfoundation.example.ui.dashpay.parseDashPayProfile
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
@@ -50,8 +51,7 @@ internal data class ReceivedPaymentsRead(
         }
 
     /** Said while the wallet is busy: there is no answer yet, or the last one can be out of date. */
-    val busyText: String?
-        get() = if (isBusy) "The shielded store is busy. Reading again shortly." else null
+    val busyText: String? get() = STORE_BUSY_TEXT.takeIf { isBusy }
 
     /**
      * Whether a payment can be missing from the page of a contact because the
