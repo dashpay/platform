@@ -23,8 +23,11 @@ use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Set
 use dpp::data_contract::config::fee_shares::accounting::fee_shares_index;
 use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
 use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
-use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
-use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::data_contract::config::fee_shares::{
+    ContractFeeShareAllocation, ContractFeeShareClaimState, ContractFeeShares, FeeSharesIndex,
+    FeeSharesPaidOut,
+};
+use dpp::data_contract::document_type::action_fees::{ContractFeePot, ContractFeePotLastClaim};
 use dpp::data_contract::DataContract;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -37,14 +40,20 @@ use dpp::state_transition::data_contract_create_transition::methods::DataContrac
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
-use dpp::state_transition::proof_result::{EntryState, StateTransitionProofResult};
+use dpp::state_transition::proof_result::{
+    EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    StateValue,
+};
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::tests::json_document::written_for_protocol_version;
 use dpp::version::PlatformVersion;
-use drive::drive::contract::fee_pots::types::ContractFeeShareHolding;
+use drive::drive::contract::fee_pots::types::{
+    encode_fee_shares_paid_out, ContractFeeShareHolding,
+};
+use drive::drive::contract::paths::{contract_fee_shares_path, CONTRACT_FEE_SHARES_PAID_OUT_KEY};
 use drive::drive::Drive;
-use drive::grovedb::Transaction;
+use drive::grovedb::{Element, Transaction};
 use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
 use drive::util::batch::DriveOperation;
 use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
@@ -54,7 +63,6 @@ use std::sync::Arc;
 const CONTRACT_FEES_ALREADY_CLAIMED_THIS_EPOCH: u32 = 41111;
 const CONTRACT_FEES_NOTHING_TO_CLAIM: u32 = 41112;
 const CONTRACT_FEE_CLAIM_NOT_ALLOWED: u32 = 41113;
-const CONTRACT_FEE_SHARES_AMOUNT_OVERFLOW: u32 = 41126;
 
 /// The platform version that selects fee shares. No network runs it.
 fn version() -> &'static PlatformVersion {
@@ -76,7 +84,7 @@ struct Setup {
 /// What a holder holds and was paid, for the checks after each step
 struct Books {
     pot: Credits,
-    paid_out: Credits,
+    paid_out: FeeSharesPaidOut,
     holdings: Vec<Option<ContractFeeShareHolding>>,
 }
 
@@ -199,6 +207,24 @@ impl Setup {
         );
     }
 
+    /// Writes what the shareholders were paid out as it is given, as a long life of claims
+    /// would leave it: more than one addition of credits can reach
+    fn set_paid_out(&self, paid_out: FeeSharesPaidOut) {
+        self.platform
+            .drive
+            .grove
+            .insert(
+                &contract_fee_shares_path(self.contract.id().as_slice()),
+                CONTRACT_FEE_SHARES_PAID_OUT_KEY,
+                Element::new_item(encode_fee_shares_paid_out(paid_out)),
+                None,
+                None,
+                &self.platform_version.drive.grove_version,
+            )
+            .unwrap()
+            .expect("expected to write what was paid out");
+    }
+
     /// Writes `actor`'s holding as it is given, as a transfer of shares would leave it
     fn set_holding(&self, actor: &Actor, holding: ContractFeeShareHolding) {
         self.apply(
@@ -319,7 +345,7 @@ impl Setup {
             .expect("expected to fetch the pot")
     }
 
-    fn paid_out(&self, transaction: Option<&Transaction<'_>>) -> Credits {
+    fn paid_out(&self, transaction: Option<&Transaction<'_>>) -> FeeSharesPaidOut {
         self.platform
             .drive
             .fetch_contract_fee_shares_paid_out(
@@ -430,7 +456,10 @@ impl Setup {
             "more than the remainder waits in the pot: {} of {total} shares",
             pot - owed
         );
-        assert_eq!(pot + self.paid_out(transaction), received);
+        assert_eq!(
+            u128::from(pot) + self.paid_out(transaction),
+            u128::from(received)
+        );
     }
 
     /// Processes a claim by `actor` that must pay it exactly `expected`, and checks that the
@@ -443,6 +472,18 @@ impl Setup {
         transaction: &Transaction<'_>,
     ) {
         let claim = self.claim(actor).await;
+        self.process_claim_paying(&claim, actor, expected, epoch_index, transaction);
+    }
+
+    /// [`Self::claim_paying`] for a claim already built.
+    fn process_claim_paying(
+        &self,
+        claim: &StateTransition,
+        actor: &Actor,
+        expected: Credits,
+        epoch_index: EpochIndex,
+        transaction: &Transaction<'_>,
+    ) {
         let credits_before = self.credits_in_trees(transaction);
         let balance_before = self.credits(actor, Some(transaction));
         let before = self.books(Some(transaction));
@@ -452,7 +493,7 @@ impl Setup {
             .map(|other| self.credits(other, Some(transaction)))
             .collect();
 
-        let result = self.process(&claim, epoch_index, transaction);
+        let result = self.process(claim, epoch_index, transaction);
 
         assert_success(&result);
         let gas = gas(&result);
@@ -462,7 +503,10 @@ impl Setup {
             "the claimant is paid what its holding was owed"
         );
         assert_eq!(self.pot(Some(transaction)), before.pot - expected);
-        assert_eq!(self.paid_out(Some(transaction)), before.paid_out + expected);
+        assert_eq!(
+            self.paid_out(Some(transaction)),
+            before.paid_out + u128::from(expected)
+        );
         // Nobody else is paid.
         let others_after: Vec<Credits> = self
             .everyone_but(actor)
@@ -534,13 +578,7 @@ impl Setup {
         &self,
         claim: &StateTransition,
     ) -> (Vec<u8>, [u8; 32], StateTransitionProofResult) {
-        let proof = self
-            .platform
-            .drive
-            .prove_state_transition(claim, None, self.platform_version)
-            .expect("expected to prove the state transition")
-            .into_data()
-            .expect("expected proof bytes");
+        let proof = self.prove(claim);
         let (root_hash, outcome) = self
             .verify(claim, &proof)
             .expect("expected the proof to verify");
@@ -555,22 +593,83 @@ impl Setup {
         &self,
         claim: &StateTransition,
         proof: &[u8],
-    ) -> Result<
-        (
-            [u8; 32],
-            dpp::state_transition::proof_result::StateTransitionProofOutcome,
-        ),
-        drive::error::Error,
-    > {
-        let known_contracts: BTreeMap<Identifier, DataContract> =
-            BTreeMap::from([(self.contract.id(), self.contract.clone())]);
+    ) -> Result<([u8; 32], StateTransitionProofOutcome), drive::error::Error> {
+        self.verify_knowing(&self.contract, claim, proof)
+    }
+
+    /// What a client that holds `contract`, some revision of the setup's contract, verifies
+    /// `proof` as.
+    fn verify_knowing(
+        &self,
+        contract: &DataContract,
+        claim: &StateTransition,
+        proof: &[u8],
+    ) -> Result<([u8; 32], StateTransitionProofOutcome), drive::error::Error> {
+        let contract = Arc::new(contract.clone());
         Drive::verify_state_transition_was_executed_with_proof(
             claim,
             &BlockInfo::default(),
             proof,
-            &|id| Ok(known_contracts.get(id).cloned().map(Arc::new)),
+            &|id| Ok((*id == contract.id()).then(|| contract.clone())),
             self.platform_version,
         )
+    }
+
+    /// The proof of `transition`'s keys in committed state.
+    fn prove(&self, transition: &StateTransition) -> Vec<u8> {
+        self.platform
+            .drive
+            .prove_state_transition(transition, None, self.platform_version)
+            .expect("expected to prove the state transition")
+            .into_data()
+            .expect("expected proof bytes")
+    }
+
+    /// The entries the reader of the state before a block gives for `proof`, a proof of
+    /// `claim`'s keys, to a client that holds `contract`, with the root the proof leads to.
+    fn read_entries_knowing(
+        &self,
+        contract: &DataContract,
+        claim: &StateTransition,
+        proof: &[u8],
+    ) -> ([u8; 32], Vec<StateEntry>) {
+        let contract = Arc::new(contract.clone());
+        let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+            claim,
+            &BlockInfo::default(),
+            proof,
+            &|id| Ok((*id == contract.id()).then(|| contract.clone())),
+            self.platform_version,
+            self.platform_version,
+        )
+        .expect("expected the proof to verify")
+        .expect("expected the state before a claim to be readable");
+        assert!(!outcome.is_execution_proved());
+        let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+        else {
+            panic!("expected the state entries");
+        };
+        (root_hash, entries)
+    }
+
+    /// What the proof of a claim of a holding by `actor` shows in committed state, when its
+    /// holding is `holding` and it is owed `owed`.
+    fn claim_state(
+        &self,
+        actor: &Actor,
+        holding: Option<ContractFeeShareHolding>,
+        owed: Credits,
+    ) -> StateTransitionProofResult {
+        StateTransitionProofResult::VerifiedContractFeeShareClaim(ContractFeeShareClaimState {
+            contract_id: self.contract.id(),
+            claimant_id: actor.id(),
+            balance: self.credits(actor, None),
+            holding,
+            pot_credits: self.pot(None),
+            paid_out: self.paid_out(None),
+            owed,
+            last_claim: None,
+        })
     }
 
     fn root_hash(&self) -> [u8; 32] {
@@ -616,7 +715,7 @@ fn gas(execution: &StateTransitionExecutionResult) -> Credits {
     }
 }
 
-fn held(shares: u32, settled_index: u64) -> Option<ContractFeeShareHolding> {
+fn held(shares: u32, settled_index: FeeSharesIndex) -> Option<ContractFeeShareHolding> {
     Some(ContractFeeShareHolding {
         shares,
         settled_index,
@@ -769,9 +868,9 @@ async fn should_ignore_a_last_claim_of_the_owner_pot_in_the_same_epoch() {
         .await;
 }
 
-/// The update that adds fee shares to the contract of `setup`, which declared none, through a
-/// block.
-async fn add_fee_shares(mut setup: Setup, shares: [u32; 3]) -> Setup {
+/// The update that adds fee shares to the contract of `setup`, which declared none, and the
+/// contract it leaves.
+async fn fee_shares_update(setup: &Setup, shares: [u32; 3]) -> (StateTransition, DataContract) {
     let mut updated = setup.contract.clone();
     updated.set_version(setup.contract.version() + 1);
     updated.set_config(updated.config().clone().with_fee_shares(declaration(&[
@@ -794,6 +893,12 @@ async fn add_fee_shares(mut setup: Setup, shares: [u32; 3]) -> Setup {
     )
     .await
     .expect("expected to build the contract update");
+    (update, updated)
+}
+
+/// Adds fee shares to the contract of `setup`, which declared none, through a block.
+async fn add_fee_shares(mut setup: Setup, shares: [u32; 3]) -> Setup {
+    let (update, updated) = fee_shares_update(&setup, shares).await;
     let transaction = setup.platform.drive.grove.start_transaction();
     assert_success(&setup.process(&update, 0, &transaction));
     setup.commit(transaction);
@@ -1013,8 +1118,11 @@ async fn should_pay_out_the_largest_pot_between_a_million_shares() {
     let remainder = received - per_share * Credits::from(TOTAL);
     assert_eq!(setup.pot(tx), remainder);
     assert!(remainder < Credits::from(TOTAL));
-    assert_eq!(setup.paid_out(tx), received - remainder);
-    assert_eq!(setup.holding(&setup.owner, tx), held(1, per_share));
+    assert_eq!(setup.paid_out(tx), u128::from(received - remainder));
+    assert_eq!(
+        setup.holding(&setup.owner, tx),
+        held(1, u128::from(per_share))
+    );
 }
 
 /// A contract of one share: its holder is owed everything the pot takes in, to the credit.
@@ -1035,10 +1143,10 @@ async fn should_pay_the_holder_of_the_only_share_everything() {
     assert_eq!(setup.holding(&setup.partner_a, tx), held(1, 987_654_322));
 }
 
-/// The proof of a claim shows the claimant's balance and its holding, read from one state,
-/// and nothing of the pot's last claim.
+/// The proof of a claim shows the claimant's balance and holding, the pot and what was paid
+/// out, read from one state, and what the holding is owed there: nothing, right after a claim.
 #[tokio::test]
-async fn should_prove_the_claimants_balance_and_holding() {
+async fn should_prove_the_claimants_balance_and_holding_with_the_pot_and_what_was_paid_out() {
     let setup = Setup::new([1, 2, 0]).await;
     setup.fill(900, None);
     let claim = setup.claim(&setup.partner_a).await;
@@ -1049,15 +1157,38 @@ async fn should_prove_the_claimants_balance_and_holding() {
     let (_, root_hash, result) = setup.prove_and_verify(&claim);
 
     assert_eq!(root_hash, setup.root_hash());
+    assert_eq!((setup.pot(None), setup.paid_out(None)), (300, 600));
+    assert_eq!(result, setup.claim_state(&setup.partner_a, held(2, 300), 0));
+}
+
+/// A fee that reaches the pot after the claim, in the same block or a later one, is owed to
+/// the same holding again. The proof of the claim then shows an amount owed, although the
+/// claim executed: the verifier reports it and requires nothing of it.
+#[tokio::test]
+async fn should_show_what_a_later_fee_left_owed_without_refusing_the_proof() {
+    let setup = Setup::new([1, 2, 0]).await;
+    setup.fill(900, None);
+    let claim = setup.claim(&setup.partner_a).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_success(&setup.process(&claim, 5, &transaction));
+    // 30 more credits arrive in the block of the claim, after it: 10 a share.
+    setup.fill(30, Some(&transaction));
+    setup.commit(transaction);
+
+    let (_, root_hash, result) = setup.prove_and_verify(&claim);
+
+    assert_eq!(root_hash, setup.root_hash());
+    assert_eq!((setup.pot(None), setup.paid_out(None)), (330, 600));
     assert_eq!(
         result,
-        StateTransitionProofResult::VerifiedContractFeeShareClaim(
-            setup.contract.id(),
-            setup.partner_a.id(),
-            setup.credits(&setup.partner_a, None),
-            held(2, 300),
-        )
+        setup.claim_state(&setup.partner_a, held(2, 300), 20)
     );
+
+    // A holder that never claimed shows the same kind of state: what it is owed, 310, tells
+    // nobody whether a claim executed.
+    let by_the_owner = setup.claim(&setup.owner).await;
+    let (_, _, result) = setup.prove_and_verify(&by_the_owner);
+    assert_eq!(result, setup.claim_state(&setup.owner, held(1, 0), 310));
 }
 
 /// Once the claim removed the holding, the proof shows that the claimant holds none.
@@ -1089,15 +1220,14 @@ async fn should_prove_that_a_removed_holding_is_gone() {
     let (_, root_hash, result) = setup.prove_and_verify(&claim);
 
     assert_eq!(root_hash, setup.root_hash());
-    assert_eq!(
-        result,
-        StateTransitionProofResult::VerifiedContractFeeShareClaim(
-            setup.contract.id(),
-            setup.partner_a.id(),
-            setup.credits(&setup.partner_a, None),
-            None,
-        )
-    );
+    assert_eq!((setup.pot(None), setup.paid_out(None)), (50, 50));
+    assert_eq!(result, setup.claim_state(&setup.partner_a, None, 0));
+
+    // An identity that never held a share is proved the same way: its balance, and that it
+    // holds none.
+    let by_a_stranger = setup.claim(&setup.stranger).await;
+    let (_, _, result) = setup.prove_and_verify(&by_a_stranger);
+    assert_eq!(result, setup.claim_state(&setup.stranger, None, 0));
 }
 
 /// A proof altered anywhere no longer leads to the state's root hash, and the proof of
@@ -1135,70 +1265,69 @@ async fn should_not_verify_a_tampered_proof_or_the_proof_of_another_claim() {
     let (other_proof, _, other_result) = setup.prove_and_verify(&other_claim);
     assert_eq!(
         other_result,
-        StateTransitionProofResult::VerifiedContractFeeShareClaim(
-            setup.contract.id(),
-            setup.owner.id(),
-            setup.credits(&setup.owner, None),
-            held(1, 300),
-        )
+        setup.claim_state(&setup.owner, held(1, 300), 0)
     );
     assert!(
         setup.verify(&claim, &other_proof).is_err(),
         "the proof of another holder's claim verified for this one"
     );
-
-    // A verifier that holds the contract from before it declared fee shares expects the proof
-    // of an owner pot claim, with the pot's last claim, which this proof does not show.
-    let mut stale = setup.contract.clone();
-    stale.set_config(stale.config().clone().with_fee_shares(None));
-    let stale_contracts: BTreeMap<Identifier, DataContract> = BTreeMap::from([(stale.id(), stale)]);
-    assert!(Drive::verify_state_transition_was_executed_with_proof(
-        &claim,
-        &BlockInfo::default(),
-        &proof,
-        &|id| Ok(stale_contracts.get(id).cloned().map(Arc::new)),
-        version(),
-    )
-    .is_err());
 }
 
-/// The state before a claim is read from the same keys: the claimant's balance and holding as
-/// they stood, each a value or absent.
+/// The proof of a claim of an owner pot is of the same keys whatever the contract declares,
+/// so it verifies with the contract from before it declared fee shares too. That contract
+/// cannot say how many shares there are, so the proof is read as the payout of the whole pot
+/// there: refused, as ever, for a pot that was never paid out whole, and saying why.
 #[tokio::test]
-async fn should_read_the_state_before_a_claim_as_the_claimants_balance_and_holding() {
+async fn should_tell_a_verifier_whose_contract_is_from_before_the_fee_shares() {
+    let setup = Setup::new([1, 2, 0]).await;
+    setup.fill(900, None);
+    let claim = setup.claim(&setup.partner_a).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_success(&setup.process(&claim, 0, &transaction));
+    setup.commit(transaction);
+    let proof = setup.prove(&claim);
+    let mut stale = setup.contract.clone();
+    stale.set_config(stale.config().clone().with_fee_shares(None));
+
+    let error = setup
+        .verify_knowing(&stale, &claim, &proof)
+        .expect_err("no payout of the whole pot is shown");
+    assert!(
+        matches!(
+            &error,
+            drive::error::Error::Proof(drive::error::proof::ProofError::IncorrectProof(message))
+                if message.contains("from before the fee shares")
+        ),
+        "{error}"
+    );
+
+    // The state before a block is read alike with either contract: the keys are the same.
+    assert_eq!(
+        setup.read_entries_knowing(&stale, &claim, &proof),
+        setup.read_entries_knowing(&setup.contract, &claim, &proof)
+    );
+}
+
+/// The state before a claim is read from the same keys, each a value or absent: the
+/// claimant's balance, the pot, its last claim, what was paid out and the claimant's holding.
+#[tokio::test]
+async fn should_read_the_state_before_a_claim_as_the_five_keys_of_the_claim() {
     let setup = Setup::new([1, 2, 0]).await;
     setup.fill(900, None);
     let claim = setup.claim(&setup.partner_a).await;
     let by_a_stranger = setup.claim(&setup.stranger).await;
 
-    for (transition, absent) in [(&claim, 0), (&by_a_stranger, 1)] {
-        let proof = setup
-            .platform
-            .drive
-            .prove_state_transition(transition, None, version())
-            .expect("expected to prove the state transition")
-            .into_data()
-            .expect("expected proof bytes");
-        let known_contracts: BTreeMap<Identifier, DataContract> =
-            BTreeMap::from([(setup.contract.id(), setup.contract.clone())]);
-        let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
-            transition,
-            &BlockInfo::default(),
-            &proof,
-            &|id| Ok(known_contracts.get(id).cloned().map(Arc::new)),
-            version(),
-            version(),
-        )
-        .expect("expected the proof to verify")
-        .expect("expected the state before a claim to be readable");
+    // The pot's last claim is absent for both: nobody was ever paid the whole pot. A stranger
+    // has no holding either.
+    for (transition, claimant, absent) in [
+        (&claim, &setup.partner_a, 1),
+        (&by_a_stranger, &setup.stranger, 2),
+    ] {
+        let proof = setup.prove(transition);
+        let (root_hash, entries) = setup.read_entries_knowing(&setup.contract, transition, &proof);
 
         assert_eq!(root_hash, setup.root_hash());
-        let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
-        else {
-            panic!("expected the state entries");
-        };
-        // The balance and the holding, which a stranger does not have.
-        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries.len(), 5, "{entries:?}");
         assert_eq!(
             entries
                 .iter()
@@ -1207,46 +1336,297 @@ async fn should_read_the_state_before_a_claim_as_the_claimants_balance_and_holdi
             absent,
             "{entries:?}"
         );
+        assert!(
+            entries.iter().any(|entry| entry.key
+                == StateKey::IdentityCreditBalance {
+                    identity_id: claimant.id()
+                }
+                && entry.state
+                    == EntryState::Value(StateValue::Credits(setup.credits(claimant, None)))),
+            "{entries:?}"
+        );
     }
 }
 
-/// What the pot ever took in passing 64 bits, where one share's earnings no longer fit, is
-/// refused as a consensus error the holder can read, paid, never as an internal one.
+/// An owner claims the whole pot, and an update adds fee shares to the contract, in one
+/// block. The state before that block holds no fee shares and the state after it does, and
+/// the two proofs of the claim are of the same keys all the same, so both are read with the
+/// contract from before the update and with the one after it.
 #[tokio::test]
-async fn should_refuse_an_index_that_does_not_fit_as_a_consensus_error() {
-    let setup = Setup::new([0, 1, 0]).await;
-    setup.add_to_paid_out(u64::MAX - 10);
-    setup.fill(100, None);
+async fn should_read_both_sides_of_the_block_that_pays_the_owner_and_then_adds_fee_shares() {
+    let setup = Setup::new([0, 0, 0]).await;
+    setup.fill(900, None);
+    let before_update = setup.contract.clone();
+    let claim = setup.claim(&setup.owner).await;
+    let (update, after_update) = fee_shares_update(&setup, [1, 2, 0]).await;
 
-    setup
-        .claim_refused(&setup.partner_a, CONTRACT_FEE_SHARES_AMOUNT_OVERFLOW, 0)
-        .await;
+    // The state the block before left: the pot, and no fee shares.
+    let proof_before = setup.prove(&claim);
+    let root_before = setup.root_hash();
+    let owner_balance_before = setup.credits(&setup.owner, None);
+
+    // One block: the claim, then the first declaration of fee shares.
+    const EPOCH: EpochIndex = 3;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let claimed = setup.process(&claim, EPOCH, &transaction);
+    assert_success(&claimed);
+    let updated = setup.process(&update, EPOCH, &transaction);
+    assert_success(&updated);
+    setup.commit(transaction);
+    let proof_after = setup.prove(&claim);
+    let root_after = setup.root_hash();
+    assert_ne!(root_before, root_after);
+    assert_eq!(setup.pot(None), 0);
+    assert_eq!(setup.paid_out(None), 0);
+    let owner_balance_after = setup.credits(&setup.owner, None);
+    let last_claim = ContractFeePotLastClaim {
+        epoch_index: EPOCH,
+        time_ms: 1_700_000_000_000 + u64::from(EPOCH) * 1_000,
+        claimant_id: setup.owner.id(),
+    };
+
+    for (known, known_contract) in [
+        ("the contract from before the update", &before_update),
+        ("the updated contract", &after_update),
+    ] {
+        // Before the block, with either contract: the owner's balance and the pot, and
+        // neither a last claim nor anything of fee shares.
+        let (root_hash, entries) =
+            setup.read_entries_knowing(known_contract, &claim, &proof_before);
+        assert_eq!(root_hash, root_before, "{known}");
+        assert_eq!(entries.len(), 5, "{known}: {entries:?}");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| matches!(entry.state, EntryState::Absent))
+                .count(),
+            3,
+            "{known}: {entries:?}"
+        );
+        assert!(
+            entries.contains(&StateEntry {
+                key: StateKey::IdentityCreditBalance {
+                    identity_id: setup.owner.id()
+                },
+                state: EntryState::Value(StateValue::Credits(owner_balance_before)),
+            }),
+            "{known}: {entries:?}"
+        );
+
+        // The same reader takes the state after the block, of the same five keys: now only
+        // the owner's balance, the pot, its last claim, what was paid out and the holding
+        // the declaration gave the owner.
+        let (root_hash, entries) = setup.read_entries_knowing(known_contract, &claim, &proof_after);
+        assert_eq!(root_hash, root_after, "{known}");
+        assert_eq!(entries.len(), 5, "{known}: {entries:?}");
+        assert!(
+            entries
+                .iter()
+                .all(|entry| !matches!(entry.state, EntryState::Absent)),
+            "{known}: {entries:?}"
+        );
+    }
+
+    // After the block, with the contract from before the update: the payout of the whole pot,
+    // whose last claim names this claimant and this block.
+    let (root_hash, outcome) = setup
+        .verify_knowing(&before_update, &claim, &proof_after)
+        .expect("expected the proof to verify with the contract from before the update");
+    assert_eq!(root_hash, root_after);
+    assert!(!outcome.is_execution_proved());
+    assert_eq!(
+        outcome.into_result(),
+        StateTransitionProofResult::VerifiedContractFeeClaim(
+            setup.contract.id(),
+            ContractFeePot::Owner,
+            last_claim,
+            0,
+            BTreeMap::from([(setup.owner.id(), owner_balance_after)]),
+        )
+    );
+
+    // With the updated contract: the fee shares the block left, and the same last claim.
+    let (root_hash, outcome) = setup
+        .verify_knowing(&after_update, &claim, &proof_after)
+        .expect("expected the proof to verify with the updated contract");
+    assert_eq!(root_hash, root_after);
+    assert!(!outcome.is_execution_proved());
+    assert_eq!(
+        outcome.into_result(),
+        StateTransitionProofResult::VerifiedContractFeeShareClaim(ContractFeeShareClaimState {
+            contract_id: setup.contract.id(),
+            claimant_id: setup.owner.id(),
+            balance: owner_balance_after,
+            holding: held(1, 0),
+            pot_credits: 0,
+            paid_out: 0,
+            owed: 0,
+            last_claim: Some(last_claim),
+        })
+    );
+    // The owner was paid the pot, and paid for the claim and for the update.
+    assert_eq!(
+        owner_balance_after,
+        owner_balance_before + 900 - gas(&claimed) - gas(&updated)
+    );
+
+    // The state before the block holds no fee shares, so the updated contract reads a proof
+    // of the block's own state before the update as the payout of the whole pot too: here
+    // there is none yet, and it says so as a producer before fee shares does.
+    let error = setup
+        .verify_knowing(&after_update, &claim, &proof_before)
+        .expect_err("nothing was claimed before the block");
+    assert!(
+        error
+            .to_string()
+            .contains("does not show a claim of the owner fee pot"),
+        "{error}"
+    );
 }
 
-/// A payout that would take what was paid out past 64 bits is refused in validation, so the
-/// write that could not be applied is never built.
+/// The credits one share has earned pass 64 bits once the pot of a contract of one share
+/// took in more than 64 bits hold over its life. A claim there is paid like any other,
+/// through check tx and a block: it used to be refused for good.
 #[tokio::test]
-async fn should_refuse_a_payout_the_paid_out_total_cannot_take_as_a_consensus_error() {
-    let setup = Setup::new([0, 1, 1]).await;
-    setup.add_to_paid_out(u64::MAX - 10);
+async fn should_still_pay_a_claim_after_a_lifetime_turnover_above_64_bits() {
+    let setup = Setup::new([0, 1, 0]).await;
+    let old_limit = u128::from(u64::MAX);
+    // Everything the pot ever took in was claimed by the one holder: 10 credits short of
+    // what 64 bits hold.
+    setup.set_paid_out(old_limit - 10);
+    setup.set_holding(
+        &setup.partner_a,
+        ContractFeeShareHolding {
+            shares: 1,
+            settled_index: old_limit - 10,
+            unclaimed: 0,
+        },
+    );
+    // 100 more credits arrive: the index is 2^64 + 89.
     setup.fill(100, None);
-    // The index is (2^64 + 89) / 2. Each holding was settled 50 below it.
-    let index = fee_shares_index(100, u64::MAX - 10, 2).expect("expected an index");
+    assert_eq!(fee_shares_index(100, old_limit - 10, 1), Ok(old_limit + 90));
+
+    let claim = setup.claim(&setup.partner_a).await;
+    assert_eq!(
+        setup.check_tx_codes(&claim, CheckTxLevel::FirstTimeCheck),
+        Vec::<u32>::new()
+    );
+    assert_eq!(
+        setup.check_tx_codes(&claim, CheckTxLevel::Recheck),
+        Vec::<u32>::new()
+    );
+    let transaction = setup.platform.drive.grove.start_transaction();
+    setup.process_claim_paying(&claim, &setup.partner_a, 100, 0, &transaction);
+    setup.commit(transaction);
+    assert_eq!(setup.pot(None), 0);
+    assert_eq!(setup.paid_out(None), old_limit + 90);
+    assert_eq!(
+        setup.holding(&setup.partner_a, None),
+        held(1, old_limit + 90)
+    );
+
+    // And again, from a state that is above 64 bits already.
+    setup.fill(7, None);
+    let transaction = setup.platform.drive.grove.start_transaction();
+    setup
+        .claim_paying(&setup.partner_a, 7, 0, &transaction)
+        .await;
+    setup.commit(transaction);
+    assert_eq!(setup.paid_out(None), old_limit + 97);
+
+    // The proof of the claim carries the wide numbers as they are.
+    let again = setup.claim(&setup.partner_a).await;
+    let (_, _, result) = setup.prove_and_verify(&again);
+    assert_eq!(
+        result,
+        setup.claim_state(&setup.partner_a, held(1, old_limit + 97), 0)
+    );
+}
+
+/// Two holders of a contract whose shareholders were paid a thousand times what 64 bits hold:
+/// each is paid its part of what came in since it was settled, to the credit, and the pot
+/// covers what is owed at every step.
+#[tokio::test]
+async fn should_pay_holders_settled_above_64_bits_each_its_part() {
+    let setup = Setup::new([0, 1, 1]).await;
+    let paid_out_before = u128::from(u64::MAX) * 1_000;
+    setup.set_paid_out(paid_out_before);
+    let settled_index = fee_shares_index(0, paid_out_before, 2).expect("expected an index");
+    assert!(settled_index > u128::from(u64::MAX));
     for partner in [&setup.partner_a, &setup.partner_b] {
         setup.set_holding(
             partner,
             ContractFeeShareHolding {
                 shares: 1,
-                settled_index: index - 50,
+                settled_index,
                 unclaimed: 0,
             },
         );
     }
+    setup.fill(101, None);
     assert_eq!(setup.owed(&setup.partner_a, 2, None), 50);
+    assert_eq!(setup.owed(&setup.partner_b, 2, None), 50);
 
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let tx = Some(&transaction);
     setup
-        .claim_refused(&setup.partner_a, CONTRACT_FEE_SHARES_AMOUNT_OVERFLOW, 0)
+        .claim_paying(&setup.partner_b, 50, 0, &transaction)
         .await;
+    assert_eq!(setup.owed(&setup.partner_a, 2, tx), 50);
+    assert_eq!(setup.owed(&setup.partner_b, 2, tx), 0);
+    setup
+        .claim_paying(&setup.partner_a, 50, 0, &transaction)
+        .await;
+    // The credit the division left over waits in the pot.
+    assert_eq!(setup.pot(tx), 1);
+    assert_eq!(setup.paid_out(tx), paid_out_before + 100);
+    assert_eq!(
+        setup.holding(&setup.partner_a, tx),
+        held(1, settled_index + 50)
+    );
+    setup.commit(transaction);
+
+    // Owed nothing now, each is refused like any holder owed nothing.
+    setup
+        .claim_refused(&setup.partner_a, CONTRACT_FEES_NOTHING_TO_CLAIM, 0)
+        .await;
+}
+
+/// No number of claims fills 128 bits, so a total paid out that cannot take what is in the
+/// pot, or that makes a holding owed more than credits hold, is state nothing writes: an
+/// internal error of the transition, never a refusal the signer pays for, a payout or a panic.
+#[tokio::test]
+async fn should_answer_a_paid_out_total_that_does_not_fit_with_an_internal_error() {
+    for paid_out in [
+        // With the 10 credits in the pot, more than 128 bits hold.
+        u128::MAX,
+        // With them, the largest number there is: one of two shares is then owed half of it.
+        u128::MAX - 10,
+    ] {
+        let setup = Setup::new([0, 1, 1]).await;
+        setup.set_paid_out(paid_out);
+        setup.fill(10, None);
+        let claim = setup.claim(&setup.partner_a).await;
+        let transaction = setup.platform.drive.grove.start_transaction();
+        let balance_before = setup.credits(&setup.partner_a, Some(&transaction));
+
+        let result = setup.process(&claim, 0, &transaction);
+
+        assert!(
+            matches!(result, StateTransitionExecutionResult::InternalError(_)),
+            "expected an internal error, got {result:?}"
+        );
+        assert_eq!(
+            setup.credits(&setup.partner_a, Some(&transaction)),
+            balance_before
+        );
+        assert_eq!(setup.pot(Some(&transaction)), 10);
+        assert_eq!(setup.paid_out(Some(&transaction)), paid_out);
+        assert_eq!(
+            setup.holding(&setup.partner_a, Some(&transaction)),
+            held(1, 0)
+        );
+    }
 }
 
 /// State that nothing writes (a holding settled above the index, a holding owed more than the

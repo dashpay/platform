@@ -143,8 +143,10 @@ impl ContractFeePot {
     /// owed, so [`Self::recipients`] does not say who is paid out of it. The moderators pot of
     /// such a contract is its moderation team's, as on any other contract.
     ///
-    /// The claim's validation, the prover of its execution and the verifier of that proof all
-    /// ask here, so they agree on which claim is which.
+    /// The claim's validation asks here. The proof of a claim of an owner pot does not: it is
+    /// of the same keys whatever the contract declares, since an update may add fee shares in
+    /// the block that pays the pot out, and a reader of the proof tells the two kinds of claim
+    /// apart by its contract and by whether the proved state holds fee shares.
     pub fn claims_fee_share_holding(&self, contract: &DataContract) -> bool {
         matches!(self, ContractFeePot::Owner) && contract.config().fee_shares().is_some()
     }

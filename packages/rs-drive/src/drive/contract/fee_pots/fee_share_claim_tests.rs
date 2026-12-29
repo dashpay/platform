@@ -3,7 +3,10 @@
 //! item that meet in a batch are handled, what the estimate of the writes covers, and the proof
 //! of a holding.
 
-use crate::drive::contract::fee_pots::types::ContractFeeShareHolding;
+use crate::drive::contract::fee_pots::types::{
+    encode_fee_shares_paid_out, ContractFeeShareHolding,
+};
+use crate::drive::contract::paths::{contract_fee_shares_path, CONTRACT_FEE_SHARES_PAID_OUT_KEY};
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
@@ -15,16 +18,22 @@ use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
-use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
+use dpp::data_contract::config::fee_shares::{
+    ContractFeeShareAllocation, ContractFeeShares, FeeSharesIndex, FeeSharesPaidOut,
+};
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::data_contract::DataContract;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
+use dpp::state_transition::contract_fee_claim_transition::v0::ContractFeeClaimTransitionV0;
+use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
+use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
+use grovedb::{Element, PathQuery};
 
 /// The platform version that selects fee shares. No network runs it.
 fn fee_shares_version() -> &'static PlatformVersion {
@@ -141,14 +150,22 @@ fn holding_of(
         .expect("expected to read the holding")
 }
 
-fn paid_out(drive: &Drive, contract: &DataContract, platform_version: &PlatformVersion) -> Credits {
+fn paid_out(
+    drive: &Drive,
+    contract: &DataContract,
+    platform_version: &PlatformVersion,
+) -> FeeSharesPaidOut {
     drive
         .fetch_contract_fee_shares_paid_out(contract.id(), None, platform_version)
         .expect("expected to read what was paid out")
         .expect("expected a contract with fee shares")
 }
 
-fn settled(shares: u32, settled_index: u64, unclaimed: Credits) -> ContractFeeShareHolding {
+fn settled(
+    shares: u32,
+    settled_index: FeeSharesIndex,
+    unclaimed: Credits,
+) -> ContractFeeShareHolding {
     ContractFeeShareHolding {
         shares,
         settled_index,
@@ -518,19 +535,83 @@ fn should_refuse_to_add_to_what_a_contract_without_fee_shares_paid_out() {
     );
 }
 
-/// What was paid out never passes 64 bits in Drive: validation refuses the claim first.
+/// What was paid out goes on past 64 bits: it counts the pot's whole life, and the same
+/// credits come back into the pot as fees. At 64 bits the write below was refused, and with it
+/// every later claim of the contract.
 #[test]
-fn should_refuse_a_paid_out_total_that_does_not_fit() {
+fn should_add_to_what_was_paid_out_beyond_64_bits() {
     let platform_version = fee_shares_version();
     let (drive, contract) = drive_with_contract(platform_version);
+    let old_limit = u128::from(u64::MAX);
     run(
         &drive,
         vec![add_to_paid_out(&contract, u64::MAX)],
         true,
         platform_version,
     )
-    .expect("expected the largest total to fit");
-    assert_eq!(paid_out(&drive, &contract, platform_version), u64::MAX);
+    .expect("expected the largest 64 bit total to fit");
+    assert_eq!(paid_out(&drive, &contract, platform_version), old_limit);
+
+    run(
+        &drive,
+        vec![add_to_paid_out(&contract, 1)],
+        true,
+        platform_version,
+    )
+    .expect("expected one credit more to fit");
+    assert_eq!(paid_out(&drive, &contract, platform_version), old_limit + 1);
+
+    for _ in 0..3 {
+        run(
+            &drive,
+            vec![add_to_paid_out(&contract, u64::MAX)],
+            true,
+            platform_version,
+        )
+        .expect("expected to keep adding");
+    }
+    assert_eq!(
+        paid_out(&drive, &contract, platform_version),
+        4 * old_limit + 1
+    );
+
+    // A holding settled above 64 bits is stored and read back as it is.
+    run(
+        &drive,
+        vec![set_holding(
+            &contract,
+            0x41,
+            settled(600_000, old_limit + 9, 4),
+        )],
+        true,
+        platform_version,
+    )
+    .expect("expected to write the holding");
+    assert_eq!(
+        holding_of(&drive, &contract, 0x41, platform_version),
+        Some(settled(600_000, old_limit + 9, 4))
+    );
+}
+
+/// No number of payouts fills 128 bits, so a total that cannot take one more is state nothing
+/// writes: an internal error that names it, never a wrapped total and never a panic.
+#[test]
+fn should_report_a_paid_out_total_that_cannot_be_added_to_as_corrupted_state() {
+    let platform_version = fee_shares_version();
+    let (drive, contract) = drive_with_contract(platform_version);
+    drive
+        .grove
+        .insert(
+            &contract_fee_shares_path(contract.id().as_slice()),
+            CONTRACT_FEE_SHARES_PAID_OUT_KEY,
+            Element::new_item(encode_fee_shares_paid_out(u128::MAX)),
+            None,
+            None,
+            &platform_version.drive.grove_version,
+        )
+        .unwrap()
+        .expect("expected to write the total");
+    assert_eq!(paid_out(&drive, &contract, platform_version), u128::MAX);
 
     let result = run(
         &drive,
@@ -538,8 +619,14 @@ fn should_refuse_a_paid_out_total_that_does_not_fit() {
         true,
         platform_version,
     );
-    assert!(matches!(result, Err(Error::Fee(_))), "{result:?}");
-    assert_eq!(paid_out(&drive, &contract, platform_version), u64::MAX);
+    assert!(
+        matches!(
+            result,
+            Err(Error::Drive(DriveError::CorruptedDriveState(_)))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(paid_out(&drive, &contract, platform_version), u128::MAX);
 }
 
 /// The pot's credits alone: the read of a claim of a holding, which has no use for the pot's
@@ -675,6 +762,123 @@ fn should_prove_and_verify_a_holding_and_its_absence() {
         platform_version,
     )
     .is_err());
+}
+
+/// The proof of `claimant`'s claim of `pot` of `contract`, as a node at `platform_version`
+/// makes it, beside the proof of `expected`.
+fn claim_proof_and_proof_of(
+    drive: &Drive,
+    contract: &DataContract,
+    claimant: Identifier,
+    pot: ContractFeePot,
+    expected: &PathQuery,
+    platform_version: &PlatformVersion,
+) -> (Vec<u8>, Vec<u8>) {
+    let claim: StateTransition = ContractFeeClaimTransition::V0(ContractFeeClaimTransitionV0 {
+        owner_id: claimant,
+        data_contract_id: contract.id(),
+        identity_contract_nonce: 1,
+        pot,
+        ..Default::default()
+    })
+    .into();
+    let proof = drive
+        .prove_state_transition(&claim, None, platform_version)
+        .expect("expected to prove the claim")
+        .into_data()
+        .expect("expected proof bytes");
+    let expected = drive
+        .grove_get_proved_path_query(expected, None, &mut vec![], &platform_version.drive)
+        .expect("expected to prove the query");
+    (proof, expected)
+}
+
+/// The pot, its last claim and the balances of `identities`: what the proof of a claim was of
+/// before fee shares, and still is for a moderators pot.
+fn pot_and_balances_query(
+    contract: &DataContract,
+    pot: ContractFeePot,
+    identities: &[Identifier],
+    platform_version: &PlatformVersion,
+) -> PathQuery {
+    let grove_version = &platform_version.drive.grove_version;
+    let pot_query =
+        Drive::contract_fee_pots_query(contract.id().to_buffer(), &[pot], grove_version)
+            .expect("expected the pot query");
+    let identities: Vec<[u8; 32]> = identities.iter().map(|id| id.to_buffer()).collect();
+    let balances_query = Drive::balances_for_identity_ids_query(&identities);
+    PathQuery::merge(vec![&pot_query, &balances_query], grove_version)
+        .expect("expected to merge the queries")
+}
+
+/// A node at protocol version 15 proves the claim of an owner pot as it always did, byte for
+/// byte: the pot, its last claim and the balance of the recipient the contract names. From
+/// protocol version 16 the proof is of one set of keys that follow from the transition alone,
+/// whether the contract declares fee shares or not. A moderators pot is proved as before.
+#[test]
+fn should_prove_an_owner_pot_claim_as_before_at_protocol_version_15_and_as_one_set_of_keys_after() {
+    // Protocol version 15: the owner claims, and a stranger does.
+    let before = PlatformVersion::get(15).expect("expected protocol version 15");
+    let drive = setup_drive_with_initial_state_structure(Some(before));
+    let contract = get_data_contract_fixture(Some(holder(0x40)), 0, before.protocol_version)
+        .data_contract_owned();
+    store(&drive, &contract, before);
+    run(&drive, vec![add_to_owner_pot(&contract, 900)], true, before).expect("expected a pot");
+    for claimant in [holder(0x40), holder(0x47)] {
+        let (proof, expected) = claim_proof_and_proof_of(
+            &drive,
+            &contract,
+            claimant,
+            ContractFeePot::Owner,
+            &pot_and_balances_query(&contract, ContractFeePot::Owner, &[claimant], before),
+            before,
+        );
+        assert_eq!(proof, expected);
+    }
+
+    // The newest version: the same five keys with fee shares and without, for the owner, a
+    // holder and a stranger.
+    let platform_version = fee_shares_version();
+    let (drive, with_fee_shares) = drive_with_contract(platform_version);
+    let mut without_fee_shares = contract_owned_by(0x50, platform_version);
+    without_fee_shares.set_id(holder(0x51));
+    without_fee_shares.set_config(without_fee_shares.config().clone().with_fee_shares(None));
+    store(&drive, &without_fee_shares, platform_version);
+    for contract in [&with_fee_shares, &without_fee_shares] {
+        for claimant in [contract.owner_id(), holder(0x41), holder(0x47)] {
+            let (proof, expected) = claim_proof_and_proof_of(
+                &drive,
+                contract,
+                claimant,
+                ContractFeePot::Owner,
+                &Drive::contract_owner_pot_claim_query(
+                    contract.id().to_buffer(),
+                    claimant.to_buffer(),
+                    &platform_version.drive.grove_version,
+                )
+                .expect("expected the claim query"),
+                platform_version,
+            );
+            assert_eq!(proof, expected);
+        }
+
+        // A moderators pot is nobody's holding: its claim is proved as before, with the
+        // balance of the claimant the contract does not name.
+        let (proof, expected) = claim_proof_and_proof_of(
+            &drive,
+            contract,
+            holder(0x47),
+            ContractFeePot::Moderators,
+            &pot_and_balances_query(
+                contract,
+                ContractFeePot::Moderators,
+                &[holder(0x47)],
+                platform_version,
+            ),
+            platform_version,
+        );
+        assert_eq!(proof, expected);
+    }
 }
 
 /// The standalone verifier refuses a V0 proof envelope itself, on both ways it reads a proof:
