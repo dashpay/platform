@@ -7327,7 +7327,6 @@ fn sent_requests_query(sender: &Identity) -> dash_sdk::platform::DocumentQuery {
     sent_requests_query_on(Arc::new(contract), sender)
 }
 
-#[cfg(feature = "shielded")]
 fn sent_requests_query_on(
     contract: Arc<DataContract>,
     sender: &Identity,
