@@ -173,6 +173,16 @@ final class WalletManagerStore: ObservableObject {
     /// of each network; lookup is O(1).
     private var managers: [Network: PlatformWalletManager] = [:]
 
+    /// Whether the app is in the background, for managers made meanwhile.
+    private var p2pqkhSearchesInBackground = false
+
+    /// Stop the searches for post-quantum addresses of every network's
+    /// manager while the app is in the background.
+    func setP2pqkhSearchesInBackground(_ inBackground: Bool) {
+        p2pqkhSearchesInBackground = inBackground
+        managers.values.forEach { $0.p2pqkhDiscoveryCoordinator.setInBackground(inBackground) }
+    }
+
     /// SDK the cached manager was configured against.
     /// Used in `activate()` to detect a stale cache when `AppState`
     /// rebuilds the SDK (network switch / `platformDAPIAddresses` or
@@ -456,6 +466,7 @@ final class WalletManagerStore: ObservableObject {
         // store path.
         configureShieldedStore(manager, network: network)
         restoreWallets(into: manager, network: network)
+        manager.p2pqkhDiscoveryCoordinator.setInBackground(p2pqkhSearchesInBackground)
         managers[network] = manager
         managerSdks[network] = sdk
         if becomesActive || networkWithLostActiveManager != network {
