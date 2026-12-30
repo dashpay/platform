@@ -280,7 +280,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             ShieldedSpendPlan(
                 kind: kind, coreFeePerByte: kind == .withdrawal ? 1 : 0, amount: 1,
                 recipientAmount: 1, fee: 2, totalInput: 3, totalDebited: 3, noteCount: 1,
-                digest: Data(repeating: 9, count: 32))
+                digest: Data(repeating: 9, count: 32), nullifiers: [Data(repeating: 1, count: 32)])
         }
         return [
             Spend(wrapper: "shieldedPlanSpend", native: "planSpend") { m in
