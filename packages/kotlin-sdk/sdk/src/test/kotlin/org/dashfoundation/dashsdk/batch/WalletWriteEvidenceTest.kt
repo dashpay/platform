@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -89,7 +90,10 @@ class WalletWriteEvidenceTest {
         )
     }
 
-    /** Every name `platform_wallet::WriteStep::name` writes today is known, and reads back as written. */
+    /**
+     * Every step name of the identity credit writes, the ones this SDK hands evidence out for, is
+     * known and reads back as written. The wallet's other steps are not: see the next test.
+     */
     @Test
     fun should_know_every_step_the_wallet_names() {
         for (name in listOf(
@@ -105,6 +109,27 @@ class WalletWriteEvidenceTest {
             assertFalse("$name is known", step is WriteStep.Other)
             assertEquals(name, step.name)
             assertSame(step, WriteStep.named(name))
+        }
+    }
+
+    /**
+     * The steps of the wallet writes Kotlin does not bridge evidence for yet (documents, tokens,
+     * data contracts, the contract fee claim, the app transition) and the steps a later wallet
+     * adds are kept as written, with their wait read: [WriteStep.Other] is an ordinary result.
+     */
+    @Test
+    fun should_keep_the_steps_of_writes_this_sdk_does_not_bridge_yet() {
+        for (name in listOf(
+            "document_create",
+            "token_mint",
+            "data_contract_update",
+            "contract_fee_claim",
+            "app_transition",
+        )) {
+            assertEquals(
+                StepEvidence(WriteStep.Other(name), StepWait.Waited(evidence)),
+                BatchJson.walletWriteEvidence(steps(waited.replace("identity_top_up", name))).steps.single(),
+            )
         }
     }
 
@@ -224,18 +249,49 @@ class WalletWriteEvidenceTest {
         val unexpected = { what: String, cause: Throwable ->
             throw AssertionError("no failure is made of the evidence: $what", cause)
         }
-        val unreadable = walletWriteResult(7L, arrayOf("{}"), unexpected)
+        val unreadable = walletWriteResult(arrayOf("{}"), unexpected) { 7L }
         assertEquals(7L, unreadable.value)
         assertTrue(unreadable.evidence is WalletWriteEvidenceResult.Unreadable)
 
         assertEquals(
             WalletWriteResult(7L, WalletWriteEvidenceResult.NotWritten),
-            walletWriteResult(7L, arrayOf<String?>(null), unexpected),
+            walletWriteResult(arrayOf<String?>(null), unexpected) { 7L },
         )
         assertEquals(
             WalletWriteResult(7L, WalletWriteEvidenceResult.Available(WalletWriteEvidence(listOf(StepEvidence(WriteStep.IdentityTopUp, StepWait.Waited(evidence)))))),
-            walletWriteResult(7L, arrayOf<String?>(steps(waited)), unexpected),
+            walletWriteResult(arrayOf<String?>(steps(waited)), unexpected) { 7L },
         )
+    }
+
+    /**
+     * A failure to build the result after the write went through (here the value itself, standing
+     * for a balance the heap cannot box) is read inside the hand-back guard and carries its class.
+     */
+    @Test
+    fun should_build_the_value_inside_the_hand_back_guard() {
+        val classed = IllegalStateException("handed back")
+        val thrown = runCatching {
+            walletWriteResult(arrayOf<String?>(null), { _, _ -> throw classed }) { throw OutOfMemoryError("heap") }
+        }.exceptionOrNull()
+        assertSame(classed, thrown)
+    }
+
+    /** A registration's identity id is compared and hashed by content, as Swift's `Data` is. */
+    @Test
+    fun should_compare_results_by_the_content_of_an_array_value() {
+        val first = WalletWriteResult(ByteArray(32) { 8 }, WalletWriteEvidenceResult.NotWritten)
+        val same = WalletWriteResult(ByteArray(32) { 8 }, WalletWriteEvidenceResult.NotWritten)
+        val other = WalletWriteResult(ByteArray(32) { 9 }, WalletWriteEvidenceResult.NotWritten)
+
+        assertEquals(first, same)
+        assertEquals(first.hashCode(), same.hashCode())
+        assertNotEquals(first, other)
+        assertNotEquals(first, WalletWriteResult(ByteArray(32) { 8 }, WalletWriteEvidenceResult.Unreadable("x")))
+        assertEquals(WalletWriteResult(7L, WalletWriteEvidenceResult.NotWritten), WalletWriteResult(7L, WalletWriteEvidenceResult.NotWritten))
+        val (value, read) = first
+        assertSame(first.value, value)
+        assertEquals(WalletWriteEvidenceResult.NotWritten, read)
+        assertTrue(first.toString(), first.toString().startsWith("WalletWriteResult(value=[8, 8,"))
     }
 
     /** Rust's `WriteEvidence::wait_of`: the first step of a name that this call waited for. */

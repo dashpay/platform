@@ -1,6 +1,12 @@
 package org.dashfoundation.dashsdk.credits
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.dashfoundation.dashsdk.batch.BlockingNative
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.resultReachingACancelledCaller
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures.Flag
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures.Slot
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures.cases
@@ -10,6 +16,7 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
+import org.dashfoundation.dashsdk.wallet.TeardownGate
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -231,6 +238,71 @@ class IdentityCreditsWaitResultTest {
         assertEquals(plain::class, withEvidence::class)
         assertEquals(PaymentDelivery.MAYBE_SENT, withEvidence.delivery)
         assertEquals(plain.message, withEvidence.message)
+    }
+
+    /**
+     * The native write cannot observe cancellation, so it can finish after its caller was
+     * cancelled: the twins and the plain forms they share a body with still hand the completed
+     * result back, and the credits are not moved a second time by a retry. With and without a
+     * teardown gate.
+     */
+    @Test
+    fun `a cancelled caller still receives a completed transfer and its evidence`() {
+        for (gate in listOf(TeardownGate(), null)) {
+            val twin = BlockingNative()
+            val evidence = resultReachingACancelledCaller(twin) {
+                IdentityCredits(
+                    gate = gate,
+                    transferNative = CreditTransferNativeCall { _, _, _, _, _, wanted ->
+                        twin.block()
+                        if (wanted) WalletWriteEvidenceFixtures.PROVED_LATER else null
+                    },
+                ).transferWithWaitResult(1, id, id, 10, 2)
+            }
+            assertEquals(WalletWriteEvidenceFixtures.provedLater, evidence)
+
+            val plain = BlockingNative()
+            assertEquals(
+                Unit,
+                resultReachingACancelledCaller(plain) {
+                    IdentityCredits(
+                        gate = gate,
+                        transferNative = CreditTransferNativeCall { _, _, _, _, _, _ -> plain.block(); null },
+                    ).transfer(1, id, id, 10, 2)
+                },
+            )
+            gate?.let { runBlocking { withTimeout(5_000) { it.closeAndAwait() } } }
+        }
+    }
+
+    @Test
+    fun `a cancelled caller still receives a completed top-up's balance and evidence`() {
+        for (gate in listOf(TeardownGate(), null)) {
+            val twin = BlockingNative()
+            val result = resultReachingACancelledCaller(twin) {
+                IdentityCredits(
+                    gate = gate,
+                    coreTopUpNative = CoreTopUpNativeCall { _, _, _, _, _, out ->
+                        twin.block()
+                        out?.set(0, WalletWriteEvidenceFixtures.PROVED_LATER)
+                        100L
+                    },
+                ).topUpFromCoreWithWaitResult(1, id, 50_000, 0, 3)
+            }
+            assertEquals(WalletWriteResult(100L, WalletWriteEvidenceFixtures.provedLater), result)
+
+            val plain = BlockingNative()
+            assertEquals(
+                100L,
+                resultReachingACancelledCaller(plain) {
+                    IdentityCredits(
+                        gate = gate,
+                        coreTopUpNative = CoreTopUpNativeCall { _, _, _, _, _, _ -> plain.block(); 100L },
+                    ).topUpFromCore(1, id, 50_000, 0, 3)
+                },
+            )
+            gate?.let { runBlocking { withTimeout(5_000) { it.closeAndAwait() } } }
+        }
     }
 
     private val topUpLock = TrackedAssetLock(

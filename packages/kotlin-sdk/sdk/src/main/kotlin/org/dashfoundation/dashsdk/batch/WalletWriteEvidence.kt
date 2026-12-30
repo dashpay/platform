@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.batch
 
+import java.util.Arrays
+import java.util.Objects
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -40,8 +42,28 @@ data class WalletWriteEvidence(val steps: List<StepEvidence>) {
  * wallet's pending operation
  * ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations]) before running
  * the write again.
+ *
+ * Two results are equal when their evidence is and their values are by content: a [value]
+ * that is an array (a registration's `ByteArray` identity id) is compared and hashed by its
+ * elements, as Swift's `Data` is, never by reference.
  */
-data class WalletWriteResult<out T>(val value: T, val evidence: WalletWriteEvidenceResult)
+class WalletWriteResult<out T>(val value: T, val evidence: WalletWriteEvidenceResult) {
+    operator fun component1(): T = value
+
+    operator fun component2(): WalletWriteEvidenceResult = evidence
+
+    override fun equals(other: Any?): Boolean =
+        other is WalletWriteResult<*> &&
+            Objects.deepEquals(value, other.value) &&
+            evidence == other.evidence
+
+    override fun hashCode(): Int = 31 * Arrays.deepHashCode(arrayOf<Any?>(value)) + evidence.hashCode()
+
+    override fun toString(): String {
+        val shown = Arrays.deepToString(arrayOf<Any?>(value)).removeSurrounding("[", "]")
+        return "WalletWriteResult(value=$shown, evidence=$evidence)"
+    }
+}
 
 /**
  * What a successful wallet write's `...WithWaitResult` call handed back of its evidence: the
@@ -80,6 +102,12 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * (`platform_wallet::WriteStep::name`). A step is named for what its transition does in the
  * write, so two transitions of one kind in the same write have different names. A name this
  * SDK version does not know is [Other], kept as it was written.
+ *
+ * This SDK knows the seven steps of the identity credit writes, the wallet writes it hands
+ * evidence out for. The wallet names more: its document, token, data contract, contract fee
+ * claim and app transition writes have steps of their own (30 names in all), which read as
+ * [Other] here until Kotlin bridges those writes' evidence. [Other] is an ordinary result,
+ * not an error: the step's wait or reason is read in full beside it.
  */
 sealed interface WriteStep {
     /** The step's name as Rust wrote it. */

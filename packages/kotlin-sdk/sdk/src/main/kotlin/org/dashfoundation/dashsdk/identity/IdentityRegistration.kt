@@ -178,6 +178,13 @@ internal fun interface RegisterFromAccountAddressesNativeCall {
  * wallet's pending operation
  * ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
  * before registering again.
+ *
+ * The native call cannot observe cancellation, so a registration can complete
+ * after its caller was cancelled. Each registration with a twin, plain form
+ * and twin alike, then still returns the identity id to the immediate caller
+ * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]);
+ * the calling coroutine stays cancelled, so record the id before suspending
+ * again.
  */
 class IdentityRegistration internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
@@ -331,7 +338,7 @@ class IdentityRegistration internal constructor(
         keys: RegistrationKeySet,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
         resumeRegistration(walletHandle, lock, identityIndex, keys, signerHandle, coreSignerHandle, null)
     }
 
@@ -349,13 +356,10 @@ class IdentityRegistration internal constructor(
         keys: RegistrationKeySet,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): WalletWriteResult<ByteArray> = gate.op {
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(
-            resumeRegistration(walletHandle, lock, identityIndex, keys, signerHandle, coreSignerHandle, out),
-            out,
-            handbackFailure,
-        )
+        val identityId = resumeRegistration(walletHandle, lock, identityIndex, keys, signerHandle, coreSignerHandle, out)
+        walletWriteResult(out, handbackFailure) { identityId }
     }
 
     private fun resumeRegistration(
@@ -429,7 +433,7 @@ class IdentityRegistration internal constructor(
         keys: RegistrationKeySet,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
         reclaimAsNewIdentity(
             walletHandle, outPointTxid, outPointVout, identityIndex, keys, signerHandle, coreSignerHandle, null,
         )
@@ -450,15 +454,12 @@ class IdentityRegistration internal constructor(
         keys: RegistrationKeySet,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): WalletWriteResult<ByteArray> = gate.op {
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(
-            reclaimAsNewIdentity(
-                walletHandle, outPointTxid, outPointVout, identityIndex, keys, signerHandle, coreSignerHandle, out,
-            ),
-            out,
-            handbackFailure,
+        val identityId = reclaimAsNewIdentity(
+            walletHandle, outPointTxid, outPointVout, identityIndex, keys, signerHandle, coreSignerHandle, out,
         )
+        walletWriteResult(out, handbackFailure) { identityId }
     }
 
     private fun reclaimAsNewIdentity(
@@ -1015,7 +1016,7 @@ class IdentityRegistration internal constructor(
         keys: List<IdentityPubkey>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
         registerFunded(walletHandle, amountDuffs, accountIndex, identityIndex, keys, signerHandle, coreSignerHandle, null)
     }
 
@@ -1033,13 +1034,11 @@ class IdentityRegistration internal constructor(
         keys: List<IdentityPubkey>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): WalletWriteResult<ByteArray> = gate.op {
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(
-            registerFunded(walletHandle, amountDuffs, accountIndex, identityIndex, keys, signerHandle, coreSignerHandle, out),
-            out,
-            handbackFailure,
-        )
+        val identityId =
+            registerFunded(walletHandle, amountDuffs, accountIndex, identityIndex, keys, signerHandle, coreSignerHandle, out)
+        walletWriteResult(out, handbackFailure) { identityId }
     }
 
     private fun registerFunded(
@@ -1202,11 +1201,8 @@ class IdentityRegistration internal constructor(
         amountCredits: Long,
     ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(
-            registerFromAccount(walletHandle, identityIndex, keys, accountIndex, amountCredits, out),
-            out,
-            handbackFailure,
-        )
+        val identityId = registerFromAccount(walletHandle, identityIndex, keys, accountIndex, amountCredits, out)
+        walletWriteResult(out, handbackFailure) { identityId }
     }
 
     private fun registerFromAccount(

@@ -1,9 +1,16 @@
 package org.dashfoundation.dashsdk.identity
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.dashfoundation.dashsdk.batch.BlockingNative
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.resultReachingACancelledCaller
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures.Slot
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures.cases
 import org.dashfoundation.dashsdk.ffi.IdentityRegistrationNativeResult
+import org.dashfoundation.dashsdk.wallet.TeardownGate
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -92,6 +99,44 @@ class IdentityRegistrationWaitResultTest {
             assertArrayEquals(identityId, result.value)
             case.expect(result.evidence)
             slot.assertPlainThenAsked()
+        }
+    }
+
+    /**
+     * A registration that completes after its caller was cancelled still hands back the new
+     * identity's id and the evidence, in the twin and in the plain form, so the caller does not
+     * register again. With and without a teardown gate.
+     */
+    @Test
+    fun `a cancelled caller still receives a completed registration's id and evidence`() {
+        for (gate in listOf(TeardownGate(), null)) {
+            val twin = BlockingNative()
+            val result = resultReachingACancelledCaller(twin) {
+                IdentityRegistration(
+                    gate = gate,
+                    registerWithFundingNative = RegisterWithFundingNativeCall { _, _, _, _, _, _, _, out ->
+                        twin.block()
+                        out?.set(0, WalletWriteEvidenceFixtures.PROVED_LATER)
+                        identityId.copyOf()
+                    },
+                ).registerWithWalletFundingWithWaitResult(1, 50_000, 0, 7, listOf(key()), 2, 3)
+            }
+            assertEquals(WalletWriteResult(identityId, WalletWriteEvidenceFixtures.provedLater), result)
+
+            val plain = BlockingNative()
+            assertArrayEquals(
+                identityId,
+                resultReachingACancelledCaller(plain) {
+                    IdentityRegistration(
+                        gate = gate,
+                        registerWithFundingNative = RegisterWithFundingNativeCall { _, _, _, _, _, _, _, _ ->
+                            plain.block()
+                            identityId.copyOf()
+                        },
+                    ).registerWithWalletFunding(1, 50_000, 0, 7, listOf(key()), 2, 3)
+                },
+            )
+            gate?.let { runBlocking { withTimeout(5_000) { it.closeAndAwait() } } }
         }
     }
 

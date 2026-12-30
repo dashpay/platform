@@ -314,6 +314,13 @@ data class FundingInput(
  * and resolve the wallet's pending operation
  * ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
  * before running the write again.
+ *
+ * The native call cannot observe cancellation, so a write can complete after
+ * its caller was cancelled. Each write with a twin, plain form and twin alike,
+ * then still returns its result to the immediate caller
+ * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]),
+ * so a completed payment is never hidden; the calling coroutine stays
+ * cancelled, so record the result before suspending again.
  */
 class IdentityCredits internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
@@ -359,7 +366,7 @@ class IdentityCredits internal constructor(
         identityId: ByteArray,
         lock: TrackedAssetLock,
         coreSignerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
         resumeTopUp(walletHandle, identityId, lock, coreSignerHandle, waitResultOut = null)
     }
 
@@ -375,9 +382,10 @@ class IdentityCredits internal constructor(
         identityId: ByteArray,
         lock: TrackedAssetLock,
         coreSignerHandle: Long,
-    ): WalletWriteResult<Long> = gate.op {
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(resumeTopUp(walletHandle, identityId, lock, coreSignerHandle, out), out, handback)
+        val balance = resumeTopUp(walletHandle, identityId, lock, coreSignerHandle, out)
+        walletWriteResult(out, handback) { balance }
     }
 
     private fun resumeTopUp(
@@ -437,7 +445,7 @@ class IdentityCredits internal constructor(
         outPointTxid: ByteArray,
         outPointVout: Int,
         coreSignerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
         reclaimAsTopUp(walletHandle, identityId, outPointTxid, outPointVout, coreSignerHandle, waitResultOut = null)
     }
 
@@ -454,13 +462,10 @@ class IdentityCredits internal constructor(
         outPointTxid: ByteArray,
         outPointVout: Int,
         coreSignerHandle: Long,
-    ): WalletWriteResult<Long> = gate.op {
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(
-            reclaimAsTopUp(walletHandle, identityId, outPointTxid, outPointVout, coreSignerHandle, out),
-            out,
-            handback,
-        )
+        val balance = reclaimAsTopUp(walletHandle, identityId, outPointTxid, outPointVout, coreSignerHandle, out)
+        walletWriteResult(out, handback) { balance }
     }
 
     private fun reclaimAsTopUp(
@@ -501,7 +506,7 @@ class IdentityCredits internal constructor(
         toIdentityId: ByteArray,
         amount: Long,
         signerHandle: Long,
-    ): Unit = gate.op {
+    ): Unit = gate.opReturningCompletedResult {
         sendTransfer(walletHandle, fromIdentityId, toIdentityId, amount, signerHandle, wantWaitResult = false)
     }
 
@@ -521,7 +526,7 @@ class IdentityCredits internal constructor(
         toIdentityId: ByteArray,
         amount: Long,
         signerHandle: Long,
-    ): WalletWriteEvidenceResult = gate.op {
+    ): WalletWriteEvidenceResult = gate.opReturningCompletedResult {
         walletWriteEvidenceResult(
             sendTransfer(walletHandle, fromIdentityId, toIdentityId, amount, signerHandle, wantWaitResult = true),
             handback,
@@ -562,7 +567,7 @@ class IdentityCredits internal constructor(
         amount: Long,
         toAddress: String,
         signerHandle: Long,
-    ): Unit = gate.op {
+    ): Unit = gate.opReturningCompletedResult {
         sendWithdrawal(walletHandle, identityId, amount, toAddress, signerHandle, wantWaitResult = false)
     }
 
@@ -579,7 +584,7 @@ class IdentityCredits internal constructor(
         amount: Long,
         toAddress: String,
         signerHandle: Long,
-    ): WalletWriteEvidenceResult = gate.op {
+    ): WalletWriteEvidenceResult = gate.opReturningCompletedResult {
         walletWriteEvidenceResult(
             sendWithdrawal(walletHandle, identityId, amount, toAddress, signerHandle, wantWaitResult = true),
             handback,
@@ -667,7 +672,7 @@ class IdentityCredits internal constructor(
         val balance = mapNativeErrors {
             addressTopUpNative.call(walletHandle, identityId, FundingInput.encode(inputs), signerHandle, out)
         }
-        walletWriteResult(balance, out, handback)
+        walletWriteResult(out, handback) { balance }
     }
 
     /**
@@ -720,7 +725,7 @@ class IdentityCredits internal constructor(
         val out = waitResultSlot()
         val balance =
             topUpFromAccountAddresses(walletHandle, identityId, accountIndex, amountCredits, feeReserveCredits, out)
-        walletWriteResult(balance, out, handback)
+        walletWriteResult(out, handback) { balance }
     }
 
     private fun topUpFromAccountAddresses(
@@ -874,7 +879,7 @@ class IdentityCredits internal constructor(
                 out,
             )
         }
-        walletWriteResult(balance, out, handback)
+        walletWriteResult(out, handback) { balance }
     }
 
     /**
@@ -893,7 +898,7 @@ class IdentityCredits internal constructor(
         amountDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
         topUpWithNewLock(walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, waitResultOut = null)
     }
 
@@ -910,13 +915,10 @@ class IdentityCredits internal constructor(
         amountDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
-    ): WalletWriteResult<Long> = gate.op {
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(
-            topUpWithNewLock(walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, out),
-            out,
-            handback,
-        )
+        val balance = topUpWithNewLock(walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, out)
+        walletWriteResult(out, handback) { balance }
     }
 
     private fun topUpWithNewLock(
@@ -1139,7 +1141,8 @@ class IdentityCredits internal constructor(
         coreSignerHandle: Long,
     ): WalletWriteResult<IdentityTopUpResult> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        walletWriteResult(resumeToRecordedRecipient(walletHandle, lock, coreSignerHandle, out), out, handback)
+        val paid = resumeToRecordedRecipient(walletHandle, lock, coreSignerHandle, out)
+        walletWriteResult(out, handback) { paid }
     }
 
     private fun resumeToRecordedRecipient(
