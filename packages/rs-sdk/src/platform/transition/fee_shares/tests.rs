@@ -539,7 +539,7 @@ async fn should_refuse_an_item_of_a_contract_that_does_not_exist_before_taking_a
         .await
         .expect_err("expected an item of a missing contract to be refused");
     assert!(
-        error.to_string().contains("does not exist"),
+        matches!(&error, Error::MissingDependency(what, named) if what == "data contract" && *named == format!("{missing}")),
         "expected the missing contract to be named, got {error:?}"
     );
     assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -952,7 +952,7 @@ async fn should_refuse_a_batch_with_an_item_of_a_contract_that_does_not_exist() 
         panic!("expected a batch with an item of a missing contract to be refused");
     };
     assert!(
-        error.to_string().contains("does not exist"),
+        matches!(&error, BatchError::Sdk(sdk) if matches!(sdk.as_ref(), Error::MissingDependency(what, named) if what == "data contract" && *named == format!("{missing}"))),
         "expected the missing contract to be named, got {error:?}"
     );
     assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
