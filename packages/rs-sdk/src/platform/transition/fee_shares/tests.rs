@@ -784,6 +784,39 @@ async fn should_number_fee_share_items_of_a_batch_of_several_in_wire_order() {
     );
 }
 
+/// A batch of several is given its fee share items already built, which takes no contract.
+/// The contract of each is resolved all the same before a nonce is reserved: one that does
+/// not exist ends the build, and nothing is signed.
+#[tokio::test]
+async fn should_refuse_a_batch_with_an_item_of_a_contract_that_does_not_exist() {
+    let key = critical_key();
+    let signer = CountingSigner::default();
+    let missing = id([0x77; 32]);
+    let mut sdk = sdk_with_nonce(4).await;
+    sdk.mock()
+        .expect_fetch(missing, None as Option<DataContract>)
+        .await
+        .expect("expected the missing contract's fetch to be mocked");
+    let of_a_missing_contract =
+        FeeShareTransferTransitionBuilder::new(missing, id(SIGNER), id(OTHER), 1).item(0);
+
+    let result = BatchBuilder::new(id(SIGNER), u64::MAX)
+        .with_item(BatchItem::Share(transfer().item(0)))
+        .with_item(BatchItem::Share(of_a_missing_contract))
+        .with_verified_max_witness_bytes(0)
+        .build(&sdk, &key, &signer, None)
+        .await;
+
+    let Err(error) = result else {
+        panic!("expected a batch with an item of a missing contract to be refused");
+    };
+    assert!(
+        error.to_string().contains("does not exist"),
+        "expected the missing contract to be named, got {error:?}"
+    );
+    assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 /// Bindings describe a batch by the inputs of its single-item calls: the fee share items are
 /// resolved into the items the builders make, with the price of a purchase as it was given.
 #[tokio::test]
