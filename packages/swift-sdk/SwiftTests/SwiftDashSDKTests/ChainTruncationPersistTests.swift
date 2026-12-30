@@ -1242,31 +1242,34 @@ final class ChainTruncationPersistTests: XCTestCase {
     /// tagged with this one, another wallet's block would spend the coin when it
     /// is mined again.
     func testShouldLeaveAClaimOnAGoneCoinToAWalletThatRecordedItsSpender() throws {
-        for (parts, owner, spent) in [([walletB], walletB, false), ([walletA, walletB], walletA, true)] {
+        for (mine, other, shared) in [
+            (walletA, walletB, false), (walletA, walletB, true), (walletB, walletA, true),
+        ] {
+            let parts = shared ? [mine, other] : [other]
             let store = try open()
             try seed(store) { seed in
                 seed.wallet(walletA, synced: above)
                 seed.wallet(walletB, synced: above)
-                seed.transaction(txid(0x01), height: above, of: [walletA])
+                seed.transaction(txid(0x01), height: above, of: [mine])
                 // In a block the fork keeps for a wallet that recorded it.
                 seed.transaction(txid(0x02), height: fork, spends: [outpoint(0x01)], of: parts)
-                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02), isSpent: spent)
-                seed.coin(txid(0x02), 1, of: walletB)
+                seed.coin(txid(0x01), of: mine, spentBy: txid(0x02), isSpent: shared)
+                seed.coin(txid(0x02), 1, of: other)
             }
 
-            follow(store, Fork(height: fork, txids: [txid(0x01)]), wallet: walletA)
+            follow(store, Fork(height: fork, txids: [txid(0x01)]), wallet: mine)
 
             XCTAssertNil(try coin(store, 0x01))
             XCTAssertEqual(
-                try store.context.fetch(FetchDescriptor<PersistentPendingInput>()).map(\.walletId), [owner]
+                try store.context.fetch(FetchDescriptor<PersistentPendingInput>()).map(\.walletId), [shared ? mine : other]
             )
 
-            self.store(store, wallet: walletA, 0x01, context: 2, height: above + 1)
-            XCTAssertEqual(try coin(store, 0x01)?.isSpent, spent, "\(parts.count) wallets")
+            self.store(store, wallet: mine, 0x01, context: 2, height: above + 1)
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, shared, "\(parts.count) wallets")
 
             // Its own record settles it either way.
             self.store(
-                store, wallet: walletA, 0x02, context: 2, height: above + 1, spends: [outpoint(0x01)],
+                store, wallet: mine, 0x02, context: 2, height: above + 1, spends: [outpoint(0x01)],
                 coin: false
             )
             XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
