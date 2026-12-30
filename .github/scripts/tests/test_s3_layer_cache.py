@@ -49,5 +49,5 @@ class LayerCacheTests(unittest.TestCase):
         build = action.split('    - name: Build and push Docker image', 1)[1]
         self.assertNotIn('continue-on-error', build)
         self.assertNotIn('ignore-error', build)
-        self.assertIn('cache-to: ${{ steps.layer_cache_settings.outputs.cache_to }}', build)
+        self.assertIn('steps.layer_cache_settings.outputs.cache_to', build)
         self.assertIn('name-canonical=true,push=true', build)

@@ -383,6 +383,12 @@ RUN --mount=type=secret,id=AWS \
     --no-track \
     --no-confirm
 
+# Debug information level of `dev` builds; empty keeps the default of the profile
+ARG CARGO_PROFILE_DEV_DEBUG
+RUN if [ -n "${CARGO_PROFILE_DEV_DEBUG}" ]; then \
+    echo "export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG}" >> /root/env; \
+    fi
+
 #
 # Rust build planner to speed up builds
 #
@@ -785,8 +791,8 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     yarn install --inline-builds && \
     cp -R /platform/.yarn/unplugged /tmp/ && \
     export SKIP_GRPC_PROTO_BUILD=1 && \
-    # Build JS Dash SDK and dependencies
-    yarn run ultra -r --filter '+dash' --build && \
+    # Build the packages dashmate depends on
+    yarn run ultra -r --filter '+@dashevo/wallet-lib' --build && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
     # Remove target directory to save space
     rm -rf target

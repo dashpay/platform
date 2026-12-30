@@ -58,6 +58,9 @@ inputs:
   cache_secret_access_key:
     description: Secret access key for s3 cache
     required: true
+  save_layer_cache:
+    description: "Upload the layers this build made to the layer cache"
+    default: "true"
   cache_to_name:
     description: "Save cache to name manifest (should be used only on default branch)"
     default: "false"
@@ -235,5 +238,5 @@ runs:
           ${{ inputs.build_args }}
           ${{ steps.sccache.outputs.env_vars }}
         cache-from: ${{ steps.layer_cache_settings.outputs.cache_from }}
-        cache-to: ${{ steps.layer_cache_settings.outputs.cache_to }}
+        cache-to: ${{ inputs.save_layer_cache == 'true' && steps.layer_cache_settings.outputs.cache_to || '' }}
         outputs: type=image,name=${{ inputs.image_org }}/${{ inputs.image_name }},push-by-digest=${{ inputs.push_tags != 'true' }},name-canonical=true,push=true
