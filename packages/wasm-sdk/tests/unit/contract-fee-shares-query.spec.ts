@@ -2,8 +2,9 @@
  * `getContractFeeShareHolding`, `getContractFeeShareHolders`, `getContractFeeShareOffers` and
  * `getContractFeeShareOffer`: which queries each takes, and which it refuses before sending
  * anything. Nodes serve them from protocol version 16, so the SDK asks the network for its
- * version before it sends one: a query that was taken shows as that question. The requests and the answers are checked in Rust, by the mock tests of
- * `dash-sdk` and by `packages/rs-drive-abci/tests/contract_fee_shares_proof.rs`.
+ * version before it sends one: a query that was taken shows as that question. The requests and
+ * the answers are checked in Rust, by the mock tests of `dash-sdk` and by
+ * `packages/rs-drive-abci/tests/contract_fee_shares_proof.rs`.
  */
 import { expect } from './helpers/chai.ts';
 import init, * as sdk from '../../dist/sdk.compressed.js';
