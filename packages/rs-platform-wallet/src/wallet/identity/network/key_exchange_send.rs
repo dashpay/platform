@@ -101,7 +101,8 @@ use {
         KeyExchangeError, KeyExchangeProvedAt, KeyExchangeRecipientKeyRead,
         KeyExchangeSigningCutOff, ProvedKey,
     },
-    dash_sdk::platform::{Fetch, FetchMany, IdentityKeysQuery},
+    dash_sdk::platform::types::identity_with_keys::fetch_large_identity,
+    dash_sdk::platform::{FetchMany, IdentityKeysQuery},
     dpp::dashcore::key::rand::rngs::StdRng,
     dpp::dashcore::key::rand::SeedableRng,
     dpp::identity::accessors::IdentityGettersV0,
@@ -312,7 +313,7 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
         &self,
         id: Identifier,
     ) -> Result<(Option<Identity>, BlockTime), PlatformWalletError> {
-        let (identity, metadata) = Identity::fetch_with_metadata(self, id, None).await?;
+        let (identity, metadata) = fetch_large_identity(self, id, None).await?;
         Ok((identity, BlockTime::from(metadata)))
     }
 

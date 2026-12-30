@@ -58,7 +58,7 @@ pub struct P2pqkhBalanceFFI {
     pub unproven_addresses: u64,
 }
 
-fn key_type_of(key_type: u8) -> Result<KeyType, PlatformWalletFFIResult> {
+pub(super) fn key_type_of(key_type: u8) -> Result<KeyType, PlatformWalletFFIResult> {
     KeyType::try_from(key_type).map_err(|_| {
         PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,

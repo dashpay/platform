@@ -49,6 +49,7 @@ jobs:
           persist-credentials: false
           # The merge and its parents suffice for both the version diff and
           # the list of changed paths, including those outside the checkout.
+          # The event's base.sha can be an older commit that is missing here.
           fetch-depth: 2
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -59,7 +60,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: HEAD^1
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: python3 .github/scripts/ci-tier.py kotlin

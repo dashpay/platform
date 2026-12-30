@@ -3,7 +3,7 @@
 
 use dash_sdk::platform::dashpay::ROOT_OUTPUTS_ARE_ACTIVE;
 use dash_sdk::platform::key_exchange::{key_exchange_initiator_keys, key_exchange_recipient_keys};
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 #[cfg(feature = "shielded")]
@@ -341,15 +341,12 @@ impl IdentityWallet {
 
     async fn contact_identity(&self, contact_id: &Identifier) -> WalletResult<Identity> {
         // As a private request looks its recipient up: the route may turn out to be one
-        let (contact, _) = Identity::fetch_with_metadata(
-            &self.core.sdk,
-            *contact_id,
-            Some(PRIVATE_RECIPIENT_LOOKUP),
-        )
-        .await
-        .map_err(PlatformWalletError::identity_failure(
-            "Failed to fetch the contact's identity",
-        ))?;
+        let (contact, _) =
+            fetch_large_identity(&self.core.sdk, *contact_id, Some(PRIVATE_RECIPIENT_LOOKUP))
+                .await
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to fetch the contact's identity",
+                ))?;
         contact.ok_or(PlatformWalletError::IdentityNotFound(*contact_id))
     }
 }

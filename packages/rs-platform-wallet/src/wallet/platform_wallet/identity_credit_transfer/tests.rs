@@ -24,6 +24,8 @@ use crate::wallet::identity::network::{
     signed_credit_transfer, signed_withdrawal, WaitedResult, UNADMITTED_SETTLE_TIME,
 };
 use crate::wallet::platform_wallet::identity_credit_spend::fixture::*;
+use crate::write_evidence::test_waits::{full_wait, waited_at};
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
 
 /// The nonce the first transition of [`Fixture`] signs.
 const FIRST_NONCE: u64 = NONCE_ON_PLATFORM + 1;
@@ -36,11 +38,10 @@ fn waited_for_transfer(fixture: &Fixture, protocol_version: u32) -> WaitedResult
             proved_identity(fixture.identity_id, Some(BALANCE_AFTER)),
             proved_identity(RECIPIENT, Some(AMOUNT)),
         ),
-        metadata: ResponseMetadata {
+        wait: waited_at(ResponseMetadata {
             protocol_version,
             ..Default::default()
-        },
-        receipt: None,
+        }),
     }
 }
 
@@ -248,6 +249,91 @@ async fn should_succeed_when_a_proved_block_holds_the_transfer() {
     assert!(fixture.wallet.open_operations().is_empty());
 }
 
+/// A transfer proved executed hands back what its result wait established, whole: the proof
+/// guarantee, the owner's balance, the metadata, the receipt and the state before its block.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_the_evidence_of_an_executed_transfers_wait() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+    let latest = PlatformVersion::latest().protocol_version;
+
+    // The receipt names the block the proved reads name, which the mock's balance read is at.
+    let waited = || {
+        let mut wait = full_wait(());
+        wait.receipt = Some(VerifiedTransactionReceipt {
+            block_height: 0,
+            code: 0,
+            gas_used: 123,
+        });
+        wait
+    };
+
+    let transferred = fixture
+        .transfer_with(
+            &ScriptedReads::in_block(0, 0),
+            Ok(WaitedResult {
+                wait: waited(),
+                ..waited_for_transfer(&fixture, latest)
+            }),
+        )
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(
+        transferred.evidence,
+        WriteEvidence::waited(WriteStep::IdentityCreditTransfer, waited())
+    );
+    assert!(transferred
+        .evidence
+        .wait_of(WriteStep::IdentityCreditTransfer)
+        .is_some_and(|wait| wait.verified_state_before_block().is_some()));
+    // What the write stores is what it stored before.
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// The result wait returned nothing verified, and a proved block shows the transfer executed:
+/// the call succeeds, and says that it holds no wait. It makes none up.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_an_executed_transfer_has_no_wait_when_its_wait_failed() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    let transferred = fixture
+        .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(
+        transferred.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreditTransfer,
+            AbsentWait::ProvedByLaterRead
+        )
+    );
+}
+
+/// A node that refuses the transfer as it arrives is not waited on. When a proved block shows
+/// that it executed all the same, the call succeeds and says that it holds no wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_an_executed_transfer_has_no_wait_when_its_node_refused_it() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    let transferred = fixture
+        .transfer_refused(&ScriptedReads::in_block(0, 0))
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(
+        transferred.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreditTransfer,
+            AbsentWait::ProvedByLaterRead
+        )
+    );
+}
+
 /// The result wait can bring the verified block result itself. It is all the proof there is to
 /// have: the transfer succeeds though no node answers another read of it.
 #[tokio::test(flavor = "multi_thread")]
@@ -256,18 +342,14 @@ async fn should_succeed_on_the_receipt_of_the_result_wait_when_no_node_answers_a
     fixture.expect_balance_on_platform().await;
     let latest = PlatformVersion::latest().protocol_version;
 
+    let mut waited = waited_for_transfer(&fixture, latest);
+    waited.wait.receipt = Some(VerifiedTransactionReceipt {
+        block_height: 0,
+        code: 0,
+        gas_used: 0,
+    });
     fixture
-        .transfer_with(
-            &ScriptedReads::unreachable(),
-            Ok(WaitedResult {
-                receipt: Some(VerifiedTransactionReceipt {
-                    block_height: 0,
-                    code: 0,
-                    gas_used: 0,
-                }),
-                ..waited_for_transfer(&fixture, latest)
-            }),
-        )
+        .transfer_with(&ScriptedReads::unreachable(), Ok(waited))
         .await
         .expect("the transfer executed");
 

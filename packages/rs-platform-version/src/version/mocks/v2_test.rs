@@ -191,6 +191,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         withdrawal_constants: DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V1,
         query: DriveAbciQueryVersions {
                         max_returned_elements: 100,
+            max_whole_identity_keys: None,
             response_metadata: 0,
             proofs_query: 0,
             asset_lock_outpoint_info: FeatureVersionBounds {

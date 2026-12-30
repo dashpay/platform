@@ -727,6 +727,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       no key follows.
 ///     - The earlier request versions are still accepted and still answered with the whole
 ///       identity, as a client that has not yet verified an answer of this version sends them.
+///       From this version they refuse an identity of more than `max_whole_identity_keys`
+///       (1,000) keys, with an error that names the requests above.
 ///
 /// 22. **A DashPay profile publishes a post-quantum Platform address**:
 ///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract
@@ -1390,6 +1392,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       has no entry until a write adds a tree to it; it also goes when a later window of
 ///       its grid expires. One stays when no write creates a tree in its grid again: a
 ///       delete, or any write that creates none, queues nothing.
+///     - When a document changes, its indexes over windows that expire see each other's
+///       operations, as its other indexes do (`update_document_for_contract_operations` 3,
+///       `DRIVE_VERSION_V11`). At protocol versions 14 and 15 only an index the document
+///       leaves sees them, which goes wrong where several indexes over the same windows share
+///       the properties that follow. A tree they share can stay behind empty until its window
+///       is removed, and a replace that changes a shared property and brings the document into
+///       an index that left it out (`skipIfAbsent`) can fail with an internal error, since one
+///       index removes a tree another one writes into.
 ///
 ///     No query can address an expired window at any of these versions, so what a client
 ///     reads does not change. What a write under such an index pays does.
@@ -1551,6 +1561,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
+    // changed in `drive` below: update_document_for_contract_operations 3 lets a changed document's
+    // indexes over windows that expire see each other's operations (note 58)
     consensus: ConsensusVersions {
         // changed: full consensus parameter commitment and segregated witness (note 48)
         tenderdash_consensus_version: 3,

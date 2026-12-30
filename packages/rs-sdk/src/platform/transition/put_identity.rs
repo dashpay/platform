@@ -5,12 +5,12 @@ use crate::platform::transition::broadcast::{
 };
 use crate::platform::transition::broadcast_identity::BroadcastRequestForNewIdentity;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
+use crate::platform::types::identity_with_keys::fetch_large_identity;
 use crate::{Error, Sdk};
 
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
-use crate::platform::Fetch;
 use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::dashcore::PrivateKey;
@@ -627,16 +627,18 @@ pub async fn identity_from_created_keys(
     };
     let mut rereads = 0;
     loop {
-        let unread = match Identity::fetch(sdk, identity_id).await {
-            Ok(Some(identity)) if identity.revision() >= proved_revision => return Ok(identity),
+        let unread = match fetch_large_identity(sdk, identity_id, None).await {
+            Ok((Some(identity), _)) if identity.revision() >= proved_revision => {
+                return Ok(identity)
+            }
             // A node behind an update the proof shows
-            Ok(Some(identity)) => Error::InvalidProvedResponse(format!(
+            Ok((Some(identity), _)) => Error::InvalidProvedResponse(format!(
                 "identity {identity_id} was read at revision {}, older than revision \
                  {proved_revision}, which its create's proof shows",
                 identity.revision()
             )),
             // A node behind the create's block
-            Ok(None) => Error::InvalidProvedResponse(format!(
+            Ok((None, _)) => Error::InvalidProvedResponse(format!(
                 "identity {identity_id} was proved created but is proved absent now"
             )),
             Err(error) if !error.can_retry() => return Err(error.into_unconfirmed()),

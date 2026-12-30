@@ -223,7 +223,8 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             plan: ShieldedSpendPlan(
                 kind: .transfer, coreFeePerByte: 0, amount: 850_000_000, recipientAmount: 850_000_000,
                 fee: 150_000_000, totalInput: 1_000_000_000, totalDebited: 1_000_000_000, noteCount: 1,
-                digest: Data(repeating: 5, count: 32)),
+                digest: Data(repeating: 5, count: 32),
+                nullifiers: [Data(repeating: 6, count: 32)]),
             balance: balance)
     }
 

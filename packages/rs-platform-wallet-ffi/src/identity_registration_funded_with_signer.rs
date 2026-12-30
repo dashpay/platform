@@ -24,6 +24,8 @@
 //!   resume from a tracked lock reads it once before submitting, to refuse
 //!   keys not derived at the lock's slot. It is wiped after.
 
+use std::os::raw::c_char;
+
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use platform_wallet::{AssetLockFunding, RegisteredAtSlot};
@@ -37,7 +39,9 @@ use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::identity_top_up::catch_top_up_panic;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
 
@@ -105,7 +109,53 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
             core_signer_handle,
             out_identity_id,
             out_identity_handle,
+            &mut WaitEvidence::discard(),
         )
+    })
+}
+
+/// [`platform_wallet_register_identity_with_funding_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer_with_wait_result(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    account_index: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // A panic must not unwind across this `extern "C"` frame: it can strike after the
+        // asset lock reached the wire, so it becomes the ambiguous funding result.
+        catch_funding_panic("funded identity registration", || {
+            platform_wallet_register_identity_with_funding_signer_inner(
+                wallet_handle,
+                amount_duffs,
+                account_index,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_handle,
+                core_signer_handle,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        })
     })
 }
 
@@ -128,6 +178,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
@@ -196,7 +247,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
             )
             .await
     });
-    let identity = unwrap_result_or_return!(result);
+    let identity = keep(evidence, unwrap_result_or_return!(result));
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
     let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
@@ -311,7 +362,53 @@ pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_loc
             consume_invitation_voucher,
             out_identity_id,
             out_identity_handle,
+            &mut WaitEvidence::discard(),
         )
+    })
+}
+
+/// [`platform_wallet_resume_identity_with_existing_asset_lock_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_lock_signer_with_wait_result(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    consume_invitation_voucher: bool,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // A panic must not unwind across this `extern "C"` frame: it can strike after the
+        // asset lock reached the wire, so it becomes the ambiguous funding result.
+        catch_funding_panic("resumed identity registration", || {
+            platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
+                wallet_handle,
+                out_point,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_handle,
+                core_signer_handle,
+                consume_invitation_voucher,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        })
     })
 }
 
@@ -334,6 +431,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     consume_invitation_voucher: bool,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_point);
     check_ptr!(signer_handle);
@@ -405,7 +503,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     let RegisteredAtSlot {
         identity,
         identity_index,
-    } = unwrap_result_or_return!(result);
+    } = keep(evidence, unwrap_result_or_return!(result));
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
     let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
@@ -475,7 +573,44 @@ pub unsafe extern "C" fn platform_wallet_topup_identity_with_existing_asset_lock
             core_signer_handle,
             consume_invitation_voucher,
             out_new_balance,
+            &mut WaitEvidence::discard(),
         )
+    })
+}
+
+/// [`platform_wallet_topup_identity_with_existing_asset_lock_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_topup_identity_with_existing_asset_lock_signer_with_wait_result(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+    identity_id: *const [u8; 32],
+    core_signer_handle: *mut MnemonicResolverHandle,
+    consume_invitation_voucher: bool,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // A panic must not unwind across this `extern "C"` frame: it can strike after the
+        // asset lock reached the wire, so it becomes the ambiguous funding result.
+        catch_funding_panic("resumed identity top-up", || {
+            platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
+                wallet_handle,
+                out_point,
+                identity_id,
+                core_signer_handle,
+                consume_invitation_voucher,
+                out_new_balance,
+                evidence,
+            )
+        })
     })
 }
 
@@ -493,6 +628,7 @@ unsafe fn platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
     core_signer_handle: *mut MnemonicResolverHandle,
     consume_invitation_voucher: bool,
     out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_point);
     check_ptr!(identity_id);
@@ -540,7 +676,7 @@ unsafe fn platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let new_balance = unwrap_result_or_return!(result);
+    let new_balance = keep(evidence, unwrap_result_or_return!(result));
     *out_new_balance = new_balance;
     PlatformWalletFFIResult::ok()
 }
@@ -591,7 +727,43 @@ pub unsafe extern "C" fn platform_wallet_resume_identity_top_up_to_recorded_reci
             core_signer_handle,
             out_identity_id,
             out_new_balance,
+            &mut WaitEvidence::discard(),
         )
+    })
+}
+
+/// [`platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_resume_identity_top_up_to_recorded_recipient_signer_with_wait_result(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_identity_id: *mut [u8; 32],
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // A panic must not reach this `extern "C"` frame. The resume may have
+        // broadcast the lock or submitted the top-up before it, so the ambiguous
+        // broadcast-unconfirmed contract applies.
+        catch_top_up_panic("identity top-up resume", || {
+            resume_identity_top_up_to_recorded_recipient_signer_inner(
+                wallet_handle,
+                out_point,
+                core_signer_handle,
+                out_identity_id,
+                out_new_balance,
+                evidence,
+            )
+        })
     })
 }
 
@@ -608,6 +780,7 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_identity_id: *mut [u8; 32],
     out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_point);
     check_ptr!(core_signer_handle);
@@ -649,7 +822,7 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
             .resume_identity_top_up_to_recorded_recipient(out_point, &asset_lock_signer, None)
             .await
     });
-    let (identity_id, new_balance) = unwrap_result_or_return!(result);
+    let (identity_id, new_balance) = keep(evidence, unwrap_result_or_return!(result));
     *out_identity_id = identity_id.to_buffer();
     *out_new_balance = new_balance;
     PlatformWalletFFIResult::ok()

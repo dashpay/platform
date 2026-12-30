@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use super::PlatformWallet;
 use crate::wallet::platform_addresses::WithP2pqkhSigner;
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 #[cfg(test)]
@@ -26,7 +27,9 @@ impl PlatformWallet {
     /// the `P2pqkh` addresses the wallet holds. The first input in canonical address order, in
     /// which `P2pkh` addresses sort before `P2pqkh` ones, pays the fee and keeps `fee_reserve`.
     ///
-    /// Returns the identity's new credit balance. The new balances of the `P2pqkh` addresses
+    /// Returns the identity's new credit balance with what the wait for the top-up established
+    /// ([`WriteStep::IdentityTopUpFromAddresses`](crate::WriteStep::IdentityTopUpFromAddresses)).
+    /// The new balances of the `P2pqkh` addresses
     /// spent from are recorded by then
     /// ([`p2pqkh_addresses`](crate::wallet::platform_addresses::PlatformAddressWallet::p2pqkh_addresses)).
     ///
@@ -45,7 +48,7 @@ impl PlatformWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
     {

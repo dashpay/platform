@@ -958,14 +958,4 @@ mod tests {
             assert_eq!(endpoint_label("HTTP", &path, None), "http_unknown");
         }
     }
-
-    // -- MetricsLayer tests --
-
-    // Smoke test: verifies MetricsLayer can be constructed without panic
-    #[test]
-    fn metrics_layer_new() {
-        let layer = MetricsLayer::new();
-        // Just ensure it constructs without panic
-        let _ = layer;
-    }
 }
