@@ -27,7 +27,9 @@ pub(super) fn key_exchange_target(bucket: u8, entry: Vec<u8>) -> PrivateDocument
 impl PlatformWallet {
     /// Send a DashPay private contact request (protocol version 15) from
     /// `sender_identity_id` to `recipient_identity_id`, paying for it from
-    /// `account`'s shielded notes: nothing on chain names either identity.
+    /// `account`'s shielded notes: nothing on chain names either identity. A first request
+    /// (`intent`) to a contact who already has one from the sender is answered with it, and nothing
+    /// is paid.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, P>(
         &self,
@@ -36,12 +38,13 @@ impl PlatformWallet {
         account: u32,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
+        intent: ContactRequestIntent,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<ContactRequest>
+    ) -> WalletResult<ContactRequestOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -53,6 +56,7 @@ impl PlatformWallet {
             .send_private_contact_request(
                 sender_identity_id,
                 recipient_identity_id,
+                intent,
                 account_label,
                 auto_accept_proof,
                 signer,

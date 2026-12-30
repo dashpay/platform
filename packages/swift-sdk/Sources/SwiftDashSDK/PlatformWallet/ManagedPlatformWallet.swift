@@ -3639,13 +3639,17 @@ extension ManagedPlatformWallet {
     /// still derives the sender's ECDH private key from the wallet
     /// seed Rust-side. Watch-only wallets will fail at that step
     /// until a follow-up FFI pushes ECDH across as well.
+    ///
+    /// `intent` is the user's to say. The outcome says whether this call sent the
+    /// request the contact now has.
     public func sendContactRequest(
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
+        intent: ContactRequestIntent,
         accountLabel: String? = nil,
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
-    ) async throws -> ContactRequest {
+    ) async throws -> ContactRequestOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
         // Resolver-backed core signer: the contact-request crypto (friendship
@@ -3662,9 +3666,10 @@ extension ManagedPlatformWallet {
         let accountLabel = accountLabel
         let autoAcceptProof = autoAcceptProof
 
-        let requestHandle: Handle = try await Task.detached(priority: .userInitiated) {
-            () -> Handle in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
+            var outcome = UInt8.max
             // `withExtendedLifetime` keeps both the document signer and the
             // resolver alive across the synchronous FFI call — the optimizer
             // can otherwise drop them mid-call and a vtable callback would
@@ -3683,12 +3688,14 @@ extension ManagedPlatformWallet {
                                         handle,
                                         senderBp.baseAddress!,
                                         recipientBp.baseAddress!,
+                                        intent.ffi,
                                         labelPtr,
                                         bytesPtr,
                                         UInt(autoAcceptProof.count),
                                         signerHandle,
                                         coreSigner.handle,
-                                        &outHandle
+                                        &outHandle,
+                                        &outcome
                                     )
                                 }
                             } else {
@@ -3696,12 +3703,14 @@ extension ManagedPlatformWallet {
                                     handle,
                                     senderBp.baseAddress!,
                                     recipientBp.baseAddress!,
+                                    intent.ffi,
                                     labelPtr,
                                     nil,
                                     0,
                                     signerHandle,
                                     coreSigner.handle,
-                                    &outHandle
+                                    &outHandle,
+                                    &outcome
                                 )
                             }
                         }
@@ -3714,10 +3723,11 @@ extension ManagedPlatformWallet {
                 }
             }
             try result.check()
-            return outHandle
+            // The request may have been sent by now
+            return try PlatformWalletError.readingPaidOutput {
+                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+            }
         }.value
-
-        return ContactRequest(handle: requestHandle)
     }
 
     /// The text of the contact code that
@@ -3738,12 +3748,15 @@ extension ManagedPlatformWallet {
     /// another way is refused as `.invalidParameter`, with nothing sent:
     /// `PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned text
     /// sends the one through a key exchange. `ContactRequest.hasContactCodeProof()`
-    /// says whether the request carries the proof that it came from the code.
+    /// says whether the request carries the proof that it came from the code; one
+    /// already sent is returned as it was sent. `intent` is as for
+    /// `sendContactRequest`.
     public func sendContactRequestFromQR(
         senderIdentityId: Identifier,
         uri: String,
+        intent: ContactRequestIntent,
         signer: KeychainSigner
-    ) async throws -> ContactRequest {
+    ) async throws -> ContactRequestOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
         let coreSigner = MnemonicResolver()
@@ -3751,9 +3764,10 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
 
-        let requestHandle: Handle = try await Task.detached(priority: .userInitiated) {
-            () -> Handle in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
+            var outcome = UInt8.max
             let result: PlatformWalletFFIResult = withExtendedLifetime((signer, coreSigner)) {
                 senderBytes.withUnsafeBufferPointer { senderBp -> PlatformWalletFFIResult in
                     uri.withCString { uriPtr in
@@ -3761,18 +3775,21 @@ extension ManagedPlatformWallet {
                             handle,
                             senderBp.baseAddress!,
                             uriPtr,
+                            intent.ffi,
                             signerHandle,
                             coreSigner.handle,
-                            &outHandle
+                            &outHandle,
+                            &outcome
                         )
                     }
                 }
             }
             try result.check()
-            return outHandle
+            // The request may have been sent by now
+            return try PlatformWalletError.readingPaidOutput {
+                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+            }
         }.value
-
-        return ContactRequest(handle: requestHandle)
     }
 
     // MARK: - DashPay invitations (DIP-13)

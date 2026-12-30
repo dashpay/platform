@@ -16,6 +16,8 @@ import NativeDashSdkDashPay from './NativeDashSdkDashPay';
 import { call } from './internal/call';
 import type { IdentityKey } from './identities';
 import type {
+  ContactRequestIntent,
+  ContactRequestOutcome,
   Credits,
   DashPayProfile,
   Hex,
@@ -730,16 +732,20 @@ export function contactCodeKind(code: string): Promise<ContactCodeKind> {
  * Sends a contact request of one of DashPay's older types from `senderIdentityId` to
  * the owner of a scanned or pasted contact code. Where {@link contactRequestRoute}
  * answers `keyExchange` for them, {@link sendKeyExchangeContactRequestFromCode} sends it.
- * iOS: `ManagedPlatformWallet.sendContactRequestFromQR(senderIdentityId:uri:signer:)`.
- * Android: `dashpay.sendContactRequestFromQr(senderIdentityId, uri, signerHandle, mnemonicResolverHandle)`.
+ * `intent` and the outcome are as for {@link sendContactRequest}.
+ * iOS: `ManagedPlatformWallet.sendContactRequestFromQR(senderIdentityId:uri:intent:signer:)`.
+ * Android: `dashpay.sendContactRequestFromQr(senderIdentityId, uri, intent, signerHandle, mnemonicResolverHandle)`.
  */
 export function sendContactRequestFromQr(
   managerId: ManagerId,
   walletId: WalletId,
   senderIdentityId: IdentityId,
   uri: string,
-): Promise<void> {
-  return call(() => NativeDashSdkDashPay.sendContactRequestFromQr(managerId, walletId, senderIdentityId, uri));
+  intent: ContactRequestIntent,
+): Promise<ContactRequestOutcome> {
+  return call(
+    () => NativeDashSdkDashPay.sendContactRequestFromQr(managerId, walletId, senderIdentityId, uri, intent),
+  ) as Promise<ContactRequestOutcome>;
 }
 
 // ---------------------------------------------------------------------------

@@ -49,8 +49,8 @@ use dpp::ProtocolError;
 use platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN;
 use platform_wallet::{
     contact_code_kind, contact_code_username, ContactCodeKind, ContactRequest,
-    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeWrappingKey,
-    PlatformWalletError, PrivateDocumentKeyPaths,
+    ContactRequestIntent, ContactRequestOutcome, KeyExchangeCryptoProvider,
+    KeyExchangeDecapsulation, KeyExchangeWrappingKey, PlatformWalletError, PrivateDocumentKeyPaths,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
@@ -291,6 +291,62 @@ pub unsafe extern "C" fn platform_wallet_sync_contact_requests(
 // Send / accept contact request — external-signer variants
 // ---------------------------------------------------------------------------
 
+/// `intent` of the sends of DashPay's older contact request types
+/// ([`platform_wallet_send_contact_request_with_signer`],
+/// [`platform_wallet_send_contact_request_from_qr`] and
+/// `platform_wallet_manager_send_private_contact_request`): the first request to
+/// the contact. One the sender already sent them, of any type and from any
+/// device, is the answer, and nothing is published or paid.
+pub const CONTACT_REQUEST_INTENT_FIRST: u8 = 0;
+/// `intent` of the same sends: another request, after the one the wallet knows
+/// of, as the repair for a contact whose payments do not arrive. It is published
+/// or paid again. It carries the same Core key as the one before it; only the
+/// shielded address in it is new. One that was sent meanwhile, by another device
+/// or by a call whose answer was lost, is the answer, and nothing is published or
+/// paid.
+pub const CONTACT_REQUEST_INTENT_AGAIN: u8 = 1;
+
+/// `out_outcome` of the same sends: this call sent the request.
+pub const CONTACT_REQUEST_OUTCOME_SENT: u8 = 0;
+/// `out_outcome` of the same sends: this request was sent before, by this wallet
+/// or another device with its phrase, and can be of another type than the one
+/// asked for. Nothing was published or paid. Either intent can end so.
+pub const CONTACT_REQUEST_OUTCOME_ALREADY_SENT: u8 = 1;
+
+/// The intent a host gave as `intent`, or `ErrorInvalidParameter` for a number
+/// that is none.
+pub(crate) fn read_contact_request_intent(
+    intent: u8,
+) -> Result<ContactRequestIntent, PlatformWalletFFIResult> {
+    match intent {
+        CONTACT_REQUEST_INTENT_FIRST => Ok(ContactRequestIntent::First),
+        CONTACT_REQUEST_INTENT_AGAIN => Ok(ContactRequestIntent::Again),
+        unknown => Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!("unknown contact request intent {unknown}"),
+        )),
+    }
+}
+
+/// Hands `outcome` to the host: the request as a handle, and which outcome it is.
+///
+/// # Safety
+/// Both pointers must be valid and writable.
+pub(crate) unsafe fn hand_out_contact_request(
+    outcome: ContactRequestOutcome,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+) {
+    let number = match &outcome {
+        ContactRequestOutcome::Sent(_) => CONTACT_REQUEST_OUTCOME_SENT,
+        ContactRequestOutcome::AlreadySent(_) => CONTACT_REQUEST_OUTCOME_ALREADY_SENT,
+    };
+    unsafe {
+        *out_request_handle = CONTACT_REQUEST_STORAGE.insert(outcome.into_request());
+        *out_outcome = number;
+    }
+}
+
 /// Send a contact request to `recipient_id` using an
 /// externally-supplied signer for the document state-transition.
 ///
@@ -302,8 +358,15 @@ pub unsafe extern "C" fn platform_wallet_sync_contact_requests(
 /// - `auto_accept_proof` / `auto_accept_proof_len`: optional byte
 ///   slice; pass `(null, 0)` to omit.
 ///
-/// Returns a handle into `CONTACT_REQUEST_STORAGE` via
-/// `out_request_handle`. Release via
+/// `intent` is one of the `CONTACT_REQUEST_INTENT_*` values, and the user's to
+/// say. Where the wallet cannot read what the sender sent before, the call is
+/// refused as `NotSent`.
+///
+/// Returns the request the contact has as a handle into
+/// `CONTACT_REQUEST_STORAGE` via `out_request_handle`, and one of the
+/// `CONTACT_REQUEST_OUTCOME_*` values via `out_outcome`: only that says whether
+/// this call sent it. On an error the handle is null and `out_outcome` is as the
+/// caller set it. Release the handle via
 /// [`crate::contact_request_destroy`]. `signer_handle` must be a
 /// valid, non-destroyed handle produced by
 /// `dash_sdk_signer_create_with_ctx`; caller retains ownership.
@@ -320,22 +383,28 @@ pub unsafe extern "C" fn platform_wallet_sync_contact_requests(
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed
 ///   `*mut MnemonicResolverHandle`.
+/// - `out_request_handle` and `out_outcome` must be valid, writable pointers.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
     wallet_handle: Handle,
     sender_identity_id: *const u8,
     recipient_identity_id: *const u8,
+    intent: u8,
     account_label: *const c_char,
     auto_accept_proof: *const u8,
     auto_accept_proof_len: usize,
     signer_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_request_handle);
+    unsafe { *out_request_handle = NULL_HANDLE };
+    check_ptr!(out_outcome);
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
+    let intent = unwrap_result_or_return!(read_contact_request_intent(intent));
 
     let sender = unwrap_result_or_return!(read_identifier(sender_identity_id));
     let recipient = unwrap_result_or_return!(read_identifier(recipient_identity_id));
@@ -372,6 +441,7 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
                 .send_contact_request_with_external_signer(
                     &sender,
                     &recipient,
+                    intent,
                     label,
                     platform_wallet::AutoAcceptProofSource::from_option(proof),
                     signer,
@@ -381,8 +451,8 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let request = unwrap_result_or_return!(result);
-    *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request);
+    let outcome = unwrap_result_or_return!(result);
+    unsafe { hand_out_contact_request(outcome, out_request_handle, out_outcome) };
     PlatformWalletFFIResult::ok()
 }
 
@@ -422,27 +492,35 @@ pub(crate) unsafe fn read_auto_accept_proof(
 /// From a code that holds a key for the older types the request carries a proof
 /// that it came from the code. From one that holds a key for requests through a
 /// key exchange it is sent without: `contact_request_has_contact_code_proof`
-/// tells which it was. Inserts the resulting request at `*out_request_handle`.
+/// tells which it was. `intent`, `out_request_handle` and `out_outcome` are as for
+/// [`platform_wallet_send_contact_request_with_signer`]; a request already sent is
+/// returned as it was sent, with or without a proof.
 ///
 /// # Safety
 /// - `sender_identity_id` must point to 32 readable bytes.
 /// - `uri` must be a valid NUL-terminated UTF-8 C string.
 /// - `signer_handle` / `core_signer_handle` must be valid, non-destroyed handles
 ///   (the caller pins both for the duration of this call).
-/// - `out_request_handle` must be a valid `*mut Handle`.
+/// - `out_request_handle` and `out_outcome` must be valid, writable pointers.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
     wallet_handle: Handle,
     sender_identity_id: *const u8,
     uri: *const c_char,
+    intent: u8,
     signer_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
 ) -> PlatformWalletFFIResult {
+    check_ptr!(out_request_handle);
+    unsafe { *out_request_handle = NULL_HANDLE };
+    check_ptr!(out_outcome);
     check_ptr!(uri);
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
-    check_ptr!(out_request_handle);
+    let intent = unwrap_result_or_return!(read_contact_request_intent(intent));
 
     let sender = unwrap_result_or_return!(read_identifier(sender_identity_id));
     let uri = unwrap_result_or_return!(CStr::from_ptr(uri).to_str()).to_string();
@@ -466,13 +544,13 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             identity
                 .dashpay()
-                .send_contact_request_from_qr(&sender, &uri, signer, &provider)
+                .send_contact_request_from_qr(&sender, &uri, intent, signer, &provider)
                 .await
         })
     });
     let result = unwrap_option_or_return!(option);
-    let request = unwrap_result_or_return!(result);
-    *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request);
+    let outcome = unwrap_result_or_return!(result);
+    unsafe { hand_out_contact_request(outcome, out_request_handle, out_outcome) };
     PlatformWalletFFIResult::ok()
 }
 
@@ -2325,6 +2403,83 @@ mod tests {
     use crate::test_fixtures::{message, stored_wallet, test_mnemonic_resolver};
 
     const OWNER: [u8; 32] = [0x5a; 32];
+
+    /// Hosts compare against these numbers, and a build against an older header keeps them.
+    #[test]
+    fn should_number_the_intents_and_the_outcomes_of_the_older_sends_as_hosts_read_them() {
+        assert_eq!(CONTACT_REQUEST_INTENT_FIRST, 0);
+        assert_eq!(CONTACT_REQUEST_INTENT_AGAIN, 1);
+        for (number, intent) in [
+            (0, ContactRequestIntent::First),
+            (1, ContactRequestIntent::Again),
+        ] {
+            assert_eq!(read_contact_request_intent(number).expect("known"), intent);
+        }
+
+        let request =
+            || ContactRequest::new([1; 32].into(), [2; 32].into(), 1, 2, 7, vec![7; 96], 0, 0);
+        for (outcome, number) in [
+            (ContactRequestOutcome::Sent(request()), 0),
+            (ContactRequestOutcome::AlreadySent(request()), 1),
+        ] {
+            let (mut handle, mut given) = (NULL_HANDLE, 9u8);
+            unsafe { hand_out_contact_request(outcome, &mut handle, &mut given) };
+            assert_eq!(given, number);
+            let reference =
+                CONTACT_REQUEST_STORAGE.with_item(handle, |request| request.account_reference);
+            assert_eq!(reference, Some(7));
+            CONTACT_REQUEST_STORAGE.remove(handle);
+        }
+    }
+
+    /// Refused before the wallet is looked up, with the handle cleared and the outcome left alone.
+    #[test]
+    fn should_refuse_an_unknown_intent_on_the_older_public_sends() {
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
+        for unknown in [2, u8::MAX] {
+            let (mut handle, mut outcome) = (41, 9u8);
+            let sent = unsafe {
+                platform_wallet_send_contact_request_with_signer(
+                    NULL_HANDLE,
+                    OWNER.as_ptr(),
+                    OWNER.as_ptr(),
+                    unknown,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    signer,
+                    resolver,
+                    &mut handle,
+                    &mut outcome,
+                )
+            };
+            assert_eq!(
+                sent.code,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            );
+            assert_eq!((handle, outcome), (NULL_HANDLE, 9));
+
+            let mut handle = 41;
+            let sent = unsafe {
+                platform_wallet_send_contact_request_from_qr(
+                    NULL_HANDLE,
+                    OWNER.as_ptr(),
+                    c"dash:?du=alice&dapk=x".as_ptr(),
+                    unknown,
+                    signer,
+                    resolver,
+                    &mut handle,
+                    &mut outcome,
+                )
+            };
+            assert_eq!(
+                sent.code,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            );
+            assert_eq!((handle, outcome), (NULL_HANDLE, 9));
+        }
+    }
 
     /// An identity without keys for key exchanges, where the network does not answer: the code is the
     /// one of the older types, with nothing recorded. The function that gives the text alone gives a

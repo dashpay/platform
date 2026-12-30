@@ -33,13 +33,11 @@ use zeroize::Zeroizing;
 
 #[cfg(feature = "shielded")]
 use {
-    crate::dashpay::opt_jstring_to_cstring,
+    crate::dashpay::{hand_back_sent_request, opt_jstring_to_cstring},
     crate::narrow::{jint_u32, jint_u8},
-    crate::support::{throw_handback_failure, HANDBACK_MESSAGE},
     jni::objects::JString,
-    platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode},
     platform_wallet_ffi::{
-        contact_request_destroy, platform_wallet_manager_accept_contact_request_v2,
+        platform_wallet_manager_accept_contact_request_v2,
         platform_wallet_manager_get_latest_contact_requests,
         platform_wallet_manager_send_private_contact_request_v2,
         platform_wallet_manager_send_private_contact_request_v2_from_code,
@@ -347,14 +345,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_ma
     })
 }
 
-/// The longs [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest`]
-/// returns: the request's handle, then one of the C interface's
-/// `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers.
-#[cfg(feature = "shielded")]
-fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
-    [request as i64, i64::from(outcome)]
-}
-
 /// The longs [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests`]
 /// returns: the kind of the latest request sent and of the latest received (the
 /// C interface's `LATEST_CONTACT_REQUEST_*` numbers), then whether another one
@@ -418,7 +408,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_la
 /// `platform_wallet_manager_send_private_contact_request_v2`). `intent` is one
 /// of the C interface's `KEY_EXCHANGE_REQUEST_INTENT_*` numbers and
 /// `accountLabel` may be null. Blocks for the Halo 2 proof. Returns the longs
-/// of [`contact_send_longs`]; destroy the `ContactRequest` handle with
+/// of [`crate::dashpay::contact_send_longs`]; destroy the `ContactRequest` handle with
 /// `TokensNative.contactRequestDestroy`. Null with an exception pending.
 #[cfg(feature = "shielded")]
 #[no_mangle]
@@ -477,27 +467,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
             return ptr::null_mut();
         }
         hand_back_sent_request(env, request, outcome)
-    })
-}
-
-/// The longs of [`contact_send_longs`] as an array. Where the array cannot be made, the request is
-/// released and an exception says that it may have been paid for, never a bare allocation error.
-#[cfg(feature = "shielded")]
-fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlongArray {
-    let longs = contact_send_longs(request, outcome);
-    let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
-        env.set_long_array_region(&out, 0, &longs)?;
-        Ok(out.into_raw())
-    });
-    handed_back.unwrap_or_else(|_| {
-        let mut destroyed = contact_request_destroy(request);
-        unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
-        throw_handback_failure(
-            env,
-            PlatformWalletFFIResultCode::ErrorSerialization,
-            HANDBACK_MESSAGE,
-        );
-        ptr::null_mut()
     })
 }
 
@@ -827,22 +796,6 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    #[cfg(feature = "shielded")]
-    #[test]
-    fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
-        use platform_wallet_ffi::{
-            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
-        };
-        assert_eq!(
-            contact_send_longs(41, KEY_EXCHANGE_REQUEST_OUTCOME_SENT),
-            [41, 0]
-        );
-        assert_eq!(
-            contact_send_longs(42, KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT),
-            [42, 1]
-        );
     }
 
     /// The bridge's two methods, looked up by name and [`SECRET_STORE_DESCRIPTOR`], and the codes

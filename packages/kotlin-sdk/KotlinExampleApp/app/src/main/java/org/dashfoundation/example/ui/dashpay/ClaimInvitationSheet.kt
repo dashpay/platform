@@ -27,6 +27,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationAmountCheck
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
@@ -359,6 +360,7 @@ fun ClaimInvitationSheet(
                         wallet.dashpay.sendContactRequest(
                             senderIdentityId = prompt.newIdentityId,
                             recipientIdentityId = prompt.inviterId,
+                            intent = ContactRequestIntent.FIRST,
                             signerHandle = mgr.signerHandle,
                             coreSignerHandle = mgr.mnemonicResolverHandle,
                         )

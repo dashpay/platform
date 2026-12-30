@@ -20,10 +20,11 @@
 //! keeping descriptors trivial); byte ids are lower-hex.
 
 use crate::identity::ManagedIdentityHandleGuard;
+use crate::narrow::jint_u8;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
     guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
-    throw_pwffi_result, throw_sdk_exception, JCStringError,
+    throw_pwffi_result, throw_sdk_exception, JCStringError, HANDBACK_MESSAGE,
 };
 use crate::tokens::profile_to_json;
 use jni::objects::{JByteArray, JClass, JString, JValue};
@@ -32,6 +33,7 @@ use jni::sys::{
     JNI_TRUE,
 };
 use jni::JNIEnv;
+use platform_wallet_ffi::contact_request_destroy;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::dashpay_profile::{DashPayProfileFFI, PaymentAddressUpdateFFI};
 use platform_wallet_ffi::error::{
@@ -1187,8 +1189,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contact
 /// `platform_wallet_send_contact_request_from_qr`). Whether it carries a proof
 /// that it came from the code is
 /// `TokensNative.contactRequestHasContactCodeProof`. Blocking (network).
-/// Returns the created `ContactRequest` handle (destroy via
-/// `TokensNative.contactRequestDestroy`).
+/// Takes `intent` and returns two longs as `TokensNative.sendContactRequest`
+/// does.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendContactRequestFromQr(
     mut env: JNIEnv,
@@ -1196,36 +1198,44 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendCon
     wallet_handle: jlong,
     sender_identity_id: JByteArray,
     uri: JString,
+    intent: jint,
     signer_handle: jlong,
     core_signer_handle: jlong,
-) -> jlong {
-    guard(&mut env, 0, |env| {
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
-            return 0;
+            return ptr::null_mut();
         };
         let uri_c = match opt_jstring_to_cstring(env, "uri", &uri) {
             Ok(Some(c)) => c,
             Ok(None) => {
                 throw_sdk_exception(env, 1, "uri must not be null");
-                return 0;
+                return ptr::null_mut();
             }
-            Err(()) => return 0,
+            Err(()) => return ptr::null_mut(),
+        };
+        // Which numbers are an intent is the C interface's to say
+        let Some(intent) = jint_u8(env, intent, "intent") else {
+            return ptr::null_mut();
         };
         let mut request_handle: Handle = 0;
+        let mut outcome = 0u8;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_send_contact_request_from_qr(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 uri_c.as_ptr(),
+                intent,
                 signer_handle as *mut SignerHandle,
                 core_signer_handle as *mut MnemonicResolverHandle,
-                &mut request_handle as *mut Handle,
+                &mut request_handle,
+                &mut outcome,
             )
         };
         if take_pwffi_error(env, result) {
-            return 0;
+            return ptr::null_mut();
         }
-        request_handle as jlong
+        hand_back_sent_request(env, request_handle, outcome)
     })
 }
 
@@ -2033,6 +2043,33 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
     }
 }
 
+/// The longs every send of a contact request returns: the request's handle, then which outcome it
+/// is, one of the C interface's `CONTACT_REQUEST_OUTCOME_*` numbers for the older types and of its
+/// `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers for a request through a key exchange.
+pub(crate) fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
+    [request as i64, i64::from(outcome)]
+}
+
+/// The longs of [`contact_send_longs`] as an array. Where the array cannot be made, the request is
+/// released and an exception says that it may have been paid for, never a bare allocation error.
+pub(crate) fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlongArray {
+    let longs = contact_send_longs(request, outcome);
+    let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
+        env.set_long_array_region(&out, 0, &longs)?;
+        Ok(out.into_raw())
+    });
+    handed_back.unwrap_or_else(|_| {
+        let mut destroyed = contact_request_destroy(request);
+        unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            HANDBACK_MESSAGE,
+        );
+        ptr::null_mut()
+    })
+}
+
 /// Send a DashPay private contact request from `senderIdentityId` to
 /// `recipientIdentityId`, paying for it from `account`'s shielded notes
 /// (bridges `platform_wallet_manager_send_private_contact_request`).
@@ -2041,8 +2078,8 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
 /// [`crate::tokens`] `sendContactRequest` takes, and signs the request.
 /// `accountLabel` and `autoAcceptProof` may be null. The wallet derives the
 /// Orchard address the request carries, one for this contact alone. Blocks
-/// for the Halo 2 proof; returns the created `ContactRequest` handle (destroy
-/// via `TokensNative.contactRequestDestroy`).
+/// for the Halo 2 proof. Takes `intent` and returns two longs as
+/// `TokensNative.sendContactRequest` does.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -2055,34 +2092,40 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
     account: jint,
     sender_identity_id: JByteArray,
     recipient_identity_id: JByteArray,
+    intent: jint,
     account_label: JString,
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
-) -> jlong {
-    guard(&mut env, 0, |env| {
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
         if account < 0 {
             throw_sdk_exception(env, 1, "account must be non-negative");
-            return 0;
+            return ptr::null_mut();
         }
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return 0;
+            return ptr::null_mut();
         };
         let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
-            return 0;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
-            return 0;
+            return ptr::null_mut();
+        };
+        // Which numbers are an intent is the C interface's to say
+        let Some(intent) = jint_u8(env, intent, "intent") else {
+            return ptr::null_mut();
         };
         let Ok(label) = opt_jstring_to_cstring(env, "accountLabel", &account_label) else {
-            return 0;
+            return ptr::null_mut();
         };
         let Ok(proof) = read_opt_bytes(env, &auto_accept_proof, "autoAcceptProof") else {
-            return 0;
+            return ptr::null_mut();
         };
         let (proof_ptr, proof_len) = proof
             .as_ref()
             .map_or((ptr::null(), 0), |proof| (proof.as_ptr(), proof.len()));
         let mut out_handle: Handle = 0;
+        let mut outcome = 0u8;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_send_private_contact_request(
                 manager_handle as Handle,
@@ -2091,17 +2134,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
                 account as u32,
                 sender.as_ptr(),
                 recipient.as_ptr(),
+                intent,
                 label.as_ref().map_or(ptr::null(), |label| label.as_ptr()),
                 proof_ptr,
                 proof_len,
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
+                &mut outcome,
             )
         };
         if take_pwffi_error(env, result) {
-            return 0;
+            return ptr::null_mut();
         }
-        out_handle as jlong
+        hand_back_sent_request(env, out_handle, outcome)
     })
 }
 
@@ -2229,6 +2274,80 @@ mod tests {
             declared("contactCodeKind"),
             (vec!["String".to_string()], "Int".to_string())
         );
+    }
+
+    #[test]
+    fn should_declare_the_older_contact_request_sends_in_kotlin_as_they_are_taken() {
+        let declared = |file, name, parameters: &[&str]| {
+            assert_eq!(
+                kotlin_signature_in(file, name),
+                (
+                    parameters.iter().map(ToString::to_string).collect(),
+                    "LongArray?".to_string()
+                ),
+                "{name}"
+            );
+        };
+        declared(
+            include_str!(
+                "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/TokensNative.kt"
+            ),
+            "sendContactRequest",
+            &[
+                "Long",       // wallet_handle
+                "ByteArray",  // sender_identity_id
+                "ByteArray",  // recipient_identity_id
+                "Int",        // intent
+                "String?",    // account_label
+                "ByteArray?", // auto_accept_proof
+                "Long",       // signer_handle
+                "Long",       // core_signer_handle
+            ],
+        );
+        declared(
+            DASHPAY_NATIVE_KT,
+            "sendContactRequestFromQr",
+            &[
+                "Long",      // wallet_handle
+                "ByteArray", // sender_identity_id
+                "String",    // uri
+                "Int",       // intent
+                "Long",      // signer_handle
+                "Long",      // core_signer_handle
+            ],
+        );
+        declared(
+            DASHPAY_NATIVE_KT,
+            "sendPrivateContactRequest",
+            &[
+                "Long",       // manager_handle
+                "ByteArray",  // wallet_id
+                "Long",       // resolver_handle
+                "Int",        // account
+                "ByteArray",  // sender_identity_id
+                "ByteArray",  // recipient_identity_id
+                "Int",        // intent
+                "String?",    // account_label
+                "ByteArray?", // auto_accept_proof
+                "Long",       // signer_handle
+            ],
+        );
+    }
+
+    #[test]
+    fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
+        use platform_wallet_ffi::{
+            CONTACT_REQUEST_OUTCOME_ALREADY_SENT, CONTACT_REQUEST_OUTCOME_SENT,
+            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
+        };
+        for (outcome, number) in [
+            (CONTACT_REQUEST_OUTCOME_SENT, 0),
+            (CONTACT_REQUEST_OUTCOME_ALREADY_SENT, 1),
+            (KEY_EXCHANGE_REQUEST_OUTCOME_SENT, 0),
+            (KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, 1),
+        ] {
+            assert_eq!(contact_send_longs(41, outcome), [41, number]);
+        }
     }
 
     /// Kotlin reads the code from the seventh byte on.

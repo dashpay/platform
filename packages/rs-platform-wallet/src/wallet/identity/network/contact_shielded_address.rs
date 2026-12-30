@@ -72,7 +72,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// (`PlatformWallet::bind_identity_account`), so a caller must hold none of the locks a
     /// bind takes.
     ///
-    /// `None` where the request cannot carry one: the wallet has no shielded side, the seed does
+    /// `None` where the request cannot carry one: the wallet has no shielded side and the request
+    /// before this one gave no address ([`PlatformWalletError::ShieldedNotBound`] if it did), the seed does
     /// not prove the identity's slot, or the network's contact requests have no such field. An
     /// address that could be given and could not be had is an error instead: the seed `crypto`
     /// answers from could not be read, or the account could not be bound. So is a wallet whose
@@ -122,6 +123,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             };
             let bound = &self.operations.contact_shielded_addresses;
             if !bound.has_shielded_side() {
+                // A restored or second install, before its first bind. The contact puts this request
+                // in the place of the one before it, with the address that one gave.
+                if self
+                    .dashpay()
+                    .sent_request_carries_shielded_address(owner_id, to_user_id)
+                    .await?
+                {
+                    return Err(PlatformWalletError::ShieldedNotBound);
+                }
                 without_address(owner_id, "the wallet has no shielded side");
                 return Ok(None);
             }

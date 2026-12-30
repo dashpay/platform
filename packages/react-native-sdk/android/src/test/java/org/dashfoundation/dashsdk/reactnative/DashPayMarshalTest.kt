@@ -13,6 +13,8 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
+import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
@@ -27,6 +29,7 @@ import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -349,6 +352,19 @@ class DashPayMarshalTest {
                 DashPayMarshal.keyExchangeRequestFromCode(KeyExchangeRequestOutcome.SENT, hasProof),
             )
         }
+    }
+
+    @Test
+    fun `should read the intents of the older sends and name their outcomes`() {
+        assertEquals(ContactRequestIntent.FIRST, DashPayMarshal.contactRequestIntent("first", "args.intent"))
+        assertEquals(ContactRequestIntent.AGAIN, DashPayMarshal.contactRequestIntent("again", "args.intent"))
+        for (unknown in listOf("", "rotation")) {
+            assertThrows(BridgeException::class.java) { DashPayMarshal.contactRequestIntent(unknown, "args.intent") }
+        }
+        assertEquals(
+            mapOf(ContactRequestOutcome.SENT to "sent", ContactRequestOutcome.ALREADY_SENT to "alreadySent"),
+            ContactRequestOutcome.entries.associateWith(DashPayMarshal::contactRequestOutcome),
+        )
     }
 
     @Test

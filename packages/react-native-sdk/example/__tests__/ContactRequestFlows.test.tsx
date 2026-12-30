@@ -5262,7 +5262,7 @@ describe('a request from a contact code', () => {
 
     await press('sendContactRequestFromQr-button');
     expect(nativeCalls().sendContactRequestFromQr).toStrictEqual([
-      ['m', 'w', OURS, CODE],
+      ['m', 'w', OURS, CODE, 'first'],
     ]);
     expect(textContent(screen('dashpay-add-from-qr'))).not.toMatch(
       /with the proof|ordinary request/,
