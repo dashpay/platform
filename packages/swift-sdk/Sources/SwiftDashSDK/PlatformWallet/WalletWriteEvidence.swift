@@ -84,9 +84,12 @@ public struct WalletWriteStepEvidence: Sendable, Equatable {
         self.wait = wait
     }
 
-    /// Exactly one of `wait_result` and `absent` is set: the other is null.
+    /// Both `wait_result` and `absent` are written, and exactly one of them is
+    /// set: the other is null. A step that leaves either key out is not the
+    /// object Rust writes.
     init(_ o: BatchJSONObject) throws {
         let step = WalletWriteStep(name: try o.string("step"))
+        try o.requirePresent("wait_result", "absent")
         switch (o.isNull("wait_result"), o.isNull("absent")) {
         case (false, true):
             self.init(step: step, wait: .waited(try WaitEvidence(o.object("wait_result"))))
@@ -187,9 +190,12 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
 /// plain form returns a value returns one; one whose plain form returns
 /// nothing returns its `evidence` alone.
 ///
-/// The method threw if the write failed; a value here means it succeeded. Its
-/// evidence is read apart from it: `.failure` says why there is none to read
-/// (``WalletWriteEvidenceError``), and the value stands all the same.
+/// A returned result means the write succeeded. Its evidence is read apart
+/// from it: `.failure` says why there is none to read
+/// (``WalletWriteEvidenceError``), and the value stands all the same. A thrown
+/// error is the plain call's: it does not by itself mean that nothing was
+/// sent, so read its payment class (`PlatformWalletError.payment`) before
+/// running the write again.
 public struct WalletWriteResult<Value> {
     /// What the write's plain form returns.
     public let value: Value

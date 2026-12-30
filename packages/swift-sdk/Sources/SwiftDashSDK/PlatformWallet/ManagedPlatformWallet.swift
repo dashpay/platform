@@ -5359,18 +5359,23 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> Evidence in
-            _ = signer
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call; a bare `_ = signer` is
+            // no fence.
             return try waitEvidence.walletCall({ waitResultOut in
-                fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
-                    toBytes.withUnsafeBufferPointer { toBp in
-                        platform_wallet_transfer_credits_with_signer_with_wait_result(
-                            handle,
-                            fromBp.baseAddress!,
-                            toBp.baseAddress!,
-                            amount,
-                            signerHandle,
-                            waitResultOut
-                        )
+                withExtendedLifetime((self, signer)) {
+                    fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
+                        toBytes.withUnsafeBufferPointer { toBp in
+                            platform_wallet_transfer_credits_with_signer_with_wait_result(
+                                handle,
+                                fromBp.baseAddress!,
+                                toBp.baseAddress!,
+                                amount,
+                                signerHandle,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }, value: {}).evidence
@@ -5453,21 +5458,26 @@ extension ManagedPlatformWallet {
         let rows = ffiRows
         return try await Task.detached(priority: .userInitiated) {
             () -> (value: UInt64, evidence: Evidence) in
-            _ = signer
             var newBalance: UInt64 = 0
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call; a bare `_ = signer` is
+            // no fence.
             return try waitEvidence.walletCall({ waitResultOut in
-                fromBytes.withUnsafeBufferPointer {
-                    fromBp -> PlatformWalletFFIResult in
-                    rows.withUnsafeBufferPointer { rowsBp in
-                        platform_wallet_transfer_credits_to_addresses_with_signer_with_wait_result(
-                            handle,
-                            fromBp.baseAddress!,
-                            rowsBp.baseAddress,
-                            UInt(rowsBp.count),
-                            signerHandle,
-                            &newBalance,
-                            waitResultOut
-                        )
+                withExtendedLifetime((self, signer)) {
+                    fromBytes.withUnsafeBufferPointer {
+                        fromBp -> PlatformWalletFFIResult in
+                        rows.withUnsafeBufferPointer { rowsBp in
+                            platform_wallet_transfer_credits_to_addresses_with_signer_with_wait_result(
+                                handle,
+                                fromBp.baseAddress!,
+                                rowsBp.baseAddress,
+                                UInt(rowsBp.count),
+                                signerHandle,
+                                &newBalance,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }, value: { newBalance })
@@ -5627,19 +5637,24 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> Evidence in
-            _ = signer
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call; a bare `_ = signer` is
+            // no fence.
             return try waitEvidence.walletCall({ waitResultOut in
-                idBytes.withUnsafeBufferPointer {
-                    idBp -> PlatformWalletFFIResult in
-                    toAddress.withCString { addrPtr in
-                        platform_wallet_withdraw_credits_with_signer_with_wait_result(
-                            handle,
-                            idBp.baseAddress!,
-                            amount,
-                            addrPtr,
-                            signerHandle,
-                            waitResultOut
-                        )
+                withExtendedLifetime((self, signer)) {
+                    idBytes.withUnsafeBufferPointer {
+                        idBp -> PlatformWalletFFIResult in
+                        toAddress.withCString { addrPtr in
+                            platform_wallet_withdraw_credits_with_signer_with_wait_result(
+                                handle,
+                                idBp.baseAddress!,
+                                amount,
+                                addrPtr,
+                                signerHandle,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }, value: {}).evidence
@@ -7680,7 +7695,7 @@ extension ManagedPlatformWallet {
             // FFI-call → use-after-free in the vtable callback.
             let pubkeyBuffers: [Data] = pubkeys.map { $0.pubkeyBytes }
             return try waitEvidence.walletCall({ waitResultOut in
-                try withExtendedLifetime((signer, coreSigner)) {
+                try withExtendedLifetime((self, signer, coreSigner)) {
                     try ManagedPlatformWallet.withPubkeyFFIArray(
                         pubkeys,
                         buffers: pubkeyBuffers
@@ -7877,7 +7892,7 @@ extension ManagedPlatformWallet {
             // could be dropped mid-flight and Rust would see a
             // dangling pointer; keep the FFI call inline.
             return try waitEvidence.walletCall({ waitResultOut in
-                try withExtendedLifetime((signer, coreSigner)) {
+                try withExtendedLifetime((self, signer, coreSigner)) {
                     try ManagedPlatformWallet.withPubkeyFFIArray(
                         pubkeys,
                         buffers: pubkeyBuffers
@@ -8006,7 +8021,7 @@ extension ManagedPlatformWallet {
             // call inline — an unawaited Task inside would let the resolver
             // drop mid-flight and dangle its trampoline ctx pointer.
             return try waitEvidence.walletCall({ waitResultOut in
-                withExtendedLifetime(coreSigner) {
+                withExtendedLifetime((self, coreSigner)) {
                     withUnsafePointer(to: &idTuple) { idPtr in
                         platform_wallet_top_up_identity_with_funding_signer_with_wait_result(
                             handle,
@@ -8129,7 +8144,7 @@ extension ManagedPlatformWallet {
 
             var newBalance: UInt64 = 0
             return try waitEvidence.walletCall({ waitResultOut in
-                withExtendedLifetime(coreSigner) {
+                withExtendedLifetime((self, coreSigner)) {
                     withUnsafePointer(to: &idTuple) { idPtr in
                         platform_wallet_topup_identity_with_existing_asset_lock_signer_with_wait_result(
                             handle,
@@ -8295,12 +8310,13 @@ extension ManagedPlatformWallet {
             var idTuple = ManagedPlatformWallet.byteTuple32(identityId)
             var newBalance: UInt64 = 0
             var outPoint = OutPointFFI()
-            // `withExtendedLifetime` pins `coreSigner` across the synchronous
-            // FFI call; keep the call inline. The outcome, with its evidence,
-            // is held until the outpoint was handed over.
+            // `withExtendedLifetime` pins `coreSigner`, and the wallet whose
+            // `deinit` destroys `handle`, across the synchronous FFI call;
+            // keep the call inline. The outcome, with its evidence, is held
+            // until the outpoint was handed over.
             let outcome = Result {
                 try waitEvidence.walletCall({ waitResultOut in
-                    withExtendedLifetime(coreSigner) {
+                    withExtendedLifetime((self, coreSigner)) {
                         withAssetLockBuiltCallback(report.deliver) { onBuilt, onBuiltContext in
                             platform_wallet_top_up_external_identity_with_funding_signer_with_wait_result(
                                 handle,
@@ -8398,10 +8414,11 @@ extension ManagedPlatformWallet {
             var outPoint = ManagedPlatformWallet.outPointFFI(txid: outPointTxid, vout: outPointVout)
             var paidIdentity = ManagedPlatformWallet.byteTuple32(Data(count: 32))
             var newBalance: UInt64 = 0
-            // `withExtendedLifetime` pins `coreSigner` across the synchronous
-            // FFI call; keep the call inline.
+            // `withExtendedLifetime` pins `coreSigner`, and the wallet whose
+            // `deinit` destroys `handle`, across the synchronous FFI call;
+            // keep the call inline.
             return try waitEvidence.walletCall({ waitResultOut in
-                withExtendedLifetime(coreSigner) {
+                withExtendedLifetime((self, coreSigner)) {
                     platform_wallet_resume_identity_top_up_to_recorded_recipient_signer_with_wait_result(
                         handle,
                         &outPoint,

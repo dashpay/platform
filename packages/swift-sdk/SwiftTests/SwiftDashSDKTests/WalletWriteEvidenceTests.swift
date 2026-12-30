@@ -169,9 +169,12 @@ final class WalletWriteEvidenceTests: XCTestCase {
             // A step without a name, or with a name that is not text.
             Self.evidenceJSON(#"{"wait_result": null, "absent": \#(Self.adopted)}"#),
             Self.evidenceJSON(#"{"step": 3, "wait_result": null, "absent": \#(Self.adopted)}"#),
-            // Neither or both of the wait and the reason.
+            // Neither or both of the wait and the reason, or a key left out:
+            // Rust writes both keys, the inactive one as null.
             Self.evidenceJSON(#"{"step": "identity_create", "wait_result": null, "absent": null}"#),
             Self.evidenceJSON(#"{"step": "identity_create"}"#),
+            Self.evidenceJSON(#"{"step": "identity_create", "absent": \#(Self.adopted)}"#),
+            Self.evidenceJSON(#"{"step": "identity_create", "wait_result": \#(Self.waitJSON)}"#),
             Self.evidenceJSON(
                 #"{"step": "identity_create", "wait_result": \#(Self.waitJSON), "absent": \#(Self.adopted)}"#),
             // A wait the SDK's parser refuses, and reasons that are not tagged values.
@@ -258,16 +261,24 @@ final class WalletWriteEvidenceTests: XCTestCase {
     }
 
     func testShouldReturnTheValueWithADecodeErrorWhenTheEvidenceDoesNotRead() throws {
-        let fake = FakeCall()
-        let written = try WaitEvidenceRequest.keepWalletWrite.walletCall(
-            fake.call(writing: #"{"steps": "none"}"#), value: { 7 }, freeString: fake.freeString)
+        let unreadable = [
+            #"{"steps": "none"}"#,
+            // A step that leaves out its inactive key.
+            Self.evidenceJSON(#"{"step": "identity_create", "absent": \#(Self.adopted)}"#),
+            Self.evidenceJSON(#"{"step": "identity_top_up", "wait_result": \#(Self.waitJSON)}"#),
+        ]
+        for json in unreadable {
+            let fake = FakeCall()
+            let written = try WaitEvidenceRequest.keepWalletWrite.walletCall(
+                fake.call(writing: json), value: { 7 }, freeString: fake.freeString)
 
-        XCTAssertEqual(written.value, 7, "the write succeeded, and its value stands")
-        guard case .failure(.unreadable) = written.evidence else {
-            return XCTFail("expected an unreadable evidence, got \(written.evidence)")
+            XCTAssertEqual(written.value, 7, "the write succeeded, and its value stands: \(json)")
+            guard case .failure(.unreadable) = written.evidence else {
+                return XCTFail("expected an unreadable evidence, got \(written.evidence)")
+            }
+            XCTAssertEqual(fake.frees.count, 1, "the string is freed once")
+            XCTAssertNotNil(fake.frees.first ?? nil)
         }
-        XCTAssertEqual(fake.frees.count, 1, "the string is freed once")
-        XCTAssertNotNil(fake.frees.first ?? nil)
     }
 
     func testShouldPassNoSlotForThePlainForm() throws {
