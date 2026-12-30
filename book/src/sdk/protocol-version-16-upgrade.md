@@ -159,6 +159,9 @@ the app, and apply once the network runs version 16.
   `ClassicalIdentityPublicKeyNotAllowedError` (10541). In an identity create funded by an asset
   lock or by addresses, the refusal is charged. Call `sdk.identities.checkCreateKeys(publicKeys)`
   before funding an identity.
+- **An identity of more than 1,000 keys is not read whole in one answer.** A node refuses it, and
+  so does `Identity::fetch` and what is built on it. Read the keys the app needs, or the identity
+  [page by page](identity-keys.md#one-answer-holds-1000-keys).
 - [Identity Keys](identity-keys.md#no-new-classical-keys-from-protocol-version-16) has the full
   rules, and [Wallet Utilities](../evo-sdk/wallet-utilities.md#post-quantum-identity-keys) shows
   how to derive the new keys.
