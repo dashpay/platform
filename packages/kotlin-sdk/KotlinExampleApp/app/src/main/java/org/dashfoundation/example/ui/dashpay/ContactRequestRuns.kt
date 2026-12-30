@@ -25,7 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
+import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
+import org.dashfoundation.dashsdk.tokens.ContactRequestResult
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
@@ -184,6 +186,7 @@ internal suspend fun sendFirstRequest(
             walletId = wallet.walletId,
             senderIdentityId = identityId,
             recipientIdentityId = submission.recipient,
+            intent = ContactRequestIntent.FIRST,
             accountLabel = submission.accountLabel,
         )
     }
@@ -191,6 +194,7 @@ internal suspend fun sendFirstRequest(
         wallet.dashpay.sendContactRequest(
             senderIdentityId = identityId,
             recipientIdentityId = submission.recipient,
+            intent = ContactRequestIntent.FIRST,
             signerHandle = manager.signerHandle,
             coreSignerHandle = manager.mnemonicResolverHandle,
             accountLabel = submission.accountLabel,
@@ -212,7 +216,7 @@ internal suspend fun sendOlderRequest(
     mayHaveGoneThrough: String = way.mayHaveGoneThroughMessage,
     readRoute: suspend () -> ContactRequestRouteState.Read =
         { readContactRequestRoute(wallet, manager, identityId, contactId) },
-    send: suspend () -> ContactRequestRef,
+    send: suspend () -> ContactRequestResult,
 ): ContactRequestEnd = runContactRequest(
     agreedTo = Dashpay.ContactRequestRoute.CLASSICAL,
     readRoute = readRoute,
@@ -220,8 +224,10 @@ internal suspend fun sendOlderRequest(
     mayHaveGoneThrough = mayHaveGoneThrough,
 ) { called ->
     called()
-    send().closeAfterCall()
-    ContactRequestEnd.Sent
+    when (send().readThenClose { it.outcome }) {
+        ContactRequestOutcome.SENT -> ContactRequestEnd.Sent
+        ContactRequestOutcome.ALREADY_SENT -> ContactRequestEnd.AlreadySent
+    }
 }
 
 /** Said of a request that went out from a scanned contact code. How its owner sees it, only their device knows. */

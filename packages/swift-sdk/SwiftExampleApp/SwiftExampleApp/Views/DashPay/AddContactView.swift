@@ -838,22 +838,30 @@ struct AddContactView: View {
                 case .classical:
                     // Both older sends sign with the same identity signer.
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+                    let sent: ContactRequestOutcome
                     if sendPrivately {
-                        _ = try await walletManager.sendPrivateContactRequest(
+                        sent = try await walletManager.sendPrivateContactRequest(
                             walletId: wallet.walletId,
                             resolver: MnemonicResolver(),
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
+                            intent: .first,
                             accountLabel: label,
                             signer: signer
                         )
                     } else {
-                        _ = try await wallet.sendContactRequest(
+                        sent = try await wallet.sendContactRequest(
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
+                            intent: .first,
                             accountLabel: label,
                             signer: signer
                         )
+                    }
+                    if case .alreadySent = sent {
+                        onSent(recipient, username)
+                        closingNotice = .alreadySent
+                        return
                     }
                 case .keyExchange:
                     // Adding a contact is a first request: one already sent

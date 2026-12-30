@@ -295,7 +295,9 @@ extension PlatformWalletManager {
     /// not send again.
     /// `.publicContactRequestAlreadyDelivered` when the wallet found that such
     /// a public request had arrived: it recorded that one and paid for
-    /// nothing, and the same call, made again, sends a private request too.
+    /// nothing, and a call with `.again` sends a private request too.
+    /// `intent` is the user's to say. The outcome says whether this call paid
+    /// for the request the contact now has.
     /// `.privateContactStoreNotRead` sent nothing; calling again continues
     /// the read. `.privateContactPaymentsNotRestored` and
     /// `.privateContactRecoveryUnsupported` refuse before the read.
@@ -305,10 +307,11 @@ extension PlatformWalletManager {
         account: UInt32 = 0,
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
+        intent: ContactRequestIntent,
         accountLabel: String? = nil,
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
-    ) async throws -> ContactRequest {
+    ) async throws -> ContactRequestOutcome {
         let handle = try privateContactRequestManagerHandle(
             walletId: walletId,
             resolver: resolver
@@ -318,9 +321,10 @@ extension PlatformWalletManager {
         try admitNativeOp("sendPrivateContactRequest")
         defer { finishNativeOp() }
         let signerHandle = signer.handle
-        let requestHandle: Handle = try await Task.detached(priority: .userInitiated) {
-            () -> Handle in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
+            var outcome = UInt8.max
             let resolverHandle = resolver.handle
             // Guaranteed keepalive of the resolver and the signer across the
             // FFI call, whose vtable callbacks fire during it: same rationale
@@ -338,11 +342,13 @@ extension PlatformWalletManager {
                                         account,
                                         senderPtr,
                                         recipientPtr,
+                                        intent.ffi,
                                         labelPtr,
                                         proofPtr,
                                         proofLen,
                                         signerHandle,
-                                        &outHandle
+                                        &outHandle,
+                                        &outcome
                                     ).check()
                                 }
                             }
@@ -350,9 +356,11 @@ extension PlatformWalletManager {
                     }
                 }
             }
-            return outHandle
+            // The request may be paid for by now
+            return try PlatformWalletError.readingPaidOutput {
+                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+            }
         }.value
-        return ContactRequest(handle: requestHandle)
     }
 
     /// Accept a DashPay contact request that came privately, replying

@@ -61,7 +61,9 @@ import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.security.MnemonicResolverAndPersister
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.ContactRequestResult
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
@@ -4383,18 +4385,21 @@ class PlatformWalletManager(
      * [DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported] refuse
      * before the read.
      *
-     * @return the created request; close it (or `use {}`) when done.
+     * @param intent which request is wanted: the user's to say.
+     * @return the request the contact has, and whether this call paid for it;
+     *   close it (or `use {}`) when done.
      */
     suspend fun sendPrivateContactRequest(
         walletId: ByteArray,
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
         account: Int = 0,
-    ): ContactRequestRef = teardownGate.op {
+    ): ContactRequestResult = teardownGate.op {
         require(account >= 0) { "account must be non-negative, got $account" }
-        val handle = mapNativeErrors {
+        val sent = mapNativeErrors {
             DashpayNative.sendPrivateContactRequest(
                 managerHandle,
                 walletId,
@@ -4402,19 +4407,13 @@ class PlatformWalletManager(
                 account,
                 senderIdentityId,
                 recipientIdentityId,
+                intent.ffiValue,
                 accountLabel,
                 autoAcceptProof,
                 signerHandle,
             )
         }
-        // The request already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the sent contact request",
-            handle,
-            TokensNative::contactRequestDestroy,
-            own = ::ContactRequestRef,
-        )
+        ContactRequestResult.of(sent)
     }
 
     /**

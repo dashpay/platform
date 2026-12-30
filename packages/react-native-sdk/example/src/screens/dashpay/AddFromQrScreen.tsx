@@ -20,9 +20,17 @@ import {
   sendContactRequestFromQr,
   sendKeyExchangeContactRequestFromCode,
 } from '@dashevo/react-native-sdk';
-import type { SendKeyExchangeContactRequestFromCodeArgs } from '@dashevo/react-native-sdk';
+import type {
+  ContactRequestIntent,
+  SendKeyExchangeContactRequestFromCodeArgs,
+} from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
-import { Button, Section, TextField } from '../../components/fields';
+import {
+  Button,
+  ChoiceField,
+  Section,
+  TextField,
+} from '../../components/fields';
 import { requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
@@ -30,7 +38,11 @@ import { hexToBase58, idAsHex } from '../contracts/model';
 import { FirstRequestForm } from './FirstRequestForm';
 import type { ContactCode } from './FirstRequestForm';
 import { Buttons, Message, RequestLines } from './ContactRequestParts';
-import { alreadySentMessage } from './contactRequestNotices';
+import {
+  alreadySentMessage,
+  olderAlreadySentMessage,
+  OLDER_REQUEST_INTENT_NOTE,
+} from './contactRequestNotices';
 import { errorText } from './contactRequestOutcomes';
 import {
   contactRequests,
@@ -50,6 +62,7 @@ export function AddFromQrScreen() {
   const [uri, setUri] = useState('');
   const [recipientId, setRecipientId] = useState('');
   const [account, setAccount] = useState('0');
+  const [olderIntent, setOlderIntent] = useState<ContactRequestIntent>('first');
   // By number, as a text that was changed and is back is read anew: its username may
   // belong to somebody else by now.
   const scope = [managerId, walletId, identityId, uri].join('\n');
@@ -155,9 +168,16 @@ export function AddFromQrScreen() {
       />
       <Action
         call="sendContactRequestFromQr"
-        note="Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code. This request is public: anybody can see on chain which two identities it connects. It is listed under Contacts and requests once the DashPay sync stores it."
+        note={`Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code. This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} It is listed under Contacts and requests once the DashPay sync stores it.`}
+        noteOf={olderAlreadySentMessage}
         run={() =>
-          sendContactRequestFromQr(managerId, walletId, identityId, uri)
+          sendContactRequestFromQr(
+            managerId,
+            walletId,
+            identityId,
+            uri,
+            olderIntent,
+          )
         }
       >
         <TextField
@@ -165,6 +185,13 @@ export function AddFromQrScreen() {
           label="uri"
           value={uri}
           onChangeText={setUri}
+        />
+        <ChoiceField
+          testID="sendContactRequestFromQr-intent"
+          label="intent"
+          options={['first', 'again'] as const}
+          value={olderIntent}
+          onChange={setOlderIntent}
         />
       </Action>
       <Action
