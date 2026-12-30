@@ -15,8 +15,11 @@ public struct WalletWriteEvidence: Sendable, Equatable {
     /// The write's steps, in the order their transitions were sent.
     ///
     /// Empty when the call succeeded and holds no result of a write: an
-    /// erase that submitted nothing (`eraseDocumentAndObserve`), or an app
-    /// transition whose outcome is not confirmed (`submitAppTransition`).
+    /// erase that submitted nothing (`eraseDocumentAndObserve`), an app
+    /// transition whose outcome is not confirmed (`submitAppTransition`), or
+    /// a refund of an unpayable funding called again only to store the record
+    /// of the refund an earlier call of the same session sent
+    /// (`refundUnpayableExternalFundingWithWaitResult`).
     /// An empty list is evidence, not missing evidence: this call holds no
     /// result of a wait. It does not say that nothing was sent. An app
     /// transition that is `pending` may have reached a node, so the write's
