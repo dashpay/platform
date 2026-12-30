@@ -586,7 +586,7 @@ private fun FeeShareFormSection(
             }
             is FeeShareForm.Purchase -> {
                 NumberField(
-                    totalText, { totalText = it }, "Most you pay in all (credits)",
+                    totalText, { totalText = it }, "Most you pay for the shares (credits)",
                     "contractFeeShares.form.totalAgreedPrice",
                 )
                 HubFooter(
