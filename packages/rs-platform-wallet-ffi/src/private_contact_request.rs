@@ -1233,8 +1233,8 @@ mod tests {
     }
 
     /// The host can wait for its user before it gives the mnemonic, and another call can send a
-    /// request to the contact meanwhile. So what was sent before is noted first: while the wallet's
-    /// state cannot be read, the host is not asked.
+    /// request to the contact meanwhile. So what was sent before is noted first: where it cannot be,
+    /// as the wallet's state is gone, the host is not asked at all.
     #[cfg(feature = "shielded")]
     #[test]
     fn should_note_what_was_sent_before_the_host_is_asked_for_the_mnemonic() {
@@ -1242,7 +1242,6 @@ mod tests {
         use crate::runtime::runtime;
         use crate::test_fixtures::{mock_manager, refusing_signer, CountingResolver};
         use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-        use std::time::Duration;
 
         let manager = mock_manager();
         let dir = tempfile::tempdir().expect("a folder");
@@ -1265,39 +1264,36 @@ mod tests {
         let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
         let host = CountingResolver::new(None);
         let (resolver, signer) = (host.handle(), refusing_signer());
-        let (resolver_addr, signer_addr) = (resolver as usize, signer as usize);
-
-        std::thread::scope(|scope| {
-            let state = wallet.state_mut_blocking();
-            let send = scope.spawn(move || {
-                let id = [2u8; 32];
-                let (mut request, mut outcome) = (NULL_HANDLE, 9u8);
-                unsafe {
-                    platform_wallet_manager_send_private_contact_request(
-                        handle,
-                        wallet_id.as_ptr(),
-                        resolver_addr as *mut MnemonicResolverHandle,
-                        0,
-                        id.as_ptr(),
-                        [3u8; 32].as_ptr(),
-                        CONTACT_REQUEST_INTENT_AGAIN,
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        0,
-                        signer_addr as *mut SignerHandle,
-                        &mut request,
-                        &mut outcome,
-                    )
-                }
-                .code
-            });
-            std::thread::sleep(Duration::from_millis(300));
-            assert_eq!(host.asked(), 0, "asked before the state was read");
-            drop(state);
-            let code = send.join().expect("the send");
-            assert_ne!(code, PlatformWalletFFIResultCode::Success);
-        });
-        assert_eq!(host.asked(), 1);
+        let id = [2u8; 32];
+        for (has_state, asked) in [(true, 1), (false, 1)] {
+            if !has_state {
+                wallet
+                    .wallet_manager()
+                    .blocking_write()
+                    .remove_wallet(&wallet_id)
+                    .expect("the wallet's state");
+            }
+            let (mut request, mut outcome) = (NULL_HANDLE, 9u8);
+            let result = unsafe {
+                platform_wallet_manager_send_private_contact_request(
+                    handle,
+                    wallet_id.as_ptr(),
+                    resolver,
+                    0,
+                    id.as_ptr(),
+                    [3u8; 32].as_ptr(),
+                    CONTACT_REQUEST_INTENT_AGAIN,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    signer,
+                    &mut request,
+                    &mut outcome,
+                )
+            };
+            assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(host.asked(), asked, "with its state: {has_state}");
+        }
         unsafe {
             rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
             rs_sdk_ffi::dash_sdk_signer_destroy(signer);

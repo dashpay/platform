@@ -4138,6 +4138,29 @@ async fn should_pay_for_another_private_request_only_when_asked_again() {
         "paid, and not read back in this test"
     );
     assert_eq!(paid.lock().unwrap().len(), 1);
+
+    // The later one may land: neither kind of a first request is answered with the older one
+    let first = ContactRequestIntent::First;
+    let refused = [
+        view.send_public_asking(&alice, &bob, first, &alice_signer, &alice_crypto)
+            .await,
+        view.send_private_asking(
+            &alice,
+            &bob,
+            first,
+            &alice_signer,
+            &alice_crypto,
+            no_payment,
+        )
+        .await,
+    ];
+    for refused in refused {
+        assert_matches!(
+            source_of(&refused),
+            Err(PlatformWalletError::PrivateContactRequestPending(recipient)) if *recipient == bob.id()
+        );
+    }
+    assert_eq!(paid.lock().unwrap().len(), 1);
 }
 
 /// Two calls overlap: the one that waited finds what the other sent, whichever intent it has. A
