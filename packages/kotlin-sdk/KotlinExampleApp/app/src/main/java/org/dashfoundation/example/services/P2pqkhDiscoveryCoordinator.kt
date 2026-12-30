@@ -123,9 +123,11 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
      * regular balance pass of [manager] succeeded for [walletIdsHex].
      *
      * With SPV as the only quorum source no proof verifies until SPV can
-     * serve the keys, so the search at launch fails. Whether it can is Rust's
-     * to judge, and a pass that succeeded is Rust's answer: it verified
-     * proofs for the wallet.
+     * serve the keys, so the search at launch fails. A pass that succeeded is
+     * the best sign the app gets that it can now, and no proof of it: Rust
+     * lets a pass succeed whose query for the recent changes failed. A retry
+     * spent on such a pass leaves the wallet as [P2pqkhSearch.Failed], with
+     * the warning and the button to search again.
      */
     fun balancePassSucceeded(manager: M, walletIdsHex: Set<String>) {
         synchronized(lock) {
