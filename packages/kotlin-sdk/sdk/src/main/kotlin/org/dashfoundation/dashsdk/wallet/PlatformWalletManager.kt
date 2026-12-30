@@ -61,6 +61,7 @@ import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.AcceptedContactRequest
 import org.dashfoundation.dashsdk.tokens.ContactRequestResult
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
@@ -4369,8 +4370,9 @@ class PlatformWalletManager(
      * before the read.
      *
      * @param intent which request is wanted: the user's to say.
-     * @return the request the contact has, and whether this call paid for it;
-     *   close it (or `use {}`) when done.
+     * @return the request the contact has, whether this call paid for it, and
+     *   why one it paid for carries no shielded address; close it (or `use {}`)
+     *   when done.
      */
     suspend fun sendPrivateContactRequest(
         walletId: ByteArray,
@@ -4380,7 +4382,7 @@ class PlatformWalletManager(
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
         account: Int = 0,
-    ): ContactRequestResult = teardownGate.op {
+    ): ContactRequestResult = teardownGate.opReturningCompletedResult {
         require(account >= 0) { "account must be non-negative, got $account" }
         val sent = mapNativeErrors {
             DashpayNative.sendPrivateContactRequest(
@@ -4413,15 +4415,16 @@ class PlatformWalletManager(
      * may pay us at privately, which the wallet derives for this contact
      * alone. Blocks for the Halo 2 proof.
      *
-     * @return the established contact; close it (or `use {}`) when done.
+     * @return the established contact, and why a reply this call sent carries no
+     *   shielded address; close it (or `use {}`) when done.
      */
     suspend fun acceptPrivateContactRequest(
         walletId: ByteArray,
         request: ContactRequestRef,
         account: Int = 0,
-    ): EstablishedContactRef = teardownGate.op {
+    ): AcceptedContactRequest = teardownGate.opReturningCompletedResult {
         require(account >= 0) { "account must be non-negative, got $account" }
-        val handle = mapNativeErrors {
+        val accepted = mapNativeErrors {
             DashpayNative.acceptPrivateContactRequest(
                 managerHandle,
                 walletId,
@@ -4431,14 +4434,7 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        // The reply already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the established contact",
-            handle,
-            TokensNative::establishedContactDestroy,
-            own = ::EstablishedContactRef,
-        )
+        AcceptedContactRequest.of(accepted)
     }
 
     /**
@@ -4470,15 +4466,16 @@ class PlatformWalletManager(
      * [DashSdkError.PlatformWallet.ShieldedBuildRequired] when the request
      * needs a private reply and the native library has no shielded support.
      *
-     * @return the established contact; close it (or `use {}`) when done.
+     * @return the established contact, and why a reply this call sent carries no
+     *   shielded address; close it (or `use {}`) when done.
      */
     suspend fun acceptContactRequestReplyingInKind(
         walletId: ByteArray,
         request: ContactRequestRef,
         account: Int = 0,
-    ): EstablishedContactRef = teardownGate.op {
+    ): AcceptedContactRequest = teardownGate.opReturningCompletedResult {
         require(account >= 0) { "account must be non-negative, got $account" }
-        val handle = mapNativeErrors {
+        val accepted = mapNativeErrors {
             DashpayNative.acceptContactRequestReplyingInKind(
                 managerHandle,
                 walletId,
@@ -4488,14 +4485,7 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        // The reply already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the established contact",
-            handle,
-            TokensNative::establishedContactDestroy,
-            own = ::EstablishedContactRef,
-        )
+        AcceptedContactRequest.of(accepted)
     }
 
     /**

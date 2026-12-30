@@ -283,9 +283,12 @@ internal object TokensNative {
      * friendship xpub / ECDH / DIP-15 accountReference derivations all
      * route through it Rust-side. [intent] is an
      * [org.dashfoundation.dashsdk.tokens.ContactRequestIntent]'s number. Returns
-     * two longs: a native `ContactRequest` handle (release via
-     * [contactRequestDestroy]), then an
-     * [org.dashfoundation.dashsdk.tokens.ContactRequestOutcome]'s number.
+     * four longs: a native `ContactRequest` handle (release via
+     * [contactRequestDestroy]), an
+     * [org.dashfoundation.dashsdk.tokens.ContactRequestOutcome]'s number, then
+     * the number of a
+     * [org.dashfoundation.dashsdk.tokens.MissingShieldedAddress.Reason], 0 for
+     * none, and 1 where that reason is expected.
      */
     @Suppress("LongParameterList")
     external fun sendContactRequest(
@@ -302,15 +305,16 @@ internal object TokensNative {
     /**
      * Accept an incoming contact request (by its handle), keying the
      * reciprocal send + external-account registration through
-     * [coreSignerHandle]. Returns a native `EstablishedContact` handle
-     * (release via [establishedContactDestroy]).
+     * [coreSignerHandle]. Returns three longs: a native `EstablishedContact`
+     * handle (release via [establishedContactDestroy]), then the last two of
+     * [sendContactRequest], of the reply that was sent.
      */
     external fun acceptContactRequest(
         walletHandle: Long,
         requestHandle: Long,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): Long
+    ): LongArray?
 
     /**
      * Ignore a contact sender (per-sender mute, = block, reversible,

@@ -276,7 +276,7 @@ suspend fun acceptContactRequest(
 ): EstablishedContactRef = when (accept) {
     CollisionAccept.PrivateReply -> {
         onCalling()
-        manager.acceptPrivateContactRequest(wallet.walletId, request)
+        manager.acceptPrivateContactRequest(wallet.walletId, request).contact
     }
     CollisionAccept.PublicReply -> {
         onCalling()
@@ -284,7 +284,7 @@ suspend fun acceptContactRequest(
             request,
             signerHandle = manager.signerHandle,
             coreSignerHandle = manager.mnemonicResolverHandle,
-        )
+        ).contact
     }
     CollisionAccept.ThroughKeyExchange ->
         manager.acceptContactRequestThroughKeyExchange(wallet.walletId, request, onPaying = onCalling)

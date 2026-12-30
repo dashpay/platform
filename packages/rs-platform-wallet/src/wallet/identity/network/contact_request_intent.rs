@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 
 use dpp::prelude::Identifier;
 
-use super::DashPayView;
+use super::{DashPayView, MissingShieldedAddress};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::same_request;
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
+use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::WalletResult;
 
 /// Which contact request of DashPay's older types, public or private, a send is asked for. The
@@ -29,7 +30,11 @@ pub enum ContactRequestIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContactRequestOutcome {
     /// This call sent the request.
-    Sent(ContactRequest),
+    Sent {
+        request: ContactRequest,
+        /// Why it carries no shielded address of the sender; `None` where it carries one.
+        missing_shielded_address: Option<MissingShieldedAddress>,
+    },
     /// The identity had sent this one, which may be of another type than the one asked for. This
     /// call published and paid nothing.
     AlreadySent(ContactRequest),
@@ -39,7 +44,7 @@ impl ContactRequestOutcome {
     /// The request the contact has.
     pub fn request(&self) -> &ContactRequest {
         match self {
-            Self::Sent(request) | Self::AlreadySent(request) => request,
+            Self::Sent { request, .. } | Self::AlreadySent(request) => request,
         }
     }
 
@@ -47,9 +52,19 @@ impl ContactRequestOutcome {
     #[cfg(test)]
     pub(crate) fn into_request(self) -> ContactRequest {
         match self {
-            Self::Sent(request) | Self::AlreadySent(request) => request,
+            Self::Sent { request, .. } | Self::AlreadySent(request) => request,
         }
     }
+}
+
+/// What an accept of a contact request with a reply of DashPay's older types came to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcceptedContactRequest {
+    /// The contact, with whom requests now went both ways.
+    pub contact: EstablishedContact,
+    /// Why the reply this call sent carries no shielded address of the accepting identity. `None`
+    /// where it carries one, and where the call sent no reply but found the one sent before.
+    pub missing_shielded_address: Option<MissingShieldedAddress>,
 }
 
 /// The request a call asks for, against what the wallet tracked when the call was made. A call waits

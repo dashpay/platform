@@ -52,13 +52,13 @@ use super::loading::FoldStoreFailure;
 use super::private_documents::PrivateDocumentKeyPaths;
 use super::signing_key::{first_available, SigningAttempts};
 use super::{
-    dashpay_contract, ContactRequestIntent, ContactRequestOutcome, DashPayView, IdentityWallet,
+    dashpay_contract, AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome,
+    DashPayView, IdentityWallet,
 };
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{ContactChangeSet, PrivateContactRequestsPosition};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
-use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::wallet::identity::ManagedIdentity;
 #[cfg(feature = "shielded")]
 use crate::wallet::ledger::WalletLedger;
@@ -694,24 +694,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
         Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
-        Ok(
-            match self
-                .send_private_request(
-                    &request.recipient_id,
-                    &request.sender_id,
-                    OlderRequestAskedFor::Reply,
-                    None,
-                    AutoAcceptProofSource::None,
-                    signer,
-                    crypto,
-                    pay,
-                )
-                .await?
-            {
-                ContactRequestOutcome::Sent(_) => ReplyOutcome::Sent,
-                ContactRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
-            },
+        self.send_private_request(
+            &request.recipient_id,
+            &request.sender_id,
+            OlderRequestAskedFor::Reply,
+            None,
+            AutoAcceptProofSource::None,
+            signer,
+            crypto,
+            pay,
         )
+        .await
+        .map(ReplyOutcome::from)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1335,7 +1329,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 crypto,
             )
             .await?;
-        if shielded_address.is_none() {
+        let missing_shielded_address = shielded_address.as_ref().err().copied();
+        let shielded_address = shielded_address.ok();
+        if missing_shielded_address.is_some() {
             self.refuse_dropping_the_shielded_address(
                 sender_identity_id,
                 recipient_identity_id,
@@ -1540,7 +1536,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                  next sync registers it"
             );
         }
-        Ok(ContactRequestOutcome::Sent(contact_request))
+        Ok(ContactRequestOutcome::Sent {
+            request: contact_request,
+            missing_shielded_address,
+        })
     }
 
     /// Read a paid private request back from the store with a private sync, and return the
@@ -1664,7 +1663,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         crypto: &C,
         pay: F,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<AcceptedContactRequest>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -1705,7 +1704,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         crypto: &C,
         pay: F,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<AcceptedContactRequest>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
