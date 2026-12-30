@@ -20,10 +20,11 @@ use dpp::withdrawal::Pooling;
 
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
+use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentityWithWaitResult;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 
 use crate::outbox::kind::IdentityWithdrawal;
+use crate::write_evidence::{WriteStep, Written};
 use crate::WalletResult;
 
 use super::credit_spend::{legacy_form, CreditSpend, SignedCreditSpend};
@@ -125,7 +126,7 @@ impl IdentityWallet {
         signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<u64, dash_sdk::Error> {
+    ) -> Result<Written<u64>, dash_sdk::Error> {
         check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
 
         let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
@@ -148,7 +149,7 @@ impl IdentityWallet {
                 },
                 |signing_key| async move {
                     identity
-                        .withdraw(
+                        .withdraw_with_wait_result(
                             &self.core.sdk,
                             to_address.clone(),
                             amount,
@@ -161,6 +162,7 @@ impl IdentityWallet {
                 },
             )
             .await
+            .map(|waited| Written::waited(WriteStep::IdentityCreditWithdrawal, waited))
     }
 }
 

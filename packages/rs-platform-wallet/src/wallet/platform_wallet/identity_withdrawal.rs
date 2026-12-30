@@ -17,6 +17,7 @@ use super::*;
 use crate::outbox::kind::{Attribution, Evidence, IdentityWithdrawal};
 use crate::outbox::record::PendingOperation;
 use crate::wallet::identity::network::{signed_withdrawal, CreditSpend};
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 impl PlatformWallet {
@@ -52,6 +53,15 @@ impl PlatformWallet {
     ///   ([`IdentityWallet::unadmitted_nonce`]), and once that one executed the reads show that
     ///   the withdrawal no longer can.
     ///
+    /// # The evidence
+    ///
+    /// A withdrawal succeeds once it is proved executed, by the receipt of its result wait or by
+    /// proved reads; the proof of that wait decides nothing. The evidence
+    /// ([`WriteStep::IdentityCreditWithdrawal`](crate::WriteStep::IdentityCreditWithdrawal)) is
+    /// what that wait established when it returned a verified result, and
+    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) when it
+    /// returned none.
+    ///
     /// [`IdentityWallet::unadmitted_nonce`]: crate::IdentityWallet::unadmitted_nonce
     pub async fn withdraw_identity_credits<S>(
         &self,
@@ -60,7 +70,7 @@ impl PlatformWallet {
         to_address: &DashAddress,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

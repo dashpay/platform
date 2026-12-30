@@ -11,6 +11,7 @@ use versioned_feature_core::FeatureVersionBounds;
 
 pub const DRIVE_ABCI_QUERY_VERSIONS_V1: DriveAbciQueryVersions = DriveAbciQueryVersions {
     max_returned_elements: 100,
+    max_whole_identity_keys: None,
     response_metadata: 0,
     proofs_query: 0,
     asset_lock_outpoint_info: FeatureVersionBounds {

@@ -1,13 +1,13 @@
 //! Creating an entry of a single-bucket private document type (protocol version 15).
 
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use std::collections::BTreeMap;
 
 use dash_sdk::platform::private_document_seal::{
     private_document_recipient_keys, private_document_sender_key, PrivateDocumentEntryRequest,
     PrivateDocumentSenderAuth,
 };
-use dash_sdk::platform::Fetch;
 use dash_sdk::Sdk;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{RngCore, SeedableRng};
@@ -103,8 +103,9 @@ pub async fn private_document_recipient_key_choices(
     sdk: &Sdk,
     identity_id: Identifier,
 ) -> WalletResult<Vec<PrivateDocumentRecipientKey>> {
-    let identity = Identity::fetch(sdk, identity_id)
+    let identity = fetch_large_identity(sdk, identity_id, None)
         .await?
+        .0
         .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
     Ok(recipient_key_choices(&identity))
 }
@@ -278,8 +279,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     error => error,
                 },
             )?;
-        let recipient = Identity::fetch(&self.core.sdk, new.recipient_identity_id)
+        let recipient = fetch_large_identity(&self.core.sdk, new.recipient_identity_id, None)
             .await?
+            .0
             .ok_or(PlatformWalletError::IdentityNotFound(
                 new.recipient_identity_id,
             ))?;

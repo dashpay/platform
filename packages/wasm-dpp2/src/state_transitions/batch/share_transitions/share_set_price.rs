@@ -7,7 +7,7 @@ use crate::impl_try_from_js_value;
 use crate::impl_wasm_conversions_inner;
 use crate::impl_wasm_type_info;
 use crate::state_transitions::batch::share_base_transition::ShareBaseTransitionWasm;
-use crate::utils::try_from_options;
+use crate::utils::{JsValueExt, try_from_options};
 use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
 use dpp::state_transition::batch_transition::ShareSetPriceTransition;
 use dpp::state_transition::batch_transition::share_base_transition::share_base_transition_accessors::ShareBaseTransitionAccessors;
@@ -34,8 +34,11 @@ export interface ShareSetPriceTransitionObject {
     $baseFormatVersion: string;
     "$identity-contract-nonce": bigint;
     $dataContractId: Uint8Array;
-    /** `undefined` for the withdrawal of an offer; `fromObject` reads `null` as one too. */
-    offer?: ContractFeeShareOffer | null;
+    /**
+     * `undefined` for the withdrawal of an offer. `fromObject` reads `null` as one too, and
+     * an object without the key as the protocol reads it: as a withdrawal.
+     */
+    offer: ContractFeeShareOffer | null | undefined;
 }
 
 /** ShareSetPriceTransition serialized as JSON. */
@@ -81,8 +84,14 @@ impl From<ShareSetPriceTransitionWasm> for ShareSetPriceTransition {
 }
 
 /// The offer a caller wrote, `None` for `null`: the withdrawal of the offer the signer has.
+/// `undefined` is neither. An offer of the signer's is only withdrawn by a caller that says
+/// so, never by a value that was left out or by a lookup that found nothing.
 fn offer_or_withdrawal(offer: &JsValue) -> WasmDppResult<Option<ContractFeeShareOffer>> {
-    if offer.is_null() {
+    if offer.is_undefined() {
+        Err(WasmDppError::invalid_argument(
+            "'offer' is required: an offer, or null to withdraw the one the signer has",
+        ))
+    } else if offer.is_null() {
         Ok(None)
     } else {
         fee_share_offer_from_js(offer).map(Some)
@@ -96,16 +105,12 @@ impl ShareSetPriceTransitionWasm {
         options: ShareSetPriceTransitionOptionsJs,
     ) -> WasmDppResult<ShareSetPriceTransitionWasm> {
         let base: ShareBaseTransitionWasm = try_from_options(&options, "base")?;
-        // A key left out is not a withdrawal: an offer of the signer's is only withdrawn by a
-        // caller that says so.
-        let offer = Reflect::get(&options, &JsValue::from_str("offer"))
-            .ok()
-            .filter(|offer| !offer.is_undefined())
-            .ok_or_else(|| {
-                WasmDppError::invalid_argument(
-                    "'offer' is required: an offer, or null to withdraw the one the signer has",
-                )
-            })?;
+        let offer = Reflect::get(&options, &JsValue::from_str("offer")).map_err(|error| {
+            WasmDppError::generic(format!(
+                "failed to read 'offer' from options: {}",
+                error.error_message()
+            ))
+        })?;
 
         Ok(ShareSetPriceTransitionWasm(ShareSetPriceTransition::V0(
             ShareSetPriceTransitionV0 {
@@ -129,25 +134,22 @@ impl ShareSetPriceTransitionWasm {
             .transpose()
     }
 
+    /// Sets the base to a copy of `base`, which stays usable: one base may be given to
+    /// several transitions.
     #[wasm_bindgen(setter = "base")]
-    pub fn set_base(&mut self, base: ShareBaseTransitionWasm) {
-        self.0.set_base(base.into())
+    pub fn set_base(&mut self, base: &ShareBaseTransitionWasm) {
+        self.0.set_base(base.clone().into())
     }
 
-    /// Sets the signer's offer from now on. `null` or `undefined` makes the transition the
-    /// withdrawal of the offer the signer has.
+    /// Sets the signer's offer from now on. `null` makes the transition the withdrawal of
+    /// the offer the signer has. `undefined` is refused, as the constructor refuses it, and
+    /// the transition is left as it was.
     #[wasm_bindgen(setter = "offer")]
     pub fn set_offer(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "ContractFeeShareOffer | null | undefined")]
-        offer: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "ContractFeeShareOffer | null")] offer: &JsValue,
     ) -> WasmDppResult<()> {
-        let offer = if offer.is_undefined() {
-            None
-        } else {
-            offer_or_withdrawal(offer)?
-        };
-        self.0.set_offer(offer);
+        self.0.set_offer(offer_or_withdrawal(offer)?);
         Ok(())
     }
 }
