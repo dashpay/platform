@@ -31,7 +31,9 @@ use super::p2pqkh::{
 };
 use super::provider::PlatformPaymentAddressProvider;
 
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 use dash_sdk::platform::address_sync::AddressProvider;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::query_types::AddressInfos;
 
 pub(crate) fn merge_platform_payment_candidate_addresses(
@@ -370,6 +372,25 @@ impl PlatformAddressWallet {
     /// The provider write guard covers the committed sync baseline, account balances and
     /// persistence, in provider → wallet manager lock order. Persistence failures are logged, not
     /// returned: Platform already accepted the transition and a later sync reconciles it.
+    /// Records the balances the wait of an address spend proved, at the block of that wait's
+    /// proof ([`Self::reconcile_address_infos`]), and hands back what changed with what the
+    /// wait established. `step` is the spend's transition.
+    pub(super) async fn settle_address_spend(
+        &self,
+        step: WriteStep,
+        waited: TypedWaitResult<AddressInfos>,
+        context: &'static str,
+    ) -> Written<PlatformAddressChangeSet> {
+        let (address_infos, wait) = split_typed_wait(waited);
+        let changed = self
+            .reconcile_address_infos(&address_infos, wait.metadata.height, context)
+            .await;
+        Written {
+            value: changed,
+            evidence: WriteEvidence::waited(step, wait),
+        }
+    }
+
     pub async fn reconcile_address_infos(
         &self,
         address_infos: &AddressInfos,

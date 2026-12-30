@@ -26,6 +26,8 @@ pub(crate) mod provider;
 mod registration_tests;
 #[cfg(test)]
 mod scan_model_tests;
+#[cfg(test)]
+mod spend_evidence_tests;
 mod sync;
 mod transfer;
 mod wallet;
