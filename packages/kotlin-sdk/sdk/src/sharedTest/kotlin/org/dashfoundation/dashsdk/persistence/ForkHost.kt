@@ -68,3 +68,7 @@ internal object NativeForkHost : ForkHost {
 }
 
 internal fun List<ByteArray>.packed(): ByteArray = fold(ByteArray(0)) { all, item -> all + item }
+
+/** The outpoints a transaction of [ChainForkStoreTest] spends: none for a stub without a body. */
+internal fun inputsOf(body: ByteArray): List<ByteArray> =
+    if (body.isEmpty()) emptyList() else List(body[4].toInt()) { body.copyOfRange(5 + it * 41, 5 + it * 41 + 36) }

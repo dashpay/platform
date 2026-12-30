@@ -4,6 +4,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.ffi.ChainForkTestHook
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
@@ -80,9 +81,6 @@ abstract class ChainForkStoreTest {
         for (spend in spends) bytes += spend + byteArrayOf(0, -1, -1, -1, -1)
         return bytes + byteArrayOf(1, 0xe8.toByte(), 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     }
-
-    private fun inputsOf(body: ByteArray): List<ByteArray> =
-        List(body[4].toInt()) { body.copyOfRange(5 + it * 41, 5 + it * 41 + 36) }
 
     private fun seed(fill: suspend () -> Unit) = runBlocking { fill() }
 
@@ -647,12 +645,22 @@ abstract class ChainForkStoreTest {
         fun attests(bridge: NativePersistenceBridge) =
             WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
         assertTrue(attests(handler))
-        assertFalse(
-            attests(object : NativePersistenceBridge() {
-                override fun persistenceCapabilitiesVersion(): Int = 1
-                override fun persistenceCapabilitiesBits(): Long = bit
-            }),
-        )
+        assertFalse(attests(Declares(bit)))
+    }
+
+    /** The slot alone tells Rust that a store follows forks, so an inherited no-op must not get it. */
+    @Test
+    fun shouldFollowNoForkForABridgeThatOverridesNothing() {
+        assumeTrue("needs the native library", host === NativeForkHost)
+        val none = ByteArray(0)
+        val bridge = Declares(PlatformWalletPersistenceHandler.CAPABILITY_ATOMIC_CHANGESETS)
+        assertNull(ChainForkTestHook.nativeFollowChainFork(bridge, a, fork, none, none, none))
+    }
+
+    /** A bridge that declares [bits] and overrides no callback. */
+    private class Declares(private val bits: Long) : NativePersistenceBridge() {
+        override fun persistenceCapabilitiesVersion(): Int = 1
+        override fun persistenceCapabilitiesBits(): Long = bits
     }
 
     @Test

@@ -39,7 +39,7 @@ private object StandInForkHost : ForkHost {
             gone = (removed + replaced.filter { txid -> kept.none(txid::contentEquals) }).distinctBy { it.toHex() }
             val spent = settledSpends(rows, height, gone, kept)
             val unspent = restored.filter { coin ->
-                gone.none { it.contentEquals(outpointTxid(coin)) } && spent.none { coin.toHex() in it }
+                gone.none { it.contentEquals(outpointTxid(coin)) } && coin.toHex() !in spent
             }
             handler.onFollowChainFork(walletId, height, gone.packed(), kept.packed(), unspent.packed())
         } catch (_: Exception) {
@@ -50,16 +50,16 @@ private object StandInForkHost : ForkHost {
         return if (code != 0) ForkHost.Answer(code, emptyList()) else ForkHost.Answer(end, gone.takeIf { end == 0 }.orEmpty())
     }
 
-    /** The bytes and linked coins, in hex, of every row that settles what it spends. */
+    /** What the rows that settle their spends spend, by link or by their bytes. */
     private fun settledSpends(
         rows: ChainForkRowsData,
         height: Int,
         gone: List<ByteArray>,
         kept: List<ByteArray>,
-    ): List<String> {
+    ): Set<String> {
         var coinsAt = 0
         var bytesAt = 0
-        return chunks(rows.spenderTxids, 32).mapIndexedNotNull { i, txid ->
+        return chunks(rows.spenderTxids, 32).flatMapIndexed { i, txid ->
             val coins = rows.spenderCoins.copyOfRange(coinsAt, coinsAt + rows.spenderCoinCounts[i] * 36)
             val bytes = rows.spenderTxBytes.copyOfRange(bytesAt, bytesAt + rows.spenderTxLengths[i])
             coinsAt += coins.size
@@ -74,8 +74,8 @@ private object StandInForkHost : ForkHost {
             val locked = flags and ChainForkRowsData.FLAG_WALLET_HAS_PART.inv() != 0
             val settled = gone.none(txid::contentEquals) &&
                 (locked || kept.any(txid::contentEquals) || seen.inBlock && rows.spenderHeights[i] <= height)
-            (coins.toHex() + bytes.toHex()).takeIf { settled }
-        }
+            if (settled) chunks(coins, 36) + inputsOf(bytes) else emptyList()
+        }.mapTo(HashSet()) { it.toHex() }
     }
 
     override fun sendLocks(
