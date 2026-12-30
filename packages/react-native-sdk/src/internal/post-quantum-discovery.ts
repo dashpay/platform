@@ -20,6 +20,8 @@
  *   could write balances back after the reset, so
  *   {@link withSearchesStopped} stops it by its id. One called until the
  *   reset settled ends as `stopped` and never reaches native.
+ * - **A lock.** The same goes for `lockWallet`, which the SDKs let end the
+ *   wallet's searches they know of: {@link stopSearches} stops the others.
  */
 import NativeDashSdkAddresses from '../NativeDashSdkAddresses';
 import type { NativePostQuantumDiscovery } from '../NativeDashSdkAddresses';
@@ -33,8 +35,8 @@ import { call } from './call';
 
 let lastId = 0;
 
-/** The manager of each search that has not returned, by search id. */
-const managerOf = new Map<string, ManagerId>();
+/** The wallet of each search that has not returned and was not stopped, by search id. */
+const running = new Map<string, { managerId: ManagerId; walletId: WalletId }>();
 
 /** How many resets of each manager have not settled. */
 const resets = new Map<ManagerId, number>();
@@ -47,6 +49,25 @@ const NEVER_CALLED: PostQuantumDiscovery = {
   showsEveryCredit: false,
   isComplete: false,
 };
+
+/** Has native stop the search `id`, unless it returned or was stopped before. */
+function stopNative(id: string): void {
+  if (running.delete(id)) {
+    NativeDashSdkAddresses.stopPostQuantumDiscovery(id);
+  }
+}
+
+/** Stops the manager's searches that have not returned: all, or those of one wallet. */
+export function stopSearches(managerId: ManagerId, walletId?: WalletId): void {
+  running.forEach((search, id) => {
+    if (
+      search.managerId === managerId
+      && (walletId === undefined || search.walletId.toLowerCase() === walletId.toLowerCase())
+    ) {
+      stopNative(id);
+    }
+  });
+}
 
 /** A search id no other search of this JavaScript instance has. */
 function nextId(): string {
@@ -83,7 +104,7 @@ export class PostQuantumDiscoveryStop {
       return;
     }
     this.stopped = true;
-    this.searches.forEach((id) => NativeDashSdkAddresses.stopPostQuantumDiscovery(id));
+    this.searches.forEach(stopNative);
   }
 
   /**
@@ -148,13 +169,13 @@ export async function runPostQuantumDiscovery(
     return { ...NEVER_CALLED };
   }
   const found = await stop.run(async (searchId) => {
-    managerOf.set(searchId, managerId);
+    running.set(searchId, { managerId, walletId });
     try {
       return postQuantumDiscovery(await call(
         () => NativeDashSdkAddresses.discoverPostQuantumAddresses(managerId, walletId, sent, searchId),
       ));
     } finally {
-      managerOf.delete(searchId);
+      running.delete(searchId);
     }
   });
   return found ?? { ...NEVER_CALLED };
@@ -169,11 +190,7 @@ export async function runPostQuantumDiscovery(
 export async function withSearchesStopped<T>(managerId: ManagerId, reset: () => Promise<T>): Promise<T> {
   resets.set(managerId, (resets.get(managerId) ?? 0) + 1);
   try {
-    managerOf.forEach((manager, searchId) => {
-      if (manager === managerId) {
-        NativeDashSdkAddresses.stopPostQuantumDiscovery(searchId);
-      }
-    });
+    stopSearches(managerId);
     return await reset();
   } finally {
     const left = (resets.get(managerId) ?? 1) - 1;

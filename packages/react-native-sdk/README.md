@@ -721,8 +721,9 @@ that one too. Make a new stop for each search. On iOS
 stop it and wait for it first. On Android `deleteWallet` stops the wallet's
 search itself and waits for it, 30 seconds at most.
 
-`lockWallet` ends the wallet's searches with `stopped`, after the balance pass
-under way, and does not wait for them: the seed is gone once they resolved.
+`lockWallet` stops the wallet's searches and does not wait for them. The step
+under way, such as a balance pass, is finished first and can still end or fail
+a search in its own way. The seed is gone once the search settled.
 
 A search may hold the wallet's seed until it ends, so stop it when the app goes
 to the background and call it again when the app returns, also when it failed

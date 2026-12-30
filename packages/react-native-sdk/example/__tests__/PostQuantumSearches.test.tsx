@@ -121,7 +121,11 @@ beforeEach(async () => {
   await renderApp();
 });
 
-afterEach(unmountApp);
+afterEach(async () => {
+  // The package stops a search until it settled, also in the next test.
+  await settle(() => searches.forEach(({ resolve }) => resolve(stopped)));
+  await unmountApp();
+});
 
 test('should search each loaded wallet once, one after another, and show how it ended', async () => {
   await loadBoth('true');
@@ -335,6 +339,52 @@ test('should not search a failed wallet again by itself after a reset cleared th
   // The late result of a pass from before the reset.
   await pass(A);
   expect(searched()).toStrictEqual([A, B]);
+});
+
+test.each([true, false])(
+  'should end the running and the waiting searches at a reset, that succeeds: %s',
+  async succeeds => {
+    await loadBoth('true');
+    if (succeeds) {
+      nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
+    } else {
+      nativeModule.resetPlatformAddressSyncState.mockRejectedValue(
+        new Error('busy'),
+      );
+    }
+    await open('syncPlatform');
+    await press('resetPlatformAddressSyncState-button');
+    expect(stops()).toStrictEqual([searches[0].id]);
+
+    // B waited for A's turn, and A can fail before it sees its stop.
+    await failLast();
+    await pass(A);
+    await pass(B);
+    expect(searched()).toStrictEqual([A]);
+
+    await open('postQuantumAddresses');
+    expect(text('postQuantum-search-warning')).toContain('may be missing');
+    await press('discoverPostQuantumAddresses-button');
+    expect(searched()).toStrictEqual([A, A]);
+  },
+);
+
+test('should not search a wallet again by itself that failed before it was locked', async () => {
+  await loadBoth('true');
+  await failLast();
+  await settle(() => searches[1].resolve(complete));
+  nativeModule.lockWallet.mockResolvedValue(null);
+  await press('lockWallet-button');
+  await pass(A);
+  expect(searched()).toStrictEqual([A, B]);
+
+  // After an unlock it is searched, with a retry of its own.
+  nativeModule.unlockWallet.mockResolvedValue(true);
+  await open('walletDetail');
+  await press('unlockWallet-button');
+  await failLast();
+  await pass(A);
+  expect(searched()).toStrictEqual([A, B, A, A]);
 });
 
 test('should allow another retry after a search the user asked for', async () => {

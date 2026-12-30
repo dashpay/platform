@@ -42,7 +42,7 @@ interface Run {
   call: Promise<PostQuantumDiscovery> | null;
   /** Stopped by the app and not by the user, so it goes to the back of the queue and is called again. */
   isPaused: boolean;
-  /** The user stopped it or locked its wallet: nothing calls it again. */
+  /** Stopped by the user, a lock or a reset: nothing calls it again. */
   isStopped: boolean;
   /** Its wallet was deleted or its manager closed: it is not called any more. */
   isForgotten: boolean;
@@ -59,10 +59,11 @@ const newest = new Map<string, Run>();
 /** Settles when everything a manager was asked for so far has. */
 const lastTurn = new Map<string, Promise<unknown>>();
 /**
- * The wallets that get no automatic retry: their last search was one, or the
- * sync state was reset since.
+ * The wallets whose last search is started again by itself, once, if it fails.
+ * The one record of that: every search asked for adds its wallet, and the
+ * retry, a stop, a lock and a reset take it away.
  */
-const retried = new Set<string>();
+const retryable = new Set<string>();
 let inBackground = false;
 /** Wakes the searches that wait for the app to be active again. */
 const waiting = new Set<() => void>();
@@ -207,7 +208,7 @@ async function search(
   };
   runs.add(run);
   newest.set(key, run);
-  retried.delete(key);
+  retryable.add(key);
   record(key, { kind: 'searching' });
   const finish = (end: PostQuantumSearch) => {
     runs.delete(run);
@@ -227,6 +228,23 @@ async function search(
     });
     throw error;
   }
+}
+
+/** Ends the searches `isMeant` picks for good, those that wait for their turn included. */
+function end(isMeant: (run: Run) => boolean): void {
+  for (const run of runs) {
+    if (!isMeant(run)) {
+      continue;
+    }
+    const key = keyOf(run.managerId, run.walletId);
+    run.isStopped = true;
+    run.isPaused = false;
+    run.stop.stop();
+    if (run.call === null && newest.get(key) === run) {
+      record(key, { kind: 'ended', discovery: NEVER_CALLED });
+    }
+  }
+  wakeWaiting();
 }
 
 /** `search` for a caller that shows nothing of it: the end is kept here. */
@@ -267,21 +285,12 @@ export const postQuantumSearches = {
 
   /**
    * Ends the wallet's searches because the user asked, those that wait for
-   * their turn included; each resolves `stopped`.
+   * their turn included, and has none started again by itself.
    */
   stop(managerId: string, walletId: string): void {
     const key = keyOf(managerId, walletId);
-    for (const run of runs) {
-      if (keyOf(run.managerId, run.walletId) === key) {
-        run.isStopped = true;
-        run.isPaused = false;
-        run.stop.stop();
-        if (run.call === null && newest.get(key) === run) {
-          record(key, { kind: 'ended', discovery: NEVER_CALLED });
-        }
-      }
-    }
-    wakeWaiting();
+    retryable.delete(key);
+    end(run => keyOf(run.managerId, run.walletId) === key);
   },
 
   /**
@@ -349,7 +358,7 @@ export const postQuantumSearches = {
    * `spv`) every one fails until SPV can serve the quorum keys. A pass that
    * succeeded is the best sign the app gets of that and no proof: Rust lets a
    * pass succeed whose query for the recent changes failed. It is started
-   * again, once: see `retried`; after that the screen shows it as failed. A
+   * again, once: see `retryable`; after that the screen shows it as failed. A
    * search still running is left alone, as a later pass finds it failed.
    */
   passSucceeded(managerId: string, walletId: string): void {
@@ -357,27 +366,29 @@ export const postQuantumSearches = {
     const last = newest.get(key);
     if (
       last === undefined ||
-      last.isStopped ||
       searches.get(key)?.kind !== 'failed' ||
-      retried.has(key)
+      !retryable.has(key)
     ) {
       return;
     }
     start(managerId, walletId, last.options);
-    retried.add(key);
+    retryable.delete(key);
   },
 
   /**
-   * The Platform address sync state of the manager is being reset. It stays
-   * cleared until the user syncs or searches, so no failed search is started
-   * again by itself: the result of a pass from before can still arrive.
+   * The Platform address sync state of the manager is about to be reset. It
+   * stays cleared until the user syncs or searches, so every search of the
+   * manager ends and none is started again by itself. That holds when the
+   * reset fails too: it ended the running search, and may have cleared some
+   * of the wallets.
    */
   syncStateReset(managerId: string): void {
-    for (const key of newest.keys()) {
+    for (const key of [...retryable]) {
       if (key.startsWith(`${managerId}|`)) {
-        retried.add(key);
+        retryable.delete(key);
       }
     }
+    end(run => run.managerId === managerId);
   },
 
   /** The wallet was deleted. */
@@ -385,7 +396,7 @@ export const postQuantumSearches = {
     const key = keyOf(managerId, walletId);
     forget(run => keyOf(run.managerId, run.walletId) === key);
     newest.delete(key);
-    retried.delete(key);
+    retryable.delete(key);
     record(key, null);
   },
 
@@ -397,7 +408,7 @@ export const postQuantumSearches = {
     for (const key of [...newest.keys()]) {
       if (key.startsWith(`${managerId}|`)) {
         newest.delete(key);
-        retried.delete(key);
+        retryable.delete(key);
         record(key, null);
       }
     }
@@ -409,7 +420,7 @@ export const postQuantumSearches = {
     inBackground = false;
     searches = new Map();
     storing.clear();
-    retried.clear();
+    retryable.clear();
     runs.clear();
     newest.clear();
     lastTurn.clear();

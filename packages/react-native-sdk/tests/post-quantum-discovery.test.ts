@@ -176,6 +176,29 @@ describe('PostQuantumDiscoveryStop', () => {
   });
 });
 
+describe('lockWallet', () => {
+  it('should first stop the searches of its wallet that native took, and no others', async () => {
+    const lock = () => nativeModuleOf('DashSdk').lockWallet;
+    const settles = [pendingSearch(), pendingSearch(), pendingSearch()];
+    const all = [
+      api.discoverPostQuantumAddresses(M, W.toUpperCase()),
+      api.discoverPostQuantumAddresses(M, 'cc'.repeat(32)),
+      api.discoverPostQuantumAddresses('manager-2', W),
+    ];
+    let stopsBefore: string[] = [];
+    lock().mockImplementation(async () => { stopsBefore = stoppedIds(); });
+
+    await api.lockWallet(M, W);
+    expect(stopsBefore).toStrictEqual([searchIds()[0]]);
+    // Told once, however often it is locked.
+    await api.lockWallet(M, W);
+    expect(stoppedIds()).toStrictEqual([searchIds()[0]]);
+
+    settles.forEach(({ resolve }) => resolve(complete));
+    await Promise.all(all);
+  });
+});
+
 describe('a reset of the Platform address sync state', () => {
   const sync = () => nativeModuleOf('DashSdkSync').resetPlatformAddressSyncState;
   const resolved = { ...complete, end: 'stopped', showsEveryCredit: false };

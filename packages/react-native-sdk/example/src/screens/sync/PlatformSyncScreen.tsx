@@ -306,7 +306,7 @@ export function PlatformSyncScreen() {
 
       <Action
         call="resetPlatformAddressSyncState"
-        note="Uses managerId. Stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
+        note="Uses managerId. Stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed. Ends the searches for post-quantum addresses, also when the reset fails: search again afterwards."
         run={() => {
           postQuantumSearches.syncStateReset(managerId);
           return resetPlatformAddressSyncState(managerId);
