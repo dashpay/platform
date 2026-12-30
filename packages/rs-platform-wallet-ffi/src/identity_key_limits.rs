@@ -17,15 +17,16 @@ use dpp::prelude::Identifier;
 use platform_wallet::IdentityKeyLimitsUpdatePreview;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use std::os::raw::c_char;
+use std::ptr;
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// What a key limits update of one key would do, as
 /// [`platform_wallet_preview_identity_key_limits_update`] reports it.
@@ -215,16 +216,23 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_with_signer(
     expires_at: u64,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
-    update_identity_key_limits(
-        wallet_handle,
-        identity_id,
-        key_id,
-        has_add_budget,
-        add_budget,
-        has_expires_at,
-        expires_at,
-        signer_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            update_identity_key_limits(
+                wallet_handle,
+                identity_id,
+                key_id,
+                has_add_budget,
+                add_budget,
+                has_expires_at,
+                expires_at,
+                signer_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -250,19 +258,24 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_with_signer_
     signer_handle: *mut SignerHandle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        update_identity_key_limits(
-            wallet_handle,
-            identity_id,
-            key_id,
-            has_add_budget,
-            add_budget,
-            has_expires_at,
-            expires_at,
-            signer_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            update_identity_key_limits(
+                wallet_handle,
+                identity_id,
+                key_id,
+                has_add_budget,
+                add_budget,
+                has_expires_at,
+                expires_at,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -332,11 +345,18 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_as_reviewed_
     reviewed_preview: *const IdentityKeyLimitsUpdatePreviewFFI,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
-    update_identity_key_limits_as_reviewed(
-        wallet_handle,
-        reviewed_preview,
-        signer_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_as_reviewed_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            update_identity_key_limits_as_reviewed(
+                wallet_handle,
+                reviewed_preview,
+                signer_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -356,14 +376,19 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_as_reviewed_
     signer_handle: *mut SignerHandle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        update_identity_key_limits_as_reviewed(
-            wallet_handle,
-            reviewed_preview,
-            signer_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_as_reviewed_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            update_identity_key_limits_as_reviewed(
+                wallet_handle,
+                reviewed_preview,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

@@ -296,25 +296,7 @@ impl WriteStep {
 
 /// The value of a typed wait and the rest of what the wait established, nothing copied.
 pub fn split_typed_wait<T>(waited: TypedWaitResult<T>) -> (T, WaitResult) {
-    let TypedWaitResult {
-        value,
-        guarantee,
-        owner_balance,
-        metadata,
-        receipt,
-        state_before_block,
-    } = waited;
-    (
-        value,
-        TypedWaitResult {
-            value: (),
-            guarantee,
-            owner_balance,
-            metadata,
-            receipt,
-            state_before_block,
-        },
-    )
+    waited.split()
 }
 
 /// The proved result of a general wait and the rest of what the wait established, nothing

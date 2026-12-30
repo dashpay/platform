@@ -12,9 +12,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::*;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Flat FFI result from [`platform_wallet_search_dpns_names`].
 ///
@@ -63,14 +63,21 @@ pub unsafe extern "C" fn platform_wallet_register_dpns_name_with_signer(
     signer_handle: *mut SignerHandle,
     out_full_domain_name: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    register_dpns_name(
-        wallet_handle,
-        identity_id,
-        name,
-        contest_fund,
-        signer_handle,
-        out_full_domain_name,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_register_dpns_name_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            register_dpns_name(
+                wallet_handle,
+                identity_id,
+                name,
+                contest_fund,
+                signer_handle,
+                out_full_domain_name,
+                evidence,
+            )
+        },
     )
 }
 
@@ -93,17 +100,22 @@ pub unsafe extern "C" fn platform_wallet_register_dpns_name_with_signer_with_wai
     out_full_domain_name: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        register_dpns_name(
-            wallet_handle,
-            identity_id,
-            name,
-            contest_fund,
-            signer_handle,
-            out_full_domain_name,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_register_dpns_name_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            register_dpns_name(
+                wallet_handle,
+                identity_id,
+                name,
+                contest_fund,
+                signer_handle,
+                out_full_domain_name,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

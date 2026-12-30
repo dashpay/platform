@@ -66,9 +66,9 @@ use dpp::group::group_action_status::GroupActionStatus;
 use dpp::platform_value::string_encoding::{encode, Encoding};
 use dpp::prelude::Identifier;
 use platform_wallet::{
-    panicked_payment_class, ContractDocumentDeletion, ContractDocumentRestore,
-    ContractModerationOffer, ContractModeratorRole, ContractUserModerationKind,
-    DocumentTypeModerationOffer, PlatformWalletError,
+    ContractDocumentDeletion, ContractDocumentRestore, ContractModerationOffer,
+    ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
+    PlatformWalletError,
 };
 use rs_sdk_ffi::{
     contract_document_removal_json, contract_moderation_status_json, SignerHandle, VTableSigner,
@@ -82,9 +82,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// The `action` byte of a ban.
 pub const CONTRACT_USER_MODERATION_BAN: u8 = 0;
@@ -524,15 +524,11 @@ pub unsafe extern "C" fn platform_wallet_contract_user_moderate(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_user_moderate",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_user_moderate_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -544,7 +540,7 @@ pub unsafe extern "C" fn platform_wallet_contract_user_moderate(
                 reason_document_id,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -574,32 +570,26 @@ pub unsafe extern "C" fn platform_wallet_contract_user_moderate_with_wait_result
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_user_moderate",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                contract_user_moderate_inner(
-                    wallet_handle,
-                    moderator_identity_id,
-                    contract_id,
-                    target_identity_id,
-                    action,
-                    suspend_until_ms,
-                    reason_text,
-                    reason_document_id,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_user_moderate",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_user_moderate_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                target_identity_id,
+                action,
+                suspend_until_ms,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_user_moderate`], run inside its panic
@@ -720,15 +710,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_delete(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_delete",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_delete_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -739,7 +725,7 @@ pub unsafe extern "C" fn platform_wallet_contract_document_delete(
                 reason_document_id,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -768,31 +754,25 @@ pub unsafe extern "C" fn platform_wallet_contract_document_delete_with_wait_resu
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_document_delete",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                contract_document_delete_inner(
-                    wallet_handle,
-                    moderator_identity_id,
-                    contract_id,
-                    document_type_name,
-                    document_id,
-                    reason_text,
-                    reason_document_id,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_document_delete",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_delete_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_document_delete`], run inside its panic
@@ -900,15 +880,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_restore(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_restore",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_restore_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -918,7 +894,7 @@ pub unsafe extern "C" fn platform_wallet_contract_document_restore(
                 document_bytes_len,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -946,30 +922,24 @@ pub unsafe extern "C" fn platform_wallet_contract_document_restore_with_wait_res
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_document_restore",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                contract_document_restore_inner(
-                    wallet_handle,
-                    moderator_identity_id,
-                    contract_id,
-                    document_type_name,
-                    document_bytes,
-                    document_bytes_len,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_document_restore",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_restore_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_bytes,
+                document_bytes_len,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_document_restore`], run inside its panic
@@ -1090,15 +1060,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_change_fields(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_change_fields",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_change_fields_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -1110,7 +1076,7 @@ pub unsafe extern "C" fn platform_wallet_contract_document_change_fields(
                 reason_document_id,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -1140,32 +1106,26 @@ pub unsafe extern "C" fn platform_wallet_contract_document_change_fields_with_wa
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_document_change_fields",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                contract_document_change_fields_inner(
-                    wallet_handle,
-                    moderator_identity_id,
-                    contract_id,
-                    document_type_name,
-                    document_id,
-                    fields_json,
-                    reason_text,
-                    reason_document_id,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_document_change_fields",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_change_fields_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                fields_json,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_document_change_fields`], run inside its panic
@@ -1278,15 +1238,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_propose_settled_delet
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_propose_settled_deletion",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_propose_settled_deletion_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -1297,7 +1253,7 @@ pub unsafe extern "C" fn platform_wallet_contract_document_propose_settled_delet
                 reason_document_id,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -1326,31 +1282,25 @@ pub unsafe extern "C" fn platform_wallet_contract_document_propose_settled_delet
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_document_propose_settled_deletion",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                contract_document_propose_settled_deletion_inner(
-                    wallet_handle,
-                    moderator_identity_id,
-                    contract_id,
-                    document_type_name,
-                    document_id,
-                    reason_text,
-                    reason_document_id,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_document_propose_settled_deletion",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_propose_settled_deletion_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_document_propose_settled_deletion`], run inside its panic
@@ -1445,15 +1395,11 @@ pub unsafe extern "C" fn platform_wallet_contract_team_action_approve(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_team_action_approve",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_team_action_approve_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -1461,7 +1407,7 @@ pub unsafe extern "C" fn platform_wallet_contract_team_action_approve(
                 action_id,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -1486,28 +1432,22 @@ pub unsafe extern "C" fn platform_wallet_contract_team_action_approve_with_wait_
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_team_action_approve",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                contract_team_action_approve_inner(
-                    wallet_handle,
-                    moderator_identity_id,
-                    contract_id,
-                    action_id,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_team_action_approve",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_team_action_approve_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                action_id,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_team_action_approve`], run inside its panic

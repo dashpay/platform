@@ -14,6 +14,7 @@
 //! (`rs_sdk_ffi::contested_resource_vote_from_ffi`).
 
 use std::os::raw::c_char;
+use std::ptr;
 
 use platform_wallet::MasternodeVotingKey;
 use rs_sdk_ffi::{
@@ -24,9 +25,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::masternode_withdrawal::resolve_masternode;
 use crate::runtime::block_on_worker;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{check_ptr, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Cast the masternode `pro_tx_hash`'s vote on a contested resource, signed
 /// with the wallet's `ProviderVotingKeys` key that the masternode registered
@@ -84,21 +85,28 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_cast_contested_resou
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_voting_key_index: *mut u32,
 ) -> PlatformWalletFFIResult {
-    masternode_cast_contested_resource_vote(
-        manager_handle,
-        wallet_id,
-        pro_tx_hash,
-        contract_id,
-        document_type_name,
-        index_name,
-        index_values_json,
-        vote_choice,
-        contender_identity_id,
-        has_voting_key_index_hint,
-        voting_key_index_hint,
-        mnemonic_resolver_handle,
-        out_voting_key_index,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_manager_masternode_cast_contested_resource_vote",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            masternode_cast_contested_resource_vote(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                contract_id,
+                document_type_name,
+                index_name,
+                index_values_json,
+                vote_choice,
+                contender_identity_id,
+                has_voting_key_index_hint,
+                voting_key_index_hint,
+                mnemonic_resolver_handle,
+                out_voting_key_index,
+                evidence,
+            )
+        },
     )
 }
 
@@ -129,24 +137,29 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_cast_contested_resou
     out_voting_key_index: *mut u32,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        masternode_cast_contested_resource_vote(
-            manager_handle,
-            wallet_id,
-            pro_tx_hash,
-            contract_id,
-            document_type_name,
-            index_name,
-            index_values_json,
-            vote_choice,
-            contender_identity_id,
-            has_voting_key_index_hint,
-            voting_key_index_hint,
-            mnemonic_resolver_handle,
-            out_voting_key_index,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_manager_masternode_cast_contested_resource_vote",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            masternode_cast_contested_resource_vote(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                contract_id,
+                document_type_name,
+                index_name,
+                index_values_json,
+                vote_choice,
+                contender_identity_id,
+                has_voting_key_index_hint,
+                voting_key_index_hint,
+                mnemonic_resolver_handle,
+                out_voting_key_index,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

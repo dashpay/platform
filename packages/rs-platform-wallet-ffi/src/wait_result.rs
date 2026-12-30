@@ -56,17 +56,88 @@
 //! executed.
 //!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
+//!
+//! # A panic
+//!
+//! Both forms of a write run their inner function through [`guarded_write`], so a panic in it
+//! is reported the same way by both: as a result, where panics unwind, and never as an
+//! unwind into the caller's C frame, which would end the host's process. The result says the
+//! write may have been sent ([`WritePanic`]), because a panic can come after the broadcast,
+//! and `wait_result_json_out` is null, as on every failure.
 
-use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
-use platform_wallet::{StepEvidence, StepWait, WriteEvidence, Written};
-use rs_sdk_ffi::wait_result::{WaitEvidence, WriteOutcome};
+use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use platform_wallet::{
+    panicked_payment_class, PaymentDelivery, StepEvidence, StepWait, WriteEvidence, Written,
+};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence, WriteOutcome};
 use rs_sdk_ffi::wait_result_to_json;
 use serde_json::{json, Value};
+use std::os::raw::c_char;
 
 impl WriteOutcome for PlatformWalletFFIResult {
     fn succeeded(&self) -> bool {
         self.code == PlatformWalletFFIResultCode::Success
     }
+}
+
+/// What a host should know after a write panicked, where its family has nothing more exact to
+/// say.
+pub(crate) const WRITE_PANIC_GUIDANCE: &str = "The write may or may not have been broadcast. Do \
+     not send it again before reconciling: read the state it changes first.";
+
+/// How a panic in a write is reported to the host ([`guarded_write`]).
+pub(crate) struct WritePanic {
+    /// The result code. It must not promise that nothing was sent.
+    pub(crate) code: PlatformWalletFFIResultCode,
+    /// Whether the write may have left the wallet, and whether a retry is allowed.
+    pub(crate) payment: (PaymentDelivery, bool),
+    /// What the host does next, appended to the message.
+    pub(crate) guidance: &'static str,
+}
+
+impl WritePanic {
+    /// The report of a write whose state transition may have been broadcast before the panic:
+    /// `ErrorTransactionBroadcastUnconfirmed`, maybe sent and never retried, the class the
+    /// wallet gives a call that panicked ([`panicked_payment_class`]).
+    ///
+    /// A write that holds an asset lock needs more than this says: build its [`WritePanic`]
+    /// with the guidance that names the lock's resume.
+    pub(crate) fn maybe_sent(guidance: &'static str) -> Self {
+        Self {
+            code: PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+            payment: panicked_payment_class(),
+            guidance,
+        }
+    }
+}
+
+/// The body of both exported forms of a wallet write. `call` is the inner function the two
+/// forms share; the plain form passes a null `out`, the `_with_wait_result` form its
+/// `wait_result_json_out`. On success with a non-null `out` the evidence `call` kept is
+/// written there ([`with_wait_result`]).
+///
+/// `block_on_worker` re-raises a worker's panic on the calling thread, which is inside the
+/// export's `extern "C"` frame. Here it is caught first ([`catch_panic_to_code`], which says
+/// where that works and where a panic still aborts): the host gets `panic`'s result, named
+/// for `operation`, and `out` stays null. [`with_wait_result`] sets `out` to null before
+/// `call` runs and writes it only once `call` has returned, so an unwind leaves no string
+/// behind and nothing to free.
+///
+/// # Safety
+/// `out` is null or points to a writable `*mut c_char`.
+pub(crate) unsafe fn guarded_write(
+    operation: &str,
+    panic: WritePanic,
+    out: *mut *mut c_char,
+    call: impl FnOnce(&mut WaitEvidence) -> PlatformWalletFFIResult,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        operation,
+        panic.code,
+        Some(panic.payment),
+        panic.guidance,
+        || unsafe { with_wait_result(out, call) },
+    )
 }
 
 /// Keeps the evidence of a wallet write where it is wanted and returns the write's value.

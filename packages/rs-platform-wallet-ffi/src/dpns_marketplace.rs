@@ -58,9 +58,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 // ---------------------------------------------------------------------------
 // Flat result structs
@@ -712,14 +712,21 @@ pub unsafe extern "C" fn platform_wallet_dpns_set_name_price(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
-    dpns_set_name_price(
-        wallet_handle,
-        owner_identity_id,
-        name,
-        price_credits,
-        signer_handle,
-        out_state,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_dpns_set_name_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            dpns_set_name_price(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                price_credits,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
     )
 }
 
@@ -742,17 +749,22 @@ pub unsafe extern "C" fn platform_wallet_dpns_set_name_price_with_wait_result(
     out_state: *mut *mut DpnsMarketplaceNameFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        dpns_set_name_price(
-            wallet_handle,
-            owner_identity_id,
-            name,
-            price_credits,
-            signer_handle,
-            out_state,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_dpns_set_name_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            dpns_set_name_price(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                price_credits,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -817,13 +829,20 @@ pub unsafe extern "C" fn platform_wallet_dpns_delist_name(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
-    dpns_delist_name(
-        wallet_handle,
-        owner_identity_id,
-        name,
-        signer_handle,
-        out_state,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_dpns_delist_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            dpns_delist_name(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
     )
 }
 
@@ -845,16 +864,21 @@ pub unsafe extern "C" fn platform_wallet_dpns_delist_name_with_wait_result(
     out_state: *mut *mut DpnsMarketplaceNameFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        dpns_delist_name(
-            wallet_handle,
-            owner_identity_id,
-            name,
-            signer_handle,
-            out_state,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_dpns_delist_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            dpns_delist_name(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -916,14 +940,21 @@ pub unsafe extern "C" fn platform_wallet_dpns_transfer_name(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
-    dpns_transfer_name(
-        wallet_handle,
-        owner_identity_id,
-        name,
-        recipient_id,
-        signer_handle,
-        out_state,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_dpns_transfer_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            dpns_transfer_name(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                recipient_id,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
     )
 }
 
@@ -946,17 +977,22 @@ pub unsafe extern "C" fn platform_wallet_dpns_transfer_name_with_wait_result(
     out_state: *mut *mut DpnsMarketplaceNameFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        dpns_transfer_name(
-            wallet_handle,
-            owner_identity_id,
-            name,
-            recipient_id,
-            signer_handle,
-            out_state,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_dpns_transfer_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            dpns_transfer_name(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                recipient_id,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -1025,14 +1061,21 @@ pub unsafe extern "C" fn platform_wallet_dpns_purchase_name(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
-    dpns_purchase_name(
-        wallet_handle,
-        purchaser_identity_id,
-        name,
-        expected_price_credits,
-        signer_handle,
-        out_state,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_dpns_purchase_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            dpns_purchase_name(
+                wallet_handle,
+                purchaser_identity_id,
+                name,
+                expected_price_credits,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
     )
 }
 
@@ -1055,17 +1098,22 @@ pub unsafe extern "C" fn platform_wallet_dpns_purchase_name_with_wait_result(
     out_state: *mut *mut DpnsMarketplaceNameFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        dpns_purchase_name(
-            wallet_handle,
-            purchaser_identity_id,
-            name,
-            expected_price_credits,
-            signer_handle,
-            out_state,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_dpns_purchase_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            dpns_purchase_name(
+                wallet_handle,
+                purchaser_identity_id,
+                name,
+                expected_price_credits,
+                signer_handle,
+                out_state,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -1215,15 +1263,22 @@ pub unsafe extern "C" fn platform_wallet_dpns_give_up_name(
     signer_handle: *mut SignerHandle,
     out_given_up: *mut DpnsNameGivenUpFFI,
 ) -> PlatformWalletFFIResult {
-    dpns_give_up_name(
-        wallet_handle,
-        owner_identity_id,
-        name,
-        expected_document_id,
-        method,
-        signer_handle,
-        out_given_up,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_dpns_give_up_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            dpns_give_up_name(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                expected_document_id,
+                method,
+                signer_handle,
+                out_given_up,
+                evidence,
+            )
+        },
     )
 }
 
@@ -1248,18 +1303,23 @@ pub unsafe extern "C" fn platform_wallet_dpns_give_up_name_with_wait_result(
     out_given_up: *mut DpnsNameGivenUpFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        dpns_give_up_name(
-            wallet_handle,
-            owner_identity_id,
-            name,
-            expected_document_id,
-            method,
-            signer_handle,
-            out_given_up,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_dpns_give_up_name",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            dpns_give_up_name(
+                wallet_handle,
+                owner_identity_id,
+                name,
+                expected_document_id,
+                method,
+                signer_handle,
+                out_given_up,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
