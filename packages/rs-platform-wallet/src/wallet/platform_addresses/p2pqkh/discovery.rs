@@ -356,11 +356,6 @@ impl PlatformAddressWallet {
         };
         let mut on_network = false;
         found.end = loop {
-            // A reset began: it waits for this search to end before it clears anything. Or one
-            // ran while this search waited for another.
-            if self.p2pqkh_discovery_resets() != resets {
-                break P2pqkhDiscoveryEnd::SyncClosed;
-            }
             // Waits for a pass under way over this wallet, another caller's included.
             let step = timeout_at(
                 last_progress + TURN_WAIT_LIMIT,
@@ -371,6 +366,12 @@ impl PlatformAddressWallet {
                 Ok(Err(end)) => break end,
                 Err(_) => return Err(waited_too_long()),
             };
+            // A reset began: it waits for this search to end before it clears anything. Or one
+            // ran while this search waited for another. Asked after the wait above, which a
+            // reset can begin in: what was read then is not what the wallet will hold.
+            if self.p2pqkh_discovery_resets() != resets {
+                break P2pqkhDiscoveryEnd::SyncClosed;
+            }
             match step {
                 SearchStep::Done => break P2pqkhDiscoveryEnd::Complete,
                 SearchStep::NotStored => {
