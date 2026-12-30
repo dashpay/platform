@@ -881,7 +881,7 @@ public enum SDKError: Error {
     case .consensusRejection(let consensus, _): return consensus.stateAroundBlock
     case .invalidParameter, .invalidState, .networkError, .serializationError, .protocolError,
          .cryptoError, .notFound, .timeout, .notImplemented, .internalError,
-         .identityCreateKeysRefused, .unknown:
+         .identityCreateKeysRefused, .randomValuesNotWritten, .unknown:
       return nil
     }
   }

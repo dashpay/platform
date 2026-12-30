@@ -76,11 +76,6 @@ pub struct DriveDocumentTimeRangeTtlMethodVersions {
     /// (`DRIVE_VERSION_V13`, protocol version 18) flushes GroveDB before that where it saves time. No
     /// state depends on it.
     pub clean_up_dropped_trees: FeatureVersion,
-    /// `Drive::update_document_for_contract_operations` 1 and 2: whether the indexes of a changed
-    /// document over windows that expire see each other's operations, so that several over the
-    /// same grid may share the trees below a window. `None` keeps the operations of each index
-    /// apart until it is done. `DRIVE_VERSION_V12` (protocol version 17) sets `Some(0)`.
-    pub share_operations_between_updated_indexes: OptionalFeatureVersion,
 }
 
 /// Drive methods of document expiry: the expirations tree under `Misc` that indexes every

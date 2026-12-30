@@ -894,6 +894,14 @@ pub struct SystemLimits {
     /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
     /// protocol version 16; `None` in the earlier tables, which select neither.
     pub max_referenced_contracts_per_document: Option<u16>,
+    /// Most shares of its owner fee pot a contract may declare (`config.feeShares.total`): a
+    /// declaration's `total` is from 1 to this. Read by `validate_fee_shares` 0, from
+    /// protocol version 16; every table holds the same value.
+    pub max_contract_fee_shares: u32,
+    /// Most allocations a contract's fee shares declaration may hand its shares out in
+    /// (`config.feeShares.allocations`), each to a different identity. Read by
+    /// `validate_fee_shares` 0, from protocol version 16; every table holds the same value.
+    pub max_contract_fee_share_allocations: u16,
     /// The most work the random draws a block asks for may take, summed over the documents of
     /// drawing types it creates (`DocumentTypeBasicMethods::random_draw_work`: the documents
     /// written again and read, and the index entries added and refreshed). The next block pays for it in
@@ -907,14 +915,6 @@ pub struct SystemLimits {
     /// type fits a block (see `max_transitions_in_documents_batch` for batches of several).
     /// `None` in the tables of protocol versions before 17.
     pub max_random_draw_work_per_document: Option<u32>,
-    /// Most shares of its owner fee pot a contract may declare (`config.feeShares.total`): a
-    /// declaration's `total` is from 1 to this. Read by `validate_fee_shares` 0, from
-    /// protocol version 16; every table holds the same value.
-    pub max_contract_fee_shares: u32,
-    /// Most allocations a contract's fee shares declaration may hand its shares out in
-    /// (`config.feeShares.allocations`), each to a different identity. Read by
-    /// `validate_fee_shares` 0, from protocol version 16; every table holds the same value.
-    pub max_contract_fee_share_allocations: u16,
 }
 
 #[cfg(test)]

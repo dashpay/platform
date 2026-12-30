@@ -245,7 +245,6 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 58)
                 drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 58)
                 clean_up_dropped_trees: 0,
-                share_operations_between_updated_indexes: None,
             },
             update: DriveDocumentUpdateMethodVersions {
                 update_document_for_contract_operations: 3, // changed in v11: a changed document's indexes over windows that expire see each other's operations (note 58)
