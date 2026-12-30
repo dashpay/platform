@@ -52,8 +52,8 @@ so far:
   example's screens have Jest tests, and the iOS module builds in the
   example's Debug build for the iOS Simulator. The Android module compiles
   against the Kotlin SDK and its JVM tests pass.
-- **The evidence of the identity credit writes' waits** (their
-  `...WithWaitResult` forms; see
+- **The evidence of the wallet writes' waits** (the `...WithWaitResult`
+  forms of the identity credit, token, document and contract writes; see
   [Evidence of a write's wait](#evidence-of-a-writes-wait)): not run yet on
   either platform. The TypeScript layer and the example's screens have Jest
   tests, and the iOS module builds in the example's Debug build for the iOS
@@ -945,11 +945,12 @@ again to fill it in.
   `castMultipleChoiceProposalVoteWithWaitResult`,
   `castContestedResourceVoteWithWaitResult`) resolve with their
   `WaitEvidence`.
-- The wallet's identity credit writes resolve with a
-  `WalletWriteResult<T>`: `value`, what the plain form returns, and
-  `evidence`, a `WalletWriteEvidenceResult`. The two that return nothing,
-  `transferCreditsWithWaitResult` and `withdrawCreditsWithWaitResult`,
-  resolve with the `WalletWriteEvidenceResult` alone.
+- The wallet's identity credit, token, document and contract writes
+  resolve with a `WalletWriteResult<T>`: `value`, what the plain form
+  returns, and `evidence`, a `WalletWriteEvidenceResult`. Those whose plain
+  form returns nothing (the credit transfer and withdrawal, and the token
+  writes that resolve `void`) resolve with the `WalletWriteEvidenceResult`
+  alone.
 
 ```typescript
 const { value: identityId, evidence } = await resumeIdentityWithAssetLockWithWaitResult(
@@ -982,10 +983,38 @@ if (evidence.kind === 'available') {
 | `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` | `provedByLaterRead` |
 | `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` | never |
 | `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` |
+| `tokenTransferWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_transfer` | never |
+| `tokenMintWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_mint` | never |
+| `tokenBurnWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_burn` | never |
+| `tokenFreezeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_freeze` | never |
+| `tokenUnfreezeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_unfreeze` | never |
+| `tokenDestroyFrozenFundsWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_destroy_frozen_funds` | never |
+| `tokenPauseWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_pause` | never |
+| `tokenResumeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_resume` | never |
+| `tokenClaimWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_claim` | never |
+| `tokenSetPriceWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_set_price` | never |
+| `tokenSetPriceTiersWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_set_price` | never |
+| `tokenPurchaseWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_direct_purchase` | never |
+| `tokenUpdateConfigWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenConfigUpdateOutcome>` | `token_config_update` | never |
+| `tokenCoSignConfigUpdateWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenConfigUpdateOutcome>` | `token_config_update` | never |
+| `createDataContractWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `data_contract_create` | never |
+| `updateDataContractWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `data_contract_update` | never |
+| `createDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_create` | never |
+| `replaceDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_replace` | never |
+| `deleteDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `document_delete` | never |
+| `eraseDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<DocumentEraseOutcome>` | `document_erase` | never; no steps when it submitted nothing |
+| `transferDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_transfer` | never |
+| `setDocumentPriceWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_set_price` | never |
+| `purchaseDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_purchase` | never |
+| `claimContractFeesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ClaimedContractFees>` | `contract_fee_claim` | never |
 
 The last column is what the wallet (Rust, beneath both SDKs) gives today; a
 later version may give a step another reason, so handle `absent` for any
-step. A resumed top-up never takes over an earlier result: when its lock was
+step. Every token, document and contract write is one `waited` step. The
+erase is the one write whose evidence can have no steps: when it submits
+nothing, its value (`DocumentEraseOutcome`, `notSubmitted`) says why, and the
+evidence is `{ kind: 'available', steps: [] }`, never `notWritten` or
+`unreadable`. A resumed top-up never takes over an earlier result: when its lock was
 already used, the wallet refuses the resume before sending anything
 (`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
 `maybeSent`, as an earlier attempt may have paid: do not top up again.
@@ -1032,10 +1061,16 @@ How to read a wallet write's result:
 The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
 provisional: an open decision (D-100) may change what a host returns there.
 
-Not every wallet write has the form yet. `claimInvitation` has none: neither
-SDK returns the evidence of a claim. The document, token, data contract and
-app transition writes of the wallet have it in the Swift SDK and not yet in
-the Kotlin SDK, so this package does not offer it for them.
+Not every wallet write has the form yet:
+
+- `claimInvitation`: neither SDK returns the evidence of a claim.
+- `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
+  does not yet, so this package offers it on neither platform.
+- The names, proposals, moderation, masternode and fee share writes: their
+  forms are not bridged in the Kotlin SDK yet.
+
+The Swift SDK's app transition submit has the form too; this package has no
+call for app transitions.
 
 ## Errors
 

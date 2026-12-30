@@ -273,16 +273,48 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
 
     // MARK: - Token actions
 
+    /// The manager and wallet ids, as most token actions start with.
+    private typealias Ids = (manager: String, wallet: Data)
+
+    /// The arguments of `tokenTransfer` and its `...WithWaitResult` sibling.
+    private static func transferCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, recipient: Data, amount: UInt64, note: String?, keyId: UInt32)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        return (ids: ids, target: try Target(call),
+                recipient: try call.id("recipientId"), amount: try call.uint64("amount"),
+                note: try call.optionalString("publicNote"), keyId: try call.number("signingKeyId"))
+    }
+
+    /// The arguments of `tokenMint` and its `...WithWaitResult` sibling.
+    private static func mintCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, recipient: Data?, amount: UInt64, note: String?, group: GroupActionMode,
+            keyId: UInt32)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        return (ids: ids, target: try Target(call),
+                recipient: try call.optionalId("recipientId"), amount: try call.uint64("amount"),
+                note: try call.optionalString("publicNote"),
+                group: try DashSdkTokensMarshal.optionalGroupAction(call),
+                keyId: try call.number("signingKeyId"))
+    }
+
+    /// The arguments of `tokenBurn` and its `...WithWaitResult` sibling.
+    private static func burnCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, amount: UInt64, note: String?, group: GroupActionMode, keyId: UInt32)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        return (ids: ids, target: try Target(call), amount: try call.uint64("amount"),
+                note: try call.optionalString("publicNote"),
+                group: try DashSdkTokensMarshal.optionalGroupAction(call),
+                keyId: try call.number("signingKeyId"))
+    }
+
     @objc(tokenTransfer:walletId:args:resolve:reject:)
     public func tokenTransfer(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            return (ids: ids, target: try Target(call),
-                    recipient: try call.id("recipientId"), amount: try call.uint64("amount"),
-                    note: try call.optionalString("publicNote"), keyId: try call.number("signingKeyId"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.transferCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             let balances = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenTransfer(
@@ -293,18 +325,27 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    @objc(tokenTransferWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenTransferWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.transferCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenTransferWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, recipient: input.recipient, amount: input.amount,
+                publicNote: input.note, signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkTokensMarshal.balances(written.value), evidence: written.evidence)
+        }
+    }
+
     @objc(tokenMint:walletId:args:resolve:reject:)
     public func tokenMint(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            return (ids: ids, target: try Target(call),
-                    recipient: try call.optionalId("recipientId"), amount: try call.uint64("amount"),
-                    note: try call.optionalString("publicNote"),
-                    group: try DashSdkTokensMarshal.optionalGroupAction(call),
-                    keyId: try call.number("signingKeyId"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.mintCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             let balances = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenMint(
@@ -316,17 +357,28 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    @objc(tokenMintWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenMintWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.mintCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenMintWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, recipient: input.recipient, amount: input.amount,
+                publicNote: input.note, groupAction: input.group, signingKeyId: input.keyId,
+                signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkTokensMarshal.balances(written.value), evidence: written.evidence)
+        }
+    }
+
     @objc(tokenBurn:walletId:args:resolve:reject:)
     public func tokenBurn(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            return (ids: ids, target: try Target(call), amount: try call.uint64("amount"),
-                    note: try call.optionalString("publicNote"),
-                    group: try DashSdkTokensMarshal.optionalGroupAction(call),
-                    keyId: try call.number("signingKeyId"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.burnCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             let balances = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenBurn(
@@ -334,6 +386,22 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
                 tokenPosition: input.target.tokenPosition, amount: input.amount, publicNote: input.note,
                 groupAction: input.group, signingKeyId: input.keyId, signer: Self.signer(entry))
             return DashSdkTokensMarshal.balances(balances)
+        }
+    }
+
+    @objc(tokenBurnWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenBurnWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.burnCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenBurnWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, amount: input.amount, publicNote: input.note,
+                groupAction: input.group, signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkTokensMarshal.balances(written.value), evidence: written.evidence)
         }
     }
 
@@ -366,6 +434,22 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenFreezeWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenFreezeWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.frozenIdentityCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenFreezeWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, frozenIdentityId: input.frozen, publicNote: input.note,
+                groupAction: input.group, signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
     @objc(tokenUnfreeze:walletId:args:resolve:reject:)
     public func tokenUnfreeze(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -383,6 +467,22 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenUnfreezeWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenUnfreezeWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.frozenIdentityCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenUnfreezeWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, frozenIdentityId: input.frozen, publicNote: input.note,
+                groupAction: input.group, signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
     @objc(tokenDestroyFrozenFunds:walletId:args:resolve:reject:)
     public func tokenDestroyFrozenFunds(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -397,6 +497,22 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
                 tokenPosition: input.target.tokenPosition, frozenIdentityId: input.frozen, publicNote: input.note,
                 groupAction: input.group, signingKeyId: input.keyId, signer: Self.signer(entry))
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenDestroyFrozenFundsWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenDestroyFrozenFundsWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.frozenIdentityCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenDestroyFrozenFundsWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, frozenIdentityId: input.frozen, publicNote: input.note,
+                groupAction: input.group, signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -426,6 +542,22 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenPauseWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenPauseWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.emergencyCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenPauseWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, publicNote: input.note, groupAction: input.group,
+                signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
     @objc(tokenResume:walletId:args:resolve:reject:)
     public func tokenResume(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -441,17 +573,98 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenResumeWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenResumeWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.emergencyCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenResumeWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, publicNote: input.note, groupAction: input.group,
+                signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `tokenClaim` and its `...WithWaitResult` sibling.
+    private static func claimCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, distribution: TokenDistributionType, note: String?, keyId: UInt32)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        return (ids: ids, target: try Target(call),
+                distribution: try DashSdkTokensMarshal.distributionType(
+                    try call.string("distributionType"), "args.distributionType"),
+                note: try call.optionalString("publicNote"), keyId: try call.number("signingKeyId"))
+    }
+
+    /// The arguments of `tokenSetPrice` and its `...WithWaitResult` sibling.
+    private static func setPriceCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, price: UInt64, note: String?, group: GroupActionMode, keyId: UInt32)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        return (ids: ids, target: try Target(call), price: try call.uint64("pricePerToken"),
+                note: try call.optionalString("publicNote"),
+                group: try DashSdkTokensMarshal.optionalGroupAction(call),
+                keyId: try call.number("signingKeyId"))
+    }
+
+    /// The arguments of `tokenSetPriceTiers` and its `...WithWaitResult` sibling.
+    private static func setPriceTiersCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, tiers: [TokenPriceTier], note: String?, group: GroupActionMode)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        return (ids: ids, target: try Target(call),
+                tiers: try call.objects("tiers").map(DashSdkTokensMarshal.priceTier),
+                note: try call.optionalString("publicNote"),
+                group: try DashSdkTokensMarshal.optionalGroupAction(call))
+    }
+
+    /// The arguments of `tokenPurchase` and its `...WithWaitResult` sibling.
+    private static func purchaseCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, amount: UInt64, cost: UInt64, keyId: UInt32)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        return (ids: ids, target: try Target(call), amount: try call.uint64("amount"),
+                cost: try call.uint64("expectedTotalCost"), keyId: try call.number("signingKeyId"))
+    }
+
+    /// The arguments of `tokenUpdateConfig` and its `...WithWaitResult`
+    /// sibling. `signingKeyId` is read for its type and not used: the Swift
+    /// call takes none (Rust picks the key).
+    private static func updateConfigCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, change: TokenConfigChange, note: String?, group: GroupActionMode)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        _ = try call.number("signingKeyId")
+        return (ids: ids, target: try Target(call),
+                change: try DashSdkTokensMarshal.configChange(try call.object("change")),
+                note: try call.optionalString("publicNote"),
+                group: try DashSdkTokensMarshal.optionalGroupAction(call))
+    }
+
+    /// The arguments of `tokenCoSignConfigUpdate` and its `...WithWaitResult` sibling.
+    private static func coSignConfigUpdateCall(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, target: Target, change: TokenProposedConfigChange, note: String?, groupPosition: UInt16,
+            actionId: Data)
+    {
+        let (ids, call) = try walletCall(managerId, walletId, args)
+        let proposed = try call.object("proposedChange")
+        return (ids: ids, target: try Target(call),
+                change: TokenProposedConfigChange(
+                    ffiTag: try proposed.uint8("ffiTag"), payloadJSON: try proposed.string("payloadJson")),
+                note: try call.optionalString("publicNote"),
+                groupPosition: try call.uint16("groupPosition"),
+                actionId: try call.id("actionId"))
+    }
+
     @objc(tokenClaim:walletId:args:resolve:reject:)
     public func tokenClaim(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            return (ids: ids, target: try Target(call),
-                    distribution: try DashSdkTokensMarshal.distributionType(
-                        try call.string("distributionType"), "args.distributionType"),
-                    note: try call.optionalString("publicNote"), keyId: try call.number("signingKeyId"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.claimCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenClaim(
@@ -462,17 +675,27 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenClaimWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenClaimWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.claimCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenClaimWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, distributionType: input.distribution,
+                publicNote: input.note, signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
     @objc(tokenSetPrice:walletId:args:resolve:reject:)
     public func tokenSetPrice(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            return (ids: ids, target: try Target(call), price: try call.uint64("pricePerToken"),
-                    note: try call.optionalString("publicNote"),
-                    group: try DashSdkTokensMarshal.optionalGroupAction(call),
-                    keyId: try call.number("signingKeyId"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.setPriceCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenSetPrice(
@@ -483,17 +706,27 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenSetPriceWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenSetPriceWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.setPriceCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenSetPriceWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, pricePerToken: input.price, publicNote: input.note,
+                groupAction: input.group, signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
     @objc(tokenSetPriceTiers:walletId:args:resolve:reject:)
     public func tokenSetPriceTiers(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            return (ids: ids, target: try Target(call),
-                    tiers: try call.objects("tiers").map(DashSdkTokensMarshal.priceTier),
-                    note: try call.optionalString("publicNote"),
-                    group: try DashSdkTokensMarshal.optionalGroupAction(call))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.setPriceTiersCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenSetPriceTiers(
@@ -504,15 +737,27 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenSetPriceTiersWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenSetPriceTiersWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.setPriceTiersCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenSetPriceTiersWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, tiers: input.tiers, publicNote: input.note,
+                groupAction: input.group, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
     @objc(tokenPurchase:walletId:args:resolve:reject:)
     public func tokenPurchase(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            return (ids: ids, target: try Target(call), amount: try call.uint64("amount"),
-                    cost: try call.uint64("expectedTotalCost"), keyId: try call.number("signingKeyId"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.purchaseCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenPurchase(
@@ -523,20 +768,27 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
-    /// `signingKeyId` is read for its type and not used: the Swift call
-    /// takes none (Rust picks the key).
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(tokenPurchaseWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenPurchaseWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.purchaseCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let evidence = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenPurchaseWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, amount: input.amount, expectedTotalCost: input.cost,
+                signingKeyId: input.keyId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
     @objc(tokenUpdateConfig:walletId:args:resolve:reject:)
     public func tokenUpdateConfig(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            _ = try call.number("signingKeyId")
-            return (ids: ids, target: try Target(call),
-                    change: try DashSdkTokensMarshal.configChange(try call.object("change")),
-                    note: try call.optionalString("publicNote"),
-                    group: try DashSdkTokensMarshal.optionalGroupAction(call))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.updateConfigCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             let outcome = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenUpdateConfig(
@@ -547,20 +799,27 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    @objc(tokenUpdateConfigWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenUpdateConfigWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.updateConfigCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenUpdateConfigWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, change: input.change, publicNote: input.note,
+                groupAction: input.group, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkTokensMarshal.configOutcome(written.value), evidence: written.evidence)
+        }
+    }
+
     @objc(tokenCoSignConfigUpdate:walletId:args:resolve:reject:)
     public func tokenCoSignConfigUpdate(
         _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (ids, call) = try Self.walletCall(managerId, walletId, args)
-            let proposed = try call.object("proposedChange")
-            return (ids: ids, target: try Target(call),
-                    change: TokenProposedConfigChange(
-                        ffiTag: try proposed.uint8("ffiTag"), payloadJSON: try proposed.string("payloadJson")),
-                    note: try call.optionalString("publicNote"),
-                    groupPosition: try call.uint16("groupPosition"),
-                    actionId: try call.id("actionId"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.coSignConfigUpdateCall(managerId, walletId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             let outcome = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenUpdateConfig(
@@ -568,6 +827,22 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
                 tokenPosition: input.target.tokenPosition, proposedChange: input.change, publicNote: input.note,
                 groupPosition: input.groupPosition, actionId: input.actionId, signer: Self.signer(entry))
             return DashSdkTokensMarshal.configOutcome(outcome)
+        }
+    }
+
+    @objc(tokenCoSignConfigUpdateWithWaitResult:walletId:args:resolve:reject:)
+    public func tokenCoSignConfigUpdateWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.coSignConfigUpdateCall(managerId, walletId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let written = try await DashSdkCalls.wallet(entry, input.ids.wallet).tokenUpdateConfigWithWaitResult(
+                identityId: input.target.identityId, contractId: input.target.contractId,
+                tokenPosition: input.target.tokenPosition, proposedChange: input.change, publicNote: input.note,
+                groupPosition: input.groupPosition, actionId: input.actionId, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkTokensMarshal.configOutcome(written.value), evidence: written.evidence)
         }
     }
 
