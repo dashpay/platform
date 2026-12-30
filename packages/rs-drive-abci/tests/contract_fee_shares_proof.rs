@@ -27,7 +27,6 @@ use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
 use drive::util::batch::drive_op_batch::{ContractFeePotOperationType, DriveOperation};
@@ -39,9 +38,9 @@ use drive_proof_verifier::types::contract_fee_shares::{
 use drive_proof_verifier::{Error, FromProof};
 use signed_response::{signed, Provider};
 
-/// The one version that selects fee shares. No network runs it.
+/// The latest protocol version, which selects fee shares.
 fn version() -> &'static PlatformVersion {
-    &TEST_PLATFORM_V10
+    PlatformVersion::latest()
 }
 
 fn id(byte: u8) -> Identifier {

@@ -72,7 +72,9 @@ pub use platform_address_recipients::{
     PlatformAddressRecipientsEncodeError, PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE,
 };
 pub use platform_address_sync_start_state::PlatformAddressSyncStartState;
-pub use shared_transaction::{shared_row_keeps_block, SharedTransaction, StoredContext};
+pub use shared_transaction::{
+    shared_row_keeps_block, SharedTransaction, StoredContext, SweepWinner,
+};
 #[cfg(feature = "shielded")]
 pub use shielded_changeset::ShieldedChangeSet;
 #[cfg(not(feature = "shielded"))]

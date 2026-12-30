@@ -7757,6 +7757,10 @@ fn build_wallet_start_state(
     // when the InstantSend lock or block arrives, key-wallet re-emits
     // this record and the store takes those coins' new flags from it.
     // Without them the change would stay unconfirmed in the store.
+    //
+    // An unconfirmed record put back here has no spend behind it, so the
+    // lock's inputs still count as coins. The load replaces it with one
+    // that spends them (`replay_unsettled_lock_spends` in platform-wallet).
     let unresolved_recs: &[UnresolvedAssetLockTxRecordFFI] =
         if entry.unresolved_asset_lock_tx_records.is_null()
             || entry.unresolved_asset_lock_tx_records_count == 0

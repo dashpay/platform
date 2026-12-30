@@ -103,8 +103,7 @@ pub struct DataContractMethodVersions {
     /// `ContractFeeShares::validate`: the pure-data rules of a contract's fee shares declaration
     /// (`config.feeShares`). `None` where fee shares are not active: a contract create or update
     /// declaring them is refused there, unpaid, as not active
-    /// (`StateTransition::check_active_version`). No protocol version selects it yet, protocol
-    /// version 16 included: only the test version `TEST_PLATFORM_V10` does.
+    /// (`StateTransition::check_active_version`). Selected from protocol version 16.
     pub validate_fee_shares: OptionalFeatureVersion,
     /// `DataContract::validate_other_contracts_named`: registration and update refuse a
     /// document type naming more other contracts, in its references and roles, than

@@ -30,8 +30,9 @@ describe('BatchFacade', () => {
   let options: BatchOptions;
   let items: BatchItem[];
 
-  beforeEach(async () => {
-    await init();
+  before(() => init());
+
+  beforeEach(() => {
     binding = wasm.WasmSdkBuilder.testnet().build();
     sdk = EvoSDK.fromWasm(binding);
     options = {

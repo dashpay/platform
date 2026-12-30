@@ -123,6 +123,28 @@ public final class PersistentWallet {
     /// Opaque to Swift: it only stops the history from being offered again.
     /// `false` for rows predating the column, so they are backfilled once.
     public var transactionAccountingBackfilled: Bool = false
+    /// Rust's record of the DashPay backfill, in this column and the two
+    /// below. When a contact's receiving account is registered after the scan
+    /// passed the contact request, Rust lowers `syncedHeight` to scan again
+    /// for its payments; with the record it does so once, not on every launch.
+    /// This column is the lowest height it lowered the cursor to, 0 when it
+    /// never had to.
+    ///
+    /// The record is present when all three columns are set. They are opaque
+    /// to Swift: `on_persist_wallet_dashpay_backfill_fn` replaces all three,
+    /// in the round that stores the lowered `syncedHeight` when there is one,
+    /// and the load hands them back as they came. `nil` (a wallet that never
+    /// had a record, or a row predating the columns) hands back no record.
+    public var dashpayBackfillFloor: UInt32?
+    /// The highest `syncedHeight` the backfill lowered the cursor from, 0 when
+    /// it never had to. See `dashpayBackfillFloor`.
+    public var dashpayBackfillRewoundFrom: UInt32?
+    /// The receiving accounts the backfill covers, in the order Rust sent
+    /// them, 72 bytes each: owner identity id (32), contact identity id (32),
+    /// account index and the height covered from (`UInt32`, little-endian).
+    /// Empty when the record covers no account, which is how Rust clears it.
+    /// See `dashpayBackfillFloor`.
+    public var dashpayBackfillCovered: Data?
     /// Record timestamps.
     public var createdAt: Date
     public var lastUpdated: Date

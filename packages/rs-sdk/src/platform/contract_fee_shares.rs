@@ -3,9 +3,8 @@
 //!
 //! A contract may divide its owner fee pot into shares (`config.feeShares`). Each holder claims
 //! what its own shares earned, whenever it is owed something, with a claim of the `owner` pot
-//! (see [`ClaimContractFees`](crate::platform::transition::contract_fee_claim)). No protocol
-//! version admits a contract that declares fee shares yet, so on a network every contract reads
-//! as one without them.
+//! (see [`ClaimContractFees`](crate::platform::transition::contract_fee_claim)). A contract
+//! may declare fee shares from protocol version 16.
 //!
 //! * [`ContractFeeShareHoldingState::fetch`] with a [`ContractFeeShareHoldingQuery`] returns the
 //!   identity's holding, the credits in the pot and what the shareholders were paid out of it,

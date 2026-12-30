@@ -176,6 +176,15 @@ mod document_ttl_tests {
             // A price is not document data: a replace carries only the schema's properties.
             document.properties_mut().remove("$price");
             document.set("text", Value::Text(text.to_string()));
+            self.replace_with(document, time_ms).await
+        }
+
+        /// Replaces the stored note with `document`, at its next revision.
+        async fn replace_with(
+            &mut self,
+            mut document: Document,
+            time_ms: u64,
+        ) -> StateTransitionExecutionResult {
             document.bump_revision();
             let transition = BatchTransition::new_document_replacement_transition_from_document(
                 document,
@@ -835,6 +844,76 @@ mod document_ttl_tests {
         assert_eq!(stored.owner_id(), fixture.buyer.id());
         // The buyer bought what was left of its life: it expires when it always did.
         assert_eq!(fixture.expiring_at(START_MS + HOUR_S * 1000), vec![note_id]);
+    }
+
+    /// `byLabel` leaves out a note without a label, and both indexes have the level of the text
+    /// below the windows.
+    #[tokio::test]
+    async fn should_change_a_note_whose_indexes_share_expiring_windows() {
+        let mut schema = note_schema(None);
+        let window =
+            || platform_value!({ "on": "$updatedAt", "range": 20, "step": 10, "ttl": HOUR_S });
+        for (key, value) in [
+            (
+                "properties",
+                platform_value!({
+                    "text": { "type": "string", "maxLength": 63, "position": 0 },
+                    "label": { "type": "string", "maxLength": 63, "position": 1 },
+                }),
+            ),
+            (
+                "indices",
+                platform_value!([
+                    {
+                        "name": "byLabel",
+                        "properties": [{ "$updatedAt": "asc" }, { "text": "asc" }, { "label": "asc" }],
+                        "timeRange": window(),
+                        "skipIfAbsent": true
+                    },
+                    {
+                        "name": "byOwner",
+                        "properties": [
+                            { "$updatedAt": "asc" }, { "text": "asc" }, { "$ownerId": "asc" }
+                        ],
+                        "timeRange": window()
+                    }
+                ]),
+            ),
+            (
+                "required",
+                platform_value!(["$createdAt", "$updatedAt", "text"]),
+            ),
+        ] {
+            schema
+                .insert(key.to_string(), value)
+                .expect("expected to set the key");
+        }
+        let mut fixture = NotesFixture::with_note(schema);
+        let (note, result) = fixture.create("note", "hello", START_MS).await;
+        fee_of(&result);
+        let note_id = note.id();
+
+        // The same windows: the note enters `byLabel` under a text it moves to
+        let mut changed = fixture.stored_note(note_id);
+        changed.set("text", Value::Text("moved".to_string()));
+        changed.set("label", Value::Text("labelled".to_string()));
+        fee_of(&fixture.replace_with(changed, START_MS + 1_000).await);
+        fee_of(
+            &fixture
+                .update_price(note_id, 1_000_000, START_MS + 11_000)
+                .await,
+        );
+        fee_of(
+            &fixture
+                .purchase(note_id, 1_000_000, START_MS + 22_000)
+                .await,
+        );
+        let stored = fixture.stored_note(note_id);
+        assert_eq!(stored.owner_id(), fixture.buyer.id());
+        assert_eq!(
+            stored.properties().get("label"),
+            Some(&Value::Text("labelled".to_string()))
+        );
     }
 
     #[tokio::test]

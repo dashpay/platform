@@ -606,10 +606,10 @@ mod tests {
             ContractFeeShareAllocation, ContractFeeShares,
         };
         use crate::tests::fixtures::get_data_contract_fixture;
-        use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
 
-        let mut contract = get_data_contract_fixture(None, 0, TEST_PLATFORM_V10.protocol_version)
-            .data_contract_owned();
+        let mut contract =
+            get_data_contract_fixture(None, 0, PlatformVersion::latest().protocol_version)
+                .data_contract_owned();
         assert!(!ContractFeePot::Owner.claims_fee_share_holding(&contract));
         assert!(!ContractFeePot::Moderators.claims_fee_share_holding(&contract));
 

@@ -106,9 +106,7 @@ impl DataContractUpdateStateTransitionBasicStructureValidationV3 for DataContrac
         // The fee shares declaration (`config.feeShares`) must keep its pure-data rules, whether
         // the update adds it or carries the one the contract has, which was held to the same
         // rules when it was added. That the declaration is new or unchanged, and that the
-        // identities it names exist, is checked against the state. No protocol version admits
-        // a contract that declares fee shares yet: decoding refuses it as not active before
-        // this runs.
+        // identities it names exist, is checked against the state.
         let result = contract.validate_fee_shares_declaration(platform_version)?;
         if !result.is_valid() {
             return Ok(result);

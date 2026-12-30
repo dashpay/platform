@@ -82,8 +82,8 @@ impl BatchedTransitionWasm {
             BatchedTransition::Token(token_transition) => {
                 Ok(TokenTransitionWasm::from(token_transition.clone()).into())
             }
-            // A fee share transition, which no protocol version admits yet. It has no
-            // JavaScript type until the SDKs take fee shares.
+            // A fee share transition (from protocol version 16). It has no JavaScript type
+            // until the SDKs take fee shares.
             BatchedTransition::Share(_) => Err(WasmDppError::generic(
                 "a fee share transition is not supported yet",
             )),

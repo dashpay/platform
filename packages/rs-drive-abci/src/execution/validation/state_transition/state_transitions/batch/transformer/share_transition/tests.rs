@@ -4,7 +4,7 @@
 //! what the ones before it left, check tx reserves what a block bills, and the proof shows
 //! both holdings.
 //!
-//! No protocol version selects fee shares yet, so these run under the test version that does.
+//! Fee shares exist from protocol version 16: these run under the latest protocol version.
 
 use super::{share_transition_reservation, transform_share_transitions_within_contract};
 use crate::error::execution::ExecutionError;
@@ -77,7 +77,6 @@ use drive::drive::Drive;
 use drive::grovedb::Transaction;
 use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
 use drive::util::batch::DriveOperation;
-use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::collections::BTreeMap;
@@ -101,22 +100,9 @@ const FEE_SHARES_NOT_RELEASED: u32 = 41129;
 /// The time of the blocks, unless a test is about time
 const NOW: TimestampMillis = 1_700_000_000_000;
 
-/// The platform version that selects fee shares. No network runs it. It takes one item in a
-/// batch.
+/// The latest protocol version, which selects fee shares.
 fn version() -> &'static PlatformVersion {
-    &TEST_PLATFORM_V10
-}
-
-/// [`version`] taking up to four items in a batch, executed one by one.
-fn multi_item_version() -> PlatformVersion {
-    let mut version = TEST_PLATFORM_V10;
-    version.system_limits.max_transitions_in_documents_batch = 4;
-    version
-        .drive_abci
-        .methods
-        .state_transition_processing
-        .process_batch = Some(0);
-    version
+    PlatformVersion::latest()
 }
 
 /// A platform with a contract owner, two partners and a stranger, and one contract the owner
@@ -1245,7 +1231,7 @@ async fn should_keep_a_holding_the_transfer_empties_until_its_credits_are_claime
 /// recipient may be named twice.
 #[tokio::test]
 async fn should_execute_two_transfers_of_one_holder_in_one_batch() {
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     setup.fill(3_000_000, None);
     let batch = setup
@@ -1287,12 +1273,115 @@ async fn should_execute_two_transfers_of_one_holder_in_one_batch() {
     setup.assert_the_books_balance(1_000_000, 3_000_000, tx);
 }
 
+/// The most items a batch takes at protocol version 16, ten, all transfers of one holder: the
+/// least balance check tx admits the batch with, on arrival and on recheck, pays for it in the
+/// block, every item is applied against what the ones before it left, and one proof shows what
+/// the ten leave.
+#[tokio::test]
+async fn should_execute_and_prove_a_batch_of_as_many_transfers_as_a_batch_takes() {
+    let platform_version = version();
+    let most = usize::from(
+        platform_version
+            .system_limits
+            .max_transitions_in_documents_batch,
+    );
+    assert_eq!(most, 10);
+    for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+        let setup = Setup::new([600_000, 300_000, 100_000]).await;
+        setup.fill(3_000_000, None);
+        // To a newcomer first, which costs the storage of a holding, then to everyone in turn
+        let recipients = [&setup.stranger, &setup.partner_a, &setup.partner_b];
+        let items: Vec<(Identifier, u32)> = (0..most)
+            .map(|index| (recipients[index % 3].id(), 10_000 + index as u32))
+            .collect();
+        let moved: u32 = items.iter().map(|(_, shares)| shares).sum();
+        let batch = setup.transfers(&setup.owner, &items).await;
+
+        let admitted = |balance: Credits| {
+            setup.set_credits(&setup.owner, balance);
+            setup
+                .check_tx_codes(&batch, level, platform_version)
+                .is_empty()
+        };
+        let (mut refused, mut enough) = (0, setup.credits(&setup.owner, None));
+        assert!(admitted(enough));
+        while enough - refused > 1 {
+            let middle = refused + (enough - refused) / 2;
+            if admitted(middle) {
+                enough = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        assert!(refused > 0, "check tx admits the batch for nothing");
+        setup.set_credits(&setup.owner, enough);
+
+        let transaction = setup.platform.drive.grove.start_transaction();
+        let tx = Some(&transaction);
+        let credits_before = setup.credits_in_trees(&transaction);
+        let result = setup
+            .process_block(&[&batch], NOW, &transaction, platform_version)
+            .remove(0);
+        assert!(
+            matches!(
+                result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            ),
+            "{level:?}: admitted with {enough} credits and the block answered {result:?}"
+        );
+        let gas = gas(&result);
+        assert!(gas <= enough, "{level:?}: {gas} spent of {enough}");
+        assert_eq!(credits_before - setup.credits_in_trees(&transaction), gas);
+        // The first item settled the sender at the index, and nine more took shares from it
+        assert_eq!(
+            setup.holding(&setup.owner, tx),
+            held(600_000 - moved, 3, 1_800_000)
+        );
+        let received = |recipient: &Actor| -> u32 {
+            items
+                .iter()
+                .filter(|(id, _)| *id == recipient.id())
+                .map(|(_, shares)| shares)
+                .sum()
+        };
+        assert_eq!(
+            setup.holding(&setup.stranger, tx),
+            held(received(&setup.stranger), 3, 0)
+        );
+        assert_eq!(
+            setup.holding(&setup.partner_a, tx),
+            held(300_000 + received(&setup.partner_a), 3, 900_000)
+        );
+        assert_eq!(
+            setup.holding(&setup.partner_b, tx),
+            held(100_000 + received(&setup.partner_b), 3, 300_000)
+        );
+        setup.assert_the_books_balance(1_000_000, 3_000_000, tx);
+        setup.commit(transaction);
+
+        let proof = setup.prove(&batch, platform_version);
+        let (root_hash, outcome) = setup
+            .verify(&batch, &proof, &setup.contract, platform_version)
+            .expect("expected the proof to verify");
+        assert_eq!(root_hash, setup.root_hash());
+        let StateTransitionProofResult::VerifiedBatchFinalState(state) = outcome.into_result()
+        else {
+            panic!("expected the final state of the batch");
+        };
+        assert_eq!(state.items.len(), most);
+        assert!(state
+            .items
+            .iter()
+            .all(|item| item.kind == BatchItemKind::ShareTransfer && item.entries.len() == 3));
+    }
+}
+
 /// Shares go there and back in one block: the owner's batch hands shares to a partner, and
 /// the partner's batch, later in the block, hands some back in two items. Every item sees
 /// the holdings as the items before it left them.
 #[tokio::test]
 async fn should_move_shares_there_and_back_in_one_block() {
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     setup.fill(1_000_000, None);
     let there = setup
@@ -1331,7 +1420,7 @@ async fn should_move_shares_there_and_back_in_one_block() {
 /// nonce of its first item: what the items before the refused one wrote is undone.
 #[tokio::test]
 async fn should_leave_nothing_changed_by_a_batch_whose_last_item_is_refused() {
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     setup.fill(1_000_000, None);
     let first_nonce = setup.owner.next_contract_nonce.get();
@@ -1380,30 +1469,31 @@ async fn should_leave_nothing_changed_by_a_batch_whose_last_item_is_refused() {
     );
 }
 
-/// The rules every batch is held to hold for the new kind: one item where a version takes
-/// one, and nonces that increase within a contract where it takes several.
+/// The rules every batch is held to hold for the new kind: no more items than a batch takes
+/// (10 at protocol version 16), and nonces that increase within a contract.
 #[tokio::test]
 async fn should_hold_share_items_to_the_item_count_and_nonce_order_of_a_batch() {
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     let transaction = setup.platform.drive.grove.start_transaction();
-    let two = signed_batch(
+    let most = version().system_limits.max_transitions_in_documents_batch;
+    assert_eq!(most, 10);
+    let too_many = signed_batch(
         &setup.owner,
-        vec![
-            share_item(setup.contract.id(), 2, setup.stranger.id(), 1),
-            share_item(setup.contract.id(), 3, setup.stranger.id(), 1),
-        ],
+        (0..=IdentityNonce::from(most))
+            .map(|index| share_item(setup.contract.id(), 2 + index, setup.stranger.id(), 1))
+            .collect(),
     )
     .await;
     assert_eq!(
-        setup.check_tx_codes(&two, CheckTxLevel::FirstTimeCheck, version()),
+        setup.check_tx_codes(&too_many, CheckTxLevel::FirstTimeCheck, version()),
         vec![MAX_TRANSITIONS_EXCEEDED]
     );
     assert_unpaid_with_code(
-        &setup.process(&two, NOW, &transaction),
+        &setup.process(&too_many, NOW, &transaction),
         MAX_TRANSITIONS_EXCEEDED,
     );
 
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let out_of_order = signed_batch(
         &setup.owner,
         vec![
@@ -1432,12 +1522,15 @@ async fn should_hold_share_items_to_the_item_count_and_nonce_order_of_a_batch() 
     );
 }
 
-/// No protocol version selects fee shares: on protocol versions 15 and 16 a batch carrying a
-/// transfer is refused as not active, without a fee, by check tx and by a block, and neither
-/// the nonce nor the balance of its signer moves.
+/// Fee shares exist from protocol version 16. On every protocol version before it a batch
+/// carrying a transfer is refused as not active, without a fee, by check tx and by a block,
+/// and neither the nonce nor the balance of its signer moves: what released software, which
+/// cannot decode the item, gives. Protocol version 16 takes the same bytes and judges them:
+/// here the contract does not exist, which the signer pays for.
 #[tokio::test]
-async fn should_refuse_a_transfer_as_not_active_on_protocol_versions_15_and_16() {
-    for protocol_version in [15, 16] {
+async fn should_refuse_a_transfer_as_not_active_before_protocol_version_16_and_take_it_from_16() {
+    for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+        let active = protocol_version >= 16;
         let platform_version = PlatformVersion::get(protocol_version).expect("known version");
         let mut platform = TestPlatformBuilder::new()
             .with_initial_protocol_version(protocol_version)
@@ -1490,7 +1583,11 @@ async fn should_refuse_a_transfer_as_not_active_on_protocol_versions_15_and_16()
                 .collect();
             assert_eq!(
                 codes,
-                vec![NOT_ACTIVE],
+                if active {
+                    vec![DATA_CONTRACT_NOT_PRESENT]
+                } else {
+                    vec![NOT_ACTIVE]
+                },
                 "protocol version {protocol_version}, {level:?}"
             );
         }
@@ -1511,6 +1608,12 @@ async fn should_refuse_a_transfer_as_not_active_on_protocol_versions_15_and_16()
             .into_execution_results()
             .remove(0);
 
+        if active {
+            assert_paid_with_code(&result, DATA_CONTRACT_NOT_PRESENT);
+            assert!(balance(Some(&transaction)) < balance_before);
+            assert!(nonce(Some(&transaction)).is_some());
+            continue;
+        }
         assert_unpaid_with_code(&result, NOT_ACTIVE);
         assert_eq!(balance(Some(&transaction)), balance_before);
         assert_eq!(nonce(Some(&transaction)), None);
@@ -1753,7 +1856,7 @@ async fn should_not_verify_a_tampered_proof_or_the_proof_of_another_transfer() {
 /// two holdings of each, read once from one proof.
 #[tokio::test]
 async fn should_prove_the_holdings_a_batch_of_transfers_leaves() {
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     let batch = setup
         .transfers(
@@ -2093,7 +2196,7 @@ async fn should_reserve_the_reads_of_a_transfer_whose_state_was_not_read() {
         );
     }
 
-    let mut unknown = TEST_PLATFORM_V10;
+    let mut unknown = PlatformVersion::latest().clone();
     unknown
         .drive_abci
         .validation_and_processing

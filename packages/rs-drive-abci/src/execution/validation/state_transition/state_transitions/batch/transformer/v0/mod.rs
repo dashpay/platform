@@ -302,9 +302,9 @@ impl BatchTransitionTransformerV0 for BatchTransition {
             BTreeMap::new();
 
         // The fee share items (`BatchedTransition::Share`). Edited in place: this body is every
-        // generation's, and decoding refuses a batch carrying one as not active on every
-        // protocol version (`StateTransition::check_active_version`), so no batch a network
-        // takes holds any, and a batch without one is transformed exactly as before.
+        // generation's, and decoding refuses a batch carrying one as not active on protocol
+        // versions up to 15 (`StateTransition::check_active_version`), so no batch a network
+        // takes there holds any, and a batch without one is transformed exactly as before.
         let mut share_transitions_by_contracts: BTreeMap<Identifier, Vec<&ShareTransition>> =
             BTreeMap::new();
 
