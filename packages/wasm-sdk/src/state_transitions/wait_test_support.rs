@@ -45,6 +45,7 @@ pub(crate) fn sdk_wait(
                     metadata: v0.metadata,
                     state_before_block: v0.state_before_block,
                     transaction_receipt: None,
+                    state_after_block: None,
                 })),
             }
         }

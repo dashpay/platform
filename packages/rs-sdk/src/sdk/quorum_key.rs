@@ -2466,6 +2466,7 @@ mod tests {
                     block_proof: block.proof,
                     transaction_proof: included.proof,
                 }),
+                state_after_block: None,
             })),
         };
         (answer, metadata)

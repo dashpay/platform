@@ -38,6 +38,7 @@ test('contact requests send the session identity as the sender and leave out emp
   await press('sendContactRequest-button');
   await type('sendContactRequest-accountLabel-input', 'Main');
   await type('sendContactRequest-autoAcceptProof-input', 'ZZ');
+  await press('sendContactRequest-intent-again');
   await press('sendContactRequest-button');
 
   await type('sendPrivateContactRequest-recipientId-input', 'r');
@@ -45,32 +46,56 @@ test('contact requests send the session identity as the sender and leave out emp
   await type('sendPrivateContactRequest-account-input', '0');
   await type('sendPrivateContactRequest-accountLabel-input', '');
   await type('sendPrivateContactRequest-autoAcceptProof-input', '00');
+  await press('sendPrivateContactRequest-intent-again');
   await press('sendPrivateContactRequest-button');
 
   expect(nativeCalls()).toStrictEqual({
     sendContactRequest: [
-      ['m', 'w', { senderId: 'i', recipientId: 'r' }],
+      ['m', 'w', { senderId: 'i', recipientId: 'r', intent: 'first' }],
       [
         'm',
         'w',
         {
           senderId: 'i',
           recipientId: 'r',
+          intent: 'again',
           accountLabel: 'Main',
           autoAcceptProof: 'ZZ',
         },
       ],
     ],
     sendPrivateContactRequest: [
-      ['m', 'w', { senderId: 'i', recipientId: 'r' }],
+      ['m', 'w', { senderId: 'i', recipientId: 'r', intent: 'first' }],
       [
         'm',
         'w',
-        { account: 0, senderId: 'i', recipientId: 'r', autoAcceptProof: '00' },
+        {
+          account: 0,
+          senderId: 'i',
+          recipientId: 'r',
+          intent: 'again',
+          autoAcceptProof: '00',
+        },
       ],
     ],
   });
 });
+
+test.each(['sendContactRequest', 'sendPrivateContactRequest'])(
+  '%s says plainly that nothing was sent or paid where the contact has a request',
+  async call => {
+    nativeModule[call].mockResolvedValueOnce('alreadySent');
+    await type(`${call}-recipientId-input`, 'r');
+    if (call === 'sendPrivateContactRequest') {
+      await type(`${call}-account-input`, '0');
+    }
+    await press(`${call}-button`);
+    expect(output(call)).toMatchObject({
+      value: 'alreadySent',
+      note: 'This contact already has your request. Nothing new was sent, and nothing was paid.',
+    });
+  },
+);
 
 test('the syncs pass the wallet, and maxPages only when typed', async () => {
   const report = {

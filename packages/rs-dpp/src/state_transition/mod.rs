@@ -1847,6 +1847,12 @@ impl StateTransition {
                         BatchedTransitionRef::Share(ShareTransition::Transfer(_)) => {
                             "ShareTransfer"
                         }
+                        BatchedTransitionRef::Share(ShareTransition::SetPrice(_)) => {
+                            "ShareSetPrice"
+                        }
+                        BatchedTransitionRef::Share(ShareTransition::Purchase(_)) => {
+                            "SharePurchase"
+                        }
                     };
                     document_transition_types.push(document_transition_name);
                 }

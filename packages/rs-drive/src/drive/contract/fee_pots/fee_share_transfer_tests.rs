@@ -42,6 +42,7 @@ use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 use grovedb::batch::KeyInfoPath;
 use grovedb::EstimatedLayerCount;
+use grovedb::PathQuery;
 
 const OWNER: u8 = 0x40;
 const SENDER: u8 = 0x41;
@@ -181,6 +182,7 @@ fn should_convert_a_settled_transfer_to_the_nonce_and_the_two_holdings() {
     let action = ShareTransferTransitionAction::from_borrowed_transition_with_settlement(
         &transfer(&contract, NEWCOMER, 100_000),
         settlement,
+        None,
     );
 
     let operations =
@@ -243,6 +245,7 @@ fn should_remove_the_holding_of_a_sender_the_transfer_empties() {
             sender: FeeShareHoldingAfterTransfer::Removed,
             recipient: holding(1_000_000, 0, 0),
         },
+        None,
     );
 
     let operations =
@@ -277,8 +280,19 @@ fn should_estimate_a_transfer_whose_state_was_not_read_and_refuse_to_apply_it() 
     ));
     let operations =
         operations_of(SENDER, action, platform_version).expect("expected to convert the action");
-    assert_eq!(operations.len(), 3);
-    for (operation, identity) in operations[1..].iter().zip([SENDER, NEWCOMER]) {
+    // The nonce, the two holdings and the sender's offer, which a transfer may lower.
+    assert_eq!(operations.len(), 4);
+    assert!(matches!(
+        &operations[3],
+        DriveOperation::ContractFeePotOperation(
+            ContractFeePotOperationType::EstimateFeeShareOfferWrite {
+                contract_id,
+                seller_id,
+                removal: false,
+            }
+        ) if *contract_id == contract.id() && *seller_id == id(SENDER)
+    ));
+    for (operation, identity) in operations[1..3].iter().zip([SENDER, NEWCOMER]) {
         assert!(matches!(
             operation,
             DriveOperation::ContractFeePotOperation(
@@ -437,6 +451,7 @@ fn should_estimate_the_writes_of_a_transfer_at_no_less_than_they_cost() {
                 ShareTransferTransitionAction::from_borrowed_transition_with_settlement(
                     &transition,
                     settlement,
+                    None,
                 ),
                 platform_version,
             )
@@ -483,6 +498,7 @@ fn should_refuse_two_transfers_of_one_holder_in_one_drive_batch() {
             sender: FeeShareHoldingAfterTransfer::Updated(holding(500_000, 0, 0)),
             recipient: holding(500_000, 0, 0),
         },
+        None,
     );
     let second = ShareTransferTransitionAction::from_borrowed_transition_with_settlement(
         &transfer(&contract, NEWCOMER, 100_000),
@@ -490,6 +506,7 @@ fn should_refuse_two_transfers_of_one_holder_in_one_drive_batch() {
             sender: FeeShareHoldingAfterTransfer::Updated(holding(500_000, 0, 0)),
             recipient: holding(100_000, 0, 0),
         },
+        None,
     );
     let mut writes =
         holdings_writes(operations_of(SENDER, first, platform_version).expect("expected ops"));
@@ -634,15 +651,22 @@ fn should_build_the_same_proof_query_whatever_the_contract_declares() {
     .expect("expected a query");
 
     assert_eq!(query_with, query_without);
+    // The two holdings and the sender's offer.
+    let parts = Drive::contract_fee_share_transfer_queries(
+        with.id().to_buffer(),
+        [SENDER; 32],
+        [NEWCOMER; 32],
+    );
     assert_eq!(
         query_with,
-        Drive::contract_fee_share_holdings_query(
-            with.id().to_buffer(),
-            &[[SENDER; 32], [NEWCOMER; 32]]
+        PathQuery::merge(
+            parts.iter().collect(),
+            &platform_version.drive.grove_version
         )
+        .expect("expected to merge")
     );
-    let keys = query_with
+    let terminals = query_with
         .terminal_keys(10, &platform_version.drive.grove_version)
         .expect("expected the keys");
-    assert_eq!(keys.len(), 2);
+    assert_eq!(terminals.len(), 3);
 }

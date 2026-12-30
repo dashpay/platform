@@ -335,7 +335,11 @@ impl Settlement {
                 self.sponsor_order.push(payer);
             }
         }
-        self.principal = sum(self.principal, removed_balance.unwrap_or_default())?;
+        // Prices that add up to more than fits are more than anyone holds: the conditions
+        // below, which saturate too, refuse the batch for the signer's balance.
+        self.principal = self
+            .principal
+            .saturating_add(removed_balance.unwrap_or_default());
         self.estimated = sum(self.estimated, raw)?;
         let totals = self.payers.entry(payer).or_default();
         totals.actions = sum(totals.actions, actions)?;

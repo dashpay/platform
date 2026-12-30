@@ -161,6 +161,17 @@ use crate::version::drive_versions::{
 ///   `prove_contract_fee_share_holders` read and prove one page of a contract's holders. Block
 ///   execution calls none of them. On a network they answer that a contract declares no fee
 ///   shares.
+/// * **The sale of fee shares** (not active): four more `fee_shares` methods are `Some(0)`,
+///   `None` in every earlier table: `fetch_contract_fee_share_offer`,
+///   `set_contract_fee_share_offer` and `remove_contract_fee_share_offer` read, write and
+///   remove one identity's offer of shares for sale, an item of 12 bytes (the shares in 4,
+///   the price of one share in 8) under the seller's id in the offers tree, without storage
+///   flags, and `add_estimation_costs_for_contract_fee_share_offers` describes that tree for
+///   an estimate. `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`'s `share_set_price_transition`
+///   and `share_purchase_transition` build them, and its `share_transfer_transition` for the
+///   offer a transfer lowers. `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
+///   `verify_contract_fee_share_offer` `Some(0)` verifies an offer on its own. No contract
+///   declaring fee shares is admitted, so nothing reaches any of them on a network.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -209,6 +220,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 prove_contract_fee_share_holding_state: Some(0),
                 fetch_contract_fee_share_holders: Some(0),
                 prove_contract_fee_share_holders: Some(0),
+                fetch_contract_fee_share_offer: Some(0), // changed in v11: the sale of fee shares, which no protocol version admits yet
+                set_contract_fee_share_offer: Some(0),
+                remove_contract_fee_share_offer: Some(0),
+                add_estimation_costs_for_contract_fee_share_offers: Some(0),
             },
             update: DriveContractUpdateMethodVersions {
                 update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51); the update that adds fee shares creates the fee shares tree

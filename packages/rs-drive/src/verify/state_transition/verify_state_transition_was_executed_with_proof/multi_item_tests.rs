@@ -50,6 +50,9 @@ use dpp::tokens::token_payment_info::{
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use grovedb::{Element, PathQuery};
 use serde_json::json;
+use share_base_transition::{v0::ShareBaseTransitionV0, ShareBaseTransition};
+use share_purchase_transition::{SharePurchaseTransition, SharePurchaseTransitionV0};
+use share_transition::ShareTransition;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use token_base_transition::{v0::TokenBaseTransitionV0, TokenBaseTransition};
@@ -1093,6 +1096,52 @@ fn should_verify_merged_proofs_by_the_callers_grove_rules() {
     );
 }
 
+/// A purchase of one of the contract's fee shares from `seller`
+fn purchase(f: &Fixture, seller: u8, n: u8) -> Item {
+    Item::Share(ShareTransition::Purchase(SharePurchaseTransition::V0(
+        SharePurchaseTransitionV0 {
+            base: ShareBaseTransition::V0(ShareBaseTransitionV0 {
+                identity_contract_nonce: n.into(),
+                data_contract_id: f.contract.id(),
+            }),
+            seller_id: Identifier::new([seller; 32]),
+            shares: 1,
+            total_agreed_price: 1,
+        },
+    )))
+}
+
+/// The most keys a batch names are the 16 nullifiers and two signer branches of a grouped
+/// burn from the pool, the four keys of each of nine purchases beside the signer's balance,
+/// and that balance: 55, the limit. Such a batch is proved and verified at the limit and at
+/// nothing below it, and so are ten purchases, from ten sellers or from one.
+#[test]
+fn should_prove_as_many_purchases_as_a_batch_may_carry() {
+    let f = Fixture::new();
+    let mut widest = widest(&f, 16);
+    widest.truncate(1);
+    widest.extend((2..=10).map(|n| purchase(&f, 100 + n, n)));
+    for (items, keys) in [
+        (widest, 55),
+        ((1..=10).map(|n| purchase(&f, 100 + n, n)).collect(), 41),
+        (vec![purchase(&f, 101, 1); 10], 41),
+    ] {
+        let st = batch(items);
+        let mut limits = f.version.clone();
+        limits.system_limits.max_batch_proof_keys = keys;
+        let proof = f
+            .drive
+            .prove_state_transition(&st, None, &limits)
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(proof, f.proof(&st));
+        f.verify(&st, &proof).unwrap();
+        limits.system_limits.max_batch_proof_keys = keys - 1;
+        refused(&f, &st, &limits);
+    }
+}
+
 #[test]
 fn should_bound_a_raw_proof_request_for_a_multi_item_batch() {
     let f = Fixture::new();
@@ -1128,8 +1177,7 @@ fn should_bound_a_raw_proof_request_for_a_multi_item_batch() {
     ] {
         refused(&f, &batch(items), &f.version);
     }
-    // A raw request can attach a group to a transfer, adding a 47th
-    // terminal before the regular transition rules have run.
+    // A group on a transfer adds a key to what a grouped mint names: one past a limit of 46.
     let mut excess = widest(&f, 16);
     let Item::Token(Token::Mint(TokenMintTransition::V0(group))) = excess.pop().unwrap() else {
         unreachable!()
@@ -1142,7 +1190,9 @@ fn should_bound_a_raw_proof_request_for_a_multi_item_batch() {
             ..Default::default()
         },
     ))));
-    refused(&f, &batch(excess), &f.version);
+    let mut limits = f.version.clone();
+    limits.system_limits.max_batch_proof_keys = 46;
+    refused(&f, &batch(excess), &limits);
     let mut unknown = f.version.clone();
     unknown.protocol_version = u32::MAX;
     refused(&f, &batch(vec![doc.clone(), f.item("mint", 1)]), &unknown);

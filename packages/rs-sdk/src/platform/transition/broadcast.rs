@@ -10,7 +10,7 @@ use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 use crate::mock::MockDashPlatformSdk;
 use crate::platform::ProtocolRequirement;
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
-use crate::sdk::MetadataArrival;
+use crate::sdk::{verifier_version, MetadataArrival};
 use crate::sync::retry;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
@@ -44,9 +44,13 @@ use dpp::version::feature_initial_protocol_versions::{
     SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::verify_wait_inclusion;
+use drive_proof_verifier::{
+    verify_state_transition_refusal_around_verified_inclusion, verify_wait_inclusion,
+    RefusalStateVerification,
+};
 pub use drive_proof_verifier::{
-    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionResultAroundBlock,
+    RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
+    StateTransitionResultAroundBlock,
 };
 #[cfg(target_arch = "wasm32")]
 use futures::{
@@ -495,7 +499,9 @@ pub trait BroadcastStateTransition {
     /// a contract moderation or a contract fee claim that a verified receipt proves refused,
     /// read from the proved block when the answer carried none; any other refusal is
     /// [`Error::StateTransitionResultUnconfirmed`], with the receipt the answer carried inside
-    /// ([`Error::refusal_receipt`]). Any other failure is returned as the wait ended with it.
+    /// ([`Error::refusal_receipt`]). Either way the refusal carries the state around the
+    /// receipt's block ([`Error::refusal_state_around_block`]) when the answer carried it beside
+    /// its receipt; a receipt read from the proved block comes alone, with no such state. Any other failure is returned as the wait ended with it.
     /// Every wait of this trait for an earlier send (`wait_for_response`,
     /// `wait_for_affected_state` and their forms) goes through this.
     async fn wait_for_outcome(
@@ -1036,10 +1042,12 @@ impl TransitionSubmission<'_> {
     /// nonzero code: Platform refused it in that block, charged its fee and spent its nonce, so
     /// it can never execute, and the refusal is returned as Platform's verdict, with that
     /// receipt ([`StateTransitionBroadcastError::receipt`]). The receipt is the one the wait's
-    /// answer carried, which the refusal already holds when it proves it, and otherwise the one
-    /// a proved block holds ([`Sdk::verified_transition_receipt`]). Without such a receipt (the
-    /// node's status does not locate it, the network does not serve the lookup, or the codes
-    /// differ) it stays unconfirmed, with no receipt.
+    /// answer carried, which the refusal already holds when it proves it, together with the
+    /// state around its block when the answer carried that too
+    /// ([`StateTransitionBroadcastError::state_around_block`]), and otherwise the one a proved
+    /// block holds ([`Sdk::verified_transition_receipt`]), which comes with no such state.
+    /// Without such a receipt (the node's status does not locate it, the network does not serve
+    /// the lookup, or the codes differ) it stays unconfirmed, with no receipt.
     ///
     /// Only these kinds: their paid refusal moves nothing but the owner's balance and the
     /// identity or identity-contract nonce the SDK already moved past when it built them.
@@ -1047,8 +1055,8 @@ impl TransitionSubmission<'_> {
     /// so their refusals stay unconfirmed, whatever receipt proves them. So do those of a
     /// payment out of an identity's credits: a refused transfer is not charged, so no block
     /// holds one, and the wallet settles a withdrawal or a shield by its own record of it. Their
-    /// refusals keep the receipt the wait's answer carried, inside the unconfirmed error; no
-    /// block is read for them.
+    /// refusals keep the receipt the wait's answer carried, and the state around its block,
+    /// inside the unconfirmed error; no block is read for them.
     async fn settle_refusal(
         &self,
         sdk: &Sdk,
@@ -1086,7 +1094,8 @@ impl TransitionSubmission<'_> {
             .await;
         let refusal = match lookup {
             Ok(receipt) => {
-                let refusal = refusal.proved_by(receipt);
+                // A block read after the wait proves the inclusion, not the state around it
+                let refusal = refusal.proved_by(receipt, None);
                 if refusal.receipt.is_none() {
                     debug!(
                         ?receipt,
@@ -1716,6 +1725,87 @@ impl TransitionSubmission<'_> {
         })
     }
 
+    /// The request the state proofs of a wait's answer are read with: the transition in the
+    /// legacy form, whose bytes for a split-form transition are not the ones the receipt
+    /// proves ([`Self::verified_inclusion`]).
+    fn state_proof_request(&self) -> Result<BroadcastStateTransitionRequest, Error> {
+        if self.request().state_transition.first() == Some(&ENVELOPE_MARKER) {
+            self.transition.broadcast_request_for_state_transition()
+        } else {
+            Ok(self.request().clone())
+        }
+    }
+
+    /// The verified state of this transaction's keys around the block that refused it, which
+    /// `answer`, a version 1 answer that reports a refusal, carries as `state_before_block` and
+    /// `state_after_block` beside its receipt
+    /// ([`verify_state_transition_refusal_around_verified_inclusion`]). `inclusion` is the
+    /// receipt [`Self::verified_inclusion`] verified over the exact bytes submitted, which has
+    /// held the pair to its block already; the two sides are read here against the quorum
+    /// signatures of their own blocks, fetching the key of a quorum the provider has not
+    /// cached, as the pair of a success is.
+    ///
+    /// `None` when the answer carries no pair, and when it carries one this SDK does not read
+    /// (a kind without a reader, or a pair made below protocol version 16): the refusal stands
+    /// on its receipt. A pair that does not verify is an error, which fails the answer as a
+    /// whole.
+    async fn verified_refusal_state(
+        &self,
+        sdk: &Sdk,
+        answer: &WaitForStateTransitionResultResponse,
+        inclusion: Option<drive_proof_verifier::VerifiedTransactionReceipt>,
+    ) -> Result<Option<Box<RefusalStateAroundBlock>>, Error> {
+        let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &answer.version
+        else {
+            return Ok(None);
+        };
+        if wait.state_before_block.is_none() && wait.state_after_block.is_none() {
+            return Ok(None);
+        }
+        #[cfg(feature = "mocks")]
+        let stubbed = sdk.take_mock_refusal_state(&self.id()).await;
+        #[cfg(not(feature = "mocks"))]
+        let stubbed: Option<RefusalStateVerification> = None;
+        let state_around_block = match stubbed {
+            Some(state_around_block) => state_around_block,
+            None => {
+                let request = self.state_proof_request()?;
+                // The quorum signature binds the protocol version the later side names
+                let signed = wait
+                    .state_after_block
+                    .as_ref()
+                    .and_then(|after| after.metadata.as_ref())
+                    .map_or(0, |metadata| metadata.protocol_version);
+                let version = verifier_version(sdk.version(), signed);
+                let provider = sdk.context_provider_arc();
+                // The block and the block before it can be signed by two quorums
+                verify_fetching_quorum_keys(provider.as_ref(), 2, || {
+                    verify_state_transition_refusal_around_verified_inclusion(
+                        request.clone(),
+                        answer.clone(),
+                        inclusion.clone(),
+                        provider.as_ref(),
+                        version,
+                    )
+                })
+                .await
+                .map_err(|failure| match failure {
+                    KeyFetchFailure::Refused(e) => Error::from(*e),
+                    KeyFetchFailure::Decided(e) => *e,
+                })?
+                .state_around_block
+            }
+        };
+        Ok(match state_around_block {
+            RefusalStateVerification::Verified(pair) => Some(pair),
+            RefusalStateVerification::NotInResponse => None,
+            RefusalStateVerification::NotReadable => {
+                debug!("wait: the state around the refusal's block is carried but not read");
+                None
+            }
+        })
+    }
+
     pub(super) async fn wait_with_verifier<F, Fut, E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
@@ -1793,7 +1883,12 @@ impl TransitionSubmission<'_> {
                     }
                 }
                 Some(wait_for_state_transition_result_response::Version::V1(result)) if v1 => {
-                    if result.transaction_receipt.is_some() || result.state_before_block.is_some() {
+                    // A refusal's state after its block says something of the transition only
+                    // beside a receipt too
+                    if result.transaction_receipt.is_some()
+                        || result.state_before_block.is_some()
+                        || result.state_after_block.is_some()
+                    {
                         receipt = self
                             .verified_inclusion(sdk, grpc_response)
                             .await
@@ -1857,24 +1952,28 @@ impl TransitionSubmission<'_> {
                         message: e.message,
                         cause: None,
                         receipt: None,
+                        state_around_block: None,
                     },
                 );
+                // A pair around the refusal's block that does not verify fails the answer as a
+                // whole, as a state before the block that does not verify fails a success's
+                let state_around_block = self
+                    .verified_refusal_state(sdk, grpc_response, receipt.clone())
+                    .await
+                    .wrap_to_execution_result(&response)?
+                    .inner;
                 return completed(Err(WaitRefusal {
                     error,
                     item_index,
                     receipt: receipt.map(Into::into),
+                    state_around_block,
                 }));
             }
 
-            let state_request: BroadcastStateTransitionRequest =
-                if self.request().state_transition.first() == Some(&ENVELOPE_MARKER) {
-                    self.transition
-                        .broadcast_request_for_state_transition()
-                        .wrap_to_execution_result(&response)?
-                        .inner
-                } else {
-                    self.request().clone()
-                };
+            let state_request = self
+                .state_proof_request()
+                .wrap_to_execution_result(&response)?
+                .inner;
             // A state before the block that does not verify fails the answer as a whole. The
             // reader hands back the receipt it read the state proofs beside.
             let StateTransitionResultAroundBlock {
@@ -1989,6 +2088,9 @@ mod state_before_block_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod paid_refusal_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod refusal_state_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod inclusion_tests;
@@ -2499,6 +2601,7 @@ mod tests {
                     message: "Identity not found".into(),
                     cause: Some(IdentityNotFoundError::new(owner_id()).into()),
                     receipt: None,
+                    state_around_block: None,
                 }),
             ),
         ];
@@ -2821,6 +2924,7 @@ mod reported_refusal_tests {
             message: "refused by the node".into(),
             cause,
             receipt: None,
+            state_around_block: None,
         }
     }
 
@@ -2844,7 +2948,7 @@ mod reported_refusal_tests {
         let code = missing_identity().code();
 
         let error = settle_proved_refusal(
-            refusal(code, Some(missing_identity())).proved_by(Some(receipt(code))),
+            refusal(code, Some(missing_identity())).proved_by(Some(receipt(code)), None),
         );
 
         assert!(!error.is_state_transition_result_unconfirmed(), "{error:?}");
@@ -2859,7 +2963,7 @@ mod reported_refusal_tests {
         let proved = missing_identity().code() + 1;
 
         let error = settle_proved_refusal(
-            refusal(proved, Some(missing_identity())).proved_by(Some(receipt(proved))),
+            refusal(proved, Some(missing_identity())).proved_by(Some(receipt(proved)), None),
         );
 
         let Error::StateTransitionBroadcastError(refusal) = &error else {
@@ -2880,7 +2984,7 @@ mod reported_refusal_tests {
         let code = missing_identity().code();
 
         for answer in [None, Some(receipt(0)), Some(receipt(code + 1))] {
-            let proved = refusal(code, Some(missing_identity())).proved_by(answer);
+            let proved = refusal(code, Some(missing_identity())).proved_by(answer, None);
             assert_eq!(proved.receipt, None, "{answer:?}");
 
             let error = settle_proved_refusal(proved);

@@ -14,11 +14,13 @@ use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, Docume
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef, DocumentTransition, ShareTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::share_purchase_transition::v0::v0_methods::SharePurchaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::share_transfer_transition::v0::v0_methods::ShareTransferTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
@@ -117,8 +119,15 @@ pub(crate) fn check_wire_bounds(
                     return Err(invalid("a multi-item mint must name its recipient"));
                 }
             }
-            // A transfer of fee shares names two holdings: the signer's and the recipient's
-            BatchedTransition::Share(ShareTransition::Transfer(_)) => expansion += 1,
+            // A transfer of fee shares names three keys: the holdings of the signer and of
+            // the recipient, and the signer's offer of shares for sale
+            BatchedTransition::Share(ShareTransition::Transfer(_)) => expansion += 2,
+            // An offer of fee shares for sale names one: the signer's offer
+            BatchedTransition::Share(ShareTransition::SetPrice(_)) => {}
+            // A purchase names five: the holdings of the buyer and of the seller, the
+            // seller's offer and the seller's balance, and the buyer's balance, which is the
+            // signer's and is counted once for the batch above
+            BatchedTransition::Share(ShareTransition::Purchase(_)) => expansion += 3,
         }
         if let Some(actions) = item.shielded_actions() {
             if has_bundle
@@ -169,15 +178,16 @@ pub(crate) fn batch_item_query(
         BatchedTransitionRef::Token(token) => {
             token.try_transition_into_path_query_with_contract(contract, owner, platform_version)
         }
-        // The two holdings a transfer of fee shares writes: the signer's and the recipient's.
-        // The keys follow from the item and its signer alone, so the same keys are proved
-        // whether the contract declares fee shares or not: a contract may gain its fee shares
-        // in the block the proof is of, and whoever verifies holds one copy of it.
-        BatchedTransitionRef::Share(ShareTransition::Transfer(transfer)) => {
-            Ok(Drive::contract_fee_share_holdings_query(
-                contract.id().to_buffer(),
-                &[owner.to_buffer(), transfer.recipient_id().to_buffer()],
-            ))
+        // The keys a fee share item writes. They follow from the item and its signer alone,
+        // so the same keys are proved whether the contract declares fee shares or not: a
+        // contract may gain its fee shares in the block the proof is of, and whoever verifies
+        // holds one copy of it.
+        BatchedTransitionRef::Share(share) => {
+            let queries = fee_share_item_queries(share, owner);
+            Ok(PathQuery::merge(
+                queries.iter().collect(),
+                &platform_version.drive.grove_version,
+            )?)
         }
         BatchedTransitionRef::Document(doc) => {
             let ty = contract
@@ -213,6 +223,37 @@ pub(crate) fn batch_item_query(
                 Ok(query)
             }
         }
+    }
+}
+
+/// The parts of the query the proof of a fee share item is of, by its kind:
+///
+/// * a transfer: the holdings of the signer and of the recipient, and the signer's offer of
+///   shares for sale, which the transfer lowers when it leaves the signer with fewer shares
+///   than it offers;
+/// * the setting of a price: the signer's offer;
+/// * a purchase: the holdings and the credit balances of the buyer and of the seller, and the
+///   seller's offer.
+///
+/// The contract is the one the item names. The prover merges the parts into the query it
+/// proves, and the readers list the keys of the same parts.
+pub(crate) fn fee_share_item_queries(share: &ShareTransition, owner: Identifier) -> Vec<PathQuery> {
+    let contract_id = share.data_contract_id().to_buffer();
+    let owner_id = owner.to_buffer();
+    match share {
+        ShareTransition::Transfer(transfer) => Drive::contract_fee_share_transfer_queries(
+            contract_id,
+            owner_id,
+            transfer.recipient_id().to_buffer(),
+        ),
+        ShareTransition::SetPrice(_) => {
+            vec![Drive::contract_fee_share_offer_query(contract_id, owner_id)]
+        }
+        ShareTransition::Purchase(purchase) => Drive::contract_fee_share_purchase_queries(
+            contract_id,
+            owner_id,
+            purchase.seller_id().to_buffer(),
+        ),
     }
 }
 
@@ -262,8 +303,10 @@ pub(crate) fn items_query(
         query.query.limit = None;
         let terminals = query.terminal_keys(bound + 1, grove)?;
         keys.extend(terminals.iter().cloned());
-        if terminals.is_empty() || keys.len() >= bound {
-            return Err(invalid("invalid batch proof key count including signer balance").into());
+        // The signer's balance, one of a purchase's own keys, joins the others below, where
+        // the whole union is held to the limit.
+        if terminals.is_empty() || keys.len() > bound {
+            return Err(invalid("invalid batch proof key count").into());
         }
         items.push((contract, terminals));
         queries.push(query);

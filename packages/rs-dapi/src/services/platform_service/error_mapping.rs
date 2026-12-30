@@ -250,6 +250,7 @@ impl TenderdashStatus {
                     st_error,
                 )),
                 state_before_block: None,
+                state_after_block: None,
             })),
         };
 

@@ -708,19 +708,21 @@ public final class DashSdkImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 sender: try given.id("senderId"),
                 recipient: try given.id("recipientId"),
+                intent: try DashSdkDashPayMarshal.contactRequestIntent(given.string("intent"), "args.intent"),
                 label: try given.optionalString("accountLabel"),
                 proof: try given.optionalBytes("autoAcceptProof"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
-            _ = try await wallet.sendContactRequest(
+            let outcome = try await wallet.sendContactRequest(
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
+                intent: input.intent,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return nil
+            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
         }
     }
 
@@ -737,21 +739,23 @@ public final class DashSdkImpl: NSObject, Sendable {
                 account: try given.number("account"),
                 sender: try given.id("senderId"),
                 recipient: try given.id("recipientId"),
+                intent: try DashSdkDashPayMarshal.contactRequestIntent(given.string("intent"), "args.intent"),
                 label: try given.optionalString("accountLabel"),
                 proof: try given.optionalBytes("autoAcceptProof"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            _ = try await entry.manager.sendPrivateContactRequest(
+            let outcome = try await entry.manager.sendPrivateContactRequest(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
+                intent: input.intent,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return nil
+            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
         }
     }
 

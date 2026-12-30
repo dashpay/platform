@@ -161,9 +161,26 @@ use super::{
 ///   `share` item of a batch: its pure-data rules without a fee, and with a fee, while its
 ///   action is built, that the contract declares fee shares, that the signer holds the shares,
 ///   that the contract's lock has passed, that the release rule of the signer's original
-///   allocation frees them and that the recipient is an identity. A batch carrying a `share`
-///   item is refused as not active when it is decoded on every protocol version, so no network
-///   reaches either.
+///   allocation frees them and that the recipient is an identity. It also reads the signer's
+///   offer of shares for sale, which the transfer lowers to the shares it leaves the signer
+///   with. A batch carrying a `share` item is refused as not active when it is decoded on
+///   every protocol version, so no network reaches either.
+/// * **The sale of fee shares** (not active): the batch
+///   `share_set_price_transition_structure_validation`,
+///   `share_set_price_transition_state_validation`,
+///   `share_purchase_transition_structure_validation` and
+///   `share_purchase_transition_state_validation`, `Some(0)` rather than `None`, judge the two
+///   other `share` items of a batch. `setPrice` offers some of the signer's shares for sale at
+///   a price in credits a share, or withdraws its offer: without a fee, 1 to
+///   `max_contract_fee_shares` shares at 1 credit or more each, costing as a whole no more
+///   credits than there are; with a fee, that the contract declares fee shares, that its lock
+///   has passed and that the signer's free shares cover the offer, and for a withdrawal only
+///   that there is an offer. `purchase` buys from another identity's offer: without a fee, 1
+///   to `max_contract_fee_shares` shares, not from the signer, for an agreed total between 1
+///   credit a share and the most credits there are; with a fee, that the seller has an offer,
+///   that it covers the shares, that they cost no more at the seller's price than the buyer
+///   agreed to, that the contract's lock has passed and that the seller's free shares cover
+///   them. Refused as not active with every other `share` item, so no network reaches them.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         process_state_transition: 1,
@@ -320,7 +337,11 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 document_purchase_transition_state_validation: 1, // permissions decide a purchase
                 permission_reservation: Some(0), // check tx reserves the permission reads
                 share_transfer_transition_structure_validation: Some(0), // the pure-data rules of a transfer of fee shares; no protocol version selects fee shares yet
-                share_transfer_transition_state_validation: Some(0), // its state rules and the reads they make; no protocol version selects fee shares yet
+                share_transfer_transition_state_validation: Some(0), // its state rules and the reads they make, the sender's offer among them; no protocol version selects fee shares yet
+                share_set_price_transition_structure_validation: Some(0), // the pure-data rules of an offer of fee shares for sale; no protocol version selects fee shares yet
+                share_set_price_transition_state_validation: Some(0), // its state rules and the reads they make; no protocol version selects fee shares yet
+                share_purchase_transition_structure_validation: Some(0), // the pure-data rules of a purchase of fee shares; no protocol version selects fee shares yet
+                share_purchase_transition_state_validation: Some(0), // its state rules and the reads they make; no protocol version selects fee shares yet
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .batch_state_transition

@@ -70,6 +70,22 @@ sealed interface StateBeforeBlockVerification {
 }
 
 /**
+ * The state of a refused transition's keys around the block that refused it
+ * after its signer paid, as Rust verified it beside the refusal's receipt
+ * ([org.dashfoundation.dashsdk.errors.DashSdkError.refusalStateAroundBlock]).
+ * [before] is what those keys held at the block before the receipt's block,
+ * [after] what they held at the receipt's block, each one of the verified
+ * cases of [StateBeforeBlockVerification] with its own block's metadata. The
+ * pair shows what the block changed in those keys, the other transitions of
+ * that block included; the cost of the refusal alone is the receipt's
+ * [VerifiedTransactionReceipt.gasUsed]. This type only carries it.
+ */
+data class RefusalStateAroundBlock(
+    val before: StateBeforeBlockVerification,
+    val after: StateBeforeBlockVerification,
+)
+
+/**
  * The keys of a batch at the block before the one that executed it, in the
  * shape of [BatchResult]'s final state: one result per item in wire order,
  * the batch's own entries and the signer's balance. [metadata] is of that

@@ -433,7 +433,7 @@ fn broadcast_error(error: Error) -> BatchError {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u32>().ok());
     if let Some(cause) = error.consensus_error() {
-        return BatchError::refusal(cause.clone(), item_index, None);
+        return BatchError::refusal(cause.clone(), item_index, None, None);
     }
     if let Some(status) = status {
         // The ordinary DAPI conversion decodes the consensus cause and drops
@@ -442,7 +442,7 @@ fn broadcast_error(error: Error) -> BatchError {
             status.clone(),
         )));
         if let Some(cause) = decoded.consensus_error() {
-            return BatchError::refusal(cause.clone(), item_index, None);
+            return BatchError::refusal(cause.clone(), item_index, None, None);
         }
     }
     error.into()

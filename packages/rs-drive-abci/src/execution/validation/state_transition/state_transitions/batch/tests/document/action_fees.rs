@@ -47,9 +47,15 @@ mod action_fee_tests {
     use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
     use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
     use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+    use dpp::state_transition::batch_transition::share_purchase_transition::{
+        SharePurchaseTransition, SharePurchaseTransitionV0,
+    };
     use dpp::state_transition::batch_transition::share_transfer_transition::{
         ShareTransferTransition, ShareTransferTransitionV0,
     };
+    use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
+    use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
+    use drive::util::batch::DriveOperation;
     use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
     use drive::drive::contract::fee_pots::types::ContractFeeShareHolding;
     use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
@@ -651,6 +657,213 @@ mod action_fee_tests {
             assert_eq!(
                 recipient.owed_at(index).expect("owed"),
                 if transfer_first { per_share } else { 0 }
+            );
+        }
+    }
+
+    /// A purchase of fee shares beside a document action whose gas the seller sponsors, in one
+    /// batch, in both orders. The seller's balance is written three times over the batch: it
+    /// pays the action fee of the creation into the pots, it is paid the price of its share,
+    /// and it pays the gas of the creation when the batch settles. The buyer's is written by
+    /// the price and by its own gas. Each write lands, and no credits are made or lost.
+    #[tokio::test]
+    async fn should_pay_a_seller_that_also_sponsors_the_gas_of_another_item_of_the_batch() {
+        const PRICE: Credits = 7_000_000;
+        let mut multi_item_version = TEST_PLATFORM_V10;
+        multi_item_version
+            .system_limits
+            .max_transitions_in_documents_batch = 4;
+        multi_item_version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .process_batch = Some(0);
+
+        for purchase_first in [false, true] {
+            let setup = game_at_the_fee_shares_version(
+                GasFeesPaidBy::ContractOwner,
+                true,
+                dash_to_credits!(0.1),
+                dash_to_credits!(0.1),
+            );
+            // The contract owner offers its one share. No transition has written an offer in
+            // this harness, so it is written past the rules.
+            setup
+                .platform
+                .drive
+                .apply_drive_operations(
+                    vec![DriveOperation::ContractFeePotOperation(
+                        ContractFeePotOperationType::SetFeeShareOffer {
+                            contract_id: setup.contract.id(),
+                            seller_id: setup.contract_owner.id(),
+                            offer: ContractFeeShareOffer {
+                                shares: 1,
+                                price_per_share: PRICE,
+                            },
+                        },
+                    )],
+                    true,
+                    &BlockInfo::default(),
+                    None,
+                    setup.platform_version,
+                )
+                .expect("expected to write the offer");
+            // The creation takes the user's nonce 2 for the contract
+            let creation = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
+            let purchase: StateTransition = BatchTransition::V1(BatchTransitionV1 {
+                owner_id: setup.user.id(),
+                transitions: vec![BatchedTransition::Share(ShareTransition::Purchase(
+                    SharePurchaseTransition::V0(SharePurchaseTransitionV0 {
+                        base: ShareBaseTransition::V0(ShareBaseTransitionV0 {
+                            identity_contract_nonce: if purchase_first { 1 } else { 3 },
+                            data_contract_id: setup.contract.id(),
+                        }),
+                        seller_id: setup.contract_owner.id(),
+                        shares: 1,
+                        // More than the price: the price is what is charged
+                        total_agreed_price: PRICE + 1_000_000,
+                    }),
+                ))],
+                user_fee_increase: 0,
+                signature_public_key_id: setup.user_key.id(),
+                signature: Default::default(),
+            })
+            .into();
+            let (first, second) = if purchase_first {
+                (purchase, creation)
+            } else {
+                (creation, purchase)
+            };
+            let batch = signed_pair(first, second, &setup.user_signer, &setup.user_key).await;
+            let raw = batch.serialize_to_bytes().expect("expected to serialize");
+            let state = setup.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &setup.platform.drive,
+                state: &state,
+                config: &setup.platform.config,
+                core_rpc: &setup.platform.core_rpc,
+            };
+            let admission = setup
+                .platform
+                .check_tx(&raw, FirstTimeCheck, &platform_ref, &multi_item_version)
+                .expect("expected to check the transaction");
+            assert!(
+                admission.errors.is_empty(),
+                "purchase first: {purchase_first}: {:?}",
+                admission.errors
+            );
+            let tx = setup.platform.drive.grove.start_transaction();
+            let credits_before = credits_in_trees(&setup, &tx);
+
+            let result = setup
+                .platform
+                .platform
+                .process_raw_state_transitions(
+                    &[raw],
+                    &state,
+                    &BlockInfo::default(),
+                    &tx,
+                    &multi_item_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the batch")
+                .into_execution_results()
+                .remove(0);
+
+            assert_matches!(result, SuccessfulExecution { .. });
+            // The sponsor paid both parts of the creation's fee, as on a contract with fee
+            // shares it does.
+            assert_eq!(pots(&setup, &tx), (OWNER_PART, MODERATORS_PART));
+            let seller_after = setup.credits(&setup.contract_owner, &tx);
+            let buyer_after = setup.credits(&setup.user, &tx);
+            // What left the trees is the gas alone, whoever paid which part of it.
+            let gas = credits_before - credits_in_trees(&setup, &tx);
+            assert!(gas > 0);
+            assert_eq!(
+                seller_after + buyer_after + OWNER_PART + MODERATORS_PART + gas,
+                2 * dash_to_credits!(0.1),
+                "purchase first: {purchase_first}"
+            );
+            // The seller got the price on top of what it paid as the sponsor, and the buyer
+            // paid the price and the gas of its own item, never the action fee.
+            let seller_gas =
+                dash_to_credits!(0.1) + PRICE - OWNER_PART - MODERATORS_PART - seller_after;
+            let buyer_gas = dash_to_credits!(0.1) - PRICE - buyer_after;
+            assert_eq!(seller_gas + buyer_gas, gas);
+            assert!(
+                seller_gas > 0 && seller_gas < gas,
+                "the seller paid {seller_gas} of {gas} as the sponsor of the creation"
+            );
+            assert!(
+                buyer_gas > 0 && buyer_gas < gas,
+                "the buyer paid {buyer_gas} of {gas} for its purchase"
+            );
+
+            let holding_of = |identity: Identifier| {
+                setup
+                    .platform
+                    .drive
+                    .fetch_contract_fee_share_holding(
+                        setup.contract.id(),
+                        identity,
+                        Some(&tx),
+                        setup.platform_version,
+                    )
+                    .expect("expected to fetch the holding")
+            };
+            // Two shares: half of the owner part for each.
+            let per_share = OWNER_PART / 2;
+            let index = u128::from(per_share);
+            let (seller, buyer) = if purchase_first {
+                // The share was sold at index 0 and the seller, with nothing earned, is gone:
+                // the fee that arrived afterwards is the buyer's.
+                (
+                    None,
+                    ContractFeeShareHolding {
+                        shares: 1,
+                        settled_index: 0,
+                        unclaimed: 0,
+                    },
+                )
+            } else {
+                // The fee arrived first: the seller keeps it, without a share.
+                (
+                    Some(ContractFeeShareHolding {
+                        shares: 0,
+                        settled_index: index,
+                        unclaimed: per_share,
+                    }),
+                    ContractFeeShareHolding {
+                        shares: 1,
+                        settled_index: index,
+                        unclaimed: 0,
+                    },
+                )
+            };
+            assert_eq!(
+                holding_of(setup.contract_owner.id()),
+                seller,
+                "purchase first: {purchase_first}"
+            );
+            assert_eq!(
+                holding_of(setup.user.id()),
+                Some(buyer),
+                "purchase first: {purchase_first}"
+            );
+            // The offer went with its one share.
+            assert_eq!(
+                setup
+                    .platform
+                    .drive
+                    .fetch_contract_fee_share_offer(
+                        setup.contract.id(),
+                        setup.contract_owner.id(),
+                        Some(&tx),
+                        setup.platform_version,
+                    )
+                    .expect("expected to fetch the offer"),
+                None
             );
         }
     }

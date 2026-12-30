@@ -1484,8 +1484,8 @@ pub enum PlatformWalletFFIResultCode {
     /// the wallet's read proved the public one on Platform. The wallet recorded it as sent, and
     /// signed and paid for nothing: the two identities are linked on chain already, which a
     /// private request cannot undo. Not retryable as it is. A host says that the public request
-    /// was delivered and lets the user choose whether to send a private one too; the same call,
-    /// made again, sends it.
+    /// was delivered and lets the user choose whether to send a private one too, with
+    /// `CONTACT_REQUEST_INTENT_AGAIN`.
     ///
     /// Message: the wallet error's text, naming the recipient. It is not a stable format.
     /// Swift mirror: `PlatformWalletError.publicContactRequestAlreadyDelivered`.
@@ -4671,6 +4671,7 @@ mod tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             })
         };
         for error in [
@@ -4724,6 +4725,7 @@ mod tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             })
         };
         let cases = [
@@ -6077,6 +6079,7 @@ mod tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -6412,8 +6415,8 @@ mod private_contact_request_error_tests {
     }
 
     /// Code 131 is ABI, mirrored by hand in the host enums. Nothing was signed or paid, and the
-    /// same call is not to be offered as a retry: it would send a private request beside the
-    /// public one, which is the user's choice.
+    /// same call is not to be offered as a retry: a private request beside the public one is the
+    /// user's choice.
     ///
     /// Both paths that report it carry it so: the blanket conversion, and the shielded spend
     /// contract the private send uses, which gives an error it does not name the generic wallet

@@ -112,6 +112,14 @@ pub struct DriveContractFeeShareMethodVersions {
     pub fetch_contract_fee_share_holders: OptionalFeatureVersion,
     /// Proves one page of the holders of a contract's fee shares, for the query
     pub prove_contract_fee_share_holders: OptionalFeatureVersion,
+    /// Reads one identity's offer of a contract's fee shares for sale
+    pub fetch_contract_fee_share_offer: OptionalFeatureVersion,
+    /// Writes one identity's offer of a contract's fee shares for sale
+    pub set_contract_fee_share_offer: OptionalFeatureVersion,
+    /// Removes one identity's offer of a contract's fee shares for sale
+    pub remove_contract_fee_share_offer: OptionalFeatureVersion,
+    /// Describes the layers of a write to a contract's offers of fee shares for sale
+    pub add_estimation_costs_for_contract_fee_share_offers: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

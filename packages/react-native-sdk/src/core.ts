@@ -21,6 +21,7 @@ import { call } from './internal/call';
 import { registerEmitter, subscribeAll } from './internal/events';
 import type {
   ContactLists,
+  ContactRequestOutcome,
   CreateWalletOptions,
   Credits,
   DashPayProfile,
@@ -646,8 +647,9 @@ export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary
  * Sends a public `contactRequest` from one of the wallet's identities. Needs
  * the sender's and the recipient's classical DashPay keys. An identity created
  * at protocol version 16 has none until it adds them
- * (`prepareClassicalDashPayKeys`, then `updateIdentity`).
- * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
+ * (`prepareClassicalDashPayKeys`, then `updateIdentity`). Resolves with whether
+ * this call sent the request the contact now has.
+ * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:intent:accountLabel:autoAcceptProof:signer:)`.
  * Android: `dashpay.sendContactRequest(...)` with the manager's signer and
  * mnemonic resolver.
  */
@@ -655,8 +657,8 @@ export function sendContactRequest(
   managerId: ManagerId,
   walletId: WalletId,
   args: SendContactRequestArgs,
-): Promise<void> {
-  return call(() => NativeDashSdk.sendContactRequest(managerId, walletId, args));
+): Promise<ContactRequestOutcome> {
+  return call(() => NativeDashSdk.sendContactRequest(managerId, walletId, args) as Promise<ContactRequestOutcome>);
 }
 
 /**
@@ -664,17 +666,19 @@ export function sendContactRequest(
  * Rejects with wallet code 131 and `notSent` when a public request to the
  * recipient was awaiting its outcome and Platform now proves it: the wallet
  * records that request, and signs and pays for nothing, because the two
- * identities are linked on chain already. Tell the user; calling again sends a
- * private request as well.
- * iOS: `sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
- * Android: `sendPrivateContactRequest(walletId, senderIdentityId, recipientIdentityId, accountLabel, autoAcceptProof, account)`.
+ * identities are linked on chain already. Tell the user; a call with `intent`
+ * `again` sends a private request as well. Resolves with whether this call paid.
+ * iOS: `sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:intent:accountLabel:autoAcceptProof:signer:)`.
+ * Android: `sendPrivateContactRequest(walletId, senderIdentityId, recipientIdentityId, intent, accountLabel, autoAcceptProof, account)`.
  */
 export function sendPrivateContactRequest(
   managerId: ManagerId,
   walletId: WalletId,
   args: SendPrivateContactRequestArgs,
-): Promise<void> {
-  return call(() => NativeDashSdk.sendPrivateContactRequest(managerId, walletId, args));
+): Promise<ContactRequestOutcome> {
+  return call(
+    () => NativeDashSdk.sendPrivateContactRequest(managerId, walletId, args) as Promise<ContactRequestOutcome>,
+  );
 }
 
 /**

@@ -2,6 +2,7 @@
 use crate::address_funds::PlatformAddress;
 use crate::balances::credits::TokenAmount;
 use crate::data_contract::config::fee_shares::accounting::ContractFeeShareHolding;
+use crate::data_contract::config::fee_shares::ContractFeeShareOffer;
 use crate::data_contract::group::{GroupMemberPower, GroupSumPower};
 use crate::data_contract::GroupContractPosition;
 use crate::document::Document;
@@ -16,7 +17,7 @@ use crate::tokens::token_pricing_schedule::TokenPricingSchedule;
 use platform_value::Identifier;
 
 /// Affected state only. No intermediate states or per-item execution verdicts.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -28,7 +29,7 @@ pub struct VerifiedBatchFinalState {
     pub batch_entries: Vec<StateEntry>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -39,7 +40,7 @@ pub struct BatchItemResult {
     pub entries: Vec<StateEntry>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -49,7 +50,7 @@ pub struct StateEntry {
     pub state: EntryState,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -104,6 +105,10 @@ pub enum BatchItemKind {
     Other(u8),
     /// A transfer of fee shares of a contract. Appended last.
     ShareTransfer,
+    /// An offer of fee shares of a contract for sale, or its withdrawal. Appended last.
+    ShareSetPrice,
+    /// A purchase of fee shares of a contract. Appended last.
+    SharePurchase,
 }
 
 impl From<BatchedTransitionRef<'_>> for BatchItemKind {
@@ -143,12 +148,14 @@ impl From<BatchedTransitionRef<'_>> for BatchItemKind {
             },
             BatchedTransitionRef::Share(item) => match item {
                 ShareTransition::Transfer(_) => Self::ShareTransfer,
+                ShareTransition::SetPrice(_) => Self::ShareSetPrice,
+                ShareTransition::Purchase(_) => Self::SharePurchase,
             },
         }
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -227,9 +234,14 @@ pub enum StateKey {
         contract_id: Identifier,
         identity_id: Identifier,
     },
+    /// An identity's offer of a contract's fee shares for sale. Appended last.
+    FeeShareOffer {
+        contract_id: Identifier,
+        identity_id: Identifier,
+    },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -284,6 +296,9 @@ pub enum StateValue {
     /// A holding of a contract's fee shares: its shares, the index it is settled at and what
     /// it has unclaimed. Appended last.
     FeeShareHolding(ContractFeeShareHolding),
+    /// An offer of a contract's fee shares for sale: how many shares and the price of each.
+    /// Appended last.
+    FeeShareOffer(ContractFeeShareOffer),
 }
 
 #[cfg(test)]

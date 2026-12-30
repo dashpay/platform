@@ -1,4 +1,4 @@
-use dpp::data_contract::config::fee_shares::FeeShareTransferSettlement;
+use dpp::data_contract::config::fee_shares::{FeeShareOfferChange, FeeShareTransferSettlement};
 use dpp::identifier::Identifier;
 use dpp::prelude::IdentityNonce;
 
@@ -19,6 +19,11 @@ pub struct ShareTransferTransitionActionV0 {
     /// them. `None` for an action built without reading the state, which the mempool builds
     /// to estimate what the transfer costs: such an action is never applied.
     pub settlement: Option<FeeShareTransferSettlement>,
+    /// What the transfer does to the signer's offer of shares for sale, read with the
+    /// holdings: lowered to the shares the transfer leaves the signer with, or removed when
+    /// none is left. `None` where there is nothing to write: the signer has no offer, or the
+    /// offer still fits. Always `None` for an action built without reading the state.
+    pub sender_offer_change: Option<FeeShareOfferChange>,
 }
 
 /// Accessors of a transfer of fee shares
@@ -34,4 +39,7 @@ pub trait ShareTransferTransitionActionAccessorsV0 {
     /// The two holdings the transfer leaves, `None` for an action built without reading the
     /// state
     fn settlement(&self) -> Option<&FeeShareTransferSettlement>;
+    /// What the transfer does to the signer's offer of shares for sale, `None` where it
+    /// leaves it as it is or the signer has none
+    fn sender_offer_change(&self) -> Option<FeeShareOfferChange>;
 }

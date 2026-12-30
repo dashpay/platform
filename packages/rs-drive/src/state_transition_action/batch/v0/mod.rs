@@ -25,6 +25,8 @@ use crate::state_transition_action::batch::batched_transition::document_transiti
 use crate::state_transition_action::batch::batched_transition::token_transition::token_direct_purchase_transition_action::TokenDirectPurchaseTransitionActionAccessorsV0;
 use crate::state_transition_action::batch::batched_transition::token_transition::token_direct_purchase_to_pool_transition_action::TokenDirectPurchaseToPoolTransitionActionAccessorsV0;
 use crate::state_transition_action::batch::batched_transition::token_transition::TokenTransitionAction;
+use crate::state_transition_action::batch::batched_transition::share_transition::share_purchase_transition_action::SharePurchaseTransitionActionAccessorsV0;
+use crate::state_transition_action::batch::batched_transition::share_transition::ShareTransitionAction;
 
 /// action v0
 #[derive(Default, Debug, Clone)]
@@ -243,6 +245,15 @@ impl BatchTransitionActionV0 {
                     // actions, so the fold sees the same sequence of prices there.
                     TokenTransitionAction::DirectPurchaseToPoolAction(token_purchase),
                 ) => Some(token_purchase.total_agreed_price()),
+                // The price of a purchase of fee shares leaves the signer's balance as the
+                // price of a token direct purchase does. Previously swallowed by the
+                // catch-all below, and no batch of a protocol version that takes one could
+                // hold it: decoding refuses a batch carrying a fee share item as not active
+                // on every protocol version, so the fold sees the same sequence of prices
+                // there.
+                BatchedTransitionAction::ShareAction(ShareTransitionAction::PurchaseAction(
+                    share_purchase,
+                )) => Some(share_purchase.price()),
                 _ => None,
             })
             .fold((None, false), |(acc, _), price| match acc {

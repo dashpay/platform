@@ -16,6 +16,8 @@
  * SDKs do, and their errors reach JavaScript as {@link DashSdkErrorInfo}.
  */
 
+import type { BatchStateBeforeBlock } from './tokens';
+
 /**
  * The networks this version supports. Which devnet a manager opens is said by
  * {@link OpenManagerOptions.devnet}; the calls that take a network for an
@@ -558,10 +560,37 @@ export interface ShieldFromIdentityArgs {
   amount: Credits;
 }
 
+/**
+ * Which contact request of DashPay's older types is wanted: the user's to say.
+ *
+ * - `first`: the first one to the contact. One already sent, of any type and from any
+ *   device with this wallet's phrase, is the answer, and nothing is published or paid.
+ * - `again`: another one, the repair for a contact whose payments do not arrive. It is
+ *   published or paid again: send it only on the user's explicit wish, and never as a
+ *   retry. It carries the same Core key as the one before it; only the shielded address in
+ *   it is new. One sent meanwhile, by another device or by a call whose answer was lost, is
+ *   the answer, and nothing is published or paid.
+ *
+ * Swift and Kotlin `ContactRequestIntent`.
+ */
+export type ContactRequestIntent = 'first' | 'again';
+
+/**
+ * How a send of one of DashPay's older contact requests ended.
+ *
+ * - `sent`: this call sent the request.
+ * - `alreadySent`: a request was sent before, which can be of another type. Nothing was
+ *   published or paid.
+ *
+ * Swift and Kotlin `ContactRequestOutcome`.
+ */
+export type ContactRequestOutcome = 'sent' | 'alreadySent';
+
 /** Arguments of {@link sendContactRequest}. */
 export interface SendContactRequestArgs {
   senderId: IdentityId;
   recipientId: IdentityId;
+  intent: ContactRequestIntent;
   /** Encrypted by the SDK. */
   accountLabel?: string;
   /** From the recipient's auto-accept QR code. */
@@ -734,6 +763,22 @@ export interface RefusalReceipt {
   gasUsed: string;
 }
 
+/**
+ * The verified state of a refused transition's keys around the block that
+ * refused it, as the SDK error carries it beside its `RefusalReceipt`:
+ * `before` is what those keys held at the block before the receipt's block,
+ * `after` what they held at the receipt's block, each one of the verified
+ * shapes of `BatchStateBeforeBlock` with its own block's `metadata`. The pair
+ * shows what the block changed in those keys, the other transitions of that
+ * block included; the cost of the refusal alone is the receipt's `gasUsed`.
+ * iOS `SDKError.refusalStateAroundBlock` (or a batch error's), Android
+ * `DashSdkError.refusalStateAroundBlock` (or a batch error's).
+ */
+export interface RefusalStateAroundBlock {
+  before: BatchStateBeforeBlock;
+  after: BatchStateBeforeBlock;
+}
+
 export type DocumentActionRefusal = 'FieldsNotGranted' | 'NotPermitted';
 
 /** The document permission refusal behind consensus code 40156. Both ids are lowercase hex. */
@@ -823,6 +868,18 @@ export interface DashSdkErrorInfo {
    * `DashSdkError.refusalReceipt` is never missing.
    */
   refusalReceipt?: RefusalReceipt | null;
+  /**
+   * The verified state around the refusal's block, forwarded unchanged from
+   * the SDK error, `null` when it carries none. It comes only with
+   * `refusalReceipt`, and settles nothing either: an unconfirmed outcome
+   * (`sdk` code 11) stays unconfirmed, pair or not. A refused batch (a
+   * `wallet` error with `batchIntent`) carries its own beside its receipt.
+   * `null` when the node sent no pair, which is an ordinary answer. Optional
+   * here only so that an error object built without it still type-checks:
+   * read a missing value as `null`. `DashSdkError.refusalStateAroundBlock` is
+   * never missing.
+   */
+  refusalStateAroundBlock?: RefusalStateAroundBlock | null;
   message: string;
   /**
    * The signed batch a failed batch call names (`executeBatch`,
