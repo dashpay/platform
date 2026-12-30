@@ -240,15 +240,21 @@ fun PostQuantumAddressesScreen(walletIdHex: String, navController: NavHostContro
                 PostQuantumSearchText.lastSearch(search)?.let {
                     Caption(it, Modifier.testTag("pqAddresses.search.result"))
                 }
-                // Shown unless the last search was complete: only then is
-                // nothing missing. A search that ended short or failed reads
-                // as an error, one still to come or under way as a note.
-                PostQuantumSearchText.incompleteHint(search)?.let { hint ->
+                // Shown unless Rust said that the wallet shows every credit
+                // (`P2pqkhDiscovery.showsEveryCredit`). A search that ended
+                // short or failed reads as an error, one still to come or
+                // under way as a caption.
+                PostQuantumSearchText.missingCreditsWarning(search)?.let { warning ->
                     if (search is P2pqkhSearch.Ended || search is P2pqkhSearch.Failed) {
-                        ErrorText(hint, "pqAddresses.search.incomplete")
+                        ErrorText(warning, "pqAddresses.search.incomplete")
                     } else {
-                        Caption(hint, Modifier.testTag("pqAddresses.search.incomplete"))
+                        Caption(warning, Modifier.testTag("pqAddresses.search.incomplete"))
                     }
+                }
+                // No warning: nothing can be missing, as on a network that
+                // does not have these addresses yet.
+                PostQuantumSearchText.note(search)?.let {
+                    Caption(it, Modifier.testTag("pqAddresses.search.note"))
                 }
                 OutlinedButton(
                     onClick = { container.findPostQuantumAddresses(walletIdHex) },

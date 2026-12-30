@@ -28,7 +28,8 @@ import java.util.concurrent.atomic.AtomicLong
  * How a search for a wallet's P2PQKH addresses ended: Kotlin mirror of
  * Rust's `P2pqkhDiscoveryEndFFI`, whose numbers [raw] carries. Only
  * [COMPLETE] says that the wallet holds every address it should and knows
- * what each holds.
+ * what each holds. Whether to tell the user that the balance may be short is
+ * not read from the end: it is [P2pqkhDiscovery.showsEveryCredit].
  */
 enum class P2pqkhDiscoveryEnd(val raw: Int) {
     /** The search has no end to report. Also what a number this build does not know reads as. */
@@ -43,7 +44,8 @@ enum class P2pqkhDiscoveryEnd(val raw: Int) {
 
     /**
      * The network does not have the address type yet. The addresses the
-     * wallet lacked were derived and stored, and no pass looked at them.
+     * wallet lacked were derived and stored, and no pass looked at them. No
+     * credit can be at such an address there.
      */
     NETWORK_WITHOUT_ADDRESS_TYPE(2),
 
@@ -73,9 +75,8 @@ enum class P2pqkhDiscoveryEnd(val raw: Int) {
     companion object {
         /**
          * The end [raw] numbers. A newer native library can report an end
-         * this build predates: it reads as [NOT_ENDED], never as [COMPLETE],
-         * so the host shows the balance as incomplete and searches again
-         * later. Callers that want to tell the two apart check [isKnownRaw].
+         * this build predates: it reads as [NOT_ENDED], never as [COMPLETE].
+         * Callers that want to tell the two apart check [isKnownRaw].
          */
         fun fromRaw(raw: Int): P2pqkhDiscoveryEnd = entries.firstOrNull { it.raw == raw } ?: NOT_ENDED
 
@@ -90,12 +91,26 @@ enum class P2pqkhDiscoveryEnd(val raw: Int) {
  * @property end how the search ended.
  * @property derived how many addresses the search derived and stored.
  * @property passes how many balance passes the search ran.
+ * @property showsEveryCredit whether the credits the wallet shows for its
+ *   P2PQKH addresses are all it owns there, as far as the search can say.
+ *   Rust's answer (`P2pqkhDiscoveryFFI.shows_every_credit`): true after a
+ *   complete search and on a network that does not have the address type
+ *   yet, where no credit can be at such an address; false for every other
+ *   end, and when native did not say. While it is false, tell the user that
+ *   the balance may be missing credits. Decide that from this, never from a
+ *   list of ends.
  */
-data class P2pqkhDiscovery(val end: P2pqkhDiscoveryEnd, val derived: Long, val passes: Int) {
+data class P2pqkhDiscovery(
+    val end: P2pqkhDiscoveryEnd,
+    val derived: Long,
+    val passes: Int,
+    val showsEveryCredit: Boolean,
+) {
     /**
-     * Whether nothing is missing: true for [P2pqkhDiscoveryEnd.COMPLETE]
-     * only. For every other end, show the wallet's P2PQKH balance as
-     * incomplete and search again later.
+     * Whether every address was found and looked at: true for
+     * [P2pqkhDiscoveryEnd.COMPLETE] only. After any other end the same call
+     * may find more later. What to tell the user about the balance is
+     * [showsEveryCredit].
      */
     val isComplete: Boolean get() = end == P2pqkhDiscoveryEnd.COMPLETE
 }
@@ -237,12 +252,15 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  * [P2pqkhDiscoveryEnd.STOPPED]: [stop], made before this call; cancelling
  * the caller, which then gets the cancellation in place of a result; and
  * closing the manager. A balance pass under way is finished first.
- * [PlatformWalletManager.resetPlatformAddressSyncState] ends it as
- * [P2pqkhDiscoveryEnd.SYNC_CLOSED].
+ * [PlatformWalletManager.resetPlatformAddressSyncState] and a shutdown of
+ * the balance sync end it as [P2pqkhDiscoveryEnd.SYNC_CLOSED].
  *
- * Only [P2pqkhDiscovery.isComplete] says that nothing is missing: for every
- * other end, show the wallet's P2PQKH balance as incomplete and call again
- * later. Whatever the end, and after a failure too, the wallet keeps and has
+ * Only [P2pqkhDiscovery.isComplete] says that every address was found and
+ * looked at. Whether the balance shown may be less than the wallet owns is
+ * [P2pqkhDiscovery.showsEveryCredit], Rust's answer: while it is false, and
+ * after a failure, tell the user that the wallet's P2PQKH balance may be
+ * missing credits, and call again later. Do not decide that from a list of
+ * ends. Whatever the end, and after a failure too, the wallet keeps and has
  * handed to the store the addresses derived and the balances found before
  * the call returned, so the same call continues from there and
  * [p2pqkhAddresses] shows them.
@@ -256,8 +274,9 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  *   does not store P2PQKH addresses, and for a key type no such address may
  *   use; with the resolver's own failure when it gives no seed; and when the
  *   seed is another wallet's, the store refuses the derived addresses, a
- *   balance pass fails, or other balance passes keep the turn for two
- *   minutes while the search finds nothing new.
+ *   balance pass fails, the store did not take what a pass found, or other
+ *   balance passes keep the search waiting for two minutes while it finds
+ *   nothing new.
  * @throws IllegalStateException when [stop] was closed or the manager is.
  */
 suspend fun PlatformWalletManager.discoverP2pqkhAddresses(

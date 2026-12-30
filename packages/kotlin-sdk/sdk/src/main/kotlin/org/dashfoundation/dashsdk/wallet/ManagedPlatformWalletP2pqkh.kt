@@ -23,7 +23,7 @@ import org.json.JSONObject
 // every address (`PlatformWalletManagerP2pqkhDiscovery.kt`):
 //
 //     val found = manager.discoverP2pqkhAddresses(wallet.walletId)
-//     if (!found.isComplete) { /* show the balance as incomplete, call again later */ }
+//     if (!found.showsEveryCredit) { /* say that the balance may be missing credits */ }
 //
 // Rust derives what is missing, syncs, and does both again until nothing is
 // missing. A host never loops over `deriveP2pqkhAddresses` and a sync itself.
@@ -179,7 +179,13 @@ internal object P2pqkhCodec {
         )
     }
 
-    /** What `P2pqkhNative.discover` returns: `{"end","derived","passes"}`. */
+    /**
+     * What `P2pqkhNative.discover` returns:
+     * `{"end","derived","passes","showsEveryCredit"}`. `showsEveryCredit` is
+     * true only for a JSON `true`: missing, null or of another type it reads
+     * as false, so a balance is never shown as whole on a field that could
+     * not be read.
+     */
     fun discovery(json: String): P2pqkhDiscovery {
         val value = JSONObject(json)
         // Read as a Long: narrowing a number past an Int could land on a
@@ -193,6 +199,7 @@ internal object P2pqkhCodec {
             },
             derived = value.getLong("derived"),
             passes = value.getInt("passes"),
+            showsEveryCredit = value.opt("showsEveryCredit") == true,
         )
     }
 

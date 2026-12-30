@@ -21,7 +21,10 @@ sealed interface P2pqkhSearch {
     /** A search is running, or waiting for the one before it. */
     data object Running : P2pqkhSearch
 
-    /** The last search returned. Only [P2pqkhDiscovery.isComplete] says that nothing is missing. */
+    /**
+     * The last search returned. Whether the balance may be missing credits is
+     * Rust's [P2pqkhDiscovery.showsEveryCredit].
+     */
     data class Ended(val discovery: P2pqkhDiscovery) : P2pqkhSearch
 
     /** The last search failed; the wallet keeps what it found before. */

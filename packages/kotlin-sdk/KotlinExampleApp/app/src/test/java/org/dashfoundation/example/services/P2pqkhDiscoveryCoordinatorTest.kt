@@ -23,7 +23,7 @@ class P2pqkhDiscoveryCoordinatorTest {
 
     private val walletA = "aa".repeat(32)
     private val walletB = "bb".repeat(32)
-    private val complete = P2pqkhDiscovery(P2pqkhDiscoveryEnd.COMPLETE, derived = 20, passes = 2)
+    private val complete = P2pqkhDiscovery(P2pqkhDiscoveryEnd.COMPLETE, derived = 20, passes = 2, showsEveryCredit = true)
 
     /** One call of the search: who asked, for which wallet, and its answer. */
     private class Call(val manager: String, val walletIdHex: String) {
@@ -63,7 +63,7 @@ class P2pqkhDiscoveryCoordinatorTest {
         assertEquals(P2pqkhSearch.Ended(complete), fixture.state(walletA))
         assertEquals(listOf(walletA, walletB), fixture.calls.map { it.walletIdHex })
 
-        val stopped = P2pqkhDiscovery(P2pqkhDiscoveryEnd.STOPPED, derived = 0, passes = 0)
+        val stopped = P2pqkhDiscovery(P2pqkhDiscoveryEnd.STOPPED, derived = 0, passes = 0, showsEveryCredit = false)
         fixture.calls[1].answer.complete(stopped)
         runCurrent()
         assertEquals(P2pqkhSearch.Ended(stopped), fixture.state(walletB))
@@ -116,7 +116,7 @@ class P2pqkhDiscoveryCoordinatorTest {
         runCurrent()
         assertEquals(1, fixture.calls.size)
 
-        val limit = P2pqkhDiscovery(P2pqkhDiscoveryEnd.PASS_LIMIT, derived = 40, passes = 64)
+        val limit = P2pqkhDiscovery(P2pqkhDiscoveryEnd.PASS_LIMIT, derived = 40, passes = 64, showsEveryCredit = false)
         fixture.calls[0].answer.complete(limit)
         runCurrent()
         assertEquals(P2pqkhSearch.Ended(limit), fixture.state(walletA))

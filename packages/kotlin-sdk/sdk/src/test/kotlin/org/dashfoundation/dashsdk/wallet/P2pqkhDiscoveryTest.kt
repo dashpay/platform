@@ -32,16 +32,54 @@ class P2pqkhDiscoveryTest {
     fun shouldDecodeWhatASearchDidAndHowItEnded() {
         // The text `should_name_the_discovery_fields_kotlin_reads_and_number_its_end`
         // pins on the Rust side.
-        val complete = P2pqkhCodec.discovery("""{"end":1,"derived":32,"passes":3}""")
-        assertEquals(P2pqkhDiscovery(P2pqkhDiscoveryEnd.COMPLETE, derived = 32, passes = 3), complete)
+        val complete = P2pqkhCodec.discovery("""{"end":1,"derived":32,"passes":3,"showsEveryCredit":true}""")
+        assertEquals(
+            P2pqkhDiscovery(P2pqkhDiscoveryEnd.COMPLETE, derived = 32, passes = 3, showsEveryCredit = true),
+            complete,
+        )
         assertTrue(complete.isComplete)
 
-        val stopped = P2pqkhCodec.discovery("""{"end":5,"derived":0,"passes":0}""")
-        assertEquals(P2pqkhDiscovery(P2pqkhDiscoveryEnd.STOPPED, derived = 0, passes = 0), stopped)
+        val stopped = P2pqkhCodec.discovery("""{"end":5,"derived":0,"passes":0,"showsEveryCredit":false}""")
+        assertEquals(
+            P2pqkhDiscovery(P2pqkhDiscoveryEnd.STOPPED, derived = 0, passes = 0, showsEveryCredit = false),
+            stopped,
+        )
         assertFalse(stopped.isComplete)
+
+        // Not complete, and still no credit can be missing: both are Rust's
+        // answers, and neither is worked out from the other here.
+        val noSuchAddresses = P2pqkhCodec.discovery("""{"end":2,"derived":20,"passes":0,"showsEveryCredit":true}""")
+        assertEquals(P2pqkhDiscoveryEnd.NETWORK_WITHOUT_ADDRESS_TYPE, noSuchAddresses.end)
+        assertFalse(noSuchAddresses.isComplete)
+        assertTrue(noSuchAddresses.showsEveryCredit)
 
         // More addresses than an Int holds stay a Long.
         assertEquals(5_000_000_000L, P2pqkhCodec.discovery("""{"end":4,"derived":5000000000,"passes":64}""").derived)
+    }
+
+    /**
+     * Only a JSON `true` says that the balance shows every credit. An older
+     * native library sends no such field, and a field of another type was
+     * not read: neither may show a balance as whole.
+     */
+    @Test
+    fun shouldReadAMissingOrUnreadableShowsEveryCreditAsFalse() {
+        for (field in listOf(
+            "",
+            ""","showsEveryCredit":false""",
+            ""","showsEveryCredit":null""",
+            ""","showsEveryCredit":"true"""",
+            ""","showsEveryCredit":1""",
+            ""","showsEveryCredit":{}""",
+            ""","showseverycredit":true""",
+            ""","shows_every_credit":true""",
+        )) {
+            val discovery = P2pqkhCodec.discovery("""{"end":1,"derived":0,"passes":1$field}""")
+            assertFalse(field, discovery.showsEveryCredit)
+            // How the search ended is read all the same.
+            assertTrue(field, discovery.isComplete)
+        }
+        assertTrue(P2pqkhCodec.discovery("""{"end":1,"derived":0,"passes":1,"showsEveryCredit":true}""").showsEveryCredit)
     }
 
     @Test

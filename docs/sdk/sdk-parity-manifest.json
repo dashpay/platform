@@ -6603,7 +6603,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.discoverP2pqkhAddresses (PlatformWalletManagerP2pqkhDiscovery.kt) wraps P2pqkhNative.discover under the manager's teardown gate and returns P2pqkhDiscovery (end, derived, passes), complete for the end COMPLETE only; an end number this build does not know reads as NOT_ENDED. P2pqkhDiscoveryStop owns the native stop, and the search is also stopped when its caller is cancelled or its manager closes. Kotlin runs no loop and holds no gap limit. KotlinExampleApp asks once for each wallet a manager loads or creates (AppContainer.rebindWalletScopedServices through P2pqkhDiscoveryCoordinator, after the platform address sync is started) and when the user taps Find All Addresses; PostQuantumAddressesScreen shows how the last search ended and, unless it was complete, that the balance may be missing credits and why. The decoding, the end numbers, the stop on cancellation and on teardown, and when the app asks are unit-tested on the JVM. The four JNI symbols are exercised only by the instrumented SyncAndAddressSymbolsSmokeTest, of which no run is recorded, and no run of a search against a network is recorded: TEST_PLAN ADDR-26 (restore a wallet with more than 20 used addresses on a protocol version 16 network, and relaunch) has not been run on an emulator or a device, so restart stays required."
+          "reason": "PlatformWalletManager.discoverP2pqkhAddresses (PlatformWalletManagerP2pqkhDiscovery.kt) wraps P2pqkhNative.discover under the manager's teardown gate and returns P2pqkhDiscovery (end, derived, passes, showsEveryCredit), complete for the end COMPLETE only; an end number this build does not know reads as NOT_ENDED, and showsEveryCredit, Rust's answer to whether the balance shown may be short, reads as false when it is missing or is not a JSON true. P2pqkhDiscoveryStop owns the native stop, and the search is also stopped when its caller is cancelled or its manager closes. Kotlin runs no loop and holds no gap limit. KotlinExampleApp asks once for each wallet a manager loads or creates (AppContainer.rebindWalletScopedServices through P2pqkhDiscoveryCoordinator, after the platform address sync is started) and when the user taps Find All Addresses; PostQuantumAddressesScreen shows how the last search ended and, unless the last search returned with showsEveryCredit true, that the balance may be missing credits and why; on a network without the address type it shows a plain note and no warning. The warning is decided from showsEveryCredit, never from a list of ends. The decoding, the end numbers, the reading of showsEveryCredit, the stop on cancellation and on teardown, and when the app asks are unit-tested on the JVM. The four JNI symbols are exercised only by the instrumented SyncAndAddressSymbolsSmokeTest, of which no run is recorded, and no run of a search against a network is recorded: TEST_PLAN ADDR-26 (restore a wallet with more than 20 used addresses on a protocol version 16 network, and relaunch) has not been run on an emulator or a device, so restart stays required."
         }
       },
       "verification": [
@@ -6675,7 +6675,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/P2pqkhDiscoveryTest.kt",
-          "id": "shouldNeverReadAnUnknownEndAsComplete",
+          "id": "shouldReadAMissingOrUnreadableShowsEveryCreditAsFalse",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests 'org.dashfoundation.dashsdk.wallet.P2pqkhDiscoveryTest'",
           "covers_restart": false
         },
@@ -6707,7 +6707,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/PostQuantumSearchTextTest.kt",
-          "id": "shouldSayThatTheBalanceMayBeMissingCreditsAfterEveryOtherEnd",
+          "id": "shouldDecideTheWarningFromRustsAnswerAndNotFromTheEnd",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests 'org.dashfoundation.example.ui.wallet.PostQuantumSearchTextTest'",
           "covers_restart": false
         }

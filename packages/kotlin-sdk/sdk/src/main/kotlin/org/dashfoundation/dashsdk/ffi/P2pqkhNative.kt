@@ -35,9 +35,11 @@ internal object P2pqkhNative {
 
     /**
      * Find every P2PQKH address of the wallet in one call, on the manager's
-     * handle: `{"end","derived","passes"}`, `end` being the number of Rust's
-     * `P2pqkhDiscoveryEndFFI` (only 1 says that nothing is missing). Blocks
-     * until the search ends. A [stopHandle] of 0 is a search nothing stops.
+     * handle: `{"end","derived","passes","showsEveryCredit"}`, `end` being
+     * the number of Rust's `P2pqkhDiscoveryEndFFI` (only 1 says that every
+     * address was found) and a false `showsEveryCredit` Rust's word that the
+     * balance may be short. Blocks until the search ends. A [stopHandle] of
+     * 0 is a search nothing stops.
      */
     external fun discover(
         managerHandle: Long,
