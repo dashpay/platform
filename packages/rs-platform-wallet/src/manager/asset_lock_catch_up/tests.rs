@@ -1,6 +1,7 @@
 use super::*;
 use crate::broadcaster::{BroadcastError, SpvChannel};
-use crate::changeset::{ClientWalletStartState, IdentityManagerStartState};
+use crate::changeset::{AssetLockEntry, ClientWalletStartState, IdentityManagerStartState};
+use crate::test_support::core_fixtures::{outside, pay, spend_of, stored_utxo};
 use crate::test_support::prelude::*;
 use crate::test_support::{NoopTestEventHandler, RecordingPersister};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -76,6 +77,19 @@ impl Stored {
         }
     }
 
+    /// The lock spent the wallet's only coin, and no block has the spend yet: a host still lists
+    /// the coin.
+    fn paid_with_a_coin_still_listed(mut self) -> Self {
+        let account = self.managed.first_bip44_managed_account_mut().unwrap();
+        let address = account.all_addresses()[0].clone();
+        let funding = spend_of(&[outside(1)], vec![pay(1_001_000, &address)]);
+        let coin = stored_utxo(&funding, 0, address);
+        self.lock.transaction.input = spend_of(&[coin.outpoint], Vec::new()).input;
+        self.lock.out_point = OutPoint::new(self.lock.transaction.txid(), 0);
+        account.utxos.insert(coin.outpoint, coin);
+        self
+    }
+
     fn start_state(&self) -> ClientWalletStartState {
         ClientWalletStartState {
             wallet: self.wallet.clone(),
@@ -137,7 +151,11 @@ impl Process {
     }
 
     async fn started(status: AssetLockStatus, network: CoreNetwork) -> Self {
-        let process = Self::over(Stored::with_a_lock_at(status), network);
+        Self::started_over(Stored::with_a_lock_at(status), network).await
+    }
+
+    async fn started_over(stored: Stored, network: CoreNetwork) -> Self {
+        let process = Self::over(stored, network);
         process.manager.load_from_persistor().await.unwrap();
         process
     }
@@ -155,6 +173,23 @@ impl Process {
             .tracked_asset_locks[&self.out_point]
             .status
             .clone()
+    }
+
+    /// The lock's row as the host got it last.
+    fn stored_row(&self) -> Option<AssetLockEntry> {
+        let stored = self.manager.persister.stored_changesets().into_iter();
+        stored
+            .filter_map(|changes| changes.asset_locks?.asset_locks.remove(&self.out_point))
+            .next_back()
+    }
+
+    async fn holds_a_coin(&self) -> bool {
+        let wallets = self.manager.wallet_manager.read().await;
+        let accounts = &wallets.info(&self.wallet_id).core_wallet.accounts;
+        accounts
+            .all_funding_accounts()
+            .iter()
+            .any(|account| !account.utxos.is_empty())
     }
 
     async fn stuck_reason(&self) -> Option<AssetLockStuckReason> {
@@ -206,6 +241,33 @@ async fn should_finish_a_lock_after_a_load_without_a_host_call() {
             process.status().await == Broadcast
         })
         .await;
+        process.instant_lock_arrives().await;
+        eventually("the lock has its proof", async || {
+            process.status().await == InstantSendLocked
+        })
+        .await;
+        eventually("the host has the proof", async || {
+            process
+                .stored_row()
+                .is_some_and(|row| row.status == InstantSendLocked && row.proof.is_some())
+        })
+        .await;
+
+        assert_eq!(process.stuck_reason().await, None, "{status:?}");
+        assert!(process.manager.shutdown().await.all_clean());
+    }
+}
+
+/// The load takes the coins of an unfinished lock out of the wallet again. They are still the
+/// lock's to spend, so its own replayed spend must not pass for another payment that took them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_a_lock_whose_spend_the_load_replayed() {
+    for status in [Built, Broadcast] {
+        let stored = Stored::with_a_lock_at(status.clone()).paid_with_a_coin_still_listed();
+        let process = Process::started_over(stored, CoreNetwork::default()).await;
+        assert!(!process.holds_a_coin().await, "the load replayed the spend");
+
+        process.sent_the_lock().await;
         process.instant_lock_arrives().await;
         eventually("the lock has its proof", async || {
             process.status().await == InstantSendLocked

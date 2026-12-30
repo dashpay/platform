@@ -194,7 +194,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
 
             // After the sends, so a payment that took a lock's input first keeps it. The locks are
-            // not added to `pending_resends`: the host's catch-up sends them.
+            // not added to `pending_resends`: the catch-up loop sends them.
             let mut replayed_lock_spends = BTreeMap::new();
             if !tracked_asset_locks.is_empty() {
                 let replay = replay_unsettled_lock_spends(
