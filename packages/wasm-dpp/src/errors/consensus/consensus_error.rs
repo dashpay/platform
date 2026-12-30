@@ -118,8 +118,9 @@ use dpp::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, InvalidContractModerationDocumentFieldsError,
     InvalidContractModerationReasonDocumentsError, ContractModerationSelfTargetError,
     DocumentActionFeesWithoutModerationError,
-    FeeShareTransferToOurselfError, InvalidContractFeeSharesError,
-    InvalidContractModerationConfigError, InvalidFeeShareAmountError,
+    FeeSharePurchaseFromOurselfError, FeeShareTransferToOurselfError,
+    InvalidContractFeeSharesError, InvalidContractModerationConfigError,
+    InvalidFeeShareAgreedPriceError, InvalidFeeShareAmountError, InvalidFeeSharePriceError,
 };
 use dpp::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
@@ -139,6 +140,7 @@ use dpp::consensus::state::contract_moderation::{
     ContractModeratorIdentityNotFoundError, ContractFeeShareIdentityNotFoundError,
     ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
     FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+    FeeShareOfferInsufficientError, FeeShareOfferNotFoundError, FeeSharePurchasePriceTooLowError,
     ContractSuspensionNotInFutureError,
     ContractUserAlreadyBannedError, ContractUserBannedError, ContractUserNotBannedError,
     ContractUserNotSuspendedError, ContractUserNotWarnedError, ContractUserSuspendedError,
@@ -737,6 +739,15 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::FeeSharesNotReleasedError(e) => {
             generic_consensus_error!(FeeSharesNotReleasedError, e).into()
+        }
+        StateError::FeeShareOfferNotFoundError(e) => {
+            generic_consensus_error!(FeeShareOfferNotFoundError, e).into()
+        }
+        StateError::FeeShareOfferInsufficientError(e) => {
+            generic_consensus_error!(FeeShareOfferInsufficientError, e).into()
+        }
+        StateError::FeeSharePurchasePriceTooLowError(e) => {
+            generic_consensus_error!(FeeSharePurchasePriceTooLowError, e).into()
         }
         StateError::ContractModerationCounterpartyBarredError(e) => {
             generic_consensus_error!(ContractModerationCounterpartyBarredError, e).into()
@@ -1590,6 +1601,15 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::FeeShareTransferToOurselfError(e) => {
             generic_consensus_error!(FeeShareTransferToOurselfError, e).into()
+        }
+        BasicError::InvalidFeeSharePriceError(e) => {
+            generic_consensus_error!(InvalidFeeSharePriceError, e).into()
+        }
+        BasicError::InvalidFeeShareAgreedPriceError(e) => {
+            generic_consensus_error!(InvalidFeeShareAgreedPriceError, e).into()
+        }
+        BasicError::FeeSharePurchaseFromOurselfError(e) => {
+            generic_consensus_error!(FeeSharePurchaseFromOurselfError, e).into()
         }
         BasicError::DocumentReferencePreimageInvalidError(e) => {
             generic_consensus_error!(DocumentReferencePreimageInvalidError, e).into()

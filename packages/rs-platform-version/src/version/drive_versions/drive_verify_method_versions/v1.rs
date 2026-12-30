@@ -102,6 +102,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_contract_fee_share_holding: None,
         verify_contract_fee_share_holding_state: None,
         verify_contract_fee_share_holders: None,
+        verify_contract_fee_share_offer: None,
     },
     token: DriveVerifyTokenMethodVersions {
         verify_token_balances_for_identity_ids: 0,
@@ -159,6 +160,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 0,
         verify_state_transition_prior_state_with_proof: None,
+        verify_fee_share_item: None,
     },
     shielded: DriveVerifyShieldedMethodVersions {
         verify_shielded_pool_state: 0,

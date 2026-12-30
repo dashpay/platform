@@ -6,7 +6,7 @@
 //!
 //! No protocol version selects fee shares yet, so these run under the test version that does.
 
-use super::{share_transfer_reservation, transform_share_transitions_within_contract};
+use super::{share_transition_reservation, transform_share_transitions_within_contract};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::check_tx::CheckTxLevel;
@@ -1608,6 +1608,7 @@ async fn should_prove_both_holdings_of_a_transfer() {
                     contract_id: setup.contract.id(),
                     sender_id: setup.owner.id(),
                     sender_holding: held(500_000, 2, 1_200_000),
+                    sender_offer: None,
                     recipient_id: setup.stranger.id(),
                     recipient_holding: held(100_000, 2, 0),
                 }
@@ -1638,18 +1639,29 @@ async fn should_prove_both_holdings_of_a_transfer() {
     };
     assert_eq!(state.items.len(), 1);
     assert_eq!(state.items[0].kind, BatchItemKind::ShareTransfer);
+    // The two holdings, and the sender's offer of shares for sale: it has none.
+    assert_eq!(state.items[0].entries.len(), 3);
     let entries: BTreeMap<Identifier, &EntryState> = state.items[0]
         .entries
         .iter()
-        .map(|entry| match &entry.key {
+        .filter_map(|entry| match &entry.key {
             StateKey::FeeShareHolding {
                 contract_id,
                 identity_id,
             } => {
                 assert_eq!(*contract_id, setup.contract.id());
-                (*identity_id, &entry.state)
+                Some((*identity_id, &entry.state))
             }
-            other => panic!("expected a fee share holding, got {other:?}"),
+            StateKey::FeeShareOffer {
+                contract_id,
+                identity_id,
+            } => {
+                assert_eq!(*contract_id, setup.contract.id());
+                assert_eq!(*identity_id, setup.owner.id());
+                assert_eq!(entry.state, EntryState::Absent);
+                None
+            }
+            other => panic!("expected a fee share holding or offer, got {other:?}"),
         })
         .collect();
     assert_eq!(entries.len(), 2);
@@ -1685,6 +1697,7 @@ async fn should_prove_that_an_emptied_sender_holds_nothing() {
                 contract_id: setup.contract.id(),
                 sender_id: setup.partner_b.id(),
                 sender_holding: None,
+                sender_offer: None,
                 recipient_id: setup.partner_a.id(),
                 recipient_holding: held(400_000, 0, 0),
             }
@@ -1773,19 +1786,27 @@ async fn should_prove_the_holdings_a_batch_of_transfers_leaves() {
         .iter()
         .map(|item| {
             assert_eq!(item.kind, BatchItemKind::ShareTransfer);
+            // The two holdings, and the sender's offer of shares for sale: it has none.
+            assert_eq!(item.entries.len(), 3);
             let mut holdings: Vec<_> = item
                 .entries
                 .iter()
-                .map(|entry| {
-                    let StateKey::FeeShareHolding { identity_id, .. } = &entry.key else {
-                        panic!("expected a fee share holding, got {:?}", entry.key);
+                .filter_map(|entry| {
+                    let identity_id = match &entry.key {
+                        StateKey::FeeShareHolding { identity_id, .. } => identity_id,
+                        StateKey::FeeShareOffer { identity_id, .. } => {
+                            assert_eq!(*identity_id, setup.owner.id());
+                            assert_eq!(entry.state, EntryState::Absent);
+                            return None;
+                        }
+                        other => panic!("expected a fee share holding or offer, got {other:?}"),
                     };
                     let holding = match &entry.state {
                         EntryState::Value(StateValue::FeeShareHolding(holding)) => Some(*holding),
                         EntryState::Absent => None,
                         other => panic!("expected a holding or its absence, got {other:?}"),
                     };
-                    (*identity_id, holding)
+                    Some((*identity_id, holding))
                 })
                 .collect();
             holdings.sort_by_key(|(identity, _)| *identity != setup.owner.id());
@@ -1827,6 +1848,7 @@ async fn should_prove_that_nobody_holds_shares_of_a_contract_without_fee_shares(
                 contract_id: setup.contract.id(),
                 sender_id: setup.owner.id(),
                 sender_holding: None,
+                sender_offer: None,
                 recipient_id: setup.stranger.id(),
                 recipient_holding: None,
             }
@@ -2009,7 +2031,7 @@ async fn should_refuse_a_group_bound_key_without_reading_the_memberships() {
 
 /// What check tx reserves follows the action it built: for a transfer whose state was not
 /// read, the recipient's lookup, which every accepted transfer is billed, and an allowance
-/// for each of the four reads of the fee shares; nothing for one whose reads are billed
+/// for each of the five reads of the fee shares; nothing for one whose reads are billed
 /// already, and nothing for a batch without a transfer. It follows the generation of the
 /// state rules: one it does not know is an error, never a reservation of other reads.
 #[tokio::test]
@@ -2040,13 +2062,15 @@ async fn should_reserve_the_reads_of_a_transfer_whose_state_was_not_read() {
                 sender: FeeShareHoldingAfterTransfer::Removed,
                 recipient: ContractFeeShareHolding::new_allocated(5),
             },
+            None,
         ),
     );
     let empty = StateTransitionAction::BatchAction(BatchTransitionAction::V0(
         BatchTransitionActionV0::default(),
     ));
 
-    let reserved = share_transfer_reservation(&unread, version()).expect("expected a reservation");
+    let reserved =
+        share_transition_reservation(&unread, version()).expect("expected a reservation");
     assert!(matches!(
         reserved.billed.as_slice(),
         [ValidationOperation::RetrieveIdentity(_)]
@@ -2055,7 +2079,7 @@ async fn should_reserve_the_reads_of_a_transfer_whose_state_was_not_read() {
         .fee_version
         .document_reference
         .lookup_query_credits_reserved;
-    assert_eq!(reserved.bounds.len(), 4);
+    assert_eq!(reserved.bounds.len(), 5);
     assert!(reserved.bounds.iter().all(|operation| matches!(
         operation,
         ValidationOperation::PrecalculatedOperation(fee) if fee.processing_fee == allowance
@@ -2064,7 +2088,7 @@ async fn should_reserve_the_reads_of_a_transfer_whose_state_was_not_read() {
 
     for action in [&read, &empty] {
         assert_eq!(
-            share_transfer_reservation(action, version()).expect("expected a reservation"),
+            share_transition_reservation(action, version()).expect("expected a reservation"),
             CheckTxReservation::default()
         );
     }
@@ -2077,7 +2101,7 @@ async fn should_reserve_the_reads_of_a_transfer_whose_state_was_not_read() {
         .batch_state_transition
         .share_transfer_transition_state_validation = Some(1);
     assert!(matches!(
-        share_transfer_reservation(&unread, &unknown),
+        share_transition_reservation(&unread, &unknown),
         Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             received: 1,
             ..
@@ -2085,7 +2109,7 @@ async fn should_reserve_the_reads_of_a_transfer_whose_state_was_not_read() {
     ));
     // A batch without a transfer asks no generation.
     assert_eq!(
-        share_transfer_reservation(&empty, &unknown).expect("expected a reservation"),
+        share_transition_reservation(&empty, &unknown).expect("expected a reservation"),
         CheckTxReservation::default()
     );
 }
@@ -2144,3 +2168,7 @@ async fn should_refuse_to_judge_two_items_of_one_contract_against_one_state() {
     assert!(estimated.is_valid());
     assert_eq!(estimated.into_data().expect("expected actions").len(), 2);
 }
+
+/// The sale of fee shares (`setPrice` and `purchase`), on the same harness: a child module, so
+/// it reads the helpers above as they are.
+mod sale;

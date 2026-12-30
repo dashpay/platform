@@ -371,8 +371,9 @@ pub const CONTRACT_FEE_SHARES_KEY: u8 = 80;
 /// 28 bytes, see `encode_fee_share_holding`.
 pub const CONTRACT_FEE_SHARE_HOLDINGS_KEY: &[u8; 1] = b"H";
 
-/// The key, under a contract's fee shares tree, of the offers of shares for sale. Empty until
-/// offers are built.
+/// The key, under a contract's fee shares tree, of the offers of shares for sale: `seller
+/// identity id -> Item(shares, u32 big-endian, the price of one share in credits, u64
+/// big-endian)`, 12 bytes, see `encode_fee_share_offer`. A seller has at most one offer.
 pub const CONTRACT_FEE_SHARE_OFFERS_KEY: &[u8; 1] = b"O";
 
 /// The key, under a contract's fee shares tree, of what the shareholders were ever paid out of
@@ -416,6 +417,25 @@ pub fn contract_fee_share_holdings_path(contract_id: &[u8]) -> [&[u8]; 5] {
 pub fn contract_fee_share_holdings_path_vec(contract_id: &[u8]) -> Vec<Vec<u8>> {
     let mut path = contract_fee_shares_path_vec(contract_id);
     path.push(CONTRACT_FEE_SHARE_HOLDINGS_KEY.to_vec());
+    path
+}
+
+/// `[64, contract id, 2, 80, O]`: the offers of the contract's fee shares for sale, keyed by
+/// the seller's identity id.
+pub fn contract_fee_share_offers_path(contract_id: &[u8]) -> [&[u8]; 5] {
+    [
+        Into::<&[u8; 1]>::into(RootTree::DataContractDocuments),
+        contract_id,
+        &[CONTRACT_OTHER_KEY],
+        &[CONTRACT_FEE_SHARES_KEY],
+        CONTRACT_FEE_SHARE_OFFERS_KEY,
+    ]
+}
+
+/// `[64, contract id, 2, 80, O]`: the offers of the contract's fee shares for sale.
+pub fn contract_fee_share_offers_path_vec(contract_id: &[u8]) -> Vec<Vec<u8>> {
+    let mut path = contract_fee_shares_path_vec(contract_id);
+    path.push(CONTRACT_FEE_SHARE_OFFERS_KEY.to_vec());
     path
 }
 

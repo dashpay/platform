@@ -33,6 +33,7 @@ use crate::consensus::state::contract_moderation::{
     ContractFeeClaimNotAllowedError, ContractFeeShareIdentityNotFoundError,
     ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
     FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+    FeeShareOfferInsufficientError, FeeShareOfferNotFoundError, FeeSharePurchasePriceTooLowError,
     ContractFeesAlreadyClaimedThisEpochError,
     ContractFeesNothingToClaimError, ContractModerationCounterpartyBarredError,
     ContractModerationTargetNotFoundError,
@@ -883,6 +884,22 @@ pub enum StateError {
     // allocation still locks. No protocol version selects fee shares yet.
     #[error(transparent)]
     FeeSharesNotReleasedError(FeeSharesNotReleasedError),
+
+    // A fee share transition naming an offer that does not exist: a purchase from an identity
+    // that offers nothing, or the withdrawal of an offer the signer does not have. No protocol
+    // version selects fee shares yet.
+    #[error(transparent)]
+    FeeShareOfferNotFoundError(FeeShareOfferNotFoundError),
+
+    // A purchase of more fee shares than the seller offers. No protocol version selects fee
+    // shares yet.
+    #[error(transparent)]
+    FeeShareOfferInsufficientError(FeeShareOfferInsufficientError),
+
+    // A purchase of fee shares agreeing to less than the shares cost at the seller's price. No
+    // protocol version selects fee shares yet.
+    #[error(transparent)]
+    FeeSharePurchasePriceTooLowError(FeeSharePurchasePriceTooLowError),
 
     // Smart contracts (protocol version 17).
     #[error(transparent)]
@@ -2049,12 +2066,33 @@ mod tests {
             )),
             200
         );
+        // A fee share transition naming an offer that does not exist.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareOfferNotFoundError(
+                FeeShareOfferNotFoundError::new(group_id, identity_id)
+            )),
+            201
+        );
+        // A purchase of more fee shares than the seller offers.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareOfferInsufficientError(
+                FeeShareOfferInsufficientError::new(group_id, identity_id, 1, 2)
+            )),
+            202
+        );
+        // A purchase of fee shares agreeing to less than the seller's price.
+        assert_eq!(
+            discriminant_of(StateError::FeeSharePurchasePriceTooLowError(
+                FeeSharePurchasePriceTooLowError::new(group_id, identity_id, 1, 2)
+            )),
+            203
+        );
         // Smart contracts (protocol version 17): the first and the last of them.
         assert_eq!(
             discriminant_of(StateError::ContractHasNoCodeError(
                 ContractHasNoCodeError::new(identity_id)
             )),
-            201
+            204
         );
         assert_eq!(
             discriminant_of(StateError::ContractBucketBalanceTooLowError(
@@ -2066,7 +2104,7 @@ mod tests {
                     2
                 )
             )),
-            219
+            222
         );
     }
 }

@@ -43,6 +43,7 @@ pub mod accounting;
 mod allocation;
 mod claim_state;
 mod release;
+pub mod sale;
 pub mod transfer;
 pub mod v0;
 mod validate;
@@ -53,6 +54,10 @@ pub use accounting::{
 pub use allocation::ContractFeeShareAllocation;
 pub use claim_state::ContractFeeShareClaimState;
 pub use release::{FeeShareReleaseRule, GradualFeeShareRelease};
+pub use sale::{
+    ContractFeeShareOffer, ContractFeeShareOfferState, ContractFeeSharePurchaseState,
+    FeeShareOfferChange, FeeSharePurchaseSettlement, FeeShareSaleError,
+};
 pub use transfer::{
     ContractFeeShareTransferState, FeeShareHoldingAfterTransfer, FeeShareTransferError,
     FeeShareTransferSettlement,

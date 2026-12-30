@@ -72,9 +72,9 @@ use crate::version::system_limits::SystemLimits;
 ///   `max_private_document_entries_per_transition` (16).
 /// * A V1 document and token batch takes up to 10 items (one before). V0 keeps its
 ///   one-item limit. Multi-item execution applies each item in order within an undo scope.
-/// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 46 covers 16 nullifiers,
-///   two signer branches for that bundle, nine more grouped items of three keys each and
-///   the batch signer's balance.
+/// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 55 covers 16 nullifiers,
+///   two signer branches for that bundle, nine purchases of fee shares of four keys each
+///   beside the batch signer's balance, and that balance. A grouped token item names three.
 /// * Merged batch proof bytes (`max_batch_proof_bytes`, zero before): 16 MiB leaves space
 ///   for the wait response envelope within DAPI's 32 MiB message limit.
 /// * Generated text (`max_document_generated_bytes`, `None` before): the `generatedFrom`
@@ -98,7 +98,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
     max_temporary_classical_key_lifetime_ms: Some(14 * 24 * 60 * 60 * 1000), // changed: a temporary classical key lasts at most 14 days from the block that sets its expiry
     max_temporary_classical_key_budget: Some(1_000_000_000_000), // changed: a temporary classical key carries a total budget of at most 10 Dash
-    max_batch_proof_keys: 46,
+    max_batch_proof_keys: 55,
     max_batch_proof_bytes: 16 * 1024 * 1024,
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)
     withdrawal_pooling_candidates_per_block_limit: Some(16), // changed: pooling reads the first 16 queued withdrawals and passes over one that does not fit

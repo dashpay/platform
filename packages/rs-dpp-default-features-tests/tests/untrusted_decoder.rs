@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use dpp::address_funds::PlatformAddress;
+use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
 use dpp::data_contract::config::v0::DataContractConfigV0;
 use dpp::data_contract::config::v1::DataContractConfigV1;
 use dpp::data_contract::config::v2::DataContractConfigV2;
@@ -33,6 +34,12 @@ use dpp::state_transition::batch_transition::document_delete_transition::{
 };
 use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
 use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+use dpp::state_transition::batch_transition::share_purchase_transition::{
+    SharePurchaseTransition, SharePurchaseTransitionV0,
+};
+use dpp::state_transition::batch_transition::share_set_price_transition::{
+    ShareSetPriceTransition, ShareSetPriceTransitionV0,
+};
 use dpp::state_transition::batch_transition::share_transfer_transition::{
     ShareTransferTransition, ShareTransferTransitionV0,
 };
@@ -489,29 +496,62 @@ fn should_gate_only_the_nested_claim_to_pool_version_that_states_an_amount() {
 // one at every version too, as a network does.
 #[test]
 fn should_refuse_a_batch_carrying_a_fee_share_item_at_every_version() {
-    let transfer =
-        ShareTransition::Transfer(ShareTransferTransition::V0(ShareTransferTransitionV0 {
-            base: ShareBaseTransition::V0(ShareBaseTransitionV0 {
-                identity_contract_nonce: 3,
-                data_contract_id: Identifier::from([2; 32]),
-            }),
-            recipient_id: Identifier::from([4; 32]),
-            shares: 5,
+    let base = ShareBaseTransition::V0(ShareBaseTransitionV0 {
+        identity_contract_nonce: 3,
+        data_contract_id: Identifier::from([2; 32]),
+    });
+    let items = [
+        (
+            "a transfer of fee shares",
+            ShareTransition::Transfer(ShareTransferTransition::V0(ShareTransferTransitionV0 {
+                base: base.clone(),
+                recipient_id: Identifier::from([4; 32]),
+                shares: 5,
+            })),
+        ),
+        (
+            "an offer of fee shares for sale",
+            ShareTransition::SetPrice(ShareSetPriceTransition::V0(ShareSetPriceTransitionV0 {
+                base: base.clone(),
+                offer: Some(ContractFeeShareOffer {
+                    shares: 5,
+                    price_per_share: 7,
+                }),
+            })),
+        ),
+        (
+            "the withdrawal of an offer of fee shares",
+            ShareTransition::SetPrice(ShareSetPriceTransition::V0(ShareSetPriceTransitionV0 {
+                base: base.clone(),
+                offer: None,
+            })),
+        ),
+        (
+            "a purchase of fee shares",
+            ShareTransition::Purchase(SharePurchaseTransition::V0(SharePurchaseTransitionV0 {
+                base,
+                seller_id: Identifier::from([4; 32]),
+                shares: 5,
+                total_agreed_price: 35,
+            })),
+        ),
+    ];
+    for (what, item) in items {
+        let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([8; 32]),
+            transitions: vec![BatchedTransition::Share(item)],
+            user_fee_increase: 0,
+            signature_public_key_id: 7,
+            signature: BinaryData::new(vec![0xEE; 65]),
         }));
-    let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-        owner_id: Identifier::from([8; 32]),
-        transitions: vec![BatchedTransition::Share(transfer)],
-        user_fee_increase: 0,
-        signature_public_key_id: 7,
-        signature: BinaryData::new(vec![0xEE; 65]),
-    }));
-    let active = batch.active_version_range();
-    assert_eq!(
-        *active.start(),
-        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
-    );
-    assert!(active.is_empty(), "{active:?} holds a protocol version");
-    assert_decoded_exactly_at("a transfer of fee shares", &batch, active);
+        let active = batch.active_version_range();
+        assert_eq!(
+            *active.start(),
+            CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+        );
+        assert!(active.is_empty(), "{active:?} holds a protocol version");
+        assert_decoded_exactly_at(what, &batch, active);
+    }
 }
 
 // The transitions this build does not hold to their active range decode at every version,

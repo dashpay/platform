@@ -586,6 +586,28 @@ pub enum ContractFeeSharesErrorCodeWasm {
     /// A fee share transition moves shares the release rule of the signer's
     /// original allocation still locks. Refused with a fee.
     FeeSharesNotReleased = 41129,
+    /// An offer of fee shares for sale names a price of no credits a share,
+    /// or costs as a whole more credits than there are. Refused without a
+    /// fee.
+    InvalidFeeSharePrice = 10909,
+    /// A purchase of fee shares agrees to a price no offer could ask for:
+    /// less than 1 credit a share, or more credits than there are. Refused
+    /// without a fee.
+    InvalidFeeShareAgreedPrice = 10910,
+    /// A purchase of fee shares names its signer as the seller. Refused
+    /// without a fee.
+    FeeSharePurchaseFromOurself = 10911,
+    /// A fee share transition names an offer that does not exist: a purchase
+    /// from an identity that offers nothing, or the withdrawal of an offer
+    /// the signer does not have. Refused with a fee, or by the mempool for a
+    /// purchase.
+    FeeShareOfferNotFound = 41130,
+    /// A purchase of fee shares asks for more shares than the seller
+    /// offers. Refused with a fee, or by the mempool.
+    FeeShareOfferInsufficient = 41131,
+    /// A purchase of fee shares agrees to less than the shares cost at the
+    /// seller's price. Refused with a fee, or by the mempool.
+    FeeSharePurchasePriceTooLow = 41132,
 }
 
 impl ContractFeeSharesErrorCodeWasm {
@@ -600,6 +622,12 @@ impl ContractFeeSharesErrorCodeWasm {
             41127 => Some(Self::FeeShareHoldingInsufficient),
             41128 => Some(Self::FeeSharesLocked),
             41129 => Some(Self::FeeSharesNotReleased),
+            10909 => Some(Self::InvalidFeeSharePrice),
+            10910 => Some(Self::InvalidFeeShareAgreedPrice),
+            10911 => Some(Self::FeeSharePurchaseFromOurself),
+            41130 => Some(Self::FeeShareOfferNotFound),
+            41131 => Some(Self::FeeShareOfferInsufficient),
+            41132 => Some(Self::FeeSharePurchasePriceTooLow),
             _ => None,
         }
     }
@@ -932,8 +960,63 @@ mod tests {
 
         assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10905), None);
         assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41124), None);
-        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10909), None);
-        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41130), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10912), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41133), None);
+    }
+
+    /// The codes of the sale of fee shares, built from the real DPP errors.
+    #[test]
+    fn should_mirror_the_fee_share_sale_error_codes() {
+        use dpp::consensus::basic::contract_moderation::{
+            FeeSharePurchaseFromOurselfError, InvalidFeeShareAgreedPriceError,
+            InvalidFeeSharePriceError,
+        };
+        use dpp::consensus::state::contract_moderation::{
+            FeeShareOfferInsufficientError, FeeShareOfferNotFoundError,
+            FeeSharePurchasePriceTooLowError,
+        };
+
+        let other = Identifier::from([2u8; 32]);
+        let cases: [(ConsensusError, ContractFeeSharesErrorCodeWasm, u32); 6] = [
+            (
+                InvalidFeeSharePriceError::new(id(), 5, 0, 9).into(),
+                ContractFeeSharesErrorCodeWasm::InvalidFeeSharePrice,
+                10909,
+            ),
+            (
+                InvalidFeeShareAgreedPriceError::new(id(), 5, 4, 9).into(),
+                ContractFeeSharesErrorCodeWasm::InvalidFeeShareAgreedPrice,
+                10910,
+            ),
+            (
+                FeeSharePurchaseFromOurselfError::new(id(), other).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharePurchaseFromOurself,
+                10911,
+            ),
+            (
+                FeeShareOfferNotFoundError::new(id(), other).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareOfferNotFound,
+                41130,
+            ),
+            (
+                FeeShareOfferInsufficientError::new(id(), other, 1, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareOfferInsufficient,
+                41131,
+            ),
+            (
+                FeeSharePurchasePriceTooLowError::new(id(), other, 1, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharePurchasePriceTooLow,
+                41132,
+            ),
+        ];
+        for (error, expected, code) in cases {
+            assert_eq!(error.code(), code);
+            assert_eq!(expected as u32, code);
+            assert_eq!(
+                ConsensusErrorWasm(error).contract_fee_shares_error_code(),
+                Some(expected)
+            );
+        }
     }
 
     /// The codes of a transfer of fee shares, built from the real DPP errors.

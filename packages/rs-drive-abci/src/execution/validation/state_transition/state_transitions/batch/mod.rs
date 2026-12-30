@@ -40,9 +40,9 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // And what the block's permission decisions may bill it: the role leaves they read for the
 // actor and the totals their rules' conditions read (protocol version 16).
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;
-// And, for a transfer of fee shares, the reads its state rules make while a block builds its
-// action.
-pub(in crate::execution::validation::state_transition) use transformer::share_transition::share_transfer_reservation;
+// And, for the fee share items (a transfer, the setting of a price and a purchase), the reads
+// their state rules make while a block builds their actions.
+pub(in crate::execution::validation::state_transition) use transformer::share_transition::share_transition_reservation;
 // Moderator field changes and restores judge the document's `propertyConstraints`, with
 // the totals after the replace or insertion respectively.
 pub(in crate::execution::validation::state_transition) use transformer::v0::property_constraint_aggregates::{

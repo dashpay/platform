@@ -1,5 +1,5 @@
 use derive_more::From;
-use dpp::data_contract::config::fee_shares::FeeShareTransferSettlement;
+use dpp::data_contract::config::fee_shares::{FeeShareOfferChange, FeeShareTransferSettlement};
 use dpp::identifier::Identifier;
 use dpp::prelude::IdentityNonce;
 
@@ -46,6 +46,12 @@ impl ShareTransferTransitionActionAccessorsV0 for ShareTransferTransitionAction 
     fn settlement(&self) -> Option<&FeeShareTransferSettlement> {
         match self {
             ShareTransferTransitionAction::V0(v0) => v0.settlement.as_ref(),
+        }
+    }
+
+    fn sender_offer_change(&self) -> Option<FeeShareOfferChange> {
+        match self {
+            ShareTransferTransitionAction::V0(v0) => v0.sender_offer_change,
         }
     }
 }

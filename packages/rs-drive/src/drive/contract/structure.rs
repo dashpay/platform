@@ -391,8 +391,35 @@ pub(crate) fn structure() -> StructureNode {
                         .kind(ElementKind::Tree)
                         .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
                         .describe(
-                            "The shares offered for sale. Empty: nothing writes an offer \
-                                 yet.",
+                            "The shares offered for sale, one offer per seller. Empty until \
+                                 a holder offers shares.",
+                        )
+                        .child(
+                            StructureNode::identifier(
+                                "seller",
+                                "identity_id",
+                                "The identity offering the shares",
+                            )
+                            .kind(ElementKind::Item)
+                            .flags(
+                                &[FlagsKind::None],
+                                "None: every offer has the same size, so a replacement \
+                                     adds no bytes for anyone to own, and a removal \
+                                     refunds nobody.",
+                            )
+                            .value(
+                                "12 bytes: the shares, u32 big endian; the price of one \
+                                     share in credits, u64 big endian",
+                            )
+                            .describe(
+                                "One offer: how many of the seller's shares are for sale \
+                                     and what a buyer pays for each. The offered shares \
+                                     stay in the seller's holding and keep earning. It \
+                                     never covers more shares than the seller has free: a \
+                                     transfer or a purchase that leaves the seller with \
+                                     fewer lowers it, and it is removed when nothing is \
+                                     left of it or the seller withdraws it.",
+                            ),
                         ),
                         StructureNode::fixed(
                             "paid_out",

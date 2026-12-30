@@ -7,7 +7,6 @@ use crate::execution::types::state_transition_execution_context::{
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::share_transition::refuse_share_transition;
 use dpp::block::block_info::BlockInfo;
-use dpp::consensus::basic::contract_moderation::FeeShareTransferToOurselfError;
 use dpp::consensus::state::contract_moderation::{
     ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
     FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
@@ -32,18 +31,20 @@ use drive::state_transition_action::batch::batched_transition::share_transition:
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 
 /// The reads of the fee shares generation 0 makes for an accepted transfer, each billed: the
-/// signer's holding, the credits of the owner pot, what the shareholders were paid out and the
-/// recipient's holding. Check tx reserves an allowance for each.
-pub(super) const FEE_SHARES_READS: usize = 4;
+/// signer's holding, the credits of the owner pot, what the shareholders were paid out, the
+/// recipient's holding and the signer's offer of shares for sale. Check tx reserves an
+/// allowance for each.
+pub(super) const FEE_SHARES_READS: usize = 5;
 
 /// Generation 0 of the transfer of fee shares: the signer of the batch hands `shares` of the
 /// fee shares of `contract` to the recipient.
 ///
 /// Read from the contract alone, in the mempool and in a block:
-/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126);
-/// * the recipient is not the signer. The batch's pure-data rules refuse that without a fee
-///   before any action is built; it is refused here too, so that no action ever writes one
-///   holding twice.
+/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126).
+///
+/// That the recipient is not the signer, so that no action writes one holding twice, is a
+/// pure-data rule of the batch (`ShareTransferTransition::validate_structure`), which refuses
+/// it without a fee before any action is built.
 ///
 /// Then, only with `validate_against_state`, in this order, each read billed:
 /// * the block time has reached the contract's `lockedUntil`
@@ -68,9 +69,14 @@ pub(super) const FEE_SHARES_READS: usize = 4;
 /// at the index. A signer left with no shares and nothing unclaimed is removed. No credits
 /// move, and no action fee or token cost applies.
 ///
-/// The action carries the two holdings as they are left, which Drive writes as given. So the
-/// state read here must be the one the action is applied to: a batch of several items is
-/// executed item by item for that reason.
+/// It also reads the signer's offer of shares for sale. An offer never covers more shares
+/// than its seller has free, so one above the free shares the transfer leaves the signer with is
+/// lowered to them, and removed when none is left (`ContractFeeShareOffer::limited_to`).
+/// Shares the signer receives later are then never for sale under an offer it made before.
+///
+/// The action carries the two holdings and the offer as they are left, which Drive writes as
+/// given. So the state read here must be the one the action is applied to: a batch of several
+/// items is executed item by item for that reason.
 ///
 /// Without `validate_against_state` the action carries no holdings: it says what the transfer
 /// costs and is never applied.
@@ -104,9 +110,6 @@ pub(super) fn transform_share_transfer_transition_v0(
     let Some(fee_shares) = contract.config().fee_shares() else {
         return refuse(ContractFeeSharesNotDeclaredError::new(contract_id).into());
     };
-    if recipient_id == owner_id {
-        return refuse(FeeShareTransferToOurselfError::new(contract_id, owner_id).into());
-    }
 
     if !validate_against_state {
         return Ok(ConsensusValidationResult::new_with_data(
@@ -207,10 +210,24 @@ pub(super) fn transform_share_transfer_transition_v0(
         .transferred_at(shares, recipient_holding.as_ref(), index)
         .map_err(|error| corrupted(error.to_string()))?;
 
+    let (fee, offer) = drive.fetch_contract_fee_share_offer_with_fee(
+        contract_id,
+        owner_id,
+        epoch,
+        transaction,
+        platform_version,
+    )?;
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
+    // The signer holds at least `shares` beside what is locked: checked above.
+    let free_shares_left = holding.shares.saturating_sub(shares).saturating_sub(locked);
+    let sender_offer_change = offer.and_then(|offer| offer.limited_to(free_shares_left));
+
     Ok(ConsensusValidationResult::new_with_data(
         BatchedTransitionAction::ShareAction(ShareTransitionAction::TransferAction(
             ShareTransferTransitionAction::from_borrowed_transition_with_settlement(
-                transfer, settlement,
+                transfer,
+                settlement,
+                sender_offer_change,
             ),
         )),
     ))
