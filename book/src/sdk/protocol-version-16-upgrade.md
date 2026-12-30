@@ -1,8 +1,9 @@
 # Updating Apps for Protocol Version 16
 
 Protocol version 16 arrives with Platform 5.2. It is not released yet, and no network has a date
-for it. It changes the form every data contract is stored and proved in, and an app built on a
-5.1 SDK cannot read that form.
+for it. It changes the form data contracts are stored and proved in, and an app built on a 5.1
+SDK cannot read that form. A contract the new form cannot hold keeps its old one, but on
+4 December 2026 mainnet and testnet held none: plan for every contract to change.
 
 **Wallets and apps must update to a 5.2 SDK before protocol version 16 activates on the network
 they use.** This applies to every SDK: Rust (`dash-sdk`), JavaScript (`@dashevo/evo-sdk`,
@@ -44,8 +45,9 @@ const state = await sdk.protocol.versionUpgradeState();
 // state.voteCount: how many evonodes have; the count starts again with each epoch
 ```
 
-A node's `getStatus` answer also names the version of the next epoch, in
-`version.protocol.drive.next_epoch`. It reads 16 while 16 is scheduled and not active yet.
+This counts signals and does not say that version 16 is scheduled. A node's raw `getStatus`
+answer does: `version.protocol.drive.next_epoch` reads 16 while 16 is scheduled and not active
+yet. The Rust SDK gives it in `EvoNodeStatus`. The JavaScript status object leaves it out.
 
 ## What stops working for a 5.1 client
 
