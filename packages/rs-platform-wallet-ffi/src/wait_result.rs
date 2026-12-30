@@ -50,10 +50,13 @@
 //! again.
 //!
 //! A call can succeed and hold no result of a write: an erase that was not submitted
-//! (`platform_wallet_document_erase_and_observe`), or an app transition whose outcome is not
-//! `CONFIRMED` (`platform_wallet_submit_app_transition`). Its value says which, and its
+//! (`platform_wallet_document_erase_and_observe`), an app transition whose outcome is not
+//! `CONFIRMED` (`platform_wallet_submit_app_transition`), or a refund of an external address
+//! funding that an earlier call of the session sent and proved, and whose record alone was
+//! left to store (`platform_address_wallet_refund_unpayable_external_funding_signer`). Its
 //! evidence is `{"steps": []}`: nothing was sent, or the transition is not known to have
-//! executed.
+//! executed. The value says which for the first two; the refund returns an empty changeset
+//! either way, and the empty steps are what tells that this call sent nothing.
 //!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
@@ -70,7 +73,10 @@
 //! `wait_result::tests::guard` names both groups, and fails for a pair that is in neither and
 //! not on the helper.
 
-use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use crate::error::{
+    catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+    FUNDING_PANIC_GUIDANCE,
+};
 use platform_wallet::{
     panicked_payment_class, PaymentDelivery, StepEvidence, StepWait, WriteEvidence, Written,
 };
@@ -105,14 +111,20 @@ impl WritePanic {
     /// `ErrorTransactionBroadcastUnconfirmed`, maybe sent and never retried, the class the
     /// wallet gives a call that panicked ([`panicked_payment_class`]).
     ///
-    /// A write that holds an asset lock needs more than this says: build its [`WritePanic`]
-    /// with the guidance that names the lock's resume.
+    /// A write that holds an asset lock needs more than this says: [`Self::funding`].
     pub(crate) fn maybe_sent(guidance: &'static str) -> Self {
         Self {
             code: PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
             payment: panicked_payment_class(),
             guidance,
         }
+    }
+
+    /// The report of a write that builds, resumes or consumes an asset lock, as
+    /// [`catch_funding_panic`](crate::error::catch_funding_panic) reports it: the lock may
+    /// have been broadcast, and the guidance names its resume.
+    pub(crate) fn funding() -> Self {
+        Self::maybe_sent(FUNDING_PANIC_GUIDANCE)
     }
 }
 

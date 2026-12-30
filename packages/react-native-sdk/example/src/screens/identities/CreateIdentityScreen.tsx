@@ -27,9 +27,12 @@ import {
   prepareNewIdentityKeys,
   provisionNewIdentity,
   registerIdentityFromAddresses,
+  registerIdentityFromAddressesWithWaitResult,
   registerIdentityWithFunding,
+  registerIdentityWithFundingWithWaitResult,
   releaseProvisionedIdentitySlot,
   resumeIdentityWithAssetLock,
+  resumeIdentityWithAssetLockWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { IdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -245,6 +248,23 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="registerIdentityWithFundingWithWaitResult"
+        note="The same registration with the fields above, returning the new identity's id with the evidence of its wait (value and evidence). It is a registration of its own, with a new asset lock: press one of the two."
+        run={() => {
+          const at = under();
+          const slot = index();
+          const written = registerIdentityWithFundingWithWaitResult(managerId, walletId, {
+            amountDuffs,
+            accountIndex: requiredNumberArg(accountIndex),
+            identityIndex: slot,
+            keys: keys(),
+          });
+          identitiesStore.track('core', at, slot, written.then(result => result.value));
+          return written;
+        }}
+      />
+
+      <Action
         call="registerIdentityFromAddresses"
         note="Uses managerId and walletId, identityIndex, accountIndex and keys above. Rust picks the Platform addresses of the account, post-quantum ones included."
         run={() =>
@@ -268,6 +288,23 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
           onChangeText={setAmountCredits}
         />
       </Action>
+
+      <Action
+        call="registerIdentityFromAddressesWithWaitResult"
+        note="The same registration with the fields above, returning the new identity's id with the evidence of its wait. It is a registration of its own: press one of the two."
+        run={() => {
+          const at = under();
+          const slot = index();
+          const written = registerIdentityFromAddressesWithWaitResult(managerId, walletId, {
+            accountIndex: requiredNumberArg(accountIndex),
+            amountCredits,
+            identityIndex: slot,
+            keys: keys(),
+          });
+          identitiesStore.track('addresses', at, slot, written.then(result => result.value));
+          return written;
+        }}
+      />
 
       <Action
         call="resumeIdentityWithAssetLock"
@@ -305,6 +342,22 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
           onChangeText={setOutPointVout}
         />
       </Action>
+
+      <Action
+        call="resumeIdentityWithAssetLockWithWaitResult"
+        note="The same resume with the fields above, returning the new identity's id with the evidence of its wait (absent, earlierResultAdopted, when an earlier attempt with this lock had registered the identity: this call took it in and sent nothing)."
+        run={() => {
+          const at = under();
+          const slot = requiredNumberArg(keySetIndex);
+          const written = resumeIdentityWithAssetLockWithWaitResult(managerId, walletId, {
+            outPointTxid,
+            outPointVout: requiredNumberArg(outPointVout),
+            keySet: { identityIndex: slot, keys: keys() },
+          });
+          identitiesStore.track('resume', at, slot, written.then(result => result.value));
+          return written;
+        }}
+      />
 
       <RegistrationsList />
     </>
