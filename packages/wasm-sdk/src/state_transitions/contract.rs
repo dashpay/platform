@@ -8,6 +8,7 @@ use crate::queries::utils::deserialize_required_query;
 use crate::sdk::WasmSdk;
 use crate::settings::{get_user_fee_increase, PutSettingsInput};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dash_sdk::dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dash_sdk::dpp::data_contract::DataContract;
 use dash_sdk::dpp::document::{Document, DocumentV0Getters};
@@ -22,17 +23,23 @@ use dash_sdk::dpp::state_transition::data_contract_update_transition::methods::D
 use dash_sdk::dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::contract_fee_claim::{
+    ClaimContractFees, ClaimedContractFees, ContractFeeClaimResult, SharedOwnerPotClaim,
+    SharedOwnerPotPayout,
+};
 use dash_sdk::platform::transition::contract_user_moderation::ModerateContractUser;
 use dash_sdk::platform::transition::put_contract::{
     ensure_private_document_entries_fit_on_update, PutContract,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::Error as SdkError;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::data_contract::document::DocumentWasm;
 use wasm_dpp2::data_contract::{
-    fields_from_js, moderation_action_from_parts, ContractModerationReasonInput,
-    ContractUserModerationActionParts, DataContractWasm,
+    contract_fee_pot_from_str, fee_share_holding_to_js, fields_from_js,
+    moderation_action_from_parts, ContractModerationReasonInput, ContractUserModerationActionParts,
+    DataContractWasm,
 };
 use wasm_dpp2::identity::{IdentityPublicKeyWasm, IdentityWasm};
 use wasm_dpp2::state_transitions::proof_result::team_action_status_to_str;
@@ -1166,17 +1173,21 @@ impl WasmSdk {
 #[wasm_bindgen(typescript_custom_section)]
 const CONTRACT_FEE_CLAIM_OPTIONS_TS: &'static str = r#"
 /**
- * Options for paying out a fee pot of a data contract (protocol version 14). The signer must
- * hold a CRITICAL authentication key without contract bounds of the claiming identity: the
- * contract owner for the owner pot, any member of the contract's moderation team for the
- * moderators pot.
+ * Options for a claim of a fee pot of a data contract (protocol version 14). The signer must
+ * hold a CRITICAL authentication key without contract bounds of the claiming identity. Who may
+ * claim:
+ *
+ * - the `owner` pot of a contract without fee shares: the contract owner;
+ * - the `owner` pot of a contract that declares fee shares (protocol version 16): any identity
+ *   that holds some of them, or that has unclaimed credits left from shares it held;
+ * - the `moderators` pot: any member of the contract's moderation team, for all of them.
  */
 export interface ContractClaimFeesOptions {
   /** The claiming identity */
   identity: Identity;
-  /** The contract whose pot is paid out */
+  /** The contract whose pot is claimed */
   contractId: IdentifierLike;
-  /** The pot to pay out */
+  /** The pot to claim */
   pot: ContractFeePotKind;
   /** Signer holding a CRITICAL authentication key without contract bounds of the identity */
   signer: IdentitySigner;
@@ -1184,8 +1195,8 @@ export interface ContractClaimFeesOptions {
   settings?: PutSettings;
 }
 
-/** A fee pot after a claim, as the proof of the claim shows it. */
-export interface ContractClaimFeesResult {
+/** A fee pot after a claim that paid it out whole, as the proof of the claim shows it. */
+export interface ContractWholePotClaimResult {
   contractId: Identifier;
   pot: ContractFeePotKind;
   /** The epoch the pot was last paid out in: the epoch of this claim, unless it was claimed again since */
@@ -1202,7 +1213,70 @@ export interface ContractClaimFeesResult {
    * team, which the contract does not name, the claimant's balance alone
    */
   balances: Map<string, bigint>;
+  /** Never set on the result of a whole pot: it tells this result from the other one. */
+  sharedOwnerPot?: undefined;
 }
+
+/**
+ * What the wait of a claim established about the payout the claim made out of an owner pot
+ * the contract shares among the holders of its fee shares.
+ *
+ * - `'holding'`: the claim paid the claimant's holding.
+ * - `'wholePotOrHolding'`: the claim executed in a block whose state also records a payout of
+ *   the whole pot signed by the claimant at that block's time (the three `lastClaim` fields).
+ *   The contract gained its fee shares in that block. Either this claim was that payout, made
+ *   before the update, or the claimant sent that payout as another transition and this claim
+ *   paid its holding after the update. A proof shows the state at the end of a block, not the
+ *   order of its transitions, so the two are not told apart.
+ * - `'notEstablished'`: the answer carried no receipt of the claim in the proved block, so
+ *   nothing says whether the claim executed. The state is the affected state alone.
+ */
+export type SharedOwnerPotPayout = 'holding' | 'wholePotOrHolding' | 'notEstablished';
+
+/**
+ * The owner pot of a contract that shares it among the holders of its fee shares, as the
+ * proof of a claim of that pot shows it: what a claim of the `owner` pot of a contract that
+ * declares fee shares returns.
+ *
+ * It is the state at the proof's block, not evidence that the claim executed, and it names no
+ * amount paid: no proof establishes one for every order of a block's transitions. What a
+ * holding is owed before a claim is what `getContractFeeShareHolding` reads
+ * (`state.owed(contract)`).
+ */
+export interface ContractSharedOwnerPotClaimResult {
+  contractId: Identifier;
+  pot: 'owner';
+  /**
+   * The last payout of the whole pot: its epoch, the time of its block and the identity that
+   * signed it. All three are absent when the pot was never paid out whole, which is the usual
+   * case for a contract that declared its fee shares before anyone claimed.
+   */
+  lastClaimEpoch?: number;
+  lastClaimTimeMs?: bigint;
+  lastClaimantId?: Identifier;
+  /** The credits in the pot */
+  remainingCredits: bigint;
+  /** The claimant's balance, keyed by its base58 identity id */
+  balances: Map<string, bigint>;
+  sharedOwnerPot: {
+    /** What the wait established about the payout this claim made */
+    payout: SharedOwnerPotPayout;
+    /** The claimant's holding; absent when it has none (a holding without shares is removed by the claim that pays it) */
+    holding?: ContractFeeShareHolding;
+    /** What the holding is owed in the proved state: 0 right after a claim. Not what the claim paid */
+    owed: bigint;
+    /** What the holders of the contract's fee shares were ever paid out of the pot, up to 128 bits */
+    paidOut: bigint;
+  };
+}
+
+/**
+ * What the wait of a fee pot claim proved. Which of the two it is follows from the contract and
+ * the state the network held at the proof's block, not from what the caller knew when it sent
+ * the claim: `result.sharedOwnerPot` is set exactly on a `ContractSharedOwnerPotClaimResult`,
+ * whose `lastClaim` fields may be absent.
+ */
+export type ContractClaimFeesResult = ContractWholePotClaimResult | ContractSharedOwnerPotClaimResult;
 "#;
 
 #[wasm_bindgen]
@@ -1220,31 +1294,168 @@ struct ContractClaimFeesOptionsInput {
     pot: String,
 }
 
+/// The name of what a claim's wait established about the payout the claim made out of a
+/// shared owner pot, as `SharedOwnerPotPayout` has it in TypeScript.
+fn shared_owner_pot_payout_name(payout: SharedOwnerPotPayout) -> &'static str {
+    match payout {
+        SharedOwnerPotPayout::Holding => "holding",
+        SharedOwnerPotPayout::WholePotOrHolding => "wholePotOrHolding",
+        SharedOwnerPotPayout::NotEstablished => "notEstablished",
+    }
+}
+
+fn set_on_claim_result(
+    target: &js_sys::Object,
+    key: &str,
+    value: JsValue,
+) -> Result<(), WasmSdkError> {
+    js_sys::Reflect::set(target, &key.into(), &value)
+        .map(|_| ())
+        .map_err(|_| {
+            WasmSdkError::generic(format!("failed to set `{key}` on the fee claim result"))
+        })
+}
+
+/// The balances a claim's proof shows, as a `Map` from base58 identity id to credits.
+fn claim_balances<'a>(balances: impl IntoIterator<Item = (&'a Identifier, &'a u64)>) -> JsValue {
+    let map = js_sys::Map::new();
+    for (identity_id, balance) in balances {
+        map.set(
+            &JsValue::from_str(&IdentifierWasm::from(*identity_id).to_base58()),
+            &js_sys::BigInt::from(*balance).into(),
+        );
+    }
+    map.into()
+}
+
+/// What a claim's wait proved, in the shape of `ContractClaimFeesResult`: which of the two
+/// results it is is the Rust SDK's to say, from the proof and the receipt.
+fn claim_result_to_js(
+    result: &ContractFeeClaimResult,
+) -> Result<ContractClaimFeesResultJs, WasmSdkError> {
+    match result {
+        ContractFeeClaimResult::WholePot(claimed) => whole_pot_claim_result(claimed),
+        ContractFeeClaimResult::SharedOwnerPot(claim) => shared_owner_pot_claim_result(claim),
+    }
+}
+
+/// A pot a claim paid out whole, as `ContractWholePotClaimResult`.
+fn whole_pot_claim_result(
+    claimed: &ClaimedContractFees,
+) -> Result<ContractClaimFeesResultJs, WasmSdkError> {
+    let result = js_sys::Object::new();
+    let set = |key: &str, value: JsValue| set_on_claim_result(&result, key, value);
+    set(
+        "contractId",
+        IdentifierWasm::from(claimed.contract_id).into(),
+    )?;
+    set(
+        "pot",
+        match claimed.pot {
+            ContractFeePot::Owner => "owner",
+            ContractFeePot::Moderators => "moderators",
+        }
+        .into(),
+    )?;
+    set(
+        "lastClaimEpoch",
+        JsValue::from(claimed.last_claim.epoch_index),
+    )?;
+    set(
+        "lastClaimTimeMs",
+        js_sys::BigInt::from(claimed.last_claim.time_ms).into(),
+    )?;
+    set(
+        "lastClaimantId",
+        IdentifierWasm::from(claimed.last_claim.claimant_id).into(),
+    )?;
+    set(
+        "remainingCredits",
+        js_sys::BigInt::from(claimed.remaining_credits).into(),
+    )?;
+    set("balances", claim_balances(&claimed.balances))?;
+    Ok(JsValue::from(result).into())
+}
+
+/// The state of a shared owner pot as `ContractSharedOwnerPotClaimResult`. The pot's credits
+/// and the claimant's balance are as the proof shows them. The three fields of the pot's last
+/// claim are set only when the pot was ever paid out whole, as the type says. `sharedOwnerPot`
+/// carries the claimant's holding and what the wait established about the payout the claim
+/// made. No amount paid is given: no proof establishes one.
+fn shared_owner_pot_claim_result(
+    claim: &SharedOwnerPotClaim,
+) -> Result<ContractClaimFeesResultJs, WasmSdkError> {
+    let state = &claim.state;
+    let result = js_sys::Object::new();
+    let set = |key: &str, value: JsValue| set_on_claim_result(&result, key, value);
+    set("contractId", IdentifierWasm::from(state.contract_id).into())?;
+    set("pot", "owner".into())?;
+    if let Some(last_claim) = state.last_claim {
+        set("lastClaimEpoch", JsValue::from(last_claim.epoch_index))?;
+        set(
+            "lastClaimTimeMs",
+            js_sys::BigInt::from(last_claim.time_ms).into(),
+        )?;
+        set(
+            "lastClaimantId",
+            IdentifierWasm::from(last_claim.claimant_id).into(),
+        )?;
+    }
+    set(
+        "remainingCredits",
+        js_sys::BigInt::from(state.pot_credits).into(),
+    )?;
+    set(
+        "balances",
+        claim_balances([(&state.claimant_id, &state.balance)]),
+    )?;
+
+    let shared_owner_pot = js_sys::Object::new();
+    let set_shared = |key: &str, value: JsValue| set_on_claim_result(&shared_owner_pot, key, value);
+    set_shared("payout", shared_owner_pot_payout_name(claim.payout).into())?;
+    if let Some(holding) = &state.holding {
+        set_shared("holding", fee_share_holding_to_js(holding)?.into())?;
+    }
+    set_shared("owed", js_sys::BigInt::from(state.owed).into())?;
+    set_shared("paidOut", js_sys::BigInt::from(state.paid_out).into())?;
+    set("sharedOwnerPot", shared_owner_pot.into())?;
+    Ok(JsValue::from(result).into())
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod claim_result_tests;
+
 #[wasm_bindgen]
 impl WasmSdk {
-    /// Pays out a fee pot of a data contract: the owner pot whole to the contract owner, the
-    /// moderators pot in equal shares to the contract's moderation team, or for an elected
-    /// contract with a seated team by its proposal's reward split, whichever member claims it.
-    /// A pot is paid out at most once per epoch; `getContractFeePots` tells what a claim would
-    /// pay and when the pot was last paid out.
+    /// Claims a fee pot of a data contract.
+    ///
+    /// The `moderators` pot is paid out in equal shares to the contract's moderation team, or
+    /// for an elected contract with a seated team by its proposal's reward split, whichever
+    /// member claims it. The `owner` pot of a contract without fee shares is paid out whole to
+    /// the contract owner. Either is paid out at most once per epoch; `getContractFeePots`
+    /// tells what such a claim would pay and when the pot was last paid out.
+    ///
+    /// The `owner` pot of a contract that declares fee shares (protocol version 16) belongs to
+    /// the holders of the shares: a claim pays the identity that signs it what its own holding
+    /// is owed, whenever it is owed something, and `getContractFeeShareHolding` tells what
+    /// that is before the claim is sent (`state.owed(contract)`).
+    ///
+    /// The result says what the wait proved, and nothing it did not. It is the state the claim
+    /// left, not the credits it paid: no proof gives those.
     ///
     /// @param options - The claiming identity, the contract, the `pot` and the signer
-    /// @returns The pot and the balances it proved: of every recipient the contract names, or
-    /// of the claimant alone for a seated elected team
+    /// @returns For a pot paid out whole, the pot and the balances the proof shows: of every
+    /// recipient the contract names, or of the claimant alone for a seated elected team. For
+    /// the owner pot of a contract that shares it among the holders of its fee shares, the
+    /// state of the pot and of the claimant's holding, with what the wait established about
+    /// the payout (`ContractSharedOwnerPotClaimResult`, with `sharedOwnerPot` set)
     #[wasm_bindgen(js_name = "contractClaimFees")]
     pub async fn contract_claim_fees(
         &self,
         options: ContractClaimFeesOptionsJs,
     ) -> Result<ContractClaimFeesResultJs, WasmSdkError> {
-        use dash_sdk::dpp::data_contract::document_type::action_fees::ContractFeePot;
-        use dash_sdk::platform::transition::contract_fee_claim::ClaimContractFees;
-        use wasm_dpp2::data_contract::contract_fee_pot_from_str;
-        use wasm_dpp2::identity::IdentityWasm;
-        use wasm_dpp2::IdentifierWasm;
-
         // Extract complex types first (borrows &options)
-        let identity: dash_sdk::dpp::identity::Identity =
-            IdentityWasm::try_from_options(&options, "identity")?.into();
+        let identity: Identity = IdentityWasm::try_from_options(&options, "identity")?.into();
         let contract_id: Identifier =
             IdentifierWasm::try_from_options(&options, "contractId")?.into();
         let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
@@ -1252,68 +1463,68 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Deserialize simple fields last (consumes options)
-        let parsed: ContractClaimFeesOptionsInput =
-            crate::queries::utils::deserialize_required_query(
-                options,
-                "Options object is required",
-                "contract fee claim options",
-            )?;
+        let parsed: ContractClaimFeesOptionsInput = deserialize_required_query(
+            options,
+            "Options object is required",
+            "contract fee claim options",
+        )?;
         let pot = contract_fee_pot_from_str(&parsed.pot)
             .map_err(|e| WasmSdkError::invalid_argument(e.to_string()))?;
 
-        // The proof of a claim covers the balance of every identity the pot pays, and the
-        // verifier reads who they are from the contract. The moderation team can change by a
-        // contract update, so the contract is fetched again, whatever copy is cached, before
-        // anything is paid for. The Rust SDK fetches it too, but what it registers with the
-        // context provider does not reach the trusted context of this SDK.
-        self.refresh_contract(contract_id).await?;
-
-        let claimed = identity
-            .claim_contract_fees(self.inner_sdk(), contract_id, pot, None, signer, settings)
+        let claimed = self
+            .send_contract_fee_claim(&identity, contract_id, pot, signer, settings)
             .await?;
-
-        let result = js_sys::Object::new();
-        let set = |key: &str, value: JsValue| {
-            js_sys::Reflect::set(&result, &key.into(), &value).map_err(|_| {
-                WasmSdkError::generic(format!("failed to set `{key}` on the fee claim result"))
-            })
-        };
-        set(
-            "contractId",
-            IdentifierWasm::from(claimed.contract_id).into(),
-        )?;
-        set(
-            "pot",
-            match claimed.pot {
-                ContractFeePot::Owner => "owner",
-                ContractFeePot::Moderators => "moderators",
-            }
-            .into(),
-        )?;
-        set(
-            "lastClaimEpoch",
-            JsValue::from(claimed.last_claim.epoch_index),
-        )?;
-        set(
-            "lastClaimTimeMs",
-            js_sys::BigInt::from(claimed.last_claim.time_ms).into(),
-        )?;
-        set(
-            "lastClaimantId",
-            IdentifierWasm::from(claimed.last_claim.claimant_id).into(),
-        )?;
-        set(
-            "remainingCredits",
-            js_sys::BigInt::from(claimed.remaining_credits).into(),
-        )?;
-        let balances = js_sys::Map::new();
-        for (identity_id, balance) in &claimed.balances {
-            balances.set(
-                &JsValue::from_str(&IdentifierWasm::from(*identity_id).to_base58()),
-                &js_sys::BigInt::from(*balance).into(),
-            );
-        }
-        set("balances", balances.into())?;
-        Ok(JsValue::from(result).into())
+        claim_result_to_js(&claimed)
     }
 }
+
+impl WasmSdk {
+    /// Sends the claim of `pot` of `contract_id` through the Rust SDK and gives back what its
+    /// wait proved. A failure keeps the SDK's own classification: what was not signed was not
+    /// sent, and what was sent and not proved is unconfirmed.
+    async fn send_contract_fee_claim(
+        &self,
+        identity: &Identity,
+        contract_id: Identifier,
+        pot: ContractFeePot,
+        signer: IdentitySignerWasm,
+        settings: Option<PutSettings>,
+    ) -> Result<ContractFeeClaimResult, WasmSdkError> {
+        // The proof of a claim is read with the contract: who a whole pot pays, and whether
+        // the owner pot belongs to the holders of fee shares. Both can change by a contract
+        // update, so the Rust SDK fetches the contract again, whatever copy is held, before
+        // it takes a nonce, and registers it with the context provider, which is this SDK's
+        // contract cache. That is the one fetch of a claim: none is made here. A contract
+        // that does not exist ends the claim there, with nothing signed.
+        //
+        // Whether the claim is of a whole pot or of a holding is not judged here either: the
+        // Rust SDK sends the one claim there is, and reads from the proof and the receipt
+        // which of the two the network executed. A contract can gain its fee shares between
+        // that fetch and the block that takes the claim, and in that very block.
+        let claimed = identity
+            .claim_contract_fees(self.inner_sdk(), contract_id, pot, None, signer, settings)
+            .await;
+        // What the Rust SDK registered is in the cache, not in the store a later page load
+        // starts from: it is stored here, as a contract this binding fetches itself is,
+        // whether the claim went through or not.
+        if let Some(fetched) = self.get_cached_contract(&contract_id) {
+            self.cache_contract(fetched.as_ref().clone());
+        }
+        match claimed {
+            // The contract the network proves absent, reported as a fetch of it by this
+            // binding reports it: not found.
+            Err(SdkError::MissingDependency(what, _)) if what == "data contract" => {
+                Err(WasmSdkError::not_found("Data contract not found"))
+            }
+            claimed => Ok(claimed?),
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "mocks",
+    feature = "dashpay-contract",
+    not(target_arch = "wasm32")
+))]
+mod claim_send_tests;

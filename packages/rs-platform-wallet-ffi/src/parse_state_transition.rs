@@ -320,6 +320,16 @@ fn project_batched_transition(
             out.token_id = token_id.to_buffer();
             out.token_contract_position = *token_contract_position;
         }
+        // A fee share transition (from protocol version 16). The wallet summarizes one, and
+        // this row has no family for it yet: the hosts read a family they do not know as a
+        // token, so it is refused here until they are given one, as it was before the
+        // wallet could describe it.
+        BatchedTransitionTarget::FeeShares => {
+            return Err(PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                "a fee share transition is not supported yet".to_string(),
+            ));
+        }
     }
     out.action = action.into_raw();
     out.details = details.map(CString::into_raw).unwrap_or(ptr::null_mut());

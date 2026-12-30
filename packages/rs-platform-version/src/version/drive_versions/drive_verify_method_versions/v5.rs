@@ -41,9 +41,14 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// pot is read whole by the reader of that proof, not through it.
 /// `contract_moderation.verify_contract_fee_share_holding_state` and
 /// `verify_contract_fee_share_holders` are `Some(0)` (`None` in every earlier table): they
-/// verify the answers of the fee share queries.
+/// verify the answers of the fee share queries, and
+/// `contract_moderation.verify_contract_fee_share_offers`, `Some(0)` as well, the answer of
+/// the offers query.
 /// `state_transition.verify_fee_share_item` is `Some(0)` (`None` in every earlier table): it
 /// verifies the proof of a batch of one fee share item.
+/// `state_transition.verify_owner_pot_claim_shows_fee_shares` is `Some(0)` (`None` in every
+/// earlier table): it tells a client whether the state a claim of an owner pot is proved in
+/// holds fee shares, so that one whose contract is from before them fetches it again.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
@@ -68,6 +73,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
         verify_state_transition_was_executed_with_proof: 2,
         verify_state_transition_prior_state_with_proof: Some(0),
         verify_fee_share_item: Some(0),
+        verify_owner_pot_claim_shows_fee_shares: Some(0),
     },
     token: DriveVerifyTokenMethodVersions {
         verify_token_pre_programmed_distributions: 1,
@@ -78,6 +84,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
         verify_contract_fee_share_holding_state: Some(0),
         verify_contract_fee_share_holders: Some(0),
         verify_contract_fee_share_offer: Some(0),
+        verify_contract_fee_share_offers: Some(0),
         ..DRIVE_VERIFY_METHOD_VERSIONS_V4.contract_moderation
     },
     ..DRIVE_VERIFY_METHOD_VERSIONS_V4

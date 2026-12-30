@@ -5,6 +5,7 @@ use crate::{Error, Sdk};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Fetch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::validate_private_document_entry_size;
 use dpp::data_contract::DataContract;
@@ -16,6 +17,7 @@ use dpp::state_transition::data_contract_create_transition::DataContractCreateTr
 use dpp::state_transition::StateTransition;
 
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use super::fee_shares::fee_shares_requirement;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 
@@ -169,6 +171,16 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
     settings: Option<PutSettings>,
 ) -> Result<StateTransition, Error> {
     ensure_private_document_entries_fit(contract, None)?;
+    // A config that declares fee shares is taken by nodes from protocol version 16. An SDK
+    // seeded or pinned at that version builds one whatever the network runs, so the network
+    // is shown to run it before a nonce is taken and the contract is signed.
+    if contract.config().fee_shares().is_some() {
+        sdk.establish_protocol_requirement(
+            fee_shares_requirement(),
+            settings.map(|settings| settings.request_settings),
+        )
+        .await?;
+    }
 
     let key_id = identity_public_key.id();
 
@@ -204,15 +216,90 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
+    use crate::platform::transition::broadcast::transition_protocol_requirement;
     use crate::sdk::put_test_support::{
         assert_answered_wait, assert_refused_with_receipt, entries_before, expect_executed,
         expect_refused, verify_receipts_of_test_quorum, PutFixture, StateBefore,
     };
     use dapi_grpc::tonic::Status;
+    use dpp::data_contract::accessors::v0::DataContractV0Setters;
+    use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
     use dpp::state_transition::proof_result::{
         EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     };
     use drive::drive::RootTree;
+    use std::sync::atomic::Ordering;
+
+    /// A contract whose config declares fee shares is taken by nodes from protocol version
+    /// 16. An SDK seeded at that version builds it whatever the network runs, so the network
+    /// is asked first: on a network a verified answer shows below 16 the create is refused
+    /// with the structured activation error, before a nonce is taken or anything is signed,
+    /// and it is signed once the network runs 16. A contract that declares none asks nothing.
+    #[tokio::test]
+    async fn should_show_the_network_runs_protocol_version_16_before_signing_a_fee_share_declaration(
+    ) {
+        let declaring = |fixture: &PutFixture| {
+            let mut contract = fixture.contract.clone();
+            let fee_shares = ContractFeeShares::V0(ContractFeeSharesV0 {
+                total: 1_000_000,
+                locked_until: None,
+                allocations: vec![ContractFeeShareAllocation {
+                    identity: contract.owner_id(),
+                    shares: 1_000_000,
+                    release: None,
+                }],
+            });
+            contract.set_config(contract.config().clone().with_fee_shares(Some(fee_shares)));
+            contract
+        };
+
+        let mut fixture = PutFixture::new().await;
+        fixture.sdk = fixture.sdk.with_protocol_gate_enforced();
+        fixture.sdk.mock_verified_protocol_version(15).unwrap();
+        let contract = declaring(&fixture);
+        let prepare = |contract: DataContract, fixture: PutFixture| async move {
+            let prepared = prepare_contract_state_transition(
+                &contract,
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await;
+            (prepared, fixture)
+        };
+
+        let (refused, fixture) = prepare(contract.clone(), fixture).await;
+        let error = refused.expect_err("expected the declaration to be refused");
+        assert!(
+            matches!(
+                &error,
+                Error::ProtocolVersionNotActive {
+                    required: 16,
+                    network: 15,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(fixture.signer.0.load(Ordering::SeqCst), 0);
+
+        // The same network takes a contract without fee shares.
+        let (plain, fixture) = prepare(fixture.contract.clone(), fixture).await;
+        plain.expect("expected a contract without fee shares to be signed");
+        assert_eq!(fixture.signer.0.load(Ordering::SeqCst), 1);
+
+        // Once the network runs protocol version 16 the declaration is signed, and the
+        // broadcast names the same requirement.
+        fixture.sdk.mock_verified_protocol_version(16).unwrap();
+        let (signed, _) = prepare(contract, fixture).await;
+        let signed = signed.expect("expected the declaration to be signed");
+        assert_eq!(
+            transition_protocol_requirement(&signed),
+            Some(fee_shares_requirement())
+        );
+    }
 
     #[tokio::test]
     async fn should_wait_for_original_signed_transition_after_ambiguous_submission() {

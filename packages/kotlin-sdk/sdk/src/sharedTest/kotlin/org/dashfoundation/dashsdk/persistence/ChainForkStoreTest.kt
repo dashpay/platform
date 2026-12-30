@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
+import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PendingInputEntity
@@ -96,6 +97,13 @@ abstract class ChainForkStoreTest {
             AccountEntity(
                 walletId = id, accountType = 0, accountIndex = 0, accountTypeName = "Standard",
                 accountExtendedPubKeyBytes = ByteArray(78) { id[0] },
+            ),
+        )
+        // A coin that arrives finds its account by this, and is not restored without.
+        db.coreAddressDao().upsert(
+            CoreAddressEntity(
+                walletId = id, address = "yCoin", poolTypeTag = 0, addressIndex = 0,
+                derivationPath = "m/44'/1'/0'/0/0", accountId = accounts[id.toHex()],
             ),
         )
     }
@@ -1009,13 +1017,14 @@ abstract class ChainForkStoreTest {
         assertEquals(setOf(2), follow(a))
     }
 
-    /** A coin arrives after another wallet claimed it, or holds it for a sweep. */
+    /** A coin arrives after another wallet claimed it, or holds it for a sweep, which counts for that wallet alone. */
     @Test
     fun shouldNotSpendAnArrivingCoinOnAnotherWalletsBlock() {
         for (held in listOf(false, true)) {
-            for ((parts, context, spent) in listOf(
+            for ((parts, context, settled) in listOf(
                 Triple(listOf(b), 2, false), Triple(listOf(b), 3, true), Triple(listOf(a, b), 2, true),
             )) {
+                val spent = settled && !held
                 open()
                 seed {
                     wallet(a, 95)
@@ -1026,7 +1035,7 @@ abstract class ChainForkStoreTest {
                 store(a, 1, context = 2, height = 90)
                 val message = "held $held, ${parts.size} wallets, context $context"
                 assertEquals(message, spent, coin(1)!!.isSpent)
-                assertEquals(message, if (spent && !held) 2 else null, spender(1))
+                assertEquals(message, if (spent) 2 else null, spender(1))
                 assertEquals("the other wallet keeps what is not taken", if (spent) 0 else 1, claims().size)
             }
         }
@@ -1049,11 +1058,11 @@ abstract class ChainForkStoreTest {
         }
     }
 
-    /** No fork of the coin's wallet would lift a hold for a winner mined for another one alone. */
+    /** Another wallet's sweep holds nothing here, however final the winner is and whoever recorded it. */
     @Test
-    fun shouldNotHoldACoinForAWinnerMinedForAnotherWalletAlone() {
-        for ((parts, context, held) in listOf(
-            Triple(listOf(b), 2, false), Triple(listOf(b), 1, true), Triple(listOf(a, b), 2, true),
+    fun shouldNotHoldAnotherWalletsCoinWhateverTheWinner() {
+        for ((parts, context) in listOf(
+            listOf(b) to 1, listOf(b) to 2, listOf(b) to 3, listOf(a, b) to 2, emptyList<ByteArray>() to 0,
         )) {
             open()
             seed {
@@ -1061,28 +1070,41 @@ abstract class ChainForkStoreTest {
                 wallet(b, above)
                 tx(1, 90, a)
                 tx(2, 0, b, spends = listOf(out(1)))
-                tx(3, if (context == 2) above else 0, *parts.toTypedArray(), context = context, spends = listOf(out(1)))
+                if (parts.isNotEmpty()) {
+                    tx(3, if (context >= 2) above else 0, *parts.toTypedArray(), context = context, spends = listOf(out(1)))
+                }
                 coin(1, 0, a, spentBy = 2)
             }
-            sweep(b, listOf(2), 3, mined = context == 2)
+            sweep(b, listOf(2), 3, mined = context >= 2)
             assertNull(row(2))
-            assertEquals("${parts.size} wallets, context $context", held, coin(1)!!.isSpent)
-            assertEquals(held, coin(1)!!.supersededByTxid != null)
-            assertTrue("a coin that is there needs no tombstone", claims().none { it[2] == "1" })
+            val coin = coin(1)!!
+            assertEquals(
+                "${parts.size} wallets, context $context", listOf(false, null, null),
+                listOf(coin.isSpent, coin.supersededByTxid, coin.spendingTxid),
+            )
+            assertEquals(1, detached(a))
         }
     }
 
     // ── Sweeps of a loser two wallets recorded ────────────────────────
 
-    /** 2 is the loser. 3 beat it, and took coin 1 of `A` and coin 4 of `B`. */
-    private suspend fun loser(aHasCoin: Boolean = true) {
+    /**
+     * 2 is the loser. 3 beat it, and took coin 1 of `A` and coin 4 of `B`. With
+     * [leaves], 2 also spends coin 0x11 of `A` and coin 0x14 of `B`, which 3 did
+     * not take. [recorded] are the wallets that recorded 2.
+     */
+    private suspend fun loser(
+        aHasCoin: Boolean = true, leaves: Boolean = false, recorded: List<ByteArray> = listOf(a, b),
+    ) {
+        val ofA = if (leaves) listOf(1, 0x11) else listOf(1)
+        val ofB = if (leaves) listOf(4, 0x14) else listOf(4)
         wallet(a, 95)
         wallet(b, 95)
-        if (aHasCoin) tx(1, 90, a)
-        tx(4, 90, b)
-        tx(2, 0, a, b, spends = listOf(out(1), out(4)))
-        if (aHasCoin) coin(1, 0, a, spentBy = 2) else claim(out(1), 2, a)
-        coin(4, 0, b, spentBy = 2)
+        if (aHasCoin) for (byte in ofA) tx(byte, 90, a)
+        for (byte in ofB) tx(byte, 90, b)
+        tx(2, 0, *recorded.toTypedArray(), spends = (ofA + ofB).map { out(it) })
+        for (byte in ofA) if (aHasCoin) coin(byte, 0, a, spentBy = 2) else claim(out(byte), 2, a)
+        for (byte in ofB) coin(byte, 0, b, spentBy = 2)
     }
 
     private fun detached(id: ByteArray? = null): Int = rows(
@@ -1094,10 +1116,13 @@ abstract class ChainForkStoreTest {
     /**
      * The walk through every way a sweep of a shared loser reaches the store:
      * each kind of winner, both orders of the wallets' rounds, the coin there,
-     * coming in between or after both, and a restart after either round.
+     * coming in between or after both, and a restart after either round. `A`
+     * knows the loser from its own record, or from a load that offered it the
+     * spender of its coin which only `B` recorded. Android offers none until
+     * dashpay/platform#8053. The store has to be ready for it.
      *
      * In every one: a coin the network has consumed is never handed back after
-     * its wallet's own round.
+     * its wallet's own round, and one the winner left is never held.
      */
     @Test
     fun shouldNeverHandBackAConsumedCoinAfterItsWalletsOwnRound() {
@@ -1108,11 +1133,19 @@ abstract class ChainForkStoreTest {
         )
         var walks = 0
         for ((kind, mined, bRecords) in winners) for (order in listOf(listOf(a, b), listOf(b, a))) {
-            for (coinComes in listOf("before", "between", "after")) for (restartAfter in 0..2) {
+            for (coinComes in listOf("loaded", "before", "between", "after")) for (restartAfter in 0..2) {
                 val walk = "$kind, ${order.first()[0]} first, coin $coinComes, restart after $restartAfter"
                 walks++
                 open()
-                seed { loser(aHasCoin = coinComes == "before") }
+                val loaded = coinComes == "loaded"
+                seed {
+                    loser(loaded || coinComes == "before", leaves = true, recorded = if (loaded) listOf(b) else listOf(a, b))
+                }
+                if (loaded) {
+                    restart()
+                    handler.onLoadWalletList()
+                }
+                val left = listOf(out(0x11), out(0x14))
                 // A wallet loaded again knows only what the store has, which the loser is not any more.
                 var knowsLoser = true
                 val swept = ArrayList<ByteArray>()
@@ -1121,17 +1154,20 @@ abstract class ChainForkStoreTest {
                         val coin = if (id === a) 1 else 4
                         assertFalse("$walk: coin $coin", coin in handedBack(id))
                     }
+                    if (coin(0x11) != null) assertTrue("$walk: A's other coin", 0x11 in handedBack(a))
+                    assertTrue("$walk: B's other coin", 0x14 in handedBack(b))
                 }
                 for ((round, id) in order.withIndex()) {
                     val takes = listOf(out(1), out(4))
                     val context = if (id === b && bRecords != null) bRecords else 2
                     if (knowsLoser) {
-                        sweep(id, listOf(2), 3, mined = mined) {
+                        sweep(id, listOf(2), 3, released = left, mined = mined) {
                             if (id === b && bRecords != null) put(b, 3, context, above, takes, vout = 1)
                         }
                     } else {
-                        // To this wallet the winner is a plain spend of its coin.
-                        if (mined) store(id, 3, context, above, takes, coin = false) else store(id, 3, 1, 0, takes, coin = false)
+                        // To this wallet the winner is a plain spend of its coin, which is gone once it is mined.
+                        if (!mined) store(id, 3, 1, 0, takes, coin = false)
+                        store(id, 3, context, above, takes, coin = false)
                     }
                     swept += id
                     check()
@@ -1142,16 +1178,17 @@ abstract class ChainForkStoreTest {
                         check()
                     }
                     if (coinComes == "between" && round == 0 || coinComes == "after" && round == 1) {
-                        store(a, 1, context = 2, height = 96)
+                        for (byte in listOf(1, 0x11)) store(a, byte, context = 2, height = 96)
                         check()
                     }
                 }
-                assertEquals("$walk: no claim is left", 0, detached())
+                // The wallet that forgot the loser is told nothing about the coin the winner left.
+                assertEquals("$walk: claims left", if (knowsLoser) 0 else 1, detached())
                 restart()
                 check()
             }
         }
-        assertEquals(72, walks)
+        assertEquals(96, walks)
     }
 
     /**
@@ -1205,7 +1242,7 @@ abstract class ChainForkStoreTest {
 
     /** A third wallet's sweep, and a winner that loses to another, before the coin's wallet has its round. */
     @Test
-    fun shouldKeepOneClaimThroughFurtherSweepsUntilTheWalletsOwn() {
+    fun shouldKeepAClaimThroughFurtherSweepsUntilTheWalletsOwn() {
         for (present in listOf(true, false)) {
             open()
             val c = ByteArray(32) { 0x0C }
@@ -1219,14 +1256,237 @@ abstract class ChainForkStoreTest {
             // 3 loses to 5, which only its own block says.
             sweep(b, listOf(3), 5, mined = true)
             assertNull(row(3))
-            assertEquals("present $present", 1, detached(a))
-            assertEquals(1, detached())
+            // The coin was linked to 3 as well, so there is a claim for each.
+            val losers = if (present) listOf(2, 3) else listOf(2)
+            assertEquals(losers, losersOf(a))
+            assertEquals(losers.size, detached())
 
             sweep(a, listOf(2), 5, mined = true)
             if (!present) store(a, 1, context = 2, height = 96)
             assertTrue(coin(1)!!.isSpent)
             assertArrayEquals(txid(5), coin(1)!!.supersededByTxid)
-            assertEquals(0, detached())
+            assertEquals(losers.drop(1), losersOf(a))
+        }
+    }
+
+    /** What the detached claims of a wallet name. */
+    private fun losersOf(id: ByteArray): List<Int> = rows(
+        "SELECT hex(spendingTxid) FROM pending_inputs WHERE spendingTransactionTxid IS NULL AND isSweptTombstone = 0 " +
+            "AND walletId = X'${id.toHex()}' ORDER BY 1",
+    ).map { (it[0] as String).take(2).toInt(16) }
+
+    /**
+     * The wallet knows the loser from a load alone, and its own sweep still has
+     * to find the coin. Android gets there with dashpay/platform#8053, which
+     * replays the unconfirmed sends of the store. Until then only the store is
+     * asked, as Swift's `testShouldHoldACoinWhoseLoserItsWalletKnowsOnlyFromALoad`
+     * asks through a load.
+     */
+    @Test
+    fun shouldHoldACoinWhoseLoserItsWalletNeverRecorded() {
+        for (coinFirst in listOf(true, false)) for (chained in listOf(false, true)) for (mined in listOf(true, false)) {
+            val case = "coin first $coinFirst, chained $chained, mined $mined"
+            open()
+            seed {
+                wallet(a, 95)
+                wallet(b, 95)
+            }
+            val takes = listOf(out(1), out(4))
+            if (coinFirst) store(a, 1, context = 2, height = 90)
+            store(b, 2, context = 0, height = 0, spends = takes)
+            if (!coinFirst) store(a, 1, context = 2, height = 90)
+            if (chained) sweep(b, listOf(2), 3) { put(b, 3, 1, 0, takes, vout = 1) }
+            val known = if (chained) 3 else 2
+            restart()
+            assertEquals(case, known, spender(1))
+
+            sweep(b, listOf(known), 7, mined = mined)
+            assertFalse(case, coin(1)!!.isSpent)
+            sweep(a, listOf(known), 7, mined = mined)
+
+            restart()
+            assertEquals(case, emptyList<Int>(), handedBack(a))
+            assertArrayEquals(case, txid(7), coin(1)!!.supersededByTxid)
+        }
+    }
+
+    /**
+     * A claim whose wallet never knew the loser says nothing: not at a load, not
+     * against a release, and not to a fork. It goes with the wallet's next
+     * spender of the coin, with a fork that hands the coin back, and with a
+     * sweep that names the loser after all.
+     */
+    @Test
+    fun shouldTakeNothingFromAClaimOfAWalletThatNeverKnewTheLoser() {
+        for (next in listOf("record", "fork", "restoring fork", "sweep", "release")) {
+            open()
+            seed {
+                loser(recorded = listOf(b))
+                db.walletDao().upsert(db.walletDao().getByWalletId(a)!!.copy(syncedHeight = above))
+            }
+            sweep(b, listOf(2), 3, mined = true)
+            assertEquals(next, 1, detached(a))
+            restart()
+            assertEquals(next, listOf(1), handedBack(a))
+
+            when (next) {
+                "record" -> store(a, 8, context = 2, height = above, spends = listOf(out(1)), coin = false)
+                "fork" -> assertEquals(emptySet<Int>(), follow(a))
+                "restoring fork" -> follow(a, restored = listOf(out(1)))
+                "sweep" -> sweep(a, listOf(2), 3, mined = true)
+                else -> {
+                    // The store has the loser again, and it is locked.
+                    seed { tx(2, 0, context = 1, spends = listOf(out(1), out(4))) }
+                    sweep(a, emptyList(), 0x7E, released = listOf(out(1)))
+                }
+            }
+            val spent = next == "record" || next == "sweep"
+            assertEquals(next, spent, coin(1)!!.isSpent)
+            assertEquals(next, next == "sweep", coin(1)!!.supersededByTxid != null)
+            assertEquals(next, if (spent) emptyList() else listOf(1), handedBack(a))
+            assertEquals(next, if (next == "fork" || next == "release") 1 else 0, detached(a))
+        }
+    }
+
+    /** One claim per coin, loser and wallet, however many sweeps name the loser. */
+    @Test
+    fun shouldLeaveOneClaimForEachLoserOfACoin() {
+        val c = ByteArray(32) { 0x0C }
+        seed {
+            loser()
+            wallet(c, 95)
+            // The wallet has an ordinary claim beside its coin.
+            claim(out(1), 2, a)
+            tx(5, 0, b, spends = listOf(out(1)))
+        }
+        for (id in listOf(b, c)) sweep(id, listOf(2, 5), 3)
+        store(b, 2, context = 0, height = 0, spends = listOf(out(1), out(4)), coin = false)
+        sweep(b, listOf(2), 3)
+        assertEquals(listOf(2, 5), losersOf(a))
+        assertEquals(2, claims().size)
+
+        sweep(a, listOf(2, 5), 3)
+        assertArrayEquals(txid(3), coin(1)!!.supersededByTxid)
+        assertTrue(claims().isEmpty())
+    }
+
+    /**
+     * The lock of an unmined winner no record names is lost with a restart
+     * between the two rounds. The coin then shows as spendable until the winner
+     * is mined, which its wallet records as a plain spend.
+     */
+    @Test
+    fun shouldShowACoinOnlyUntilItsLockedWinnerIsMinedAfterARestart() {
+        seed { loser() }
+        sweep(b, listOf(2), 3)
+        assertEquals("the wallet that swept it holds its own", emptyList<Int>(), handedBack(b))
+
+        restart()
+        assertEquals(listOf(1), handedBack(a))
+
+        store(a, 3, context = 2, height = above, spends = listOf(out(1), out(4)), coin = false)
+        assertEquals(emptyList<Int>(), handedBack(a))
+        restart()
+        assertEquals(emptyList<Int>(), handedBack(a))
+        assertTrue(coin(1)!!.isSpent)
+        assertEquals(0, detached())
+    }
+
+    /** A read that fails is no miss: the round fails and changes nothing. */
+    @Test
+    fun shouldFailTheSweepWhenAReadFails() {
+        seed { loser() }
+        sweep(b, listOf(2), 3, mined = true)
+        val coins = "SELECT hex(outpoint), isSpent, hex(supersededByTxid) FROM txos ORDER BY 1"
+        val before = rows(coins)
+        sql("DROP TABLE pending_inputs")
+        assertEquals(0, handler.onChangesetBegin(a))
+        handler.onWalletChangesetTransactionsSwept(a, txid(2), 1, txid(3), ByteArray(0), 0, true, above)
+        assertNotEquals(0, handler.onChangesetEnd(a, true))
+        assertEquals(before, rows(coins))
+    }
+
+    /**
+     * A hold an older version wrote for a coin the winner left comes free like
+     * any other: with the wallet's own release, or with the coin handed over
+     * once more.
+     */
+    @Test
+    fun shouldFreeAnOldHoldOnACoinTheWinnerLeft() {
+        for (released in listOf(true, false)) {
+            open()
+            seed {
+                wallet(a, 95)
+                tombstone(out(1), 3, a)
+            }
+            if (released) sweep(a, emptyList(), 0x7E, released = listOf(out(1)))
+            store(a, 1, context = 2, height = 90)
+            assertEquals(!released, coin(1)!!.isSpent)
+            store(a, 1, context = 2, height = 90)
+            assertEquals(listOf(1), handedBack(a))
+            assertNull(coin(1)!!.supersededByTxid)
+        }
+    }
+
+    /**
+     * The winner did not take the coin, so another wallet's sweep holds nothing
+     * there: not before a restart that keeps the wallet from its own round, and
+     * not when a third wallet meets the claim that was left.
+     */
+    @Test
+    fun shouldNotHoldACoinTheWinnerLeft() {
+        val c = ByteArray(32) { 0x0C }
+        for (mined in listOf(false, true)) for (present in listOf(true, false)) for (restarts in listOf(true, false)) {
+            val case = "mined $mined, coin there $present, restart $restarts"
+            open()
+            seed {
+                loser(aHasCoin = present)
+                wallet(c, 95)
+            }
+            val released = listOf(out(1))
+            sweep(b, listOf(2), 3, released, mined)
+            assertEquals(case, 1, detached(a))
+            if (restarts) restart()
+            if (!present) store(a, 1, context = 2, height = 96)
+            assertEquals(case, listOf(1), handedBack(a))
+
+            sweep(c, listOf(2), 3, released, mined)
+            assertEquals(case, listOf(1), handedBack(a))
+            assertNull(case, coin(1)!!.supersededByTxid)
+            assertEquals(case, 1, detached(a))
+
+            if (!restarts) sweep(a, listOf(2), 3, released, mined)
+            assertEquals(case, listOf(1), handedBack(a))
+            assertEquals(case, if (restarts) 1 else 0, detached(a))
+        }
+    }
+
+    /**
+     * Another wallet's release is no word on a coin that is gone for its own
+     * wallet, by a transaction only that one knows: a winner of its own sweep, a
+     * spender it recorded, or a hold it has.
+     */
+    @Test
+    fun shouldKeepACoinSpentThatOnlyItsOwnWalletKnowsIsGone() {
+        for (how in listOf("sweep", "record", "hold")) for (mined in listOf(false, true)) {
+            for (present in listOf(true, false)) {
+                val case = "$how, mined $mined, coin there $present"
+                open()
+                seed { loser(aHasCoin = present) }
+                if (how == "record") store(a, 9, context = 2, height = above, spends = listOf(out(1)), coin = false)
+                if (how == "hold") {
+                    seed { tx(8, 0, a, spends = listOf(out(1))) }
+                    sweep(a, listOf(8), 9, mined = true)
+                }
+                sweep(b, listOf(2), 3, released = listOf(out(1)), mined = mined)
+                if (how == "sweep") sweep(a, listOf(2), 9, mined = true)
+                if (!present) store(a, 1, context = 2, height = 96)
+
+                assertEquals(case, emptyList<Int>(), handedBack(a))
+                restart()
+                assertEquals(case, emptyList<Int>(), handedBack(a))
+                assertTrue(case, coin(1)!!.isSpent)
+            }
         }
     }
 

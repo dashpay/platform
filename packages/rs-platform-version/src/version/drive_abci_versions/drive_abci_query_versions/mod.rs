@@ -154,6 +154,10 @@ pub struct DriveAbciQueryContractModerationVersions {
     /// (`fetch_contract_fee_share_holders`, `prove_contract_fee_share_holders`) are not active
     /// before protocol version 16
     pub contract_fee_share_holders: FeatureVersionBounds,
+    /// One page of the open offers of a contract's fee shares for sale. The Drive reads it
+    /// serves (`fetch_contract_fee_share_offers`, `prove_contract_fee_share_offers`) are not
+    /// active before protocol version 16
+    pub contract_fee_share_offers: FeatureVersionBounds,
 }
 
 /// The contract group queries: a group's stored information, one page of its members of one

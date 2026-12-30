@@ -1,14 +1,17 @@
-use crate::drive::contract::fee_pots::types::ContractFeeShareHoldersQuery;
+use crate::drive::contract::fee_pots::types::{
+    ContractFeeShareHoldersQuery, ContractFeeShareOffersQuery,
+};
 use crate::drive::contract::paths::{
     contract_fee_pots_path_vec, contract_fee_share_holdings_path_vec,
     contract_fee_share_offers_path_vec, contract_fee_shares_path_vec, contract_last_fee_claim_key,
     contract_other_path_vec, CONTRACT_FEE_SHARES_KEY, CONTRACT_FEE_SHARES_PAID_OUT_KEY,
-    CONTRACT_FEE_SHARE_HOLDINGS_KEY,
+    CONTRACT_FEE_SHARE_HOLDINGS_KEY, CONTRACT_FEE_SHARE_OFFERS_KEY,
 };
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::{PathQuery, Query, SizedQuery};
 use grovedb_version::version::GroveVersion;
@@ -211,18 +214,55 @@ impl Drive {
         contract_id: [u8; 32],
         holders_query: &ContractFeeShareHoldersQuery,
     ) -> PathQuery {
-        let mut holders = Query::new();
-        match holders_query.start_after {
-            None => holders.insert_all(),
-            Some(identity_id) => holders.insert_range_after(identity_id.to_vec()..),
+        Self::contract_fee_shares_page_query(
+            contract_id,
+            CONTRACT_FEE_SHARE_HOLDINGS_KEY,
+            holders_query.start_after,
+            holders_query.limit,
+        )
+    }
+
+    /// The query for one page of the open offers of a contract's fee shares for sale, in
+    /// seller id order: `[64, contract id, 2] -> 80 -> O -> seller ids`.
+    ///
+    /// It starts above the fee shares tree, as the query of the holders does and for the same
+    /// reason: a contract that declares no fee shares has no such tree, and its page is then
+    /// proved empty by the absence of the tree.
+    ///
+    /// The offers are keyed by their sellers and kept nowhere else, so no page comes in the
+    /// order of the prices.
+    pub fn contract_fee_share_offers_query(
+        contract_id: [u8; 32],
+        offers_query: &ContractFeeShareOffersQuery,
+    ) -> PathQuery {
+        Self::contract_fee_shares_page_query(
+            contract_id,
+            CONTRACT_FEE_SHARE_OFFERS_KEY,
+            offers_query.start_after,
+            offers_query.limit,
+        )
+    }
+
+    /// One page of the entries of `tree_key`, a tree of the contract's fee shares keyed by
+    /// identity id: at most `limit` of them after `start_after`.
+    fn contract_fee_shares_page_query(
+        contract_id: [u8; 32],
+        tree_key: &[u8; 1],
+        start_after: Option<Identifier>,
+        limit: u16,
+    ) -> PathQuery {
+        let mut entries = Query::new();
+        match start_after {
+            None => entries.insert_all(),
+            Some(identity_id) => entries.insert_range_after(identity_id.to_vec()..),
         }
         let mut query = Query::new();
         query.insert_key(vec![CONTRACT_FEE_SHARES_KEY]);
-        query.set_subquery_path(vec![CONTRACT_FEE_SHARE_HOLDINGS_KEY.to_vec()]);
-        query.set_subquery(holders);
+        query.set_subquery_path(vec![tree_key.to_vec()]);
+        query.set_subquery(entries);
         PathQuery::new(
             contract_other_path_vec(&contract_id),
-            SizedQuery::new(query, Some(holders_query.limit), None),
+            SizedQuery::new(query, Some(limit), None),
         )
     }
 
@@ -234,11 +274,28 @@ impl Drive {
         query: &ContractFeeShareHoldersQuery,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        Self::check_contract_fee_shares_page_limit(query.limit, "holders", platform_version)
+    }
+
+    /// A page of offers has the bounds a page of holders has, written in the same place and
+    /// called by the same three: Drive, the node's query handler and the proof verifier.
+    pub fn check_contract_fee_share_offers_query(
+        query: &ContractFeeShareOffersQuery,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        Self::check_contract_fee_shares_page_limit(query.limit, "offers", platform_version)
+    }
+
+    fn check_contract_fee_shares_page_limit(
+        limit: u16,
+        what: &str,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
         let max_limit = platform_version.drive_abci.query.max_returned_elements;
-        if query.limit == 0 || query.limit > max_limit {
+        if limit == 0 || limit > max_limit {
             return Err(Error::Query(QuerySyntaxError::InvalidLimit(format!(
-                "contract fee share holders limit must be between 1 and {}, got {}",
-                max_limit, query.limit
+                "contract fee share {} limit must be between 1 and {}, got {}",
+                what, max_limit, limit
             ))));
         }
         Ok(())

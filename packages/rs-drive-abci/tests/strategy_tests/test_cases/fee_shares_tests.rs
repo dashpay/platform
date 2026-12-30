@@ -22,10 +22,14 @@ mod tests {
     use dapi_grpc::platform::v0::get_contract_fee_share_holders_response::get_contract_fee_share_holders_response_v0;
     use dapi_grpc::platform::v0::get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequestV0;
     use dapi_grpc::platform::v0::get_contract_fee_share_holding_response::get_contract_fee_share_holding_response_v0;
+    use dapi_grpc::platform::v0::get_contract_fee_share_offers_request::GetContractFeeShareOffersRequestV0;
+    use dapi_grpc::platform::v0::get_contract_fee_share_offers_response::get_contract_fee_share_offers_response_v0;
     use dapi_grpc::platform::v0::{
         get_contract_fee_share_holders_request, get_contract_fee_share_holders_response,
         get_contract_fee_share_holding_request, get_contract_fee_share_holding_response,
+        get_contract_fee_share_offers_request, get_contract_fee_share_offers_response,
         GetContractFeeShareHoldersRequest, GetContractFeeShareHoldingRequest,
+        GetContractFeeShareOffersRequest,
     };
     use dash_platform_macros::stack_size;
     use dpp::dash_to_duffs;
@@ -82,7 +86,7 @@ mod tests {
     use dpp::state_transition::StateTransition;
     use dpp::version::PlatformVersion;
     use drive::drive::contract::fee_pots::types::{
-        ContractFeeShareHoldersQuery, ContractFeeShareHolding,
+        ContractFeeShareHoldersQuery, ContractFeeShareHolding, ContractFeeShareOffersQuery,
     };
     use drive::drive::Drive;
     use drive_abci::platform_types::platform::Platform;
@@ -799,8 +803,8 @@ mod tests {
         );
     }
 
-    /// The holders of the contract and the holding of each, as the queries answer with
-    /// proofs that lead to the app hash of the last block.
+    /// The holders of the contract, its open offers and the holding of each holder, as the
+    /// queries answer with proofs that lead to the app hash of the last block.
     fn assert_the_queries_answer(
         platform: &Platform<MockCoreRPCLike>,
         contract: &DataContract,
@@ -853,6 +857,58 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             books.holdings
         );
+
+        // The open offers, as the transitions of the chain left them, in pages of two.
+        let mut offers = BTreeMap::new();
+        let mut start_after = None;
+        loop {
+            let response = platform
+                .query_contract_fee_share_offers(
+                    GetContractFeeShareOffersRequest {
+                        version: Some(get_contract_fee_share_offers_request::Version::V0(
+                            GetContractFeeShareOffersRequestV0 {
+                                contract_id: contract.id().to_vec(),
+                                start_after: start_after.map(|id: Identifier| id.to_vec()),
+                                limit: Some(2),
+                                prove: true,
+                            },
+                        )),
+                    },
+                    &state,
+                    platform_version,
+                )
+                .expect("expected the query to be answered");
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let Some(get_contract_fee_share_offers_response::Version::V0(v0)) =
+                response.data.expect("expected a response").version
+            else {
+                panic!("expected a version 0 response");
+            };
+            let Some(get_contract_fee_share_offers_response_v0::Result::Proof(proof)) = v0.result
+            else {
+                panic!("expected a proof of the offers");
+            };
+            let (root_hash, page) = Drive::verify_contract_fee_share_offers(
+                &proof.grovedb_proof,
+                contract.id(),
+                &ContractFeeShareOffersQuery {
+                    start_after,
+                    limit: 2,
+                },
+                platform_version,
+            )
+            .expect("expected the proof of the offers to verify");
+            assert_eq!(Some(root_hash), app_hash);
+            let was_last = page.len() < 2;
+            start_after = page.last().map(|entry| entry.seller_id);
+            for entry in page {
+                assert_eq!(offers.insert(entry.seller_id, entry.offer), None);
+            }
+            if was_last {
+                break;
+            }
+        }
+        assert_eq!(offers, books.offers);
 
         let index =
             fee_shares_index(books.pot, books.paid_out, TOTAL_SHARES).expect("expected an index");

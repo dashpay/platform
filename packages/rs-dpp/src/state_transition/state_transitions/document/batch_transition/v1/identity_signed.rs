@@ -45,6 +45,26 @@ impl BatchTransitionV1 {
             | None => &[Purpose::AUTHENTICATION],
         }
     }
+
+    /// The token action whose keys a lone fee share item takes: a transfer those of a token
+    /// transfer, the setting of a price those of a token's price for direct purchase, a
+    /// purchase those of a token direct purchase.
+    fn lone_share_item_action(share: &ShareTransition) -> TokenTransitionActionType {
+        match share {
+            ShareTransition::Transfer(_) => TokenTransitionActionType::Transfer,
+            ShareTransition::SetPrice(_) => TokenTransitionActionType::SetPriceForDirectPurchase,
+            ShareTransition::Purchase(_) => TokenTransitionActionType::DirectPurchase,
+        }
+    }
+
+    /// The purposes of the keys that may sign a version 1 batch holding the one fee share
+    /// item `share`: what [`StateTransitionIdentitySigned::purpose_requirement`] answers for
+    /// that batch, for a client that picks a key before it builds one. A batch of several
+    /// items takes an AUTHENTICATION key ([`Self::signing_key_purposes`] with `None`). Either
+    /// batch takes a CRITICAL key alone.
+    pub fn share_item_signing_key_purposes(share: &ShareTransition) -> &'static [Purpose] {
+        Self::signing_key_purposes(Some(Self::lone_share_item_action(share)))
+    }
 }
 
 impl StateTransitionIdentitySigned for BatchTransitionV1 {
@@ -89,13 +109,9 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
             // edited in place: decoding refuses a batch carrying a fee share item as not active
             // on protocol versions up to 15 (`StateTransition::check_active_version`), so no
             // batch a network takes there reaches this arm.
-            (1, Some(BatchedTransitionRef::Share(share))) => Some(match share {
-                ShareTransition::Transfer(_) => TokenTransitionActionType::Transfer,
-                ShareTransition::SetPrice(_) => {
-                    TokenTransitionActionType::SetPriceForDirectPurchase
-                }
-                ShareTransition::Purchase(_) => TokenTransitionActionType::DirectPurchase,
-            }),
+            (1, Some(BatchedTransitionRef::Share(share))) => {
+                Some(Self::lone_share_item_action(share))
+            }
             _ => None,
         };
         Self::signing_key_purposes(lone_token_action).to_vec()

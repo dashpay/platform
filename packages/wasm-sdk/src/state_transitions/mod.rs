@@ -8,6 +8,7 @@ mod broadcast_tests;
 pub mod contract;
 pub mod document;
 pub(crate) mod fallback_persistence;
+pub mod fee_shares;
 pub mod identity;
 pub(crate) mod identity_intent;
 mod raw;

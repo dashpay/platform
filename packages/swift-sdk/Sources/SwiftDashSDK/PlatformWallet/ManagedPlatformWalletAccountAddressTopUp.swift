@@ -53,11 +53,37 @@ extension ManagedPlatformWallet {
             feeReserveCredits: feeReserveCredits,
             signer: signer,
             storage: storage,
-            call: platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver
-        )
+            waitEvidence: .discard,
+            call: Self.accountAddressTopUpExport
+        ).value
     }
 
-    /// Signature of the export `topUpIdentityFromAccountAddresses` bridges.
+    /// ``topUpIdentityFromAccountAddresses(identityId:accountIndex:amountCredits:feeReserveCredits:signer:storage:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// balance. Refuses, fails and succeeds exactly as the plain call does.
+    public func topUpIdentityFromAccountAddressesWithWaitResult(
+        identityId: Data,
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        feeReserveCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await topUpFromAccountAddresses(
+            identityId: identityId,
+            accountIndex: accountIndex,
+            amountCredits: amountCredits,
+            feeReserveCredits: feeReserveCredits,
+            signer: signer,
+            storage: storage,
+            waitEvidence: .keepWalletWrite,
+            call: Self.accountAddressTopUpExport
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    /// Signature of the export `topUpIdentityFromAccountAddresses` bridges,
+    /// the last argument being `wait_result_json_out`.
     typealias AccountAddressTopUpCall = @Sendable (
         Handle,
         UnsafePointer<IdentityIdBytes>?,
@@ -66,21 +92,28 @@ extension ManagedPlatformWallet {
         UInt64,
         OpaquePointer?,
         UnsafeMutablePointer<MnemonicResolverHandle>?,
-        UnsafeMutablePointer<UInt64>?
+        UnsafeMutablePointer<UInt64>?,
+        UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
     ) -> PlatformWalletFFIResult
 
-    /// Marshalling of `topUpIdentityFromAccountAddresses`; `call` is the
-    /// export to hand the marshalled arguments to. `internal` so tests can
-    /// observe the marshalling.
-    func topUpFromAccountAddresses(
+    /// The export both forms bridge: its `_with_wait_result` form, which a
+    /// null `wait_result_json_out` turns into the plain form.
+    static let accountAddressTopUpExport: AccountAddressTopUpCall =
+        platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver_with_wait_result
+
+    /// Marshalling of `topUpIdentityFromAccountAddresses` and its
+    /// `...WithWaitResult` form; `call` is the export to hand the marshalled
+    /// arguments to. `internal` so tests can observe the marshalling.
+    func topUpFromAccountAddresses<Evidence>(
         identityId: Data,
         accountIndex: UInt32,
         amountCredits: UInt64,
         feeReserveCredits: UInt64,
         signer: KeychainSigner,
         storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>,
         call: @escaping AccountAddressTopUpCall
-    ) async throws -> UInt64 {
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "identityId must be 32 bytes, got \(identityId.count)"
@@ -89,7 +122,8 @@ extension ManagedPlatformWallet {
         let resolver = MnemonicResolver(storage: storage)
         let handle = self.handle
 
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt64, evidence: Evidence) in
             var idTuple: IdentityIdBytes = (
                 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0,
@@ -104,17 +138,16 @@ extension ManagedPlatformWallet {
             // Rust calls back into the signer and the resolver, which their
             // handles do not retain, and the wallet's `deinit` destroys
             // `handle`: all three are pinned across the synchronous call.
-            let result = withExtendedLifetime((self, signer, resolver)) {
-                withUnsafePointer(to: &idTuple) { idPtr in
-                    call(
-                        handle, idPtr, accountIndex, amountCredits, feeReserveCredits,
-                        signer.handle, resolver.handle, &newBalance
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, resolver)) {
+                    withUnsafePointer(to: &idTuple) { idPtr in
+                        call(
+                            handle, idPtr, accountIndex, amountCredits, feeReserveCredits,
+                            signer.handle, resolver.handle, &newBalance, waitResultOut
+                        )
+                    }
                 }
-            }
-
-            try result.check()
-            return newBalance
+            }, value: { newBalance })
         }.value
     }
 }
