@@ -864,10 +864,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Read [identityId]'s DashPay payment history as a JSON array string
      * (empty array when none). Local read over a managed-identity
-     * snapshot — no network I/O. This getter is the ONLY durable source
-     * of payment rows: `PlatformWalletManager.refreshDashPayPayments`
-     * upserts its result into Room (the recurring sweep reconciles
-     * payments in-memory without persisting). Returns null when the
+     * snapshot — no network I/O. For display: the rows in Room are Rust's to
+     * write (`PlatformWalletManager.refreshDashPayPayments` has it store them
+     * again). Returns null when the
      * identity isn't managed by this wallet.
      * ← Swift `ManagedIdentity.getDashPayPayments()`.
      */

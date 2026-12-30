@@ -10,14 +10,12 @@ import java.util.Date
  * entry, a mirror of one entry in the Rust-side `dashpay_payments` map on
  * a `ManagedIdentity`, one row per `(network, owner, txid)` triple.
  *
- * Unlike the contact-request rows this entity is **not** populated by the
- * persister callback — the Rust persister doesn't project payment
- * history. Rows are refreshed on demand from the
- * `managed_identity_get_dashpay_payments` FFI getter via
- * `PlatformWalletManager.refreshDashPayPayments`, which upserts here so
- * the UI can observe payments reactively. That refresh is the ONLY path
- * by which payment rows become durable; the recurring DashPay sweep
- * reconciles payments in-memory without persisting them.
+ * Rust writes every row, through
+ * `NativePersistenceBridge.onPersistDashpayPayment`: when a payment changes,
+ * and the whole history again for
+ * `PlatformWalletManager.refreshDashPayPayments`. So a write is always in
+ * order with the chain forks that take a confirmation back. Do not upsert a
+ * status read from the wallet here.
  *
  * The source `PaymentEntry` carries no timestamp field (history is keyed
  * by txid, no wall-clock time recorded), so none is persisted —

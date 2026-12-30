@@ -861,43 +861,38 @@ pub enum StateError {
     DocumentReferencesTooManyContractsError(DocumentReferencesTooManyContractsError),
 
     // A contract's fee shares declaration (`config.feeShares`) allocating shares to an
-    // identity that does not exist. No protocol version selects fee shares yet.
+    // identity that does not exist. From protocol version 16.
     #[error(transparent)]
     ContractFeeShareIdentityNotFoundError(ContractFeeShareIdentityNotFoundError),
 
     // A fee share transition (the `share` kind of a batch) on a contract that declares no fee
-    // shares. No protocol version selects fee shares yet.
+    // shares. From protocol version 16.
     #[error(transparent)]
     ContractFeeSharesNotDeclaredError(ContractFeeSharesNotDeclaredError),
 
-    // A fee share transition moving more shares than the signer holds. No protocol version
-    // selects fee shares yet.
+    // A fee share transition moving more shares than the signer holds. From protocol version 16.
     #[error(transparent)]
     FeeShareHoldingInsufficientError(FeeShareHoldingInsufficientError),
 
-    // A fee share transition before the time the contract locks every share until. No protocol
-    // version selects fee shares yet.
+    // A fee share transition before the time the contract locks every share until. From protocol version 16.
     #[error(transparent)]
     ContractFeeSharesLockedError(ContractFeeSharesLockedError),
 
     // A fee share transition moving shares the release rule of the signer's original
-    // allocation still locks. No protocol version selects fee shares yet.
+    // allocation still locks. From protocol version 16.
     #[error(transparent)]
     FeeSharesNotReleasedError(FeeSharesNotReleasedError),
 
     // A fee share transition naming an offer that does not exist: a purchase from an identity
-    // that offers nothing, or the withdrawal of an offer the signer does not have. No protocol
-    // version selects fee shares yet.
+    // that offers nothing, or the withdrawal of an offer the signer does not have. From protocol version 16.
     #[error(transparent)]
     FeeShareOfferNotFoundError(FeeShareOfferNotFoundError),
 
-    // A purchase of more fee shares than the seller offers. No protocol version selects fee
-    // shares yet.
+    // A purchase of more fee shares than the seller offers. From protocol version 16.
     #[error(transparent)]
     FeeShareOfferInsufficientError(FeeShareOfferInsufficientError),
 
-    // A purchase of fee shares agreeing to less than the shares cost at the seller's price. No
-    // protocol version selects fee shares yet.
+    // A purchase of fee shares agreeing to less than the shares cost at the seller's price. From protocol version 16.
     #[error(transparent)]
     FeeSharePurchasePriceTooLowError(FeeSharePurchasePriceTooLowError),
 

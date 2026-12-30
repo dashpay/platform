@@ -2,7 +2,6 @@ use super::v16::PLATFORM_V16;
 use super::v17::PLATFORM_V17;
 use super::PlatformVersion;
 
-pub mod v10_test;
 pub mod v2_test;
 pub mod v3_test;
 pub mod v4_test;

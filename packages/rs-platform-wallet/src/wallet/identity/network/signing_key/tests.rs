@@ -886,8 +886,8 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     let signer = available(&[]);
     let identity_wallet = wallet.identity();
     let errors = [
-        identity_wallet
-            .transfer_credits_with_external_signer(&holder_id, &identifier(2), 1, &signer, None)
+        wallet
+            .transfer_identity_credits(&holder_id, &identifier(2), 1, &signer, None)
             .await
             .unwrap_err(),
         identity_wallet
@@ -1050,11 +1050,13 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .identity()
-        .transfer_credits_with_external_signer(&owner, &other, 1_000, &signer, None)
+        .transfer_identity_credits(&owner, &other, 100_000, &signer, None)
         .await
         .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer", error));
+    // A pending operation, as a withdrawal is: the broadcast the mock does not answer may
+    // have been delivered, so it goes on to wait for the result and reports it unconfirmed.
+    assert_eq!(signer.asked(), [3, 4], "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
@@ -1076,8 +1078,6 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         .withdraw_identity_credits(&owner, 30_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
-    // A withdrawal is a pending operation: the broadcast the mock does not answer may
-    // have been delivered, so it goes on to wait for the result and reports it unconfirmed.
     assert_eq!(signer.asked(), [3, 4], "{error:?}");
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 

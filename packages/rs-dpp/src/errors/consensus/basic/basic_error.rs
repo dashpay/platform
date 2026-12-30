@@ -988,32 +988,29 @@ pub enum BasicError {
     IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
 
     // A contract's fee shares declaration (`config.feeShares`) breaking one of its pure-data
-    // rules. No protocol version selects fee shares yet.
+    // rules. From protocol version 16.
     #[error(transparent)]
     InvalidContractFeeSharesError(InvalidContractFeeSharesError),
 
     // A fee share transition (the `share` kind of a batch) naming no shares or more than a
-    // contract can have. No protocol version selects fee shares yet.
+    // contract can have. From protocol version 16.
     #[error(transparent)]
     InvalidFeeShareAmountError(InvalidFeeShareAmountError),
 
-    // A transfer of fee shares to the identity that signs it. No protocol version selects fee
-    // shares yet.
+    // A transfer of fee shares to the identity that signs it. From protocol version 16.
     #[error(transparent)]
     FeeShareTransferToOurselfError(FeeShareTransferToOurselfError),
 
     // An offer of fee shares for sale at no credits a share, or costing as a whole more
-    // credits than there are. No protocol version selects fee shares yet.
+    // credits than there are. From protocol version 16.
     #[error(transparent)]
     InvalidFeeSharePriceError(InvalidFeeSharePriceError),
 
-    // A purchase of fee shares agreeing to a price no offer could ask for. No protocol version
-    // selects fee shares yet.
+    // A purchase of fee shares agreeing to a price no offer could ask for. From protocol version 16.
     #[error(transparent)]
     InvalidFeeShareAgreedPriceError(InvalidFeeShareAgreedPriceError),
 
-    // A purchase of fee shares from the identity that signs it. No protocol version selects
-    // fee shares yet.
+    // A purchase of fee shares from the identity that signs it. From protocol version 16.
     #[error(transparent)]
     FeeSharePurchaseFromOurselfError(FeeSharePurchaseFromOurselfError),
 

@@ -403,7 +403,8 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///
     /// - `None` (protocol version 15 and below): the kind does not exist.
     /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
-    ///   contract tables' `validate_fee_shares` is `None`, which is every protocol version.
+    ///   contract tables' `validate_fee_shares` is `None`, which no protocol version from 16
+    ///   is.
     pub share_transfer_transition_structure_validation: OptionalFeatureVersion,
     /// Versions the state rules of a transfer of fee shares, which run while its action is
     /// built, and the reads they make: the signer's holding, the credits of the owner pot,
@@ -422,7 +423,8 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///
     /// - `None` (protocol version 15 and below): the kind does not exist.
     /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
-    ///   contract tables' `validate_fee_shares` is `None`, which is every protocol version.
+    ///   contract tables' `validate_fee_shares` is `None`, which no protocol version from 16
+    ///   is.
     pub share_set_price_transition_structure_validation: OptionalFeatureVersion,
     /// Versions the state rules of an offer of fee shares for sale, which run while its
     /// action is built, and the reads they make: the signer's holding for an offer, the
@@ -439,7 +441,8 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///
     /// - `None` (protocol version 15 and below): the kind does not exist.
     /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
-    ///   contract tables' `validate_fee_shares` is `None`, which is every protocol version.
+    ///   contract tables' `validate_fee_shares` is `None`, which no protocol version from 16
+    ///   is.
     pub share_purchase_transition_structure_validation: OptionalFeatureVersion,
     /// Versions the state rules of a purchase of fee shares, which run while its action is
     /// built, and the reads they make: the seller's offer and holding, the credits of the

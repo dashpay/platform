@@ -95,8 +95,8 @@ pub enum BatchedTransition {
     #[display("TokenTransition({})", "_0")]
     Token(TokenTransition),
     // A fee share transition (`config.feeShares`). Appended last, so the encoding of a
-    // document or token item does not move. No protocol version selects fee shares yet: a batch
-    // carrying one is refused as not active when it is decoded
+    // document or token item does not move. Fee shares exist from protocol version 16: before
+    // it a batch carrying one is refused as not active when it is decoded
     // (`StateTransition::check_active_version`).
     #[display("ShareTransition({})", "_0")]
     Share(ShareTransition),

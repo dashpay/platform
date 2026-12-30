@@ -134,17 +134,16 @@ use crate::version::drive_versions::{
 /// * **Removing nothing from a balance** (protocol v16 note 60): `remove_from_identity_balance`
 ///   1 estimates a removal of 0 credits as one of 1 credit, where generation 0 failed to
 ///   estimate a removal it applies. Applying, and every other amount, is as in generation 0.
-/// * **Fee share holdings** (not active): `contract.insert` `insert_contract` 4 is generation 3,
+/// * **Fee share holdings**: `contract.insert` `insert_contract` 4 is generation 3,
 ///   and a contract whose config declares fee shares (`config.feeShares`) also gets its fee
 ///   shares tree, under key `80` of its other tree: one holding per allocation, an empty tree
 ///   for offers and what the shareholders were paid out, 0. `update_contract` 4 creates the
 ///   same for the update that adds fee shares to a contract that had none. The `fee_shares`
 ///   methods, `None` in every earlier table, are `Some(0)`: they create that tree and read a
-///   holding and what was paid out. No protocol version admits a contract declaring fee shares
-///   (the contract tables' `validate_fee_shares` is `None`), so on a network `insert_contract`
-///   4 writes what generation 3 writes, `update_contract` 4 what it wrote without this, and
-///   nothing reaches the `fee_shares` methods.
-/// * **The claim of a fee share holding** (not active): four more `fee_shares` methods are
+///   holding and what was paid out. For a contract that declares no fee shares
+///   `insert_contract` 4 writes what generation 3 writes, `update_contract` 4 what it wrote
+///   without this, and nothing reaches the `fee_shares` methods.
+/// * **The claim of a fee share holding**: four more `fee_shares` methods are
 ///   `Some(0)`, `None` in every earlier table: `fetch_contract_fee_pot_credits` reads a pot
 ///   without its last claim, `set_contract_fee_share_holding` and
 ///   `remove_contract_fee_share_holding` write and remove a holding, and
@@ -153,15 +152,13 @@ use crate::version::drive_versions::{
 ///   them for the claim of a holding, and `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
 ///   `verify_contract_fee_share_holding` `Some(0)` verifies a holding on its own.
 ///   What was paid out is stored in 16 bytes and a holding in 28 (its settled index in 16):
-///   both count the pot's whole life. No contract declaring fee shares is admitted, so nothing
-///   reaches any of them on a network.
+///   both count the pot's whole life.
 /// * **The fee share queries**: three more `fee_shares` methods are `Some(0)`, `None` in every
 ///   earlier table: `prove_contract_fee_share_holding_state` proves one identity's holding with
 ///   the owner pot and what was paid out of it, and `fetch_contract_fee_share_holders` and
 ///   `prove_contract_fee_share_holders` read and prove one page of a contract's holders. Block
-///   execution calls none of them. On a network they answer that a contract declares no fee
-///   shares.
-/// * **The sale of fee shares** (not active): four more `fee_shares` methods are `Some(0)`,
+///   execution calls none of them.
+/// * **The sale of fee shares**: four more `fee_shares` methods are `Some(0)`,
 ///   `None` in every earlier table: `fetch_contract_fee_share_offer`,
 ///   `set_contract_fee_share_offer` and `remove_contract_fee_share_offer` read, write and
 ///   remove one identity's offer of shares for sale, an item of 12 bytes (the shares in 4,
@@ -170,8 +167,7 @@ use crate::version::drive_versions::{
 ///   an estimate. `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`'s `share_set_price_transition`
 ///   and `share_purchase_transition` build them, and its `share_transfer_transition` for the
 ///   offer a transfer lowers. `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
-///   `verify_contract_fee_share_offer` `Some(0)` verifies an offer on its own. No contract
-///   declaring fee shares is admitted, so nothing reaches any of them on a network.
+///   `verify_contract_fee_share_offer` `Some(0)` verifies an offer on its own.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -205,22 +201,22 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
             insert: DriveContractInsertMethodVersions {
-                insert_contract: 4, // changed in v11: a contract that declares fee shares gets its fee shares tree; no protocol version admits such a contract yet
+                insert_contract: 4, // changed in v11: a contract that declares fee shares gets its fee shares tree
                 ..DRIVE_VERSION_V10.methods.contract.insert
             },
             fee_shares: DriveContractFeeShareMethodVersions {
-                insert_contract_fee_shares: Some(0), // changed in v11: the fee shares tree of a contract that declares fee shares, which no protocol version admits yet
+                insert_contract_fee_shares: Some(0), // changed in v11: the fee shares tree of a contract that declares fee shares
                 fetch_contract_fee_share_holding: Some(0),
                 fetch_contract_fee_shares_paid_out: Some(0),
                 add_estimation_costs_for_contract_fee_shares: Some(0),
-                fetch_contract_fee_pot_credits: Some(0), // changed in v11: the claim of a fee share holding, which no protocol version admits yet
+                fetch_contract_fee_pot_credits: Some(0), // changed in v11: the claim of a fee share holding
                 set_contract_fee_share_holding: Some(0),
                 remove_contract_fee_share_holding: Some(0),
                 add_to_contract_fee_shares_paid_out: Some(0),
                 prove_contract_fee_share_holding_state: Some(0),
                 fetch_contract_fee_share_holders: Some(0),
                 prove_contract_fee_share_holders: Some(0),
-                fetch_contract_fee_share_offer: Some(0), // changed in v11: the sale of fee shares, which no protocol version admits yet
+                fetch_contract_fee_share_offer: Some(0), // changed in v11: the sale of fee shares
                 set_contract_fee_share_offer: Some(0),
                 remove_contract_fee_share_offer: Some(0),
                 add_estimation_costs_for_contract_fee_share_offers: Some(0),

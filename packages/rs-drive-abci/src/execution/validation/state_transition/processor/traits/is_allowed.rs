@@ -119,11 +119,11 @@ impl StateTransitionIsAllowedValidationV0 for StateTransition {
         match self {
             StateTransition::Batch(st) => {
                 // A fee share item (the `share` kind of batched transition) is active only
-                // where the version tables select fee shares (`validate_fee_shares`), which no
-                // protocol version does yet. Decoding refuses such a batch first
-                // (`StateTransition::check_active_version`), on every protocol version, so no
-                // batch a network takes reaches this: it is the same answer for a batch that
-                // did not come through the decoder.
+                // where the version tables select fee shares (`validate_fee_shares`), which is
+                // from protocol version 16. Decoding refuses such a batch first
+                // (`StateTransition::check_active_version`), on every protocol version up to
+                // 15, so no batch a network takes reaches this: it is the same answer for a
+                // batch that did not come through the decoder.
                 if !ContractFeeShares::is_active_at(platform_version)
                     && st
                         .transitions_iter()

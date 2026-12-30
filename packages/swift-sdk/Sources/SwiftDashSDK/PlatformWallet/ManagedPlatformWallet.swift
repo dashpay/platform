@@ -5112,6 +5112,17 @@ extension ManagedPlatformWallet {
     /// Architecturally aligned with `registerDpnsName(...signer:)` —
     /// no signing happens via the wallet's own seed Rust-side, so
     /// watch-only wallets work end-to-end on this path.
+    ///
+    /// The transfer is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`), as a
+    /// withdrawal is (`withdrawCredits`). While its outcome is not known, a
+    /// second transfer of the same sender, whoever it is to, throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier transfer of this
+    /// sender turned out to have executed; calling again transfers again.
+    /// After an error whose `payment` class is `.maybeSent`, a node's own
+    /// refusal included, do not transfer again until the operation is
+    /// resolved or the user gives up on it.
     public func transferCredits(
         fromIdentityId: Identifier,
         toIdentityId: Identifier,

@@ -1476,7 +1476,8 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
         platform_version,
     )?);
     // Reserves nothing for a batch without a fee share item, which is every batch a network
-    // takes: decoding refuses one carrying such an item as not active on every protocol version
+    // takes on protocol versions up to 15: decoding refuses one carrying such an item as not
+    // active there
     reserved.extend(share_transition_reservation(action, platform_version)?);
     Ok(reserved)
 }

@@ -551,9 +551,11 @@ impl DriveOperation<'_> {
     /// more than once is refused ([`Self::refuse_repeated_fee_share_holding_writes`]).
     ///
     /// Both are inert on every protocol version up to 15, which this merge also runs on: the
-    /// fee shares operations are built only by generation 1 of the contract fee claim's
-    /// conversion, which protocol version 16 alone selects, so no batch of an earlier version
-    /// carries one and each of its batches is merged exactly as before.
+    /// fee shares operations are built only by generations protocol version 16 alone selects
+    /// (generation 1 of the contract fee claim's conversion, the conversions of the fee share
+    /// items of a batch, and the contract insert and update that store a declaration), so no
+    /// batch of an earlier version carries one and each of its batches is merged exactly as
+    /// before.
     pub fn merge_balance_writes(operations: Vec<Self>) -> Result<Vec<Self>, Error> {
         Self::refuse_repeated_fee_share_holding_writes(&operations)?;
         // Most batches make at most one such write: nothing to merge, and no map to build.
