@@ -17,7 +17,10 @@ use tokio_util::sync::CancellationToken;
 pub const COMMAND: &str = "compile-contract-module";
 
 /// Bytes of address space the process gets. The limits of admission keep it far below that.
-#[cfg(unix)]
+///
+/// Not on macOS: a process there starts with more address space reserved than this, and
+/// `setrlimit` refuses a limit below that with `EINVAL`, so the compiler would never start.
+#[cfg(all(unix, not(target_os = "macos")))]
 const ADDRESS_SPACE_BYTES: u64 = 8 << 30;
 
 /// How long a module may take. The limits of admission are about a tenth of that.
@@ -92,6 +95,7 @@ impl CompilerProcess {
 pub fn run(directory: &Path) -> Result<(), String> {
     #[cfg(unix)]
     for (resource, limit) in [
+        #[cfg(not(target_os = "macos"))]
         (Resource::RLIMIT_AS, ADDRESS_SPACE_BYTES),
         (Resource::RLIMIT_CORE, 0),
     ] {

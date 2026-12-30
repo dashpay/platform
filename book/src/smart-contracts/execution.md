@@ -32,9 +32,9 @@ The build tools and the tests use the same crate, so they refuse what a validato
 A node compiles the modules of a version in the background once the block that deployed it is
 committed, and the evonodes' [readiness votes](network-control.md#readiness) say that it has: a
 version cannot become active before. Versions that can be called come first, then those that activate
-soonest. The compiler runs in a process of its own, with a limit on its memory and its time, so a
-module that breaks it does not stop the node. What failed to compile is tried again ten minutes
-later.
+soonest. The compiler runs in a process of its own, with a limit on its memory (but not on macOS,
+which refuses one) and its time, so a module that breaks it does not stop the node. What failed to
+compile is tried again ten minutes later.
 
 The node keeps the machine code in `compiled_contracts` beside its database. When it starts, it
 compiles what it has no usable machine code for, for example because it was updated with a new engine,
