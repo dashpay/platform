@@ -246,9 +246,9 @@ fun PostQuantumAddressesScreen(walletIdHex: String, navController: NavHostContro
                 // under way as a caption.
                 PostQuantumSearchText.missingCreditsWarning(search)?.let { warning ->
                     if (search is P2pqkhSearch.Ended || search is P2pqkhSearch.Failed) {
-                        ErrorText(warning, "pqAddresses.search.incomplete")
+                        ErrorText(warning, "pqAddresses.search.hint")
                     } else {
-                        Caption(warning, Modifier.testTag("pqAddresses.search.incomplete"))
+                        Caption(warning, Modifier.testTag("pqAddresses.search.hint"))
                     }
                 }
                 // No warning: nothing can be missing, as on a network that

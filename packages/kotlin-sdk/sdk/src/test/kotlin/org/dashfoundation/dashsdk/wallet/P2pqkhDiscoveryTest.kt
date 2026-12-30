@@ -1,11 +1,15 @@
 package org.dashfoundation.dashsdk.wallet
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -16,7 +20,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The search for a wallet's P2PQKH addresses as Kotlin reads and ends it:
@@ -25,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * the manager closes. Real dispatchers for the stop: it runs on another
  * thread than the blocked search.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class P2pqkhDiscoveryTest {
 
@@ -117,7 +124,9 @@ class P2pqkhDiscoveryTest {
         for (raw in listOf(7, 8, 255, -1, Int.MAX_VALUE, Int.MIN_VALUE)) {
             assertFalse(P2pqkhDiscoveryEnd.isKnownRaw(raw))
             assertEquals(P2pqkhDiscoveryEnd.NOT_ENDED, P2pqkhDiscoveryEnd.fromRaw(raw))
-            assertFalse(P2pqkhCodec.discovery("""{"end":$raw,"derived":0,"passes":0}""").isComplete)
+            val discovery = P2pqkhCodec.discovery("""{"end":$raw,"derived":0,"passes":0,"showsEveryCredit":true}""")
+            assertFalse(discovery.isComplete)
+            assertFalse("an end Kotlin cannot read vouches for no balance", discovery.showsEveryCredit)
         }
         // A number past an Int, as a u32 can be.
         assertFalse(P2pqkhCodec.discovery("""{"end":4294967297,"derived":0,"passes":0}""").isComplete)
@@ -200,18 +209,37 @@ class P2pqkhDiscoveryTest {
         assertEquals(1, stops.get())
     }
 
+    /**
+     * One thread, and the search blocks it: the stop must not wait for a
+     * thread of the search's dispatcher.
+     */
+    @Test
+    fun shouldStopASearchWhoseDispatcherHasNoFreeThread() = runBlocking {
+        val started = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val search = async(Dispatchers.IO.limitedParallelism(1)) {
+            stoppingWhenCancelled(stop = { stopped.countDown() }) {
+                started.countDown()
+                sawStop.set(stopped.await(10, TimeUnit.SECONDS))
+            }
+        }
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        search.cancel()
+        withTimeout(20_000) { search.join() }
+        assertTrue("the search saw the stop while it held the only thread", sawStop.get())
+    }
+
+    private val sawStop = AtomicBoolean(false)
+
     @Test
     fun shouldStopEveryRunningSearchWhenTheManagerCloses() {
         val running = RunningP2pqkhDiscoveries()
         val first = AtomicInteger()
         val second = AtomicInteger()
         val finished = AtomicInteger()
-        val firstStop = Runnable { first.incrementAndGet() }
-        val finishedStop = Runnable { finished.incrementAndGet() }
-        running.add(firstStop)
-        running.add(Runnable { second.incrementAndGet() })
-        running.add(finishedStop)
-        running.remove(finishedStop)
+        running.add("aa") { first.incrementAndGet() }
+        running.add("bb") { second.incrementAndGet() }
+        running.remove(running.add("cc") { finished.incrementAndGet() })
         assertEquals(0, first.get() + second.get())
 
         running.stopAll()
@@ -226,7 +254,7 @@ class P2pqkhDiscoveryTest {
         val running = RunningP2pqkhDiscoveries()
         running.stopAll()
         val late = AtomicInteger()
-        running.add(Runnable { late.incrementAndGet() })
+        running.add("aa") { late.incrementAndGet() }
         assertEquals(1, late.get())
     }
 
@@ -234,9 +262,47 @@ class P2pqkhDiscoveryTest {
     fun shouldKeepStoppingTheOtherSearchesWhenOneStopFails() {
         val running = RunningP2pqkhDiscoveries()
         val reached = AtomicInteger()
-        running.add(Runnable { error("the stop was freed") })
-        running.add(Runnable { reached.incrementAndGet() })
+        running.add("aa") { error("the stop was freed") }
+        running.add("bb") { reached.incrementAndGet() }
         running.stopAll()
         assertEquals(1, reached.get())
+    }
+
+    /** Removing a wallet ends its search, waits for it, and leaves the other wallets' alone. */
+    @Test
+    fun shouldRemoveAWalletOnlyOnceItsStoppedSearchReturned() = runTest {
+        val running = RunningP2pqkhDiscoveries()
+        val events = mutableListOf<String>()
+        val search = running.add("aa") { events += "stop aa" }
+        running.add("bb") { events += "stop bb" }
+
+        val removal = launch {
+            running.withNoneOf("aa", 30.seconds) {
+                running.add("aa") { events += "stop a late aa" }
+                events += "removed"
+            }
+        }
+        runCurrent()
+        assertEquals(listOf("stop aa"), events)
+
+        running.remove(search)
+        removal.join()
+        assertEquals(listOf("stop aa", "stop a late aa", "removed"), events)
+        assertEquals("nothing waited for the limit", 0L, testScheduler.currentTime)
+
+        // The same wallet restored later is searched as any other.
+        running.add("aa") { events += "stop a restored aa" }
+        assertFalse("stop a restored aa" in events)
+    }
+
+    /** A search in a slow balance pass does not keep a wallet from being deleted. */
+    @Test
+    fun shouldRemoveAWalletWhoseSearchDoesNotReturnInTime() = runTest {
+        val running = RunningP2pqkhDiscoveries()
+        running.add("aa") {}
+        var removed = false
+        running.withNoneOf("aa", 30.seconds) { removed = true }
+        assertTrue(removed)
+        assertEquals(30_000L, testScheduler.currentTime)
     }
 }

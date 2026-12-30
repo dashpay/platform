@@ -173,4 +173,53 @@ class P2pqkhDiscoveryCoordinatorTest {
         assertTrue(fixture.calls.last().cancelled)
         assertTrue(fixture.coordinator.searches.value.isEmpty())
     }
+
+    @Test
+    fun shouldRunNoSearchInTheBackgroundAndGoOnWhenTheAppReturns() = runTest {
+        val fixture = Fixture(this)
+        fixture.coordinator.searchLoadedWallets("testnet", setOf(walletA, walletB))
+        runCurrent()
+
+        fixture.coordinator.setInBackground(true)
+        runCurrent()
+        assertTrue(fixture.calls[0].cancelled)
+        assertEquals("the one that waited does not start", 1, fixture.calls.size)
+
+        // A wallet that loads meanwhile waits too, and asking again starts nothing.
+        val walletC = "cc".repeat(32)
+        fixture.coordinator.searchLoadedWallets("testnet", setOf(walletA, walletB, walletC))
+        fixture.coordinator.searchAgain("testnet", walletA)
+        runCurrent()
+        assertEquals(1, fixture.calls.size)
+        assertEquals(P2pqkhSearch.Running, fixture.state(walletC))
+
+        fixture.coordinator.setInBackground(false)
+        repeat(3) {
+            runCurrent()
+            fixture.calls.last().answer.complete(complete)
+        }
+        runCurrent()
+        assertEquals(listOf(walletA, walletB, walletC), fixture.calls.drop(1).map { it.walletIdHex }.sorted())
+        assertEquals(P2pqkhSearch.Ended(complete), fixture.state(walletA))
+        assertEquals(P2pqkhSearch.Ended(complete), fixture.state(walletC))
+
+        // A finished search is not repeated by the next trip to the background.
+        fixture.coordinator.setInBackground(true)
+        fixture.coordinator.setInBackground(false)
+        runCurrent()
+        assertEquals(4, fixture.calls.size)
+    }
+
+    @Test
+    fun shouldForgetAWalletRemovedWhileTheAppIsInTheBackground() = runTest {
+        val fixture = Fixture(this)
+        fixture.coordinator.searchLoadedWallets("testnet", setOf(walletA))
+        runCurrent()
+        fixture.coordinator.setInBackground(true)
+        fixture.coordinator.searchLoadedWallets("testnet", emptySet())
+        fixture.coordinator.setInBackground(false)
+        runCurrent()
+        assertEquals(1, fixture.calls.size)
+        assertTrue(fixture.coordinator.searches.value.isEmpty())
+    }
 }

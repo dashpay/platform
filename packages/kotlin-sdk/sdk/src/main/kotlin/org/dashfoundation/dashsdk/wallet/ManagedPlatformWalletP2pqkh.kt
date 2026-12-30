@@ -184,22 +184,23 @@ internal object P2pqkhCodec {
      * `{"end","derived","passes","showsEveryCredit"}`. `showsEveryCredit` is
      * true only for a JSON `true`: missing, null or of another type it reads
      * as false, so a balance is never shown as whole on a field that could
-     * not be read.
+     * not be read. Nor is it true beside an end Kotlin does not know.
      */
     fun discovery(json: String): P2pqkhDiscovery {
         val value = JSONObject(json)
         // Read as a Long: narrowing a number past an Int could land on a
         // known end, and an end Kotlin does not know must not read as one.
-        val end = value.getLong("end")
+        val raw = value.getLong("end")
+        val end = if (raw == raw.toInt().toLong()) {
+            P2pqkhDiscoveryEnd.fromRaw(raw.toInt())
+        } else {
+            P2pqkhDiscoveryEnd.NOT_ENDED
+        }
         return P2pqkhDiscovery(
-            end = if (end == end.toInt().toLong()) {
-                P2pqkhDiscoveryEnd.fromRaw(end.toInt())
-            } else {
-                P2pqkhDiscoveryEnd.NOT_ENDED
-            },
+            end = end,
             derived = value.getLong("derived"),
             passes = value.getInt("passes"),
-            showsEveryCredit = value.opt("showsEveryCredit") == true,
+            showsEveryCredit = value.opt("showsEveryCredit") == true && end != P2pqkhDiscoveryEnd.NOT_ENDED,
         )
     }
 

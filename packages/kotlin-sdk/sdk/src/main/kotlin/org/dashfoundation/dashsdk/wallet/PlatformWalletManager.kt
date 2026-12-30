@@ -376,7 +376,8 @@ class PlatformWalletManager(
     /**
      * The searches for P2PQKH addresses ([discoverP2pqkhAddresses]) running
      * under [teardownGate]. [closeSuspending] stops them before it waits on
-     * the gate: a search left alone runs for several network round trips.
+     * the gate, and [removeWallet] those of its wallet: a search left alone
+     * runs for several network round trips.
      */
     internal val runningP2pqkhDiscoveries = RunningP2pqkhDiscoveries()
 
@@ -1720,6 +1721,12 @@ class PlatformWalletManager(
      * A wallet with no stored row is not refused, so the retry of an
      * interrupted removal still succeeds.
      *
+     * Before step 1 a running search for the wallet's P2PQKH addresses
+     * ([discoverP2pqkhAddresses]) is stopped and waited for, half a minute at
+     * most, so its copy of the seed is gone before the phrase is. Rust writes
+     * nothing for an unregistered wallet, so one that takes longer leaves no
+     * rows behind.
+     *
      * The body is [removeWalletFromDevice]; steps 1 and 2 are its
      * `unregister`.
      *
@@ -1733,6 +1740,14 @@ class PlatformWalletManager(
             "walletId must be 32 bytes, got ${walletId.size}"
         }
 
+        // A search for the wallet's P2PQKH addresses may hold its seed.
+        runningP2pqkhDiscoveries.withNoneOf(walletId.toHex(), P2PQKH_DISCOVERY_REMOVAL_WAIT) {
+            unregisterAndWipe(walletId)
+        }
+    }
+
+    /** Steps 1 to 4 of [removeWallet]. */
+    private suspend fun unregisterAndWipe(walletId: ByteArray) {
         removeWalletFromDevice(walletId, network, persistenceHandler, database, walletStorage) {
             // 1. Unregister in the Rust manager. Native calls are forbidden
             //    inside the exclusion section — see the KDoc.

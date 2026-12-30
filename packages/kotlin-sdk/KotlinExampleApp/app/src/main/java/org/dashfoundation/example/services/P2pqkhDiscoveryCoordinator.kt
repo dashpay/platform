@@ -18,7 +18,7 @@ import org.dashfoundation.example.util.hexToBytes
 
 /** What the app knows of the search for one wallet's post-quantum Platform addresses. */
 sealed interface P2pqkhSearch {
-    /** A search is running, or waiting for the one before it. */
+    /** A search is running, or waiting for the one before it or for the app to be on screen again. */
     data object Running : P2pqkhSearch
 
     /**
@@ -46,7 +46,8 @@ sealed interface P2pqkhSearch {
  * it and no screen holds a native handle. A search belongs to its manager
  * and its wallet: it is cancelled, which stops it in Rust, when another
  * manager takes over (a network switch) and when its wallet is no longer
- * loaded.
+ * loaded. While the app is in the background none runs, because a search may
+ * hold the wallet's seed ([setInBackground]).
  *
  * @param M the manager type; generic so unit tests run without the native
  *   library.
@@ -69,6 +70,12 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
     /** The last search started for each wallet. Guarded by [lock]. */
     private val jobs = HashMap<String, Job>()
 
+    /** Wallets to search once the app is on screen again. Guarded by [lock]. */
+    private val due = LinkedHashSet<String>()
+
+    /** Guarded by [lock]. */
+    private var inBackground = false
+
     /** One search at a time: each one's balance passes take the manager's turn. */
     private val turn = Mutex()
 
@@ -84,6 +91,7 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
         synchronized(lock) {
             adopt(manager)
             (jobs.keys - loaded).forEach { jobs.remove(it)?.cancel() }
+            due.retainAll(loaded)
             _searches.update { known -> known.filterKeys { it in loaded } }
             loaded.filter { it !in _searches.value }.sorted().forEach { start(manager, it) }
         }
@@ -97,8 +105,32 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
         val id = walletIdHex.lowercase()
         synchronized(lock) {
             adopt(manager)
-            if (jobs[id]?.isActive == true) return
+            if (jobs[id]?.isActive == true || id in due) return
             start(manager, id)
+        }
+    }
+
+    /**
+     * Stop the searches when the app leaves the screen, where they would keep
+     * a seed in memory, and start the ones that were stopped, or asked for
+     * meanwhile, when it returns.
+     */
+    fun setInBackground(background: Boolean) {
+        synchronized(lock) {
+            if (inBackground == background) return
+            inBackground = background
+            if (background) {
+                jobs.forEach { (id, job) ->
+                    if (job.isActive) {
+                        due.add(id)
+                        job.cancel()
+                    }
+                }
+            } else {
+                val waiting = due.toList()
+                due.clear()
+                manager?.let { current -> waiting.forEach { start(current, it) } }
+            }
         }
     }
 
@@ -107,12 +139,17 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
         if (manager === next) return
         jobs.values.forEach { it.cancel() }
         jobs.clear()
+        due.clear()
         _searches.value = emptyMap()
         manager = next
     }
 
     private fun start(manager: M, id: String) {
         _searches.update { it + (id to P2pqkhSearch.Running) }
+        if (inBackground) {
+            due.add(id)
+            return
+        }
         // Lazy, so the job is on record before its body can finish.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val outcome = try {

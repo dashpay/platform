@@ -1,14 +1,20 @@
 package org.dashfoundation.dashsdk.wallet
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.P2pqkhNative
+import org.dashfoundation.dashsdk.persistence.toHex
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 // The search for a wallet's own post-quantum (P2PQKH) Platform addresses:
 // one call in which Rust derives the addresses the wallet lacks, runs a
@@ -132,8 +138,14 @@ data class P2pqkhDiscovery(
 class P2pqkhDiscoveryStop : AutoCloseable {
     /** Held by [stop] and [close], so no stop is sent to a handle that was freed. */
     private val lock = Any()
-    private val handleRef = AtomicLong(mapNativeErrors { P2pqkhNative.discoveryStopCreate() })
+    private val handleRef = AtomicLong(0L)
+
+    /** Registered before the handle exists, so a registration that fails leaves no handle behind. */
     private val cleanable = NativeCleaner.register(this, Cleanup(handleRef))
+
+    init {
+        handleRef.set(mapNativeErrors { P2pqkhNative.discoveryStopCreate() })
+    }
 
     /** The native handle the search is handed. Throws once closed: 0 would mean a search nothing stops. */
     internal val nativeHandle: Long
@@ -167,37 +179,81 @@ class P2pqkhDiscoveryStop : AutoCloseable {
 }
 
 /**
- * The searches of one manager that are running, so that its teardown ends
- * them instead of waiting for each to finish: a search holds the manager's
- * teardown gate for several network round trips.
+ * The searches of one manager that are running, so that its teardown and the
+ * removal of a wallet end them instead of waiting for each to finish: a
+ * search holds the manager's teardown gate, and may hold the wallet's seed,
+ * for several network round trips.
  */
 internal class RunningP2pqkhDiscoveries {
-    private val stops = LinkedHashSet<Runnable>()
-    private var closed = false
+    /** One running search: the wallet it is for (lowercase id hex), and what stops it. */
+    class Running(val walletId: String, private val stop: () -> Unit) {
+        /** Completed once the search returned: Rust has wiped the seed by then. */
+        val returned = CompletableDeferred<Unit>()
 
-    /**
-     * Count [stop]'s search as running. One that starts after [stopAll] is
-     * stopped at once: Rust then ends it before its first step.
-     */
-    fun add(stop: Runnable) {
-        synchronized(this) {
-            stops.add(stop)
-            if (closed) runCatching { stop.run() }
+        fun stop() {
+            runCatching(stop)
         }
     }
 
-    fun remove(stop: Runnable) {
-        synchronized(this) { stops.remove(stop) }
+    private val running = LinkedHashSet<Running>()
+
+    /** How many removals of each wallet are under way. */
+    private val removing = HashMap<String, Int>()
+    private var closed = false
+
+    /**
+     * Count a search of [walletId] as running. One that starts after
+     * [stopAll], or while its wallet is being removed, is stopped at once:
+     * Rust then ends it before its first step.
+     */
+    fun add(walletId: String, stop: () -> Unit): Running = synchronized(this) {
+        val search = Running(walletId, stop)
+        running.add(search)
+        if (closed || walletId in removing) search.stop()
+        search
+    }
+
+    fun remove(search: Running) {
+        synchronized(this) { running.remove(search) }
+        search.returned.complete(Unit)
     }
 
     /** Stop every running search and each one that starts from now on. */
     fun stopAll() {
         synchronized(this) {
             closed = true
-            stops.forEach { runCatching { it.run() } }
+            running.forEach { it.stop() }
+        }
+    }
+
+    /**
+     * Run [body], the removal of the wallet [walletId], with its searches
+     * stopped, those that start meanwhile included. Waits up to [limit] for
+     * the running ones to return.
+     *
+     * The wait is for the seed, not for the stored rows: a search that is
+     * still in a slow balance pass after [limit] writes nothing for a wallet
+     * Rust has unregistered, so the removal then goes on without it.
+     */
+    suspend fun <T> withNoneOf(walletId: String, limit: Duration, body: suspend () -> T): T {
+        val stopped = synchronized(this) {
+            removing[walletId] = (removing[walletId] ?: 0) + 1
+            running.filter { it.walletId == walletId }.onEach { it.stop() }
+        }
+        try {
+            withTimeoutOrNull(limit) { stopped.forEach { it.returned.await() } }
+            return body()
+        } finally {
+            synchronized(this) {
+                val left = (removing[walletId] ?: 1) - 1
+                if (left > 0) removing[walletId] = left else removing.remove(walletId)
+            }
         }
     }
 }
+
+/** How long [PlatformWalletManager.removeWallet] waits for a stopped search: about one balance pass. */
+internal val P2PQKH_DISCOVERY_REMOVAL_WAIT = 30.seconds
 
 /**
  * [search]'s result, with [stop] called when the caller is cancelled while
@@ -205,14 +261,15 @@ internal class RunningP2pqkhDiscoveries {
  * is expected to return soon after [stop]; the cancellation is then thrown
  * in place of its result.
  *
- * Call it on a dispatcher with more than one thread: [search] blocks the
- * thread it runs on, and [stop] runs on another.
+ * [stop] runs on the thread that cancels, so it is sent also while every
+ * thread of the caller's dispatcher is busy. It must return at once.
  */
 internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T): T = coroutineScope {
     val returned = AtomicBoolean(false)
     // Undispatched, so the watcher is waiting before the search starts: a
-    // cancellation at any time after this line reaches `stop`.
-    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+    // cancellation at any time after this line reaches `stop`. Unconfined, so
+    // it needs no free thread of the dispatcher the search blocks.
+    val watcher = launch(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) {
         try {
             awaitCancellation()
         } finally {
@@ -248,10 +305,12 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  * Suspends until the search ends, which takes several network round trips
  * for every stretch of used addresses; the blocking call runs off the
  * caller's thread, under the manager's teardown gate. A second call for the
- * same wallet waits for the first. Three things end it early, each as
+ * same wallet waits for the first. Four things end it early, each as
  * [P2pqkhDiscoveryEnd.STOPPED]: [stop], made before this call; cancelling
- * the caller, which then gets the cancellation in place of a result; and
- * closing the manager. A balance pass under way is finished first.
+ * the caller, which then gets the cancellation in place of a result;
+ * removing the wallet ([PlatformWalletManager.removeWallet], which waits for
+ * the search); and closing the manager. A balance pass under way is finished
+ * first.
  * [PlatformWalletManager.resetPlatformAddressSyncState] and a shutdown of
  * the balance sync end it as [P2pqkhDiscoveryEnd.SYNC_CLOSED].
  *
@@ -267,8 +326,8 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  *
  * @param stop ends this search early; null for a search only cancellation
  *   and the manager's teardown end. It stays the caller's to close.
- *   Cancellation and teardown end the search through it, so it is used
- *   after either: make a new one for the next search.
+ *   Cancellation, removal and teardown end the search through it, so it is
+ *   used after any of them: make a new one for the next search.
  * @throws org.dashfoundation.dashsdk.errors.DashSdkError without reading the
  *   mnemonic when no wallet is registered under [walletId], on a manager that
  *   does not store P2PQKH addresses, and for a key type no such address may
@@ -289,8 +348,7 @@ suspend fun PlatformWalletManager.discoverP2pqkhAddresses(
     val active = stop ?: checkNotNull(owned)
     try {
         val stopHandle = active.nativeHandle
-        val signal = Runnable { active.stop() }
-        runningP2pqkhDiscoveries.add(signal)
+        val running = runningP2pqkhDiscoveries.add(walletId.toHex(), active::stop)
         try {
             stoppingWhenCancelled(stop = active::stop) {
                 P2pqkhCodec.discovery(
@@ -300,7 +358,7 @@ suspend fun PlatformWalletManager.discoverP2pqkhAddresses(
                 )
             }
         } finally {
-            runningP2pqkhDiscoveries.remove(signal)
+            runningP2pqkhDiscoveries.remove(running)
         }
     } finally {
         owned?.close()
