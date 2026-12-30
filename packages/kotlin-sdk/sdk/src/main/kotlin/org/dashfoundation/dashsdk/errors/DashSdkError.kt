@@ -1592,8 +1592,7 @@ sealed class DashSdkError(
          * signed or paid: the two identities are linked on chain already,
          * which a private request cannot undo. Not retryable as it is. Say
          * that the public request was delivered and let the user choose
-         * whether to send a private one too; the same call, made again, sends
-         * it.
+         * whether to send a private one too, with `ContactRequestIntent.AGAIN`.
          * ← Swift `PlatformWalletError.publicContactRequestAlreadyDelivered`.
          */
         class PublicContactRequestAlreadyDelivered(message: String, cause: Throwable? = null) :

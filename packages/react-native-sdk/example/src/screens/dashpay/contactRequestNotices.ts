@@ -80,6 +80,16 @@ export const ROTATION_ALREADY_SENT_MESSAGE =
 export const alreadySentMessage = (kind: ContactRequest['kind']): string =>
   kind === 'rotation' ? ROTATION_ALREADY_SENT_MESSAGE : ALREADY_SENT_MESSAGE;
 
+/** Says before a tap what the intent of an older request does, and what it costs. */
+export const OLDER_REQUEST_INTENT_NOTE =
+  'first finds a request that this identity sent to them before, and sends and pays nothing then. ' +
+  'again sends another one and pays for it each time: use it when a contact cannot pay you. It ' +
+  'carries the same Dash addresses as before; only the shielded address in it is new.';
+
+/** What the output of an older send says beside its outcome. */
+export const olderAlreadySentMessage = (outcome: unknown): string | null =>
+  outcome === 'alreadySent' ? ALREADY_SENT_MESSAGE : null;
+
 const NOT_READ_YET_MESSAGE =
   'The wallet has not read all requests to this contact yet. Sync private requests first.';
 

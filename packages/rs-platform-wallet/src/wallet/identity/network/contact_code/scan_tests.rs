@@ -43,7 +43,13 @@ async fn refusal_of(sdk: dash_sdk::Sdk, uri: &str) -> PlatformWalletError {
     let crypto = SeedCryptoProvider::from_seed([7; 64], Network::Testnet);
     wallet
         .test_dashpay()
-        .send_contact_request_from_qr(&Identifier::default(), uri, &KeyFilter(|_| true), &crypto)
+        .send_contact_request_from_qr(
+            &Identifier::default(),
+            uri,
+            ContactRequestIntent::First,
+            &KeyFilter(|_| true),
+            &crypto,
+        )
         .await
         .unwrap_err()
 }

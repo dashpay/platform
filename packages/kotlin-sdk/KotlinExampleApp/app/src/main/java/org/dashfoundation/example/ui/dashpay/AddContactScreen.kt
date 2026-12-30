@@ -53,6 +53,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -395,6 +396,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                                 w.dashpay.sendContactRequestFromQr(
                                     senderIdentityId = idBytes,
                                     uri = code,
+                                    intent = ContactRequestIntent.FIRST,
                                     signerHandle = m.signerHandle,
                                     coreSignerHandle = m.mnemonicResolverHandle,
                                 )

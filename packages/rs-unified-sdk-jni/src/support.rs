@@ -2,12 +2,14 @@
 
 use jni::errors::{Error as JniError, JniError as JniCallError};
 use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JThrowable, JValue};
-use jni::sys::{jbyteArray, jint, jstring};
+use jni::sys::{jbyteArray, jint, jlongArray, jstring};
 use jni::{JNIEnv, JavaVM};
+use platform_wallet_ffi::contact_request_destroy;
 use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
     PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
 };
+use platform_wallet_ffi::handle::Handle;
 use rs_sdk_ffi::{DashSDKConsensusErrorKind, DashSDKErrorCode, FFINetwork};
 use std::ffi::{CStr, CString};
 use std::fmt;
@@ -842,6 +844,33 @@ pub fn guard<T>(env: &mut JNIEnv, default: T, f: impl FnOnce(&mut JNIEnv) -> T) 
     }
 }
 
+/// The longs every send of a contact request returns: the request's handle, then which outcome it
+/// is, one of the C interface's `CONTACT_REQUEST_OUTCOME_*` numbers for the older types and of its
+/// `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers for a request through a key exchange.
+pub(crate) fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
+    [request as i64, i64::from(outcome)]
+}
+
+/// The longs of [`contact_send_longs`] as an array. Where the array cannot be made, the request is
+/// released and an exception says that it may have been paid for, never a bare allocation error.
+pub(crate) fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlongArray {
+    let longs = contact_send_longs(request, outcome);
+    let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
+        env.set_long_array_region(&out, 0, &longs)?;
+        Ok(out.into_raw())
+    });
+    handed_back.unwrap_or_else(|_| {
+        let mut destroyed = contact_request_destroy(request);
+        unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            HANDBACK_MESSAGE,
+        );
+        ptr::null_mut()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -854,6 +883,23 @@ mod tests {
         PlatformWalletFFIResultCode,
     };
     use rs_sdk_ffi::FFINetwork;
+
+    #[test]
+    fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
+        use super::contact_send_longs;
+        use platform_wallet_ffi::{
+            CONTACT_REQUEST_OUTCOME_ALREADY_SENT, CONTACT_REQUEST_OUTCOME_SENT,
+            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
+        };
+        for (outcome, number) in [
+            (CONTACT_REQUEST_OUTCOME_SENT, 0),
+            (CONTACT_REQUEST_OUTCOME_ALREADY_SENT, 1),
+            (KEY_EXCHANGE_REQUEST_OUTCOME_SENT, 0),
+            (KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, 1),
+        ] {
+            assert_eq!(contact_send_longs(41, outcome), [41, number]);
+        }
+    }
 
     #[test]
     fn should_pass_only_valid_utf8_detail_text() {

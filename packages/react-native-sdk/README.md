@@ -599,6 +599,12 @@ if (route === 'keyExchange') {
 }
 ```
 
+- The older sends take an `intent` too, and resolve with `'sent'` or `'alreadySent'`.
+  `'first'` finds a request that this identity sent before, from any device, and sends and
+  pays nothing then. `'again'` sends another one, which is paid for again: the repair for a
+  contact whose payments do not arrive. It also gives `'alreadySent'`, and pays nothing, where
+  the wallet only now finds a request that was sent since it last looked. It carries the same Dash addresses as before; only
+  the shielded address in it is new.
 - `classical` names the older calls: `sendContactRequest`,
   `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
   `acceptPrivateContactRequest`. `keyExchangeKeysMissing`
@@ -969,7 +975,8 @@ settles the earlier payment. Never offer to pay that one again.
 to the recipient was awaiting its outcome (code 76) and the wallet now finds it
 on Platform. The wallet records that request and signs and pays for nothing: the
 two identities are linked on chain already, which a private request cannot undo.
-Say so, and send again only when the user asks for a private request as well.
+Say so, and send one with `intent: 'again'` only when the user asks for a private
+request as well.
 
 The three calls also give code 71, which `delivery` tells apart. With `notSent`
 another private request to the contact is being sent, or may already be paid
