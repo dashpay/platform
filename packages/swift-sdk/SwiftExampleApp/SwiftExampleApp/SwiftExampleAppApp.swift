@@ -69,6 +69,8 @@ struct SwiftExampleAppApp: App {
         walletManagerStore.activeManager
     }
 
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var isInitialized = false
     @State private var bootstrapError: Error?
     @State private var bootstrapTask: Task<Void, Never>?
@@ -163,6 +165,12 @@ struct SwiftExampleAppApp: App {
                 }
                 .task {
                     await bootstrapOnce()
+                }
+                // A search for post-quantum addresses holds the seed, so it
+                // is stopped in the background and started again after it.
+                .onChange(of: scenePhase) { _, phase in
+                    guard phase != .inactive else { return }
+                    walletManagerStore.setP2pqkhSearchesInBackground(phase == .background)
                 }
                 // Rebind wallet-scoped services whenever the set of
                 // managed wallets changes — wallet creation, restore
@@ -338,6 +346,14 @@ struct SwiftExampleAppApp: App {
                     + error.localizedDescription
             )
         }
+
+        // Find the credits of post-quantum addresses the wallets have not
+        // derived yet, once per wallet this manager loaded. After the sync
+        // above is running, and not awaited: a search takes several round
+        // trips and keeps its own failures for `PostQuantumAddressesView`.
+        // It reads the mnemonic only when an address is missing, and that
+        // read does not prompt.
+        walletManager.p2pqkhDiscoveryCoordinator.searchOnce(walletIds: walletManager.wallets.keys)
 
         // Read Max transfers (wallet drains) a process death interrupted, so
         // the wallet screen lists them. A separate task: reconcile cannot

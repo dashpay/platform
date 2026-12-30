@@ -167,8 +167,14 @@ struct IdentitiesContentView: View {
             presenting: identityPendingRemoval
         ) { identity in
             Button("Remove from Device", role: .destructive) {
-                removeIdentityLocally(identity)
                 identityPendingRemoval = nil
+                // The manager refuses it while a search for post-quantum
+                // addresses runs.
+                Task {
+                    await walletManager.p2pqkhDiscoveryCoordinator.withSearchesPaused {
+                        removeIdentityLocally(identity)
+                    }
+                }
             }
             Button("Keep on Device", role: .cancel) {
                 identityPendingRemoval = nil

@@ -523,6 +523,9 @@ struct ContentView: View {
                 name: restoredName,
                 birthHeight: restoredBirthHeight ?? 0
             )
+            // The wallet may have used more post-quantum addresses than it
+            // derived now.
+            recoveryManager.p2pqkhDiscoveryCoordinator.startSearch(walletId: managed.walletId)
             let walletIdMatch = managed.walletId
             let descriptor = FetchDescriptor<PersistentWallet>(
                 predicate: #Predicate { $0.walletId == walletIdMatch }

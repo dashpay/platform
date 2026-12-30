@@ -918,6 +918,16 @@ public class PlatformWalletManager: ObservableObject {
     /// seam for its native call. Always `nil` in production.
     internal var nativeOpAdmissionObserver: ((String) -> Void)?
 
+    /// The stops of the searches for P2PQKH addresses that run, so that
+    /// [`shutdown()`], which waits for them as for every admitted operation,
+    /// ends them instead of waiting for all their passes.
+    var runningP2pqkhDiscoveryStops: [UUID: P2pqkhDiscoveryStop] = [:]
+
+    /// Test seam for the native search behind [`discoverP2pqkhAddresses`];
+    /// same contract as [`nativeTeardownCalls`].
+    internal var nativeDiscoverP2pqkhCall: DiscoverP2pqkhCall =
+        platform_wallet_manager_discover_p2pqkh_addresses
+
     /// Test seam for the native wallet removal behind [`deleteWallet`]; same
     /// contract as [`nativeTeardownCalls`].
     internal var nativeRemoveWalletCall: RemoveWalletCall = platform_wallet_manager_remove_wallet
@@ -1248,6 +1258,8 @@ public class PlatformWalletManager: ObservableObject {
         }
 
         shutdownRequested = true
+        // The drain below waits for these; what they found so far is stored.
+        runningP2pqkhDiscoveryStops.values.forEach { $0.stop() }
         let h = handle
         drainingNativeHandle = h
         handle = NULL_HANDLE
@@ -1508,12 +1520,13 @@ public class PlatformWalletManager: ObservableObject {
     /// and behaves as it did before these addresses existed.
     ///
     /// Turning it on derives nothing for a wallet that is already stored:
-    /// `loadFromPersistor` restores the rows there are, without a seed. Once
-    /// the mnemonic can be read, such as after the user unlocked the app,
-    /// ask each wallet's
-    /// `ManagedPlatformAddressWallet.p2pqkhAddressesToDerive(keyType:)` and,
-    /// above zero, call `deriveP2pqkhAddresses(keyType:storage:)`. Do the
-    /// same later on, as used addresses call for further ones.
+    /// `loadFromPersistor` restores the rows there are, without a seed. Used
+    /// addresses call for further ones too, and a restored wallet may have
+    /// used more than it first derives. Call
+    /// `discoverP2pqkhAddresses(walletId:keyType:storage:stop:)` once for each
+    /// wallet that is restored, and each time the mnemonic can be read again,
+    /// such as after the user unlocked the app: it derives and looks until
+    /// nothing is missing.
     ///
     /// `resetPlatformAddressSyncState()` does not reach these rows: see there
     /// what the host has to clear.
