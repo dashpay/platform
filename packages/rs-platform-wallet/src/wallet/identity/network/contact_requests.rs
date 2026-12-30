@@ -600,9 +600,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// answered with [`ContactRequestOutcome::AlreadySent`]. Where that cannot be read the call is
     /// refused as not sent.
     ///
-    /// A public request that would replace one with a shielded address is refused with
-    /// [`PlatformWalletError::ShieldedNotBound`], as not sent, while the wallet's shielded side is
-    /// not bound: the contact would lose the address they have.
+    /// A public request without a shielded address that would replace one with is refused with
+    /// [`PlatformWalletError::ShieldedNotBound`], as not sent: the contact would lose the address they
+    /// have. So it is while the wallet's shielded side is not bound, and in a build without one.
     ///
     /// Only one public request may be in flight per pair. Ambiguous delivery reports
     /// `StateTransitionResultUnconfirmed` and retains the signed transition. Cancellation during
@@ -668,7 +668,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             read.is_ok(),
         ))
         .await;
-        if let Some(request) = settled.recorded {
+        if let Some(request) = settled
+            .recorded
+            .filter(|request| asked_for.is_answered_by(request))
+        {
             return Ok(ContactRequestOutcome::AlreadySent(request));
         }
         let read = match read {
@@ -717,6 +720,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let sent = Box::pin(self.send_claimed_contact_request(
             &mut claim,
             (sender_identity_id, recipient_identity_id),
+            &asked_for,
             account_label,
             auto_accept_proof,
             signer,
@@ -757,6 +761,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .identity_manager
             .managed_identity_mut(sender)
             .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
+        // One that may still land is a request the user would not be told of by "already sent"
+        if asked_for.reads_sent_public_requests()
+            && managed
+                .dashpay()
+                .public_contact_request_unconfirmed(recipient)
+        {
+            return Err(
+                PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
+            );
+        }
         if let Some(sent) = managed
             .dashpay()
             .outgoing_request(recipient)
@@ -803,10 +817,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_claimed_contact_request<S, C>(
         &self,
         claim: &mut ContactClaim,
         (sender_identity_id, recipient_identity_id): (&Identifier, &Identifier),
+        asked_for: &OlderRequestAskedFor,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -891,6 +907,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
+        // The contact puts this request in the place of the one before it, with the address that one
+        // gave: a restored or second install without its shielded side would take it from them
+        if shielded_address.is_none()
+            && self
+                .sent_request_carries_shielded_address(sender_identity_id, recipient_identity_id)
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?
+        {
+            return Err(PlatformWalletError::ShieldedNotBound.before_dispatch());
+        }
 
         let prepared = self
             .core
@@ -982,6 +1008,30 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         if self.persister.private_payments_unrestored() {
             return Err(PlatformWalletError::PrivateContactPaymentsNotRestored.before_dispatch());
+        }
+        // A sync can have read a request to the contact since the pair was claimed, and the reference
+        // of this one was then made to follow it
+        {
+            let state = self.core.ledger().read().await.map_err(|_| {
+                PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+            })?;
+            let managed = state
+                .identity_manager
+                .managed_identity(sender_identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
+            if let Some(sent) = managed
+                .dashpay()
+                .outgoing_request(recipient_identity_id)
+                .filter(|sent| asked_for.is_answered_by(sent))
+            {
+                return Ok(ContactRequestOutcome::AlreadySent(sent.clone()));
+            }
+            private_pair_refusal(
+                managed,
+                &self.persister,
+                sender_identity_id,
+                recipient_identity_id,
+            )?;
         }
         claim.dispatching(
             &state_transition,

@@ -1,5 +1,7 @@
 //! What a send of one of DashPay's older contact request types is asked for, and what it came to.
 
+use std::collections::BTreeMap;
+
 use dpp::prelude::Identifier;
 
 use super::DashPayView;
@@ -42,7 +44,8 @@ impl ContactRequestOutcome {
     }
 
     /// [`Self::request`], taken out.
-    pub fn into_request(self) -> ContactRequest {
+    #[cfg(test)]
+    pub(crate) fn into_request(self) -> ContactRequest {
         match self {
             Self::Sent(request) | Self::AlreadySent(request) => request,
         }
@@ -52,7 +55,7 @@ impl ContactRequestOutcome {
 /// The request a call asks for, against what the wallet tracked when the call was made. A call waits
 /// for what it reads, and a request to the contact can be sent or read back meanwhile.
 #[derive(Debug)]
-pub(super) enum OlderRequestAskedFor {
+pub(crate) enum OlderRequestAskedFor {
     First,
     /// Another one, after the one tracked when the call was made.
     Again {
@@ -80,35 +83,76 @@ impl OlderRequestAskedFor {
     }
 }
 
+/// What a call asks for whose recipient is not known yet, as from a scanned code
+/// ([`DashPayView::older_requests_before`]).
+pub(super) struct OlderRequestsBefore {
+    intent: ContactRequestIntent,
+    sent: BTreeMap<Identifier, ContactRequest>,
+}
+
+impl OlderRequestsBefore {
+    pub(super) fn asked_for(mut self, recipient: &Identifier) -> OlderRequestAskedFor {
+        match self.intent {
+            ContactRequestIntent::First => OlderRequestAskedFor::First,
+            ContactRequestIntent::Again => OlderRequestAskedFor::Again {
+                sent_before: self.sent.remove(recipient),
+            },
+        }
+    }
+}
+
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// What a call made now asks for with `intent`. Called before the call waits for anything.
-    pub(super) async fn older_request_asked_for(
+    /// What a call made now asks for with `intent`. Called before the call waits for anything: a
+    /// request another call sends meanwhile is the answer, not the one to go beyond.
+    pub(crate) async fn older_request_asked_for(
         &self,
         sender: &Identifier,
         recipient: &Identifier,
         intent: ContactRequestIntent,
     ) -> WalletResult<OlderRequestAskedFor> {
-        Ok(match intent {
-            ContactRequestIntent::First => OlderRequestAskedFor::First,
-            ContactRequestIntent::Again => OlderRequestAskedFor::Again {
-                sent_before: self
-                    .core
-                    .ledger()
-                    .read()
-                    .await
-                    .map_err(PlatformWalletError::before_dispatch)?
-                    .identity_manager
-                    .managed_identity(sender)
-                    .and_then(|managed| managed.dashpay().outgoing_request(recipient))
-                    .cloned(),
-            },
-        })
+        Ok(self
+            .older_requests_before(sender, intent)
+            .await?
+            .asked_for(recipient))
+    }
+
+    /// The same for a call that has to find out who the recipient is.
+    pub(super) async fn older_requests_before(
+        &self,
+        sender: &Identifier,
+        intent: ContactRequestIntent,
+    ) -> WalletResult<OlderRequestsBefore> {
+        let sent = match intent {
+            ContactRequestIntent::First => BTreeMap::new(),
+            ContactRequestIntent::Again => self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?
+                .identity_manager
+                .managed_identity(sender)
+                .map(|managed| {
+                    let dashpay = managed.dashpay();
+                    let pending = dashpay.sent_contact_requests().iter();
+                    let accepted = dashpay
+                        .established_contacts()
+                        .iter()
+                        .map(|(contact, established)| (contact, &established.outgoing_request));
+                    pending
+                        .chain(accepted)
+                        .map(|(recipient, request)| (*recipient, request.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        Ok(OlderRequestsBefore { intent, sent })
     }
 
     /// Whether the public request the wallet tracks as sent from `sender` to `recipient` carries a
     /// shielded address. A host may not keep that field of a request it stored, so where the tracked
-    /// one has none, the document is read.
-    #[cfg(feature = "shielded")]
+    /// one has none, the document is read. An error where that finds none: nothing says then what the
+    /// request carried.
     pub(super) async fn sent_request_carries_shielded_address(
         &self,
         sender: &Identifier,
@@ -133,6 +177,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let (document, _) = self
             .find_sent_contact_request(sender, recipient, tracked.account_reference)
             .await?;
-        Ok(document.is_some_and(|sent| sent.encrypted_shielded_address.is_some()))
+        document
+            .map(|sent| sent.encrypted_shielded_address.is_some())
+            .ok_or_else(|| {
+                PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
+                    "the contact request sent to {recipient} before was not found on Platform, so \
+                     it is not known whether it gave them a shielded address"
+                )))
+            })
     }
 }

@@ -337,12 +337,14 @@ pub(crate) unsafe fn hand_out_contact_request(
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
 ) {
-    let number = match &outcome {
-        ContactRequestOutcome::Sent(_) => CONTACT_REQUEST_OUTCOME_SENT,
-        ContactRequestOutcome::AlreadySent(_) => CONTACT_REQUEST_OUTCOME_ALREADY_SENT,
+    let (request, number) = match outcome {
+        ContactRequestOutcome::Sent(request) => (request, CONTACT_REQUEST_OUTCOME_SENT),
+        ContactRequestOutcome::AlreadySent(request) => {
+            (request, CONTACT_REQUEST_OUTCOME_ALREADY_SENT)
+        }
     };
     unsafe {
-        *out_request_handle = CONTACT_REQUEST_STORAGE.insert(outcome.into_request());
+        *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request);
         *out_outcome = number;
     }
 }

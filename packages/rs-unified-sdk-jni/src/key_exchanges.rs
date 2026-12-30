@@ -33,8 +33,9 @@ use zeroize::Zeroizing;
 
 #[cfg(feature = "shielded")]
 use {
-    crate::dashpay::{hand_back_sent_request, opt_jstring_to_cstring},
+    crate::dashpay::opt_jstring_to_cstring,
     crate::narrow::{jint_u32, jint_u8},
+    crate::support::hand_back_sent_request,
     jni::objects::JString,
     platform_wallet_ffi::{
         platform_wallet_manager_accept_contact_request_v2,
@@ -408,7 +409,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_la
 /// `platform_wallet_manager_send_private_contact_request_v2`). `intent` is one
 /// of the C interface's `KEY_EXCHANGE_REQUEST_INTENT_*` numbers and
 /// `accountLabel` may be null. Blocks for the Halo 2 proof. Returns the longs
-/// of [`crate::dashpay::contact_send_longs`]; destroy the `ContactRequest` handle with
+/// of [`crate::support::contact_send_longs`]; destroy the `ContactRequest` handle with
 /// `TokensNative.contactRequestDestroy`. Null with an exception pending.
 #[cfg(feature = "shielded")]
 #[no_mangle]

@@ -46,11 +46,10 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::dashpay::hand_back_sent_request;
 use crate::narrow::{jint_u16, jint_u8};
 use crate::support::{
-    guard, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
-    throw_sdk_exception, JCStringError,
+    guard, hand_back_sent_request, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
+    throw_handback_failure, throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, jobject, jstring, JNI_TRUE};

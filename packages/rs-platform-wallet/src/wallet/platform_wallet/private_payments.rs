@@ -50,13 +50,18 @@ impl PlatformWallet {
         C: ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
+        let identity = self.identity();
+        let dashpay = identity.dashpay();
+        // Before the keys are waited for
+        let asked_for = dashpay
+            .older_request_asked_for(sender_identity_id, recipient_identity_id, intent)
+            .await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        self.identity()
-            .dashpay()
-            .send_private_contact_request(
+        dashpay
+            .send_private_request(
                 sender_identity_id,
                 recipient_identity_id,
-                intent,
+                asked_for,
                 account_label,
                 auto_accept_proof,
                 signer,

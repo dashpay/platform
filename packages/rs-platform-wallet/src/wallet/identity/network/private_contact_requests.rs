@@ -714,7 +714,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn send_private_request<S, C, F, Fut>(
+    pub(crate) async fn send_private_request<S, C, F, Fut>(
         &self,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
@@ -753,14 +753,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // publishes the relationship a private request is meant to keep off chain, so a send is
         // told so before it pays for one. An accept goes on: its reply is the request the wallet
         // tracks, which the check below adopts.
-        let delivered_publicly = Box::pin(self.settle_unconfirmed_public_request_logged(
+        let settled = Box::pin(self.settle_unconfirmed_public_request_logged(
             sender_identity_id,
             recipient_identity_id,
             false,
         ))
-        .await
-        .delivered;
-        if delivered_publicly && !matches!(asked_for, OlderRequestAskedFor::Reply) {
+        .await;
+        let is_news = settled.delivered
+            && settled
+                .recorded
+                .is_none_or(|request| asked_for.is_answered_by(&request));
+        if is_news && !matches!(asked_for, OlderRequestAskedFor::Reply) {
             return Err(PlatformWalletError::PublicContactRequestAlreadyDelivered(
                 *recipient_identity_id,
             ));
@@ -777,17 +780,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .private_pair_journaled(sender_identity_id, recipient_identity_id);
         let reserved = self
             .with_managed(sender_identity_id, |managed| {
+                let unconfirmed = managed
+                    .dashpay()
+                    .public_contact_request_unconfirmed(recipient_identity_id);
+                let is_reply = matches!(asked_for, OlderRequestAskedFor::Reply);
                 if let Some(sent) = managed
                     .dashpay()
                     .outgoing_request(recipient_identity_id)
-                    .filter(|sent| asked_for.is_answered_by(sent))
+                    .filter(|sent| (is_reply || !unconfirmed) && asked_for.is_answered_by(sent))
                 {
                     return Ok(PrivatePairReservation::AlreadySent(sent.clone()));
                 }
-                if managed
-                    .dashpay()
-                    .public_contact_request_unconfirmed(recipient_identity_id)
-                {
+                if unconfirmed {
                     return Err(PlatformWalletError::PublicContactRequestUnconfirmed(
                         *recipient_identity_id,
                     )
@@ -824,6 +828,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let sent = Box::pin(self.send_reserved_private_contact_request(
             sender_identity_id,
             recipient_identity_id,
+            &asked_for,
             account_label,
             auto_accept_proof,
             signer,
@@ -847,11 +852,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         // Only `pay` sends, and the payment is marked started by the time it returns.
         let payment_started = reservation.payment_started.is_marked();
-        sent.map(ContactRequestOutcome::Sent)
-            .map_err(|error| match payment_started {
-                true => error,
-                false => error.before_dispatch(),
-            })
+        sent.map_err(|error| match payment_started {
+            true => error,
+            false => error.before_dispatch(),
+        })
     }
 
     async fn read_private_store_to_end<C>(
@@ -1273,13 +1277,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
+        asked_for: &OlderRequestAskedFor,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
         crypto: &C,
         reservation: &mut PrivateReplyReservation,
         pay: F,
-    ) -> WalletResult<ContactRequest>
+    ) -> WalletResult<ContactRequestOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -1449,6 +1454,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await?;
         }
 
+        // A sync can have read a request to the contact since the pair was reserved, and the
+        // reference of this one was then made to follow it
+        let answered = self
+            .with_managed(sender_identity_id, |managed| {
+                managed
+                    .dashpay()
+                    .outgoing_request(recipient_identity_id)
+                    .filter(|sent| asked_for.is_answered_by(sent))
+                    .cloned()
+            })
+            .await
+            .map_err(removed_before_send)?;
+        if let Some(sent) = answered {
+            return Ok(ContactRequestOutcome::AlreadySent(sent));
+        }
+
         // `pay` marks the payment started right before it may reach the
         // network: from then on the reservation is the sync's to settle,
         // whatever happens to this send.
@@ -1504,7 +1525,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                  next sync registers it"
             );
         }
-        Ok(contact_request)
+        Ok(ContactRequestOutcome::Sent(contact_request))
     }
 
     /// Read a paid private request back from the store with a private sync, and return the

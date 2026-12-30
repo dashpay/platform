@@ -275,6 +275,9 @@ impl DashPayView<'_> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
+        let before = self
+            .older_requests_before(sender_identity_id, intent)
+            .await?;
         let (recipient_id, key) = self
             .read_scanned_code(
                 sender_identity_id,
@@ -284,10 +287,10 @@ impl DashPayView<'_> {
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        self.send_contact_request_with_external_signer(
+        self.send_public_contact_request(
             sender_identity_id,
             &recipient_id,
-            intent,
+            before.asked_for(&recipient_id),
             None,
             older_proof(key),
             signer,

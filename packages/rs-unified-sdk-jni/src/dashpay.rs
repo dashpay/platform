@@ -23,8 +23,8 @@ use crate::identity::ManagedIdentityHandleGuard;
 use crate::narrow::jint_u8;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
-    guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
-    throw_pwffi_result, throw_sdk_exception, JCStringError, HANDBACK_MESSAGE,
+    guard, hand_back_sent_request, paid_jstring, read_jcstring, take_pwffi_error,
+    throw_handback_failure, throw_pwffi_result, throw_sdk_exception, JCStringError,
 };
 use crate::tokens::profile_to_json;
 use jni::objects::{JByteArray, JClass, JString, JValue};
@@ -33,7 +33,6 @@ use jni::sys::{
     JNI_TRUE,
 };
 use jni::JNIEnv;
-use platform_wallet_ffi::contact_request_destroy;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::dashpay_profile::{DashPayProfileFFI, PaymentAddressUpdateFFI};
 use platform_wallet_ffi::error::{
@@ -2043,33 +2042,6 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
     }
 }
 
-/// The longs every send of a contact request returns: the request's handle, then which outcome it
-/// is, one of the C interface's `CONTACT_REQUEST_OUTCOME_*` numbers for the older types and of its
-/// `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers for a request through a key exchange.
-pub(crate) fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
-    [request as i64, i64::from(outcome)]
-}
-
-/// The longs of [`contact_send_longs`] as an array. Where the array cannot be made, the request is
-/// released and an exception says that it may have been paid for, never a bare allocation error.
-pub(crate) fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlongArray {
-    let longs = contact_send_longs(request, outcome);
-    let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
-        env.set_long_array_region(&out, 0, &longs)?;
-        Ok(out.into_raw())
-    });
-    handed_back.unwrap_or_else(|_| {
-        let mut destroyed = contact_request_destroy(request);
-        unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
-        throw_handback_failure(
-            env,
-            PlatformWalletFFIResultCode::ErrorSerialization,
-            HANDBACK_MESSAGE,
-        );
-        ptr::null_mut()
-    })
-}
-
 /// Send a DashPay private contact request from `senderIdentityId` to
 /// `recipientIdentityId`, paying for it from `account`'s shielded notes
 /// (bridges `platform_wallet_manager_send_private_contact_request`).
@@ -2332,22 +2304,6 @@ mod tests {
                 "Long",       // signer_handle
             ],
         );
-    }
-
-    #[test]
-    fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
-        use platform_wallet_ffi::{
-            CONTACT_REQUEST_OUTCOME_ALREADY_SENT, CONTACT_REQUEST_OUTCOME_SENT,
-            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
-        };
-        for (outcome, number) in [
-            (CONTACT_REQUEST_OUTCOME_SENT, 0),
-            (CONTACT_REQUEST_OUTCOME_ALREADY_SENT, 1),
-            (KEY_EXCHANGE_REQUEST_OUTCOME_SENT, 0),
-            (KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, 1),
-        ] {
-            assert_eq!(contact_send_longs(41, outcome), [41, number]);
-        }
     }
 
     /// Kotlin reads the code from the seventh byte on.

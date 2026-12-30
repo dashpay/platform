@@ -151,8 +151,10 @@ in Rust, Swift, Kotlin and React Native):
 - A repeated request carries the same Core key as the one before it, so the contact gets no
   new Dash addresses. Only the shielded address in it is new.
 - The contact replaces the earlier request with the repeated one. A public request without a
-  shielded address would take away the one they have, so while the wallet's shielded side is
-  not bound such a repeat is refused, with nothing sent.
+  shielded address would take away the one they have. So such a repeat is refused, with nothing
+  sent, while the wallet's shielded side is not bound, and in a build without one.
+- While a public request to the contact may still land, neither intent is answered with an
+  older one: the call is refused until a sync settles it.
 
 Before version 5.2 these calls had no `intent` and sent and paid again each time.
 

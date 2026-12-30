@@ -601,8 +601,9 @@ if (route === 'keyExchange') {
 
 - The older sends take an `intent` too, and resolve with `'sent'` or `'alreadySent'`.
   `'first'` finds a request that this identity sent before, from any device, and sends and
-  pays nothing then. `'again'` sends another one and pays for it each time: the repair for a
-  contact whose payments do not arrive. It carries the same Dash addresses as before; only
+  pays nothing then. `'again'` sends another one, which is paid for again: the repair for a
+  contact whose payments do not arrive. It also gives `'alreadySent'`, and pays nothing, where
+  the wallet only now finds a request that was sent since it last looked. It carries the same Dash addresses as before; only
   the shielded address in it is new.
 - `classical` names the older calls: `sendContactRequest`,
   `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
