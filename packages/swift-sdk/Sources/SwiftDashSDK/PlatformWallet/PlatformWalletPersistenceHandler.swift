@@ -2238,11 +2238,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     ///   tombstone. If the loser's claim on a held input has no pending row
     ///   for this wallet at all, the tombstone is created.
     /// An input funded by a co-swept transaction is a dead parent's output
-    /// — nobody's coin, never in `released`: its TXO row and the loser's
-    /// pending rows on it are deleted, the mobile mirror of the SQLite
-    /// co-swept DELETE (a tombstone there would wedge the parent's
+    /// — nobody's coin, never in `released`: its TXO row and this wallet's
+    /// pending rows for the loser on it are deleted, the mobile mirror of the
+    /// SQLite co-swept DELETE (a tombstone there would wedge the parent's
     /// chainlocked reinstatement, and assuming the parent's own pass
-    /// deleted the row fails when the parent's record was lost).
+    /// deleted the row fails when the parent's record was lost). Another
+    /// wallet's claims stay there too.
     ///
     /// The tombstone is written for EVERY sweep context; only the stamp
     /// differs. A BLOCK-CONTEXT sweep (`winnerMinedHeight` non-nil) stamps
@@ -2409,7 +2410,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             pending.spendingTransaction = nil
         }
         if round.sweptTxids.contains(outpoint.prefix(32)) {
-            // A co-swept parent's output: nobody's coin.
+            // A co-swept parent's output: nobody's coin. Another wallet keeps its
+            // claim: in its chain the parent can stand and the child lose alone.
             if let txo { backgroundContext.delete(txo) }
             for pending in claimed where pending.walletId == walletId {
                 backgroundContext.delete(pending)

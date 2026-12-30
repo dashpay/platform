@@ -3448,9 +3448,10 @@ class PlatformWalletPersistenceHandler internal constructor(
         // from the released set, so the claim is neither released nor
         // legitimate to hold; holding it would wedge the parent's
         // chainlocked reinstatement (the re-delivered output would drain
-        // into the tombstone). Released: this wallet's claims are deleted
-        // outright, and its `txos` rows are decided by the by-outpoint pass
-        // below.
+        // into the tombstone). Another wallet keeps its claim: in its chain the
+        // parent can stand and the child lose alone. Released: this wallet's
+        // claims are deleted outright, and its `txos` rows are decided by the
+        // by-outpoint pass below.
         chunked(coSwept) { db.txoDao().deleteByOutpoints(it) }
         chunked((coSwept + released).flatMap { claimsByOutpoint[it.toHex()].orEmpty() }.map { it.id }) {
             db.documentDao().deletePendingInputsByIds(it)

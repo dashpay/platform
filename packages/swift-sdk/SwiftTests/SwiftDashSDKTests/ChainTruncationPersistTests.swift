@@ -2148,9 +2148,9 @@ final class ChainTruncationPersistTests: XCTestCase {
     /// wallet sweeps again.
     func testShouldFailTheSweepWhenAReadFails() throws {
         /// What the round finds: the loser, or the claim another wallet's sweep
-        /// left of it, or a coin that a locked transaction still spends and the
-        /// round only releases.
-        enum Finds { case loser, claim, release }
+        /// left of it, or a coin the round only releases, which a locked
+        /// transaction still spends, or one only its asset lock shows as locked.
+        enum Finds { case loser, claim, release, assetLockRelease }
         let reads: [(Finds, any PersistentModel.Type, Int)] = [
             (.loser, PersistentPendingInput.self, 0), (.loser, PersistentPendingInput.self, 1),
             (.loser, PersistentTransaction.self, 0), (.loser, PersistentTxo.self, 0),
@@ -2158,14 +2158,22 @@ final class ChainTruncationPersistTests: XCTestCase {
             (.claim, PersistentTransaction.self, 0), (.claim, PersistentTxo.self, 0),
             (.release, PersistentPendingInput.self, 0), (.release, PersistentPendingInput.self, 1),
             (.release, PersistentTransaction.self, 0), (.release, PersistentTxo.self, 0),
+            (.assetLockRelease, PersistentAssetLock.self, 0),
         ]
         for (finds, model, served) in reads {
+            let releases = finds == .release || finds == .assetLockRelease
             let good = try open()
             try seed(good) { seed in
                 loser(seed)
-                guard finds == .release else { return }
-                seed.transaction(txid(0x08), height: 0, context: 1, spends: [outpoint(0x01)], of: [walletA])
+                guard releases else { return }
+                seed.transaction(
+                    txid(0x08), height: 0, context: finds == .release ? 1 : 0, spends: [outpoint(0x01)],
+                    of: [walletA]
+                )
                 seed.transactions[txid(0x01)]!.outputs[0].spendingTransaction = seed.transactions[txid(0x08)]
+                if finds == .assetLockRelease {
+                    seed.assetLock(fundedBy: txid(0x08), statusRaw: 2, of: walletA)
+                }
             }
             if finds == .claim {
                 sweep(good, txid(0x02), winner: txid(0x03), wallet: walletB, minedAt: above)
@@ -2186,7 +2194,7 @@ final class ChainTruncationPersistTests: XCTestCase {
                 withUnsafePointer(to: Self.rawOutpoint(outpoint(0x01))) { released in
                     var batch = SweepBatchFFI()
                     batch.superseded_by = Self.raw(txid(0x03))
-                    if finds == .release {
+                    if releases {
                         batch.released_outpoints = released
                         batch.released_outpoints_count = 1
                     } else {
@@ -2202,8 +2210,12 @@ final class ChainTruncationPersistTests: XCTestCase {
             XCTAssertFalse(store.handler.endChangeset(walletId: walletA, success: false))
             XCTAssertEqual(try contents(good), before)
 
-            guard finds != .release else { continue }
-            sweep(good, txid(0x02), winner: txid(0x03), wallet: walletA, minedAt: above)
+            if releases {
+                release(good, outpoint(0x01), wallet: walletA)
+                XCTAssertEqual(try coin(good, 0x01)?.isSpent, true, "the claimant refuses the release")
+            } else {
+                sweep(good, txid(0x02), winner: txid(0x03), wallet: walletA, minedAt: above)
+            }
             XCTAssertEqual(try handedBack(good, walletA), [])
         }
     }
