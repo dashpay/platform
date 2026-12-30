@@ -176,8 +176,7 @@ public final class PersistentIdentity {
     /// query-by-denormalized-id pattern as `contactRequests`: filters
     /// use `PersistentDashpayPayment.predicate(ownerIdentityId:)`
     /// rather than walking this collection from a SwiftUI view.
-    /// Populated by `PlatformWalletManager.refreshDashPayPayments`
-    /// (FFI getter → upsert), not by the persister callback.
+    /// Written by the persister callback alone.
     @Relationship(deleteRule: .cascade, inverse: \PersistentDashpayPayment.owner)
     public var dashpayPayments: [PersistentDashpayPayment] = []
 

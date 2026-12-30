@@ -461,6 +461,13 @@ The `waitForStateTransitionResult` endpoint follows this flow:
      the one the two proofs are signed under. Without a receipt, or with one
      of another block, the answer keeps the proof of the transition's block
      and leaves the state before it out.
+   - A refusal the signer paid for is in a block too. A version 1 answer to
+     such a request carries its pair beside the error: `state_before_block`,
+     and `state_after_block` for what a success carries as its own proof.
+     The receipt is built first and the pair is fetched only beside one, by
+     the hash the wait named. Both sides are sent beside a receipt of the
+     block they are around, and neither otherwise; the receipt of a refusal
+     stays either way. A version 0 answer has no place for the pair.
 
 4. **Error Handling**
    - Convert Drive errors to gRPC status codes

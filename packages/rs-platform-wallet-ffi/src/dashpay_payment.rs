@@ -10,7 +10,7 @@
 //! [`crate::platform_wallet_get_managed_identity`]) as a flat array of
 //! POD-plus-C-string rows.
 //!
-//! ## Persistence: the callback is authoritative, the getter reconciles
+//! ## Persistence: the callback is the one writer
 //!
 //! Payment history persists event-driven through
 //! `on_persist_dashpay_payments_fn` on the persister vtable, exactly
@@ -31,11 +31,10 @@
 //! dropping every Sent entry + memo unless the app happened to call the
 //! getter-backed refresh path first.)
 //!
-//! The getter remains as (a) the on-demand read Swift's
-//! `refreshDashPayPayments` uses to reconcile persisted rows against
-//! live state — belt-and-suspenders over the callback — and (b) the
-//! per-contact history read for UI surfaces that want current in-memory
-//! state without a persistence round-trip.
+//! The getter remains for UI surfaces that want the current in-memory
+//! history without a persistence round-trip. A host does not write what it
+//! returns: [`platform_wallet_store_dashpay_payments_again`] refreshes stored
+//! rows, in order with the chain forks that take confirmations back.
 //!
 //! ## Ownership
 //!
@@ -56,7 +55,9 @@ use platform_wallet::wallet::identity::{PaymentDirection, PaymentEntry, PaymentS
 
 use crate::error::*;
 use crate::handle::*;
-use crate::{check_ptr, unwrap_option_or_return};
+use crate::runtime::block_on_worker;
+use crate::types::read_identifier;
+use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
 /// Direction of a DashPay payment from the owner's perspective.
 /// Matches [`PaymentDirection`].
@@ -74,6 +75,17 @@ impl From<PaymentDirection> for DashpayPaymentDirectionFFI {
         match d {
             PaymentDirection::Sent => DashpayPaymentDirectionFFI::Sent,
             PaymentDirection::Received => DashpayPaymentDirectionFFI::Received,
+        }
+    }
+}
+
+impl DashpayPaymentDirectionFFI {
+    /// The direction a stored discriminant names, if this build knows it.
+    pub(crate) fn from_raw(raw: u8) -> Option<PaymentDirection> {
+        match raw {
+            0 => Some(PaymentDirection::Sent),
+            1 => Some(PaymentDirection::Received),
+            _ => None,
         }
     }
 }
@@ -97,6 +109,41 @@ impl From<PaymentStatus> for DashpayPaymentStatusFFI {
             PaymentStatus::Confirmed => DashpayPaymentStatusFFI::Confirmed,
             PaymentStatus::Failed => DashpayPaymentStatusFFI::Failed,
         }
+    }
+}
+
+impl DashpayPaymentStatusFFI {
+    /// The status a stored discriminant names, if this build knows it.
+    pub(crate) fn from_raw(raw: u8) -> Option<PaymentStatus> {
+        match raw {
+            0 => Some(PaymentStatus::Pending),
+            1 => Some(PaymentStatus::Confirmed),
+            2 => Some(PaymentStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// The status a host stores for a DashPay payment whose transaction a chain
+/// fork removed, given the raw direction and status it holds
+/// ([`PaymentStatus::after_fork`]). A discriminant this build does not know
+/// leaves the status as it is.
+///
+/// Takes no wallet lock, so the host can call it from inside
+/// `on_persist_chain_truncation_fn`.
+#[no_mangle]
+pub extern "C" fn platform_wallet_dashpay_payment_status_after_fork(
+    direction_raw: u8,
+    status_raw: u8,
+) -> u8 {
+    match (
+        DashpayPaymentDirectionFFI::from_raw(direction_raw),
+        DashpayPaymentStatusFFI::from_raw(status_raw),
+    ) {
+        (Some(direction), Some(status)) => {
+            DashpayPaymentStatusFFI::from(status.after_fork(direction)) as u8
+        }
+        _ => status_raw,
     }
 }
 
@@ -295,6 +342,43 @@ pub unsafe extern "C" fn managed_identity_get_dashpay_payments(
     PlatformWalletFFIResult::ok()
 }
 
+/// Store the DashPay payment history the wallet holds of `identity_id` again,
+/// through `on_persist_dashpay_payments_fn`.
+///
+/// The one way to refresh stored payments. A host that reads them with
+/// [`managed_identity_get_dashpay_payments`] and writes them itself can store
+/// a confirmation that a chain fork took back in between; the wallet orders
+/// this write with its forks.
+///
+/// Blocks until the round is stored. The host's persistence callbacks run in
+/// it, so the caller must hold nothing they need.
+///
+/// # Safety
+/// `identity_id` points at 32 readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_store_dashpay_payments_again(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "storing the DashPay payments again",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "The payments may or may not be stored. Storing them again is safe.",
+        || {
+            let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+            // Out of the handle table first: a slow store must not hold it.
+            let option = PLATFORM_WALLET_STORAGE
+                .with_item(wallet_handle, |wallet| wallet.identity().clone());
+            let identity = unwrap_option_or_return!(option);
+            unwrap_result_or_return!(block_on_worker(async move {
+                identity.dashpay().store_payments_again(&identity_id).await
+            }));
+            PlatformWalletFFIResult::ok()
+        },
+    )
+}
+
 /// Release an array returned by [`managed_identity_get_dashpay_payments`],
 /// including every owned `txid` / `memo` C-string.
 ///
@@ -447,5 +531,47 @@ mod tests {
         // Reset to the empty sentinel before the handle lookup failed.
         assert!(array.items.is_null());
         assert_eq!(array.count, 0);
+    }
+
+    #[test]
+    fn should_refuse_to_store_payments_without_an_identity_or_a_wallet() {
+        let identity = [7u8; 32];
+        for (identity_id, code) in [
+            (
+                std::ptr::null(),
+                PlatformWalletFFIResultCode::ErrorInvalidIdentifier,
+            ),
+            (identity.as_ptr(), PlatformWalletFFIResultCode::NotFound),
+        ] {
+            let result =
+                unsafe { platform_wallet_store_dashpay_payments_again(0xDEAD_BEEF, identity_id) };
+            assert_eq!(result.code, code);
+        }
+    }
+
+    /// A fork takes back only the confirmation of a sent payment. A stored
+    /// discriminant this build does not know stays as the host holds it.
+    #[test]
+    fn should_only_take_back_the_confirmation_of_a_sent_payment_after_a_fork() {
+        const SENT: u8 = DashpayPaymentDirectionFFI::Sent as u8;
+        const RECEIVED: u8 = DashpayPaymentDirectionFFI::Received as u8;
+        const PENDING: u8 = DashpayPaymentStatusFFI::Pending as u8;
+        const CONFIRMED: u8 = DashpayPaymentStatusFFI::Confirmed as u8;
+        const FAILED: u8 = DashpayPaymentStatusFFI::Failed as u8;
+        for (direction, status, after) in [
+            (SENT, CONFIRMED, PENDING),
+            (SENT, PENDING, PENDING),
+            (SENT, FAILED, FAILED),
+            (RECEIVED, CONFIRMED, CONFIRMED),
+            (RECEIVED, FAILED, FAILED),
+            (9, CONFIRMED, CONFIRMED),
+            (SENT, 9, 9),
+        ] {
+            assert_eq!(
+                platform_wallet_dashpay_payment_status_after_fork(direction, status),
+                after,
+                "direction {direction}, status {status}"
+            );
+        }
     }
 }

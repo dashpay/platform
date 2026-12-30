@@ -515,21 +515,39 @@ pub fn throw_sdk_exception(env: &mut JNIEnv, code: i32, message: &str) {
 /// The JNI descriptor of the Kotlin `DashSDKException` constructor an
 /// rs-sdk-ffi error with a consensus rejection or a refusal receipt is thrown
 /// through: code, message, consensus code, consensus kind, optional consensus
-/// detail and optional refusal receipt JSON. Kotlin's constructor
-/// `(Int, String, Int, Int, String?, String?)` must keep this order; a
+/// detail, optional refusal receipt JSON and optional JSON of the state around
+/// the refusal's block. Kotlin's constructor
+/// `(Int, String, Int, Int, String?, String?, String?)` must keep this order; a
 /// mismatch fails only at runtime, in `FfiSmokeTest`.
 pub(crate) const CONSENSUS_EXCEPTION_SIGNATURE: &str =
-    "(ILjava/lang/String;IILjava/lang/String;Ljava/lang/String;)V";
+    "(ILjava/lang/String;IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+
+/// What rs-sdk-ffi wrote beside an error about the refusal it reports, as the
+/// JSON texts it wrote: the verified receipt (`DashSDKError::refusal_receipt`)
+/// and the state around the receipt's block
+/// (`DashSDKError::refusal_state_around_block`). Passed to Kotlin as they are.
+#[derive(Clone, Copy, Default)]
+pub struct RefusalJson<'a> {
+    pub receipt: Option<&'a str>,
+    pub state_around_block: Option<&'a str>,
+}
+
+impl RefusalJson<'_> {
+    /// Whether rs-sdk-ffi wrote anything about the refusal.
+    pub fn is_empty(&self) -> bool {
+        self.receipt.is_none() && self.state_around_block.is_none()
+    }
+}
 
 /// Throw `DashSDKException(code, message, consensusCode, consensusKind, consensusDetail,
-/// refusalReceipt)` for a failure that is a consensus rejection or carries the
-/// verified receipt of a refusal (`consensus_code` 0 when it carries only the
-/// receipt). `consensus_kind` is the
+/// refusalReceipt, refusalStateAroundBlock)` for a failure that is a consensus
+/// rejection or carries the verified receipt of a refusal (`consensus_code` 0
+/// when it carries only the receipt). `consensus_kind` is the
 /// discriminant of either FFI's kind (`PlatformWalletFFIConsensusErrorKind`
 /// or rs-sdk-ffi's `DashSDKConsensusErrorKind`, held equal by the drift guard
 /// at the top of this module), which Kotlin's `ConsensusErrorKind.fromNative`
-/// decodes. `refusal_receipt` is rs-sdk-ffi's receipt JSON, passed as it is.
-/// Same `RuntimeException` fallback as [`throw_sdk_exception`].
+/// decodes. `refusal` is the JSON rs-sdk-ffi wrote about the refusal, passed
+/// as it is. Same `RuntimeException` fallback as [`throw_sdk_exception`].
 pub fn throw_sdk_consensus_exception(
     env: &mut JNIEnv,
     code: i32,
@@ -537,7 +555,7 @@ pub fn throw_sdk_consensus_exception(
     consensus_code: u32,
     consensus_kind: jint,
     detail: Option<&str>,
-    refusal_receipt: Option<&str>,
+    refusal: RefusalJson<'_>,
 ) {
     // Consensus codes top out in the 40000s, far inside a `jint`; one that
     // somehow is not goes out as `jint::MAX` rather than wrapping negative.
@@ -545,7 +563,8 @@ pub fn throw_sdk_consensus_exception(
     throw_built_sdk_exception(env, message, |env| {
         let jmsg = env.new_string(message)?;
         let detail = java_detail(env, detail)?;
-        let receipt = java_detail(env, refusal_receipt)?;
+        let receipt = java_detail(env, refusal.receipt)?;
+        let state_around_block = java_detail(env, refusal.state_around_block)?;
         env.new_object(
             SDK_EXCEPTION_CLASS,
             CONSENSUS_EXCEPTION_SIGNATURE,
@@ -556,6 +575,7 @@ pub fn throw_sdk_consensus_exception(
                 consensus_kind.into(),
                 (&detail).into(),
                 (&receipt).into(),
+                (&state_around_block).into(),
             ],
         )
     });

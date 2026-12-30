@@ -968,6 +968,7 @@ fn refused_in_its_block(cause: Option<ConsensusError>) -> dash_sdk::Error {
         message: "refused".to_string(),
         cause,
         receipt: None,
+        state_around_block: None,
     }
     .into()
 }

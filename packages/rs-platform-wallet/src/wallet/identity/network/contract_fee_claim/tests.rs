@@ -841,6 +841,7 @@ fn should_keep_platforms_refusal_of_a_pot_already_claimed_this_epoch() {
         message: cause.to_string(),
         cause: Some(cause),
         receipt: None,
+        state_around_block: None,
     });
     let error = PlatformWalletError::from(refusal);
     assert_matches!(

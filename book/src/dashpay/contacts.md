@@ -147,8 +147,8 @@ in Rust, Swift, Kotlin and React Native):
 - Of two calls of one wallet that overlap at most one is paid. The other one is refused, or answered with
   the request the first one sent. `again` is answered the same way with a request that was
   sent after the wallet last knew of one.
-- After a private request the next one goes privately too: a public one is refused, as it would
-  show that the two are connected.
+- Once a request between the two went privately, in either direction, the next one goes privately
+  too: a public one is refused, as it would show that the two are connected.
 - Use `first` where a user adds a contact. Offer `again` as a button of its own, with its
   price, for a contact whose payments do not arrive.
 - A repeated request carries the same Core key as the one before it, so the contact gets no

@@ -9035,6 +9035,11 @@ export namespace WaitForStateTransitionResultResponse {
     getTransactionReceipt(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt | undefined;
     setTransactionReceipt(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt): void;
 
+    hasStateAfterBlock(): boolean;
+    clearStateAfterBlock(): void;
+    getStateAfterBlock(): WaitForStateTransitionResultResponse.StateAfterBlock | undefined;
+    setStateAfterBlock(value?: WaitForStateTransitionResultResponse.StateAfterBlock): void;
+
     getResultCase(): WaitForStateTransitionResultResponseV1.ResultCase;
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): WaitForStateTransitionResultResponseV1.AsObject;
@@ -9054,6 +9059,7 @@ export namespace WaitForStateTransitionResultResponse {
       metadata?: ResponseMetadata.AsObject,
       stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
       transactionReceipt?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.AsObject,
+      stateAfterBlock?: WaitForStateTransitionResultResponse.StateAfterBlock.AsObject,
     }
 
     export class Error extends jspb.Message {
@@ -9164,6 +9170,34 @@ export namespace WaitForStateTransitionResultResponse {
   }
 
   export namespace StateBeforeBlock {
+    export type AsObject = {
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+  }
+
+  export class StateAfterBlock extends jspb.Message {
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): StateAfterBlock.AsObject;
+    static toObject(includeInstance: boolean, msg: StateAfterBlock): StateAfterBlock.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: StateAfterBlock, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): StateAfterBlock;
+    static deserializeBinaryFromReader(message: StateAfterBlock, reader: jspb.BinaryReader): StateAfterBlock;
+  }
+
+  export namespace StateAfterBlock {
     export type AsObject = {
       proof?: Proof.AsObject,
       metadata?: ResponseMetadata.AsObject,

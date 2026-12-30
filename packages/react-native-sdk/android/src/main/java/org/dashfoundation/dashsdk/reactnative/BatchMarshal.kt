@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.batch.GroupActionInfo
 import org.dashfoundation.dashsdk.batch.GroupActionStatus
 import org.dashfoundation.dashsdk.batch.IdentityStateBeforeBlock
 import org.dashfoundation.dashsdk.batch.ProofGuarantee
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
 import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.StateEntry
 import org.dashfoundation.dashsdk.batch.StateKey
@@ -304,6 +305,15 @@ internal object BatchMarshal {
         )
         is StateBeforeBlockVerification.Other -> other(before.tag, before.payload)
     }
+
+    /**
+     * `RefusalStateAroundBlock` of `src/types.ts`: each side as the state
+     * before a block crosses (`BatchStateBeforeBlock`).
+     */
+    fun refusalStateAroundBlock(state: RefusalStateAroundBlock): Map<String, Any?> = mapOf(
+        "before" to stateBeforeBlock(state.before),
+        "after" to stateBeforeBlock(state.after),
+    )
 
     /** `BatchIdentityStateBeforeBlock` of `src/tokens.ts`. */
     private fun identityStateBeforeBlock(identity: IdentityStateBeforeBlock): Map<String, Any?> = mapOf(

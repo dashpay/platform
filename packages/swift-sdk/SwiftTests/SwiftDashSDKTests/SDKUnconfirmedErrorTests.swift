@@ -15,11 +15,12 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
                 consensus_detail: nil,
-                refusal_receipt: nil
+                refusal_receipt: nil,
+                refusal_state_around_block: nil
             ))
             free(message)
 
-            guard case .stateTransitionResultUnconfirmed(let preserved, let receipt) = decoded else {
+            guard case .stateTransitionResultUnconfirmed(let preserved, let receipt, _) = decoded else {
                 return XCTFail("Expected unconfirmed result, got \(decoded)")
             }
             XCTAssertEqual(preserved, rendered)
@@ -37,7 +38,8 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
             consensus_code: 40603,
             consensus_kind: ConsensusErrorKindState,
             consensus_detail: nil,
-            refusal_receipt: nil
+            refusal_receipt: nil,
+            refusal_state_around_block: nil
         )
         // Rust emits no consensus fields for this code. Even contradictory
         // input must not turn a possibly completed write into a safe refusal.
@@ -51,14 +53,15 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
             }
             XCTAssertNil(error.consensusError)
         }
-        guard case .stateTransitionResultUnconfirmed(let message, _) = contextual else { return }
+        guard case .stateTransitionResultUnconfirmed(let message, _, _) = contextual else { return }
         XCTAssertEqual(message, "Top-up result unconfirmed: address nonce mismatch")
     }
 
     func testDefiniteRefusalAndOrdinaryTimeoutKeepExistingCases() {
         let refusal = DashSDKError(
             code: DashSDKErrorCode(rawValue: 5), message: nil,
-            consensus_code: 40603, consensus_kind: ConsensusErrorKindState, consensus_detail: nil, refusal_receipt: nil
+            consensus_code: 40603, consensus_kind: ConsensusErrorKindState, consensus_detail: nil, refusal_receipt: nil,
+            refusal_state_around_block: nil
         )
         for error in [
             SDKError.fromDashSDKError(refusal),
@@ -68,7 +71,8 @@ final class SDKUnconfirmedErrorTests: XCTestCase {
         }
         let timeout = DashSDKError(
             code: DashSDKErrorCode(rawValue: 8), message: nil,
-            consensus_code: 0, consensus_kind: ConsensusErrorKindNone, consensus_detail: nil, refusal_receipt: nil
+            consensus_code: 0, consensus_kind: ConsensusErrorKindNone, consensus_detail: nil, refusal_receipt: nil,
+            refusal_state_around_block: nil
         )
         guard case .timeout = SDKError.fromDashSDKError(timeout) else {
             return XCTFail("An ordinary timeout must keep its existing case")

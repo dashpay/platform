@@ -65,6 +65,7 @@ async fn sdk_answering(delete: &StateTransition, included: bool) -> Sdk {
         }),
         state_before_block: None,
         transaction_receipt: included.then(|| receipt(delete, 0)),
+        state_after_block: None,
     };
     sdk.clone()
         .mock()

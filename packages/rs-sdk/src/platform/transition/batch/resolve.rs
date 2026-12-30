@@ -567,6 +567,7 @@ impl ResolvedBatch {
                 error: MaxDocumentsTransitionsExceededError::new(limit).into(),
                 item_index: None,
                 receipt: None,
+                state_around_block: None,
             })));
         }
         for (index, request) in requests.iter().enumerate() {
