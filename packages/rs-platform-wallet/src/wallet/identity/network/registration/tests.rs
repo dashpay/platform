@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::signing::wallet_with_signing_keys_on;
 use crate::test_support::RecordingPersister;
+use crate::write_evidence::test_waits::full_wait;
 
 use crate::PaymentDelivery;
 
@@ -94,6 +95,34 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
         .find_map(|locks| locks.asset_locks.get(&out_point))
         .unwrap();
     assert_eq!(consumed.status, AssetLockStatus::Consumed);
+}
+
+/// What the wait for the identity create established reaches the caller whole, beside the
+/// identity at its slot, and the identity is in the wallet.
+#[tokio::test]
+async fn should_return_the_evidence_of_an_asset_lock_registrations_wait() {
+    let wallet =
+        wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence))
+            .await;
+    let identity = fixtures::identity(Identifier::from([0xA1; 32]), BTreeMap::new());
+
+    let registered = wallet
+        .identity()
+        .settle_accepted_registration(full_wait(identity.clone()), 1, None, None, None)
+        .await;
+
+    assert_eq!(
+        registered.value,
+        RegisteredAtSlot {
+            identity: identity.clone(),
+            identity_index: 1,
+        }
+    );
+    assert_eq!(
+        registered.evidence,
+        WriteEvidence::waited(WriteStep::IdentityCreate, full_wait(()))
+    );
+    assert!(wallet.managed_identity_ids().await.contains(&identity.id()));
 }
 
 use crate::test_support::{
@@ -516,6 +545,28 @@ async fn should_record_a_top_up_balance_on_an_identity_the_wallet_holds() {
             .await,
         5
     );
+}
+
+/// What a Core-funded top-up's wait established reaches the caller whole, beside the proved
+/// balance, which is stored on an identity the wallet holds.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_core_funded_top_ups_wait() {
+    let own = Identifier::default();
+    let wallet =
+        wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence))
+            .await;
+
+    let topped_up = wallet
+        .identity()
+        .settle_core_top_up(&own, full_wait(7_000_000))
+        .await;
+
+    assert_eq!(topped_up.value, (7_000_000, 7_000_000));
+    assert_eq!(
+        topped_up.evidence,
+        WriteEvidence::waited(WriteStep::IdentityTopUp, full_wait(()))
+    );
+    assert_eq!(wallet.managed_balance(&own).await, 7_000_000);
 }
 
 /// An assignment is permanent, so an identity Platform does not know is

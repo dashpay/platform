@@ -53,8 +53,8 @@ pub(super) fn changes_for_signer(transition: &StateTransition) -> Changes {
                         changes.tokens |= document.base().token_payment_info_ref().is_some();
                     }
                     BatchedTransitionRef::Token(_) => changes.tokens = true,
-                    // A fee share transition, which no protocol version admits yet: the
-                    // wallet tracks no fee share holdings
+                    // A fee share transition (from protocol version 16): the wallet tracks
+                    // no fee share holdings
                     BatchedTransitionRef::Share(_) => {}
                 }
             }

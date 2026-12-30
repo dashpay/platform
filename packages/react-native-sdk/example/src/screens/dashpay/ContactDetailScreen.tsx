@@ -158,7 +158,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
 
       <Section
         title="Payments"
-        note="The DashPay sync does not store payments: refresh after a send and before reading the history."
+        note="The wallet stores a payment when it records or changes one. Refresh when rows may be missing, then read the stored rows."
       />
 
       <Action

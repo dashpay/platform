@@ -590,8 +590,8 @@ impl SeedState {
         team.set_id([0x53; 32].into());
         // The fixture's owner is random
         team.set_owner_id(target_1);
-        // No protocol version lets a contract declare fee shares yet, but the latest one stores,
-        // proves and verifies them
+        // A contract that declares fee shares, which the latest protocol version stores, proves
+        // and verifies
         team.set_config(
             team.config()
                 .clone()

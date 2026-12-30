@@ -47,8 +47,7 @@ impl DataContractUpdateStateTransitionStateValidationV2 for DataContractUpdateTr
     /// An update of a contract that already declared fee shares looks nobody up: the
     /// declaration cannot change (`DataContractConfig::validate_update` 3, which v0 runs), its
     /// identities were looked up when it was added, and identities are never removed. An
-    /// update declaring no fee shares is judged as by v1, with no read added. No protocol
-    /// version admits a contract that declares fee shares yet.
+    /// update declaring no fee shares is judged as by v1, with no read added.
     fn validate_state_v2<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
@@ -177,7 +176,6 @@ mod tests {
     use dpp::tests::fixtures::get_data_contract_fixture;
     use dpp::tests::json_document::written_for_protocol_version;
     use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceActionAccessorsV0;
-    use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
     use platform_version::DefaultForPlatformVersion;
 
     fn fixture_contract(platform_version: &PlatformVersion) -> DataContract {
@@ -297,30 +295,29 @@ mod tests {
     /// added.
     #[test]
     fn should_judge_an_update_declaring_no_fee_shares_as_generation_1_does() {
-        for platform_version in [PlatformVersion::latest(), &TEST_PLATFORM_V10] {
-            let stored = fixture_contract(platform_version);
+        let platform_version = PlatformVersion::latest();
+        let stored = fixture_contract(platform_version);
 
-            let (result_1, operations_1) = validate_update(&stored, None, false, platform_version);
-            let (result_2, operations_2) = validate_update(&stored, None, true, platform_version);
+        let (result_1, operations_1) = validate_update(&stored, None, false, platform_version);
+        let (result_2, operations_2) = validate_update(&stored, None, true, platform_version);
 
-            assert_matches!(result_2.errors.as_slice(), [], "{:?}", result_2.errors);
-            assert_eq!(result_2.errors, result_1.errors);
-            assert_matches!(
-                (&result_1.data, &result_2.data),
-                (
-                    Some(StateTransitionAction::DataContractUpdateAction(before)),
-                    Some(StateTransitionAction::DataContractUpdateAction(after))
-                ) if before.data_contract_ref() == after.data_contract_ref()
-            );
-            assert_eq!(operations_2, operations_1);
-        }
+        assert_matches!(result_2.errors.as_slice(), [], "{:?}", result_2.errors);
+        assert_eq!(result_2.errors, result_1.errors);
+        assert_matches!(
+            (&result_1.data, &result_2.data),
+            (
+                Some(StateTransitionAction::DataContractUpdateAction(before)),
+                Some(StateTransitionAction::DataContractUpdateAction(after))
+            ) if before.data_contract_ref() == after.data_contract_ref()
+        );
+        assert_eq!(operations_2, operations_1);
     }
 
     /// The update that adds fee shares reads the stored contract once, billed, and looks up
     /// every allocated identity but the owner up to the first that does not exist.
     #[test]
     fn should_look_up_the_identities_of_the_fee_shares_an_update_adds() {
-        let platform_version = &TEST_PLATFORM_V10;
+        let platform_version = PlatformVersion::latest();
         let stored = fixture_contract(platform_version);
         let owner_id = stored.owner_id();
         let first_missing = Identifier::from([0x51; 32]);
@@ -372,7 +369,7 @@ mod tests {
     /// added.
     #[test]
     fn should_look_nobody_up_for_an_update_keeping_the_fee_shares() {
-        let platform_version = &TEST_PLATFORM_V10;
+        let platform_version = PlatformVersion::latest();
         let mut stored = fixture_contract(platform_version);
         // A holder that never was an identity: a lookup would refuse the update.
         let fee_shares = allocating_to(&[stored.owner_id(), Identifier::from([0x51; 32])]);

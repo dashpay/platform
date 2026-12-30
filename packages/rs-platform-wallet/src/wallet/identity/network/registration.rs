@@ -20,8 +20,9 @@ use dpp::version::PlatformVersion;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithMetadata;
+use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithWaitResult;
 use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::changeset::AssetLockRecipient;
@@ -37,6 +38,7 @@ use crate::wallet::identity::network::new_identity_keys::{
     identity_funding_minimum, IdentityKeySeedResolver,
 };
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 use crate::BlockTime;
 
 use super::*;
@@ -321,6 +323,35 @@ impl IdentityWallet {
         Ok(proof)
     }
 
+    /// Takes the identity a registration's wait returned into the wallet
+    /// ([`Self::finish_accepted_registration`]) and hands it back at its slot, with what that
+    /// wait established.
+    pub(crate) async fn settle_accepted_registration(
+        &self,
+        waited: TypedWaitResult<Identity>,
+        identity_index: u32,
+        tracked_out_point: Option<OutPoint>,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        key_ids_checked_against_the_seed: Option<BTreeSet<KeyID>>,
+    ) -> Written<RegisteredAtSlot> {
+        let (identity, wait) = split_typed_wait(waited);
+        self.finish_accepted_registration(
+            &identity,
+            identity_index,
+            tracked_out_point,
+            key_seed,
+            key_ids_checked_against_the_seed,
+        )
+        .await;
+        Written {
+            value: RegisteredAtSlot {
+                identity,
+                identity_index,
+            },
+            evidence: WriteEvidence::waited(WriteStep::IdentityCreate, wait),
+        }
+    }
+
     pub(crate) async fn finish_accepted_registration(
         &self,
         identity: &Identity,
@@ -487,20 +518,23 @@ impl IdentityWallet {
     /// 4. Persist the new credit balance + remove the tracked asset
     ///    lock. Best-effort: Platform has already accepted, so a local
     ///    bookkeeping failure is logged, not propagated.
+    ///
+    /// Returns the recorded balance with what the wait for the top-up established
+    /// ([`WriteStep::IdentityTopUp`]).
     pub async fn top_up_identity_with_funding<AS>(
         &self,
         identity_id: &Identifier,
         funding: AssetLockFunding,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<u64>
+    ) -> WalletResult<Written<u64>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        let (_proved, recorded) = self
+        let topped_up = self
             .top_up_managed_identity_with_funding(identity_id, funding, asset_lock_signer, settings)
             .await?;
-        Ok(recorded)
+        Ok(topped_up.map(|(_proved, recorded)| recorded))
     }
 
     /// [`Self::top_up_identity_with_funding`], returning both the balance
@@ -513,7 +547,7 @@ impl IdentityWallet {
         funding: AssetLockFunding,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<(u64, u64)>
+    ) -> WalletResult<Written<(u64, u64)>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -547,7 +581,7 @@ impl IdentityWallet {
 
         // Steps 2–3. A resumed unbound top-up lock pays this identity only if
         // its row recorded it; a new lock is bound and records nothing.
-        let (proved, metadata) = self
+        let waited = self
             .submit_top_up_with_funding(
                 &identity,
                 funding,
@@ -561,10 +595,25 @@ impl IdentityWallet {
 
         // Step 4 (best-effort): persist the new balance. The tracked lock was
         // already consumed in step 3.
+        Ok(self.settle_core_top_up(identity_id, waited).await)
+    }
+
+    /// Records the balance a Core-funded top-up's wait proved on the identity, if this wallet
+    /// holds it ([`Self::record_core_top_up_balance`]), and hands back the proved balance and
+    /// the one to report, with what that wait established.
+    pub(crate) async fn settle_core_top_up(
+        &self,
+        identity_id: &Identifier,
+        waited: TypedWaitResult<u64>,
+    ) -> Written<(u64, u64)> {
+        let (proved, wait) = split_typed_wait(waited);
         let recorded = self
-            .record_core_top_up_balance(identity_id, proved, metadata)
+            .record_core_top_up_balance(identity_id, proved, wait.metadata.clone())
             .await;
-        Ok((proved, recorded))
+        Written {
+            value: (proved, recorded),
+            evidence: WriteEvidence::waited(WriteStep::IdentityTopUp, wait),
+        }
     }
 
     /// Top up someone else's identity — one this wallet does not manage —
@@ -603,6 +652,9 @@ impl IdentityWallet {
     /// when the call fails before anything is built (an unknown identity, a
     /// failed lookup, an unfinished lock that pays the identity, a persister
     /// that cannot record the recipient) or for an existing lock.
+    ///
+    /// Returns the proved balance with what the wait for the top-up established
+    /// ([`WriteStep::IdentityTopUp`]).
     pub async fn top_up_external_identity_with_funding<AS>(
         &self,
         identity_id: &Identifier,
@@ -610,7 +662,7 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> WalletResult<u64>
+    ) -> WalletResult<Written<u64>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -633,7 +685,7 @@ impl IdentityWallet {
                 on_built(out_point);
             }
         };
-        let (new_balance, metadata) = self
+        let waited = self
             .submit_top_up_with_funding(
                 &identity,
                 funding,
@@ -656,9 +708,10 @@ impl IdentityWallet {
         // proved balance is what this route reports, not the local one: on
         // metadata no newer than the cached balance's, the local record keeps
         // the cached value, which can predate this top-up.
-        self.record_core_top_up_balance(identity_id, new_balance, metadata)
-            .await;
-        Ok(new_balance)
+        Ok(self
+            .settle_core_top_up(identity_id, waited)
+            .await
+            .map(|(proved, _recorded)| proved))
     }
 
     /// Assign the identity an unassigned unbound top-up lock pays
@@ -777,14 +830,15 @@ impl IdentityWallet {
     /// [`Self::top_up_identity_with_funding`] (which also updates its local
     /// balance); any other through
     /// [`Self::top_up_external_identity_with_funding`]. Returns the identity
-    /// paid and its proved new balance. Any other lock is
+    /// paid and its proved new balance, with what the wait for the top-up
+    /// established ([`WriteStep::IdentityTopUp`]). Any other lock is
     /// [`PlatformWalletError::AssetLockFundingMismatch`].
     pub async fn resume_identity_top_up_to_recorded_recipient<AS>(
         &self,
         out_point: dashcore::OutPoint,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<(Identifier, u64)>
+    ) -> WalletResult<Written<(Identifier, u64)>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -858,7 +912,7 @@ impl IdentityWallet {
             out_point,
             consume_invitation_voucher: false,
         };
-        let new_balance = if managed {
+        let topped_up = if managed {
             // The balance proved for this top-up, which this API promises,
             // not a newer one sync may already have recorded.
             self.top_up_managed_identity_with_funding(
@@ -868,7 +922,7 @@ impl IdentityWallet {
                 settings,
             )
             .await?
-            .0
+            .map(|(proved, _recorded)| proved)
         } else {
             // An existing lock: nothing is built, so nothing to observe.
             self.top_up_external_identity_with_funding(
@@ -880,7 +934,7 @@ impl IdentityWallet {
             )
             .await?
         };
-        Ok((identity_id, new_balance))
+        Ok(topped_up.map(|new_balance| (identity_id, new_balance)))
     }
 
     /// Record a top-up's proved new balance on the identity, if this wallet
@@ -925,8 +979,8 @@ impl IdentityWallet {
     /// `identity`: a new unbound lock records it, and an existing unbound
     /// lock must have recorded it. Once Platform has accepted the top-up the
     /// tracked lock is consumed (best-effort: a cleanup failure is logged, not
-    /// reported). Returns the proved new balance and the response metadata.
-    /// `on_built` receives the outpoint of a newly built lock.
+    /// reported). Returns the proved new balance with what the wait
+    /// established. `on_built` receives the outpoint of a newly built lock.
     #[allow(clippy::too_many_arguments)]
     async fn submit_top_up_with_funding<AS>(
         &self,
@@ -937,7 +991,7 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> WalletResult<(u64, ResponseMetadata)>
+    ) -> WalletResult<TypedWaitResult<u64>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -997,7 +1051,7 @@ impl IdentityWallet {
         };
 
         let proof_out_point = out_point_from_proof(&proof);
-        let (new_balance, metadata) = self
+        let waited = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
                 let (submit_result, effective_proof) = self
@@ -1012,7 +1066,7 @@ impl IdentityWallet {
                             let path = &path;
                             async move {
                                 identity
-                                    .top_up_identity_with_signer_with_metadata(
+                                    .top_up_identity_with_signer_with_wait_result(
                                         &self.core.sdk,
                                         proof,
                                         path,
@@ -1046,7 +1100,7 @@ impl IdentityWallet {
                 );
             }
         }
-        Ok((new_balance, metadata))
+        Ok(waited)
     }
 }
 

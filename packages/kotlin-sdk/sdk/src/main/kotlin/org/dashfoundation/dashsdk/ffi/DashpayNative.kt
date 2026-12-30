@@ -25,6 +25,14 @@ internal object DashpayNative {
     external fun managedIdentityDashPayPayments(identityHandle: Long): String?
 
     /**
+     * Have Rust store the payment history the wallet holds of [identityId]
+     * again, through [NativePersistenceBridge.onPersistDashpayPayment]
+     * (`platform_wallet_store_dashpay_payments_again`). Returns once the round
+     * is stored, so the caller must hold nothing the persistence callbacks need.
+     */
+    external fun storeDashPayPaymentsAgain(walletHandle: Long, identityId: ByteArray)
+
+    /**
      * Cached profile of [contactIdentityId] as seen by
      * [ownerIdentityId], or null when none is cached. Same JSON shape as
      * [TokensNative.getDashPayProfile].

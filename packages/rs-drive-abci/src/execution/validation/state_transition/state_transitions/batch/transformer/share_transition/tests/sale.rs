@@ -4,7 +4,7 @@
 //! for and changes nothing else, a batch of several items lets each item see what the ones
 //! before it left, check tx reserves what a block bills, and the proofs show what was written.
 //!
-//! No protocol version selects fee shares yet, so these run under the test version that does.
+//! Fee shares exist from protocol version 16: these run under the latest protocol version.
 
 use super::*;
 use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
@@ -1158,7 +1158,7 @@ async fn should_refuse_a_batch_for_its_balance_when_its_prices_add_up_past_64_bi
 
     for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
         assert_eq!(
-            setup.check_tx_codes(&batch, level, &multi_item_version()),
+            setup.check_tx_codes(&batch, level, version()),
             vec![IDENTITY_INSUFFICIENT_BALANCE],
             "{level:?}"
         );
@@ -1398,7 +1398,7 @@ async fn should_keep_the_books_through_a_random_sequence_of_sales_transfers_clai
 /// what is left, and two purchases share one offer.
 #[tokio::test]
 async fn should_let_each_item_of_a_batch_see_the_items_before_it() {
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     let contract_id = setup.contract.id();
     setup.fill(1_000_000, None);
@@ -1406,7 +1406,6 @@ async fn should_let_each_item_of_a_batch_see_the_items_before_it() {
         .offers_for_sale(&setup.owner, Some((100_000, 20)), NOW)
         .await;
     let setup = &setup;
-    let platform_version = &platform_version;
     let run = |batch: StateTransition| async move {
         for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
             assert_eq!(
@@ -1536,7 +1535,7 @@ async fn should_let_each_item_of_a_batch_see_the_items_before_it() {
 /// all back where they were.
 #[tokio::test]
 async fn should_leave_nothing_changed_by_a_batch_whose_last_item_is_refused() {
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     let contract_id = setup.contract.id();
     setup.fill(1_000_000, None);
@@ -1634,12 +1633,15 @@ async fn should_leave_nothing_changed_by_a_batch_whose_last_item_is_refused() {
     }
 }
 
-/// The feature is not active on any real protocol version: a batch carrying a `setPrice` or
-/// a purchase is refused without a fee, by check tx and by a block, on protocol versions 15
-/// and 16, and changes nothing.
+/// Fee shares exist from protocol version 16. On every protocol version before it a batch
+/// carrying a `setPrice` or a purchase is refused without a fee, by check tx and by a block,
+/// and changes nothing: what released software, which cannot decode the item, gives. Protocol
+/// version 16 takes the same bytes and judges them: here the contract does not exist, which
+/// the signer pays for.
 #[tokio::test]
-async fn should_refuse_the_sale_as_not_active_on_protocol_versions_15_and_16() {
-    for protocol_version in [15, 16] {
+async fn should_refuse_the_sale_as_not_active_before_protocol_version_16_and_take_it_from_16() {
+    for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+        let active = protocol_version >= 16;
         let platform_version = PlatformVersion::get(protocol_version).expect("known version");
         let mut platform = TestPlatformBuilder::new()
             .with_initial_protocol_version(protocol_version)
@@ -1681,7 +1683,11 @@ async fn should_refuse_the_sale_as_not_active_on_protocol_versions_15_and_16() {
                     .collect();
                 assert_eq!(
                     codes,
-                    vec![NOT_ACTIVE],
+                    if active {
+                        vec![DATA_CONTRACT_NOT_PRESENT]
+                    } else {
+                        vec![NOT_ACTIVE]
+                    },
                     "protocol version {protocol_version}, {level:?}"
                 );
             }
@@ -1702,6 +1708,11 @@ async fn should_refuse_the_sale_as_not_active_on_protocol_versions_15_and_16() {
                 .into_execution_results()
                 .remove(0);
 
+            if active {
+                assert_paid_with_code(&result, DATA_CONTRACT_NOT_PRESENT);
+                assert!(balance(Some(&transaction)) < balance_before);
+                continue;
+            }
             assert_unpaid_with_code(&result, NOT_ACTIVE);
             assert_eq!(balance(Some(&transaction)), balance_before);
             assert_eq!(
@@ -1912,7 +1923,7 @@ async fn should_reserve_the_reads_of_the_sale_items_whose_state_was_not_read() {
             CheckTxReservation::default()
         );
 
-        let mut unknown = TEST_PLATFORM_V10;
+        let mut unknown = PlatformVersion::latest().clone();
         let generations = &mut unknown
             .drive_abci
             .validation_and_processing
@@ -2265,7 +2276,7 @@ async fn should_not_verify_a_tampered_proof_of_a_sale_or_the_proof_of_another_it
 /// one proof.
 #[tokio::test]
 async fn should_prove_what_a_batch_of_sale_items_leaves() {
-    let platform_version = multi_item_version();
+    let platform_version = version();
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     let contract_id = setup.contract.id();
     setup

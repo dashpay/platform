@@ -196,6 +196,9 @@ final class DashModelMigrationTests: XCTestCase {
             XCTAssertEqual(wallet.name, "fixture wallet", fixture.name)
             XCTAssertEqual(wallet.syncedHeight, 120, fixture.name)
             XCTAssertNil(wallet.lastAppliedChainLockHeight, fixture.name)
+            XCTAssertNil(wallet.dashpayBackfillFloor, fixture.name)
+            XCTAssertNil(wallet.dashpayBackfillRewoundFrom, fixture.name)
+            XCTAssertNil(wallet.dashpayBackfillCovered, fixture.name)
             XCTAssertEqual(wallet.accounts.count, 1, fixture.name)
             XCTAssertEqual(
                 wallet.identities.map(\.identityId), [Self.fixtureIdentityId], fixture.name)
@@ -677,6 +680,15 @@ final class DashModelMigrationTests: XCTestCase {
             ["identityRecipient", "platformAddressRecipients"])
         XCTAssertEqual(addedLock.attributesByName["identityRecipient"]?.isOptional, true)
         XCTAssertEqual(addedLock.attributesByName["platformAddressRecipients"]?.isOptional, true)
+        let publishedWallet = try XCTUnwrap(v6.entities.first { $0.name == "PersistentWallet" })
+        let addedWallet = try XCTUnwrap(v7.entities.first { $0.name == "PersistentWallet" })
+        let backfillColumns = ["dashpayBackfillFloor", "dashpayBackfillRewoundFrom", "dashpayBackfillCovered"]
+        XCTAssertEqual(
+            Set(addedWallet.attributesByName.keys).symmetricDifference(publishedWallet.attributesByName.keys),
+            Set(backfillColumns + ["transactionAccountingBackfilled"]))
+        for column in backfillColumns {
+            XCTAssertEqual(addedWallet.attributesByName[column]?.isOptional, true, column)
+        }
         let publishedName = try XCTUnwrap(v6.entities.first { $0.name == "PersistentDPNSName" })
         let liveName = try XCTUnwrap(v7.entities.first { $0.name == "PersistentDPNSName" })
         XCTAssertEqual(Set(liveName.attributesByName.keys), Set(publishedName.attributesByName.keys))

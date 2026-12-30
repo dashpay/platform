@@ -6,6 +6,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::AssetLockFunding;
+use crate::write_evidence::Written;
 
 use super::*;
 
@@ -32,6 +33,8 @@ impl IdentityWallet {
     ///   the consume-phase outer signature on the IdentityTopUp
     ///   transition. In Swift this is a `MnemonicResolverCoreSigner`
     ///   wrapping the Keychain resolver vtable.
+    ///
+    /// Returns what the wait for the top-up established.
     pub async fn top_up_identity<AS>(
         &self,
         identity_id: &Identifier,
@@ -39,21 +42,22 @@ impl IdentityWallet {
         account_index: u32,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> Result<Written<()>, PlatformWalletError>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        self.top_up_identity_with_funding(
-            identity_id,
-            AssetLockFunding::FromWalletBalance {
-                amount_duffs,
-                account_index,
-                max_fee_duffs: None,
-            },
-            asset_lock_signer,
-            settings,
-        )
-        .await?;
-        Ok(())
+        let topped_up = self
+            .top_up_identity_with_funding(
+                identity_id,
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs,
+                    account_index,
+                    max_fee_duffs: None,
+                },
+                asset_lock_signer,
+                settings,
+            )
+            .await?;
+        Ok(topped_up.map(|_balance| ()))
     }
 }
