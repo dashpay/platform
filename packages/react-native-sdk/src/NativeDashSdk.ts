@@ -284,12 +284,12 @@ export interface Spec extends TurboModule {
   dashPaySyncNow(managerId: string): Promise<NativeDashPaySyncSummary>;
 
   // Contacts
-  sendContactRequest(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  sendContactRequest(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
   sendPrivateContactRequest(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<void>;
+  ): Promise<string>;
   syncContactRequests(managerId: string, walletId: string): Promise<void>;
   syncPrivateContactRequests(
     managerId: string,

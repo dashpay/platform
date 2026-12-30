@@ -644,8 +644,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// 76), and the wallet's read proved the public one on Platform. The
     /// wallet recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
-    /// undo. Not retryable as it is: the same call, made again, sends a
-    /// private request as well, which is the user's choice.
+    /// undo. Not retryable as it is: a call with `ContactRequestIntent.again`
+    /// sends a private request as well, which is the user's choice.
     case errorPublicContactRequestAlreadyDelivered = 131
     /// A new identity registration or top-up was refused because earlier
     /// asset locks of the wallet for the same purpose are unfinished. Refused
@@ -1483,8 +1483,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
     /// undo. Say that the public request was delivered and let the user
-    /// choose whether to send a private one too; the same call, made again,
-    /// sends it.
+    /// choose whether to send a private one too, with
+    /// `ContactRequestIntent.again`.
     case publicContactRequestAlreadyDelivered(String, payment: PlatformPaymentClass? = nil)
     /// A new identity registration or top-up was refused because the asset
     /// locks at `outPoints` (`"<txid>:<vout>"`, the txid in display order, as

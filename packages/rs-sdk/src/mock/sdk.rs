@@ -693,6 +693,32 @@ impl MockDashPlatformSdk {
         (rich, wire)
     }
 
+    /// Remove a [FetchMany] expectation set with [`Self::expect_fetch_many`], so that another can be
+    /// set for the same query. Returns whether there was one.
+    pub async fn remove_fetch_many_expectation<K: Ord, O: FetchMany<K, R>, Q, R>(
+        &mut self,
+        query: Q,
+    ) -> bool
+    where
+        Q: Query<<O as FetchMany<K, R>>::Query>,
+        R: FromIterator<(K, Option<O>)>
+            + MockResponse
+            + FromProof<
+                <O as FetchMany<K, R>>::Query,
+                Request = <O as FetchMany<K, R>>::Query,
+                Response = <<O as FetchMany<K, R>>::Request as TransportRequest>::Response,
+            > + Sync
+            + Send
+            + Default,
+    {
+        let (rich, wire) = self
+            .encode_rich_to_wire::<Q, <O as FetchMany<K, R>>::Query, <O as FetchMany<K, R>>::Request>(
+                query,
+                <O as FetchMany<K, R>>::prepare_query,
+            );
+        self.remove(&rich, wire).await
+    }
+
     /// Save expectations for a request.
     ///
     /// `rich_request` is the user-facing query (what [`FromProof`] binds to) and seeds

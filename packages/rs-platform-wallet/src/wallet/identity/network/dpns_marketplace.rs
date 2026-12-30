@@ -389,7 +389,7 @@ fn previous_document_id_for(
         .map(|entry| entry.document_id))
 }
 
-fn domain_by_normalized_label_query(
+pub(super) fn domain_by_normalized_label_query(
     contract: Arc<DataContract>,
     normalized_label: String,
 ) -> DocumentQuery {

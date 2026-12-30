@@ -131,9 +131,9 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
-    @objc(sendContactRequestFromQr:walletId:senderIdentityId:uri:resolve:reject:)
+    @objc(sendContactRequestFromQr:walletId:senderIdentityId:uri:intent:resolve:reject:)
     public func sendContactRequestFromQr(
-        _ managerId: Any?, walletId: Any?, senderIdentityId: Any?, uri: Any?,
+        _ managerId: Any?, walletId: Any?, senderIdentityId: Any?, uri: Any?, intent: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
@@ -141,14 +141,16 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"),
-                uri: try DashSdkArguments.string(uri, "uri"))
+                uri: try DashSdkArguments.string(uri, "uri"),
+                intent: try DashSdkDashPayMarshal.contactRequestIntent(
+                    DashSdkArguments.string(intent, "intent"), "intent"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
-            _ = try await wallet.sendContactRequestFromQR(
-                senderIdentityId: input.sender, uri: input.uri, signer: Self.signer(entry))
-            return nil
+            let outcome = try await wallet.sendContactRequestFromQR(
+                senderIdentityId: input.sender, uri: input.uri, intent: input.intent, signer: Self.signer(entry))
+            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
         }
     }
 

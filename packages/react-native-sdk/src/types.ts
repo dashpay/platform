@@ -558,10 +558,37 @@ export interface ShieldFromIdentityArgs {
   amount: Credits;
 }
 
+/**
+ * Which contact request of DashPay's older types is wanted: the user's to say.
+ *
+ * - `first`: the first one to the contact. One already sent, of any type and from any
+ *   device with this wallet's phrase, is the answer, and nothing is published or paid.
+ * - `again`: another one, the repair for a contact whose payments do not arrive. It is
+ *   published or paid again: send it only on the user's explicit wish, and never as a
+ *   retry. It carries the same Core key as the one before it; only the shielded address in
+ *   it is new. One sent meanwhile, by another device or by a call whose answer was lost, is
+ *   the answer, and nothing is published or paid.
+ *
+ * Swift and Kotlin `ContactRequestIntent`.
+ */
+export type ContactRequestIntent = 'first' | 'again';
+
+/**
+ * How a send of one of DashPay's older contact requests ended.
+ *
+ * - `sent`: this call sent the request.
+ * - `alreadySent`: a request was sent before, which can be of another type. Nothing was
+ *   published or paid.
+ *
+ * Swift and Kotlin `ContactRequestOutcome`.
+ */
+export type ContactRequestOutcome = 'sent' | 'alreadySent';
+
 /** Arguments of {@link sendContactRequest}. */
 export interface SendContactRequestArgs {
   senderId: IdentityId;
   recipientId: IdentityId;
+  intent: ContactRequestIntent;
   /** Encrypted by the SDK. */
   accountLabel?: string;
   /** From the recipient's auto-accept QR code. */
