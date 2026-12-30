@@ -1187,14 +1187,12 @@ final class SweptTransactionPersistTests: XCTestCase {
         try context.save()
     }
 
-    /// The hold is global, the release is per wallet — order 1: wallet B's
-    /// callback, the one that releases nothing, runs first. It is the first
-    /// callback to see the sweep, so it holds EVERY wallet's coins the
-    /// loser claimed (P is wallet A's, and is held all the same: a released
-    /// set is only ever true of the wallet that computed it, and B's says
-    /// nothing about P) and deletes the shared row outright. Wallet A's
-    /// later callback finds no row and still applies its release by
-    /// outpoint, freeing P; B's hold on Q is untouched by it.
+    /// Hold and release are per wallet — order 1: wallet B's callback, the
+    /// one that releases nothing, runs first. It deletes the shared row
+    /// outright, holds B's own Q and leaves P, wallet A's, as A knew it: the
+    /// winner's block is nothing A recorded. Wallet A's later callback finds
+    /// no row and still applies its release by outpoint; B's hold on Q is
+    /// untouched by it.
     func testSharedLoserAppliesBothWalletsReleaseSetsRegardlessOfOrder_BThenA() throws {
         let (handler, container) = try makeHandler()
         let loserTxid = Data(repeating: 0x81, count: 32)
@@ -1211,10 +1209,13 @@ final class SweptTransactionPersistTests: XCTestCase {
             transaction(container, txid: loserTxid),
             "the first callback to see the sweep deletes the row — hold before delete"
         )
-        let heldP = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
-        XCTAssertTrue(heldP.isSpent, "wallet A's coin is held by wallet B's callback — the hold is global")
-        XCTAssertEqual(heldP.supersededByTxid, winner)
-        XCTAssertNil(heldP.spendingTransaction, "the link to the dead loser is gone")
+        let openP = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
+        XCTAssertFalse(openP.isSpent, "wallet A's coin waits for wallet A's callback")
+        XCTAssertNil(openP.supersededByTxid)
+        XCTAssertNil(openP.spendingTransaction, "the link to the dead loser is gone")
+        let claim = try XCTUnwrap(try pendingRows(container, spentTxid: fundingTxid, vout: 0).first)
+        XCTAssertEqual(claim.walletId, walletId)
+        XCTAssertEqual(claim.spendingTxid, loserTxid, "wallet A's callback finds its coin by the loser")
 
         // Wallet A second: its own released set names P.
         sweep(handler, [
@@ -1225,6 +1226,7 @@ final class SweptTransactionPersistTests: XCTestCase {
         XCTAssertFalse(p.isSpent, "wallet A's own release frees its own coin, row or no row")
         XCTAssertNil(p.supersededByTxid)
         XCTAssertNil(p.spendingTransaction)
+        XCTAssertTrue(try pendingRows(container).isEmpty, "and uses its claim up")
 
         let q = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 1))
         XCTAssertTrue(q.isSpent, "wallet B's hold on Q must survive wallet A's callback")
@@ -1233,10 +1235,10 @@ final class SweptTransactionPersistTests: XCTestCase {
     }
 
     /// Order 2: wallet A — the one that releases P — runs first. It frees
-    /// its own P, holds wallet B's Q (global hold) and deletes the row;
-    /// wallet B's callback then finds no row and, releasing nothing, leaves
-    /// its hold on Q as it is. Order-independent: the exact same end state
-    /// as the B-then-A ordering above.
+    /// its own P, leaves wallet B's Q to B and deletes the row; wallet B's
+    /// callback then finds no row and, releasing nothing, holds Q.
+    /// Order-independent: the exact same end state as the B-then-A ordering
+    /// above.
     func testSharedLoserAppliesBothWalletsReleaseSetsRegardlessOfOrder_AThenB() throws {
         let (handler, container) = try makeHandler()
         let loserTxid = Data(repeating: 0x91, count: 32)
@@ -1255,10 +1257,10 @@ final class SweptTransactionPersistTests: XCTestCase {
             transaction(container, txid: loserTxid),
             "the first callback to see the sweep deletes the row — hold before delete"
         )
-        let heldQ = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 1))
-        XCTAssertTrue(heldQ.isSpent, "wallet B's coin is held by wallet A's callback — the hold is global")
-        XCTAssertEqual(heldQ.supersededByTxid, winner)
-        XCTAssertNil(heldQ.spendingTransaction)
+        let openQ = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 1))
+        XCTAssertFalse(openQ.isSpent, "wallet B's coin waits for wallet B's callback")
+        XCTAssertNil(openQ.supersededByTxid)
+        XCTAssertNil(openQ.spendingTransaction)
 
         // Wallet B second: releases nothing.
         sweep(handler, [Batch(losers: [loserTxid], winner: winner, winnerMinedHeight: 400)], walletId: walletB)
@@ -1269,9 +1271,10 @@ final class SweptTransactionPersistTests: XCTestCase {
         XCTAssertNil(p.spendingTransaction)
 
         let q = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 1))
-        XCTAssertTrue(q.isSpent, "wallet B's coin stays held — its own callback released nothing")
+        XCTAssertTrue(q.isSpent, "wallet B's coin is held by its own callback, which released nothing")
         XCTAssertEqual(q.supersededByTxid, winner)
         XCTAssertNil(q.spendingTransaction)
+        XCTAssertTrue(try pendingRows(container).isEmpty)
     }
 
     /// The BLOCKING review finding: a shared loser's own output, and its
@@ -1286,9 +1289,9 @@ final class SweptTransactionPersistTests: XCTestCase {
     /// wallet A fully live, so `walletCoreTxids` would hand the dead
     /// transaction back to wallet A as its own after every future restart.
     /// So the first callback to see the sweep deletes the row and its
-    /// outputs for every wallet, after holding every wallet's inputs; a
-    /// surviving swept row is a shape that no longer exists, and no reader
-    /// needs a guard against it.
+    /// outputs for every wallet; a surviving swept row is a shape that no
+    /// longer exists, and no reader needs a guard against it. Wallet A's coin
+    /// is what A last knew: unspent, with a claim for a sweep of its own.
     ///
     /// Only wallet B's callback ever runs here, and it releases nothing —
     /// the worst case for the old deferred delete.
@@ -1321,8 +1324,9 @@ final class SweptTransactionPersistTests: XCTestCase {
                     + "regardless of which wallet's callback that was"
             )
             let p = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
-            XCTAssertTrue(p.isSpent, "wallet A's coin is held for the winner until A's own release")
-            XCTAssertEqual(p.supersededByTxid, winner)
+            XCTAssertFalse(p.isSpent, "wallet A's coin waits for wallet A's callback")
+            XCTAssertNil(p.supersededByTxid)
+            XCTAssertEqual(try pendingRows(container, spentTxid: fundingTxid, vout: 0).map(\.spendingTxid), [loserTxid])
         }
 
         // Restart: a fresh handler/container over the same file. Wallet A's
@@ -1344,18 +1348,18 @@ final class SweptTransactionPersistTests: XCTestCase {
                 + "after a restart, even though its own callback never ran"
         )
         let p = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
-        XCTAssertTrue(p.isSpent, "and the hold on its coin is durable")
-        XCTAssertEqual(p.supersededByTxid, winner)
+        XCTAssertFalse(p.isSpent, "and its coin is still its own to decide")
+        XCTAssertNil(p.supersededByTxid)
     }
 
     /// Cross-round reinstatement. The sweep and its reinstating record land
     /// in two SEPARATE `persistWalletChangeset` rounds: round 1 deletes the
-    /// shared row and holds wallet A's coin for the winner; round 2's record
+    /// shared row and leaves wallet A a claim on its coin; round 2's record
     /// — upstream's newer word, per `CoreChangeSet::merge`'s documented
     /// IS-lock-precedence sequence (swept by an IS-locked conflict, then
     /// returns chainlocked and sweeps that conflict in turn) — arrives like
-    /// any freshly detected transaction, inserts a fresh row, re-adopts the
-    /// held coin's link and brings its output back through the
+    /// any freshly detected transaction, inserts a fresh row, takes the
+    /// coin's link and brings its output back through the
     /// `utxos_added` riding alongside. Verified across a restart: the
     /// reinstatement has to be durable, not merely visible in the context
     /// that just applied it.
@@ -1375,7 +1379,7 @@ final class SweptTransactionPersistTests: XCTestCase {
 
             // Round 1: only wallet B's own sweep callback runs, releasing
             // nothing. The row and its phantom output go, and wallet A's
-            // coin P is held for the winner.
+            // coin P waits for wallet A.
             sweep(handler, [Batch(losers: [loserTxid], winner: winner, winnerMinedHeight: 400)], walletId: walletB)
 
             XCTAssertNil(transaction(container, txid: loserTxid), "sanity: the row is gone after round 1")
@@ -1383,7 +1387,8 @@ final class SweptTransactionPersistTests: XCTestCase {
                 txo(container, txid: loserTxid, vout: 2),
                 "sanity: the loser's own output is gone after round 1"
             )
-            XCTAssertTrue(try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0)).isSpent)
+            XCTAssertFalse(try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0)).isSpent)
+            XCTAssertEqual(try pendingRows(container, spentTxid: fundingTxid, vout: 0).count, 1)
 
             // Round 2, a SEPARATE callback (not coalesced with round 1's
             // sweep — the cross-round shape the merge-level fix in
@@ -1420,6 +1425,10 @@ final class SweptTransactionPersistTests: XCTestCase {
             let p = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
             XCTAssertTrue(p.isSpent, "wallet A reclaims its input once its own record is live again")
             XCTAssertEqual(p.spendingTransaction?.txid, loserTxid)
+            XCTAssertTrue(
+                try pendingRows(container, spentTxid: fundingTxid, vout: 0).isEmpty,
+                "the link says what the claim said"
+            )
 
             let (txidsA, erroredA) = handler.walletCoreTxids(walletId: walletId)
             XCTAssertFalse(erroredA)
@@ -1527,9 +1536,9 @@ final class SweptTransactionPersistTests: XCTestCase {
     /// computed from the loser's and the winner's inputs, the same for
     /// every wallet). A release only ever touches the releasing wallet's
     /// own rows: the first callback (A's) deletes its own released row,
-    /// holds B's — A's released set is not the authority on B's claim —
-    /// and deletes the loser; B's callback then applies its own release by
-    /// outpoint against the tombstone. Nothing is left behind: no row, no
+    /// leaves B's — neither A's released set nor the winner's block is the
+    /// authority on B's claim — and deletes the loser; B's callback then
+    /// applies its own release by outpoint against that claim. Nothing is left behind: no row, no
     /// pending entry of either wallet's.
     func testEachWalletsReleaseReachesItsOwnPendingRowOnASharedLoser() throws {
         let (handler, container) = try makeHandler()
@@ -1578,13 +1587,13 @@ final class SweptTransactionPersistTests: XCTestCase {
             try pendingRows(container, spentTxid: fundingTxid, vout: 8).isEmpty,
             "wallet A's released row is deleted outright — never a released tombstone"
         )
-        let heldB = try XCTUnwrap(
+        let openB = try XCTUnwrap(
             try pendingRows(container, spentTxid: fundingTxid, vout: 9).first,
-            "wallet B's row is held for the winner by wallet A's callback"
+            "wallet B's row outlives the loser's"
         )
-        XCTAssertTrue(heldB.isSweptTombstone)
-        XCTAssertEqual(heldB.spendingTxid, winnerTxid)
-        XCTAssertEqual(heldB.walletId, walletB)
+        XCTAssertFalse(openB.isSweptTombstone, "and holds nothing yet")
+        XCTAssertEqual(openB.spendingTxid, sweptTxid)
+        XCTAssertEqual(openB.walletId, walletB)
 
         sweep(
             handler,
@@ -1593,7 +1602,7 @@ final class SweptTransactionPersistTests: XCTestCase {
         )
         XCTAssertTrue(
             try pendingRows(container, spentTxid: fundingTxid, vout: 9).isEmpty,
-            "wallet B's own release reaches its tombstone with the row already gone"
+            "wallet B's own release reaches its claim with the row already gone"
         )
     }
 
@@ -2146,8 +2155,8 @@ final class SweptTransactionPersistTests: XCTestCase {
     /// arrives through wallet A, staging A's own ordinary claim rows beside
     /// B's tombstones (rows are per wallet). When X — spending only B's
     /// second coin — sweeps W, both wallets release the other two coins;
-    /// wallet A's callback runs first, frees its own coin, holds both of
-    /// B's for X and deletes W's row. Wallet B's independently committed
+    /// wallet A's callback runs first, frees its own coin, leaves both of
+    /// B's tombstones on W and deletes W's row. Wallet B's independently committed
     /// callback then runs against a row that no longer exists and must
     /// still apply its own release by outpoint: without it B's released
     /// coin would later come back spent under X, and B's held coin's
@@ -2211,8 +2220,7 @@ final class SweptTransactionPersistTests: XCTestCase {
 
         // Second sweep: X beats W on vout 1 alone, so upstream releases
         // vouts 0 and 2 in both wallets' views. Wallet A's callback runs
-        // first, frees its own coin, holds B's for X and deletes the shared
-        // row.
+        // first, frees its own coin and deletes the shared row.
         sweep(handler, [
             Batch(
                 losers: [sharedWinner],
@@ -2225,6 +2233,12 @@ final class SweptTransactionPersistTests: XCTestCase {
             transaction(container, txid: sharedWinner),
             "sanity: wallet A's callback deleted the shared winner row — the premise "
                 + "wallet B's callback below has to survive"
+        )
+        XCTAssertEqual(
+            try [1, 2].flatMap { try pendingRows(container, spentTxid: fundingTxid, vout: $0) }
+                .filter { $0.walletId == walletB }.map(\.spendingTxid),
+            [sharedWinner, sharedWinner],
+            "wallet B's holds keep the winner B itself knows"
         )
 
         // Wallet B's callback arrives after the row is gone, releasing one

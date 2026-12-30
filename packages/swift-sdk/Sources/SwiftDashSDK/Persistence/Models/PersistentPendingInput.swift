@@ -73,6 +73,10 @@ public final class PersistentPendingInput {
     /// The transaction this input belongs to. Cascade-deleted from
     /// the parent side via `PersistentTransaction.pendingInputs` so
     /// removing a tx doesn't leave dangling pending rows.
+    ///
+    /// Every claim is written with it, and only a sweep takes it off: from a
+    /// tombstone, and from a claim it leaves to another wallet's own sweep
+    /// (`PlatformWalletPersistenceHandler.isDetached`).
     public var spendingTransaction: PersistentTransaction?
 
     /// Wallet id (`PersistentTxo.walletId` denorm) so cleanup /
