@@ -33,7 +33,7 @@ use dpp::ProtocolError;
 
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
-use crate::broadcast_outcome::BroadcastDelivery;
+use crate::broadcast_outcome::{BroadcastDelivery, TrackedBroadcast};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{AddressTopUp, OperationKind};
@@ -516,6 +516,10 @@ impl IdentityWallet {
     /// caller must not hold it. An uncertain outcome leaves the record open,
     /// holding the identity's top-up and the input addresses until the outcome is found
     /// ([`PlatformWallet::settle_earlier_operations`]).
+    ///
+    /// A node that refuses the top-up by Platform's rules as it arrives is not waited on when
+    /// its refusal is the reason the send ended ([`TrackedBroadcast::refusal`]): the refusal is
+    /// returned at once, with the record left open as for any other uncertain outcome.
     pub(crate) async fn send_signed_top_up<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         wallet: &PlatformWallet,
@@ -530,12 +534,14 @@ impl IdentityWallet {
             settings,
             reservation,
         } = signed;
-        let (operation, mut delivery) = self
+        let (operation, mut broadcast) = self
             .dispatch_top_up(wallet, reservation, &raw, settings, version)
             .await?;
         // Only an address-funded split submission carries a fallback. A
         // replay or an ambiguous earlier dispatch rules out replacement.
-        if let (Some(legacy), BroadcastDelivery::MaybeDelivered(error)) = (fallback, &delivery) {
+        if let (Some(legacy), BroadcastDelivery::MaybeDelivered(error)) =
+            (fallback, &broadcast.delivery)
+        {
             if error.is_witnesses_forbidden() {
                 // Keep the dispatched bytes and gates if the signer refuses
                 // or the caller cancels while the prompt is open.
@@ -568,7 +574,7 @@ impl IdentityWallet {
                         };
                         error.after_dispatch()
                     })?;
-                delivery = top_up_delivery(sent, operation, &raw)?;
+                broadcast = top_up_delivery(sent, operation, &raw)?;
             }
         }
         let AddressTopUp {
@@ -577,7 +583,7 @@ impl IdentityWallet {
             submitted,
         } = intent;
         let (address_infos, new_balance, metadata) =
-            settle_top_up(&submitted, balance_before, delivery, || async {
+            settle_top_up(&submitted, balance_before, broadcast, || async {
                 let wait = self
                     .core
                     .sdk
@@ -607,16 +613,16 @@ impl IdentityWallet {
         raw: &RawStateTransition,
         settings: Option<PutSettings>,
         version: &PlatformVersion,
-    ) -> WalletResult<(OperationId, BroadcastDelivery)> {
+    ) -> WalletResult<(OperationId, TrackedBroadcast)> {
         let operation = reservation.id();
         let sent = self
             .core
             .outbox
             .send_recorded(&self.core.sdk, wallet, reservation, raw, settings, version)
             .await;
-        let delivery = match sent {
+        let broadcast = match sent {
             Ok(sent) => top_up_delivery(sent, operation, raw)?,
-            Err(SendError::NeverSent(error)) => BroadcastDelivery::NeverDelivered(error),
+            Err(SendError::NeverSent(error)) => BroadcastDelivery::NeverDelivered(error).into(),
             Err(SendError::WalletRemoved) => return Err(self.removed()),
             Err(
                 error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
@@ -638,9 +644,10 @@ impl IdentityWallet {
             }
             Err(SendError::StoreAfterDispatch(error)) => {
                 BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string()))
+                    .into()
             }
         };
-        Ok((operation, delivery))
+        Ok((operation, broadcast))
     }
 }
 
@@ -714,15 +721,18 @@ fn top_up_delivery(
     sent: Sent,
     operation: OperationId,
     raw: &RawStateTransition,
-) -> WalletResult<BroadcastDelivery> {
+) -> WalletResult<TrackedBroadcast> {
     if sent.id != operation || sent.hash != raw.id() {
         return Err(unconfirmed(
             "the recorded top-up does not match the submission".into(),
         ));
     }
-    Ok(match sent.delivery {
-        SentDelivery::Admitted => BroadcastDelivery::Admitted,
-        SentDelivery::MaybeDelivered(error) => BroadcastDelivery::MaybeDelivered(error),
+    Ok(TrackedBroadcast {
+        delivery: match sent.delivery {
+            SentDelivery::Admitted => BroadcastDelivery::Admitted,
+            SentDelivery::MaybeDelivered(error) => BroadcastDelivery::MaybeDelivered(error),
+        },
+        refusal: sent.refusal,
     })
 }
 
@@ -730,19 +740,36 @@ fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {
     preserve_signer_key_unavailable_or(e, PlatformWalletError::Sdk)
 }
 
+/// The proved result of a sent top-up, from `wait`, bound to what it was signed over.
+///
+/// `wait` does not run for a top-up that never left the wallet, nor for one whose send ended
+/// with Platform's refusal as its reason ([`TrackedBroadcast::refusal`]): the only node the
+/// bytes reached answered with the refusal, so no node holds a result to wait for. That
+/// refusal is returned as it is, with its consensus error. It is the node's word and no
+/// proof: the error stays classed as possibly sent
+/// ([`PlatformWalletError::is_platform_refusal`]), the record stays open, and the same bytes,
+/// which the wallet goes on sending, may still execute (once the address holds enough, for
+/// one).
+///
+/// A refusal that is not the reason (an earlier dispatch may have been delivered, and the
+/// refusal can be its effect) goes to `wait` like any other uncertain delivery.
 async fn settle_top_up<W, Fut>(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
-    delivery: BroadcastDelivery,
+    broadcast: TrackedBroadcast,
     wait: W,
 ) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)>
 where
     W: FnOnce() -> Fut,
     Fut: Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), dash_sdk::Error>>,
 {
+    let TrackedBroadcast { delivery, refusal } = broadcast;
     match delivery {
         BroadcastDelivery::Admitted => {}
         BroadcastDelivery::NeverDelivered(e) => return Err(top_up_error(e).before_dispatch()),
+        BroadcastDelivery::MaybeDelivered(e) if refusal.is_some() => {
+            return Err(top_up_error(e).after_dispatch())
+        }
         BroadcastDelivery::MaybeDelivered(e) => {
             tracing::warn!(
                 error = %e,

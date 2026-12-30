@@ -3070,7 +3070,7 @@ struct TransferIdentityToAddressesView: View {
 struct CreateIdentityFromAddressesView: View {
   /// This form signs with pasted ECDSA keys, and the call under it takes no others.
   static let classicalKeysNote =
-    "This form takes classical ECDSA keys and P2PKH funding addresses only. From protocol version 16 a new identity needs post-quantum keys, which cannot be pasted here: use Identities → Create Identity and fund it from a Platform account instead."
+    "This form takes classical ECDSA keys and P2PKH funding addresses only, and it reads the identity's keys from an identity Platform already holds, so it does not register a new one. To create an identity, use Identities → Create Identity and fund it from a Platform account instead."
 
   @EnvironmentObject var appState: AppState
 

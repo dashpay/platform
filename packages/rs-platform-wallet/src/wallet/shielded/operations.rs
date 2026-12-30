@@ -25,7 +25,7 @@ use super::store::{
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery_checked, broadcast_tracking_endpoint, broadcast_was_refused,
-    carries_consensus_rejection, BroadcastDelivery, TrackedBroadcast,
+    carries_consensus_rejection, wait_refusal_cause, BroadcastDelivery, TrackedBroadcast,
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
@@ -1097,7 +1097,9 @@ pub(in crate::wallet) async fn shield_from_identity_to<
             "an identity balance proof was expected, received {other:?}"
         )),
         Err(wait_err) => {
-            if carries_consensus_rejection(&wait_err) {
+            // A refusal the wait reported, which the SDK leaves unconfirmed for a payment out
+            // of an identity's credits, still lets the nonce be checked
+            if carries_consensus_rejection(&wait_err) || wait_refusal_cause(&wait_err).is_some() {
                 return Err(settle_identity_shield_failure(
                     sdk,
                     store,

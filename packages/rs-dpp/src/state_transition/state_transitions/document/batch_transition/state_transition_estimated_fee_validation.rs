@@ -95,7 +95,6 @@ impl BatchTransition {
         let fees = self
             .fees_raised_by_the_chosen_increase(processing)
             .saturating_add(self.multiple_choice_proposal_fees(platform_version)?)
-            .saturating_add(platform_version.fee_version.batch_rewind_fee)
             .saturating_add(archive_fee(bytes, platform_version)?);
         self.validate_estimated_principal_and_fees(balance, fees)
     }
@@ -118,7 +117,7 @@ impl BatchTransition {
                             document_transition.document_type_name(),
                         )
                 }
-                BatchedTransitionRef::Token(_) => false,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => false,
             })
             .count();
         multiple_choice_proposal_processing_fee(platform_version)

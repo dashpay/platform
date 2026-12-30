@@ -471,21 +471,34 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       entry of the signature fee table that no earlier version reads.
 ///     - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
 ///
-/// 15. **No new classical identity keys**: from this version a key of a classical type, one a
-///     quantum computer breaks (ECDSA_SECP256K1, BLS12_381, ECDSA_HASH160, BIP13_SCRIPT_HASH,
-///     EDDSA_25519_HASH160 and ECDSA_P384), cannot be added to an identity, and a new identity
-///     cannot be registered with one. Keys already registered keep working: they sign and are
-///     read as before, and their emergency switches are untouched.
-///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses such a key
-///       in every transition that carries keys in creation (`IdentityCreate`,
+/// 15. **No new classical identity keys, but ECDSA_SECP256K1**: from this version
+///     a key of a classical type, one a quantum computer breaks (ECDSA_SECP256K1, BLS12_381,
+///     ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160 and ECDSA_P384), cannot be added
+///     to an identity, and a new identity cannot be registered with one, outside the exceptions
+///     below. Keys already registered keep working: they sign and are read as before, and their
+///     emergency switches are untouched.
+///     - The move away from ECDSA_SECP256K1, the key type of every identity registered before
+///       this version, is a transition and not a cut: an ECDSA_SECP256K1 key may still be
+///       added for every purpose and at every security level protocol version 15 took one
+///       at, MASTER included, with or without an expiry (which no MASTER key may carry), in an
+///       identity update and in every identity create. An application built for protocol
+///       version 15, which registers an ECDSA_SECP256K1 master key with ECDSA_SECP256K1 keys
+///       below it, therefore still creates identities. DashPay contact requests use such a
+///       key for ENCRYPTION and DECRYPTION in their key exchange. A later protocol version
+///       ends this.
+///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses a
+///       classical key outside the exceptions in every transition that carries keys in
+///       creation (`IdentityCreate`,
 ///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`, `IdentityUpdate`)
 ///       with `ClassicalIdentityPublicKeyNotAllowedError` (10541): unpaid in an identity
 ///       update and in an identity create from the shielded pool (refused before any note is
 ///       spent), charged to the asset lock or the input addresses in the other identity
 ///       creates, as every key structure failure there is.
-///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
-///       (which the limit rule allows for AUTHENTICATION below MASTER only, and an identity
-///       created from the shielded pool not at all). A temporary key lasts at most 14 days
+///     - An ECDSA_P384 key above the MEDIUM security level is allowed as a temporary key, one
+///       with an expiry (which the limit rule allows for AUTHENTICATION below MASTER only, and
+///       an identity created from the shielded pool not at all). An ECDSA_SECP256K1 key with
+///       an expiry is not a temporary key, since it may be added without one, and is held to
+///       neither bound. A temporary key lasts at most 14 days
 ///       (`max_temporary_classical_key_lifetime_ms`, `SYSTEM_LIMITS_V6`) and carries a total
 ///       budget of at most 10 Dash (`max_temporary_classical_key_budget`): key structure
 ///       validation 2 refuses one without a budget or with a larger one
@@ -498,18 +511,17 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       fee: an update may renew such a key for at most 14 days from its block and may not
 ///       raise its budget above 10 Dash, and a key stored before this version outside a bound
 ///       (no budget, a larger one, a later expiry) cannot have its limits raised at all.
-///       It is also allowed as an ECDSA_P384
-///       key at the MEDIUM security level (note 14); and as an ECDSA_SECP256K1 key for
-///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
-///       until a post-quantum one replaces it.
-///     - A key added at MASTER is held to more: its type must hold even if ML-DSA is broken,
-///       so it is ML_DSA_65_ECDSA_P384 (note 16), its hash ML_DSA_65_ECDSA_P384_HASH256
-///       (note 55) or SLH_DSA_SHA2_128S (note 7). Key structure validation 2 refuses a MASTER
-///       key of another post-quantum type that signs (ML_DSA_65, ML_DSA_65_HASH256, ML_DSA_44) with
-///       `IdentityPublicKeyTypeNotAllowedForMasterError` (10543, a new error appended to
-///       `BasicError`), charged as the refusal of a classical key is. A classical MASTER key
-///       keeps 10541. Below MASTER nothing changes, and a MASTER key already on an identity
-///       keeps working.
+///       An ECDSA_P384 key is also allowed at the MEDIUM security level (note 14).
+///     - A post-quantum key added at MASTER is held to more: its type must hold even if
+///       ML-DSA is broken, so it is ML_DSA_65_ECDSA_P384 (note 16), its hash
+///       ML_DSA_65_ECDSA_P384_HASH256 (note 55) or SLH_DSA_SHA2_128S (note 7). Key structure
+///       validation 2 refuses a MASTER key of another post-quantum type that signs (ML_DSA_65,
+///       ML_DSA_65_HASH256, ML_DSA_44) with `IdentityPublicKeyTypeNotAllowedForMasterError`
+///       (10543, a new error appended to `BasicError`), charged as the refusal of a classical
+///       key is. Those types are new with this version, so nothing built before depends on
+///       one as a master key. An ECDSA_SECP256K1 MASTER key is taken for the transition
+///       above. A MASTER key of another classical type keeps 10541. Below MASTER nothing
+///       changes, and a MASTER key already on an identity keeps working.
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
@@ -683,10 +695,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `IdentityCreate`, `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool` and
 ///       an `IdentityUpdate` that adds one. The storage fee of a key does not change.
 ///     - Of the classical unique types, a transition of this version registers only the keys
-///       note 15 still allows (a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
-///       key at the MEDIUM security level, an ECDSA_SECP256K1 key for ENCRYPTION or
-///       DECRYPTION), and no BLS12_381 key. Keys the system writes (a devnet's genesis test
-///       data) are charged to nobody, as before.
+///       note 15 still allows (an ECDSA_SECP256K1 key, a temporary ECDSA_P384
+///       key, an ECDSA_P384 key at the MEDIUM security level), and no BLS12_381 key. Keys the
+///       system writes (a devnet's genesis test data) are charged to nobody, as before.
 ///
 /// 21. **An identity request says which keys it wants**: an identity holds any number of keys,
 ///     and a key of this version is up to 2,001 bytes, so an answer holding every key can be
@@ -1051,9 +1062,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     their flat fee plus the archive fee as gas wanted.
 ///
 /// 33. **Epoch query bounds**. Storage pool updates match balances by two-byte epoch key.
-///     Epoch reads and proofs exclude pool root keys before applying row limits, including
-///     descending reads through epoch zero (`CREDIT_POOL_METHOD_VERSIONS_V2` and
-///     `DRIVE_VERIFY_METHOD_VERSIONS_V5`).
+///     Epoch reads and proofs of finalized epochs exclude pool root keys before applying row
+///     limits, including descending reads through epoch zero
+///     (`CREDIT_POOL_METHOD_VERSIONS_V2` and `DRIVE_VERIFY_METHOD_VERSIONS_V5`).
+///     `getEpochsInfo` proofs keep the query of every earlier version, which released clients
+///     verify them with. There a pool root key between two epochs takes a row of the limit, so
+///     a proved page across one can be an epoch short.
 ///
 /// 34. **Batch content rules and contract nonce validation 1**. Batch `revision` 1 checks
 ///     the item count before reading any identity contract nonce. Each item must fit the
@@ -1067,15 +1081,16 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       stand alone and a token mint must name its recipient.
 ///     - `max_transitions_in_documents_batch: 10` admits up to ten V1 items. For two or more,
 ///       `process_batch: Some(0)` executes each item in order and rewinds the trial on
-///       refusal. `max_paid_rewinds_per_block: Some(4)` limits paid rewinds across the block.
+///       a late refusal. The normal block gas limit bounds these batches.
 ///
 /// 35. **Batch signer floor and fee settlement**. Batch `identity_minimum_balance_pre_check`
 ///     2 retains the single-item sponsorship rules. For multiple items the signer must cover
-///     the unsponsored floor, including bundle verification, the flat rewind and the archive
+///     the unsponsored floor, including bundle verification and the archive
 ///     charge for transaction and declared witness bytes. On success a sole sponsor covering
 ///     every item can also pay shared processing and archive charges together. The signer
 ///     pays any bid. Generation 3 of `execute_event` settles the batch once, after
-///     all items succeed or the trial is rewound for a paid refusal.
+///     all items succeed or the trial is rewound for a paid refusal. The signer pays for
+///     metered processing through the refused item, archive and first-item nonce storage.
 ///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
 ///
 /// 36. **State before a block**. Not consensus: it selects what a node proves for a waiting
@@ -1358,9 +1373,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds it already, and a write that creates a tree
 ///       under such an index, or a queue entry, pays what its removal will cost as
 ///       processing (`add_time_range_ttl_write_operations` `Some(0)`, `DRIVE_VERSION_V11`;
-///       the `time_range_ttl` group of `FEE_VERSION5`: 500,000 credits, 50,000 for every
-///       tree on the path to where it is created, and 1,200,000 more for a group of a
-///       ranked index). A write into trees that exist pays nothing more than before. An
+///       the `time_range_ttl` group of `FEE_VERSION5`: 1,800,000 credits, 50,000 for
+///       every tree on the path to where it is created, and 3,200,000 more for every
+///       ranking that holds a row for the group the tree is or is under). A write into trees that exist pays nothing more than before. An
 ///       estimate counts every tree the write could create.
 ///     - After a block's state transitions and its expired documents,
 ///       `drain_expired_time_range_windows` `Some(0)` (`DRIVE_ABCI_METHOD_VERSIONS_V12`)
@@ -1384,6 +1399,150 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     refused with `InvalidDocumentTransitionActionError` (10404) without reading a document:
 ///     such a type stores none (batch `transform_into_action` 3). Before this version the read
 ///     itself failed with an internal error, since Drive refuses to fetch such a document by id.
+///
+/// 60. **What is priced at 0 is free**. `remove_from_identity_balance` 1 (`DRIVE_VERSION_V11`)
+///     estimates a removal of 0 credits as one of 1 credit. An estimate starts from the largest
+///     balance there can be, so generation 0 failed to estimate a removal of 0, which it applies,
+///     and a purchase at 0 ended in an internal error.
+///     - A document whose `$price` is 0 is bought for 0 credits: the buyer pays only the fees.
+///       Before this version that worked only where the buyer itself owed a purchase action fee,
+///       which merges with the price into one removal. Documents already priced at 0 are free
+///       from the upgrade on. A document without a price stays not for sale
+///       (`DocumentNotForSaleError`, 40108), and a transfer to its owner removes the price.
+///     - So is a token priced at 0, by a direct purchase of an identity other than the contract
+///       owner, into its balance or into the shielded pool.
+///
+/// 61. **Fee shares, not active yet**. A contract's config may declare shares of its owner fee
+///     pot (`feeShares`), but no protocol version, this one included, selects `validate_fee_shares`
+///     (dpp): a contract create or update declaring them is refused, unpaid, as not active. The
+///     generations that would judge and store a declaration are selected here. For any other
+///     contract they bill and write what the generations before them did (a version 3 config, which
+///     the declaration is a field of, is one byte longer, the marker that it declares none):
+///     - Contract create `basic_structure` 4 and update `basic_structure` 3 hold the declaration to
+///       its rules, and create `state` 3 and update `state` 2 require the identities it names to
+///       exist.
+///     - `insert_contract` 4 and `update_contract` 4 store the holdings, and the `fee_shares` methods
+///       of Drive are `Some(0)`.
+///     - The contract fee claim `state` and `transform_into_action`, 1 rather than 0, pay the signer
+///       of a claim of the owner pot of a contract with fee shares what its own holding is owed,
+///       and nobody else, without the once-per-epoch rule and without reading or writing the pot's
+///       last claim: the index is what the pot ever took in (the pot and what was paid out)
+///       divided by the contract's shares, and a holding is owed what is unclaimed and its shares
+///       of what the index gained since it was settled. The claim's conversion 1
+///       (`contract_fee_claim_transition`, `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`) takes the
+///       credits from the pot to the signer's balance, adds them to what was paid out and writes
+///       the holding settled, or removes one with no shares left. On such a contract the
+///       contract owner pays the owner part of a document action fee in full, as the signer and
+///       as the gas sponsor. The moderators pot, and the owner pot and action fees of every other
+///       contract, are as before.
+///     - What was paid out, and the index a holding is settled at, count everything the pot took
+///       in over the contract's life, and the same credits come back into a pot as fees once
+///       they were claimed. Both are therefore 128 bits wide, stored in 16 bytes each (a holding
+///       is `shares u32 | settled index u128 | unclaimed u64`, 28 bytes), where every amount of
+///       credits is 64: at 64 bits a pot that had turned over about 184 million Dash would have
+///       stopped paying for good. No claim is refused for the size of an amount, and a sum that
+///       does not fit is corrupted state, an internal error.
+///     - The proof of a claim of an owner pot (`prove_state_transition` 2, `DRIVE_VERSION_V11`,
+///       not consensus) is of one set of keys whatever the contract declares: the claimant's
+///       balance, the pot, its last claim, what was paid out and the claimant's holding, each
+///       proved absent where there is none, the fee shares tree as a whole included. The keys
+///       follow from the transition alone, because an update may add fee shares to a contract in
+///       the block that pays its owner pot out: the state before that block and the state after
+///       it are then read with one query, by a client holding either revision of the contract.
+///       A client whose contract declares fee shares reads a state that holds them as the
+///       claim of a holding, with what the holding is owed there, and anything else as the
+///       payout of the whole pot. What is owed is reported, not required to be nothing: a fee
+///       that reaches the pot after the claim, in the same block, is owed again. A producer at
+///       protocol version 15 or lower proves, and is read, as before: the pot, its last claim
+///       and the balances of the recipients the contract names. A claim of the moderators pot is
+///       proved as before at every version.
+///     - `validate_fees_of_event` 2 settles whether a gas sponsor holds the document action fees
+///       it owes before estimating the writes that would charge them. With fee shares a
+///       sponsoring contract owner owes the owner part, which a document type may declare at
+///       the most credits there are, more than any pot takes: Drive refuses that write, also
+///       when it is only estimated, with an internal error. The sponsor is now refused for its
+///       balance when the transition insists on it, and passed over for the signer when it does
+///       not, with the amounts those refusals named. This covers the moderators part too, which
+///       a sponsor owes on every contract and which reached the same error.
+///     - The queries `getContractFeeShareHolding` and `getContractFeeShareHolders` are answered,
+///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). Until a
+///       contract can declare fee shares they answer that there are none.
+///     - A batch may carry a third kind of item, `share`, beside `document` and `token`, whose
+///       first action is `transfer`: the signer hands shares of a contract's fee shares to another
+///       identity. Decoding refuses a batch carrying one as not active wherever
+///       `validate_fee_shares` is not selected, so on every protocol version, and on protocol
+///       versions up to 15 that is the outcome of software that cannot decode the item: unpaid,
+///       and never in a block. The batch `share_transfer_transition_structure_validation` `Some(0)`
+///       holds a transfer to at least one share, at most `max_contract_fee_shares`, and not to
+///       the signer, without a fee. `share_transfer_transition_state_validation` `Some(0)` reads,
+///       while the action is built, the signer's holding, the owner pot, what was paid out, the
+///       recipient's holding and whether the recipient is an identity, and refuses with a fee
+///       and a nonce bump: a contract that does not exist or declares no fee shares (41126), a
+///       signer holding fewer shares (41127), a transfer before the contract's `lockedUntil`
+///       (41128), a transfer of shares the release rule of the signer's original allocation
+///       still locks (41129: locked is the allocation less what the rule frees at the block time,
+///       and 0 for an identity without an original allocation, so shares that changed hands are
+///       free) and a recipient that is no identity. Both holdings are settled at the index, so
+///       what the shares earned before the transfer stays with the sender, then the shares
+///       move. A sender left with no shares and nothing unclaimed is removed. No credits move,
+///       no action fee and no token cost applies, and the sender pays the storage of a holding
+///       the recipient did not have. The conversion `share_transfer_transition` `Some(0)`
+///       (`DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`) writes the nonce and the two holdings. In
+///       a batch of several items each item is its own Drive batch against the state the items
+///       before it left (`process_batch`, note 34), so one holding is written once per Drive
+///       batch whatever the items do. Check tx reads no holding and reserves the block's reads.
+///       The proof of a transfer is of the two holdings, the signer's and the recipient's, and
+///       of the signer's offer of shares for sale, each proved absent where there is none: the
+///       keys follow from the transfer and its signer alone, whatever the contract declares.
+///     - The `share` kind has two more actions, appended after `transfer`, which sell shares.
+///       `setPrice` offers some of the signer's shares for sale at a price in credits a share,
+///       in place of the offer it has, or withdraws its offer. `purchase` buys shares from the
+///       offer of another identity, naming the most it agrees to pay. An offer is stored under
+///       the seller's id in the offers tree of the contract's fee shares: 12 bytes, the shares
+///       in 4 and the price of one share in 8, without storage flags (the `fee_shares` methods
+///       `fetch_contract_fee_share_offer`, `set_contract_fee_share_offer`,
+///       `remove_contract_fee_share_offer` and
+///       `add_estimation_costs_for_contract_fee_share_offers`, `Some(0)`). The offered shares
+///       stay in the seller's holding and keep earning.
+///       `share_set_price_transition_structure_validation` `Some(0)` holds an offer, without a
+///       fee, to 1 to `max_contract_fee_shares` shares at 1 credit or more each, costing as a
+///       whole no more credits than there are (the product in 128 bits; 10907, 10909).
+///       `share_set_price_transition_state_validation` `Some(0)` refuses, with a fee and a
+///       nonce bump: a contract that does not exist or declares no fee shares (41126), an offer
+///       before the contract's `lockedUntil` (41128), of more shares than the signer holds
+///       (41127) or than the release rule of its original allocation has freed (41129), and the
+///       withdrawal of an offer the signer does not have (41130). A withdrawal is allowed
+///       during the lock. `share_purchase_transition_structure_validation` `Some(0)` holds a
+///       purchase, without a fee, to 1 to `max_contract_fee_shares` shares (10907), not from the
+///       signer (10911), for an agreed total between 1 credit a share and the most credits
+///       there are (10910). `share_purchase_transition_state_validation` `Some(0)` reads the
+///       seller's offer, in check tx as in a block, as a token direct purchase reads the
+///       token's price, and refuses with a fee and a nonce bump, or from the mempool: a seller
+///       without an offer (41130), an offer of fewer shares (41131) and shares that cost more at
+///       the seller's price than the buyer agreed to (41132). In a block it also refuses a
+///       purchase before the contract's `lockedUntil` (41128) and of shares the seller does not
+///       hold (41127) or its release rule still locks (41129). An accepted purchase settles both
+///       holdings at the index and moves the shares as a transfer does, moves the shares at the
+///       seller's price, which is at most what the buyer agreed to, from the buyer's balance to
+///       the seller's, and lowers the offer by what was bought, removing it at 0: one Drive
+///       batch (`share_set_price_transition` and `share_purchase_transition` `Some(0)` in
+///       `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`). What the shares earned before the sale
+///       stays with the seller, the buyer pays the storage of a holding it did not have, and no
+///       action fee or token cost applies. The price is what the batch removes from its
+///       signer's balance, as the price of a token direct purchase is: fee validation refuses a
+///       buyer that does not hold it, and it counts against the budget of the signing key.
+///     - An offer never covers more shares than its seller has free (what it holds less what the
+///       release rule of its original allocation still locks). `setPrice` refuses more, and a
+///       transfer or a purchase that leaves the seller with fewer free shares than it offers
+///       lowers the offer to them, or removes it:
+///       `share_transfer_transition_state_validation` `Some(0)` reads the sender's offer for
+///       that, and `share_transfer_transition` `Some(0)` writes it where it changes. Shares an
+///       identity receives are therefore never for sale under an offer it made before. Check
+///       tx reserves the reads of all three actions (`share_transition_reservation`).
+///     - The proof of a `setPrice` is of the signer's offer, and that of a purchase of the
+///       holdings and the credit balances of the buyer and of the seller and of the seller's
+///       offer, each proved absent where there is none. As for a transfer, the keys follow
+///       from the item and its signer alone, and one proof is verified once, strictly.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
@@ -1399,14 +1558,14 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         }),
         evidence: PLATFORM_V15.consensus.evidence,
     },
-    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword, and update_contract 4 and update_description 1 delete the search entries of what a contract no longer lists (note 51); create_key_tree_with_keys 1 lists a masternode identity by its owner and payout keys (note 53); the time_range_ttl methods are Some(0): the queue of time range windows, what a write adds to it and prepays, and the removal of expired windows (note 58)
+    drive: DRIVE_VERSION_V11, // changed: remove_from_identity_balance 1 estimates a removal of 0 credits (note 60), pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword, and update_contract 4 and update_description 1 delete the search entries of what a contract no longer lists (note 51); create_key_tree_with_keys 1 lists a masternode identity by its owner and payout keys (note 53); the time_range_ttl methods are Some(0): the queue of time range windows, what a write adds to it and prepays, and the removal of expired windows (note 58); insert_contract 4, update_contract 4 and the fee_shares methods Some(0) store the fee shares of a contract declaring them, which none can yet (note 61); share_transfer_transition Some(0) converts a transfer of fee shares to the nonce, the two holdings and the sender's offer where the transfer lowers it, and share_set_price_transition and share_purchase_transition Some(0) convert the sale of fee shares, with the fee_shares methods that read, write and remove an offer (note 61)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: process_batch: Some(0) executes multi-item V1 batches atomically (note 34), witness handling and consensus parameters (note 48), execute_event 3 pays storage refunds only to registered identities and validate_fees_of_event 2 reserves the balance reads (note 44). masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19); drain_expired_time_range_windows Some(0) removes expired time range windows after a block's state transitions (note 58)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
         // 2 includes it in the fallback penalty before the denomination cap.
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: document_reference_validation 2 treats a lookup no index can serve as not found (note 49); separate authorization (note 48), withdrawal transform_into_action 2 charges for destination reads (note 42); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 2 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch transform_into_action 3 also refuses the actions on stored documents on an indexOnly type (note 59); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 47); contract update basic_structure 3 and the batch token_config_update_transition_structure_validation 1 hold added tokens and token changes to the rules of a new token (note 56)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: document_reference_validation 2 treats a lookup no index can serve as not found (note 49); separate authorization (note 48), withdrawal transform_into_action 2 charges for destination reads (note 42); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 2 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch transform_into_action 3 also refuses the actions on stored documents on an indexOnly type (note 59); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 47); contract update basic_structure 3 and the batch token_config_update_transition_structure_validation 1 hold added tokens and token changes to the rules of a new token (note 56); contract create basic_structure 4 and state 3 and update basic_structure 3 and state 2 judge declared fee shares, which none can declare yet (note 61); the batch share_transfer_transition_structure_validation and share_transfer_transition_state_validation Some(0) judge a transfer of fee shares, and the four share_set_price_transition and share_purchase_transition validations Some(0) judge the offer of fee shares for sale and its purchase, all of which decoding refuses as not active (note 61)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
@@ -1415,14 +1574,14 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)
-        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, a MASTER key that rests on ML-DSA alone, and a temporary classical key without a budget of at most 10 Dash (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 47)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, a MASTER key that rests on ML-DSA alone, and a temporary classical key without a budget of at most 10 Dash; an ECDSA_SECP256K1 key is still taken at every level (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 47)
         // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: split form 0 (note 48), a private document create of version 1 names the stores it appends to, each a bucket of a private type (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25); the keyword search contract v2, whose documents may leave state (note 51)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_referenced_contracts_per_document holds the references of one document write to 16 different contracts (note 57); max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_transitions_in_documents_batch: 10 admits multi-item V1 batches with max_paid_rewinds_per_block: Some(4) (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54); min_time_range_ttl_drop_operations_per_write is None and max_time_range_ttl_drops_per_block is 1,024: expired time range windows are removed after a block, not inside writes (note 58)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_referenced_contracts_per_document holds the references of one document write to 16 different contracts (note 57); max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_transitions_in_documents_batch: 10 admits multi-item V1 batches (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54); min_time_range_ttl_drop_operations_per_write is None and max_time_range_ttl_drops_per_block is 1,024: expired time range windows are removed after a block, not inside writes (note 58)
 };
 
 #[cfg(test)]

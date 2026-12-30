@@ -30,7 +30,7 @@ A release goes through the seven steps of **Release flow** in order. A **stable*
 
 ### 2. Merge the release PR
 
-The `vX.Y-dev` branches require the `PR Hygiene` check and no approvals. The heavy E2E suites (Platform E2E, functional, dashmate E2E) and the Swift SDK build often only run once the Docker images build, and can be red for **environmental** reasons (devnet bring-up, self-hosted-runner Keychain perms) unrelated to the release. Report their state; merging is the user's decision. Note the merge commit: the release is created from it.
+The `vX.Y-dev` branches require the `PR Hygiene` check and no approvals. The heavy E2E suites (Platform Test Suite, functional, dashmate E2E) and the Swift SDK build often only run once the Docker images build, and can be red for **environmental** reasons (devnet bring-up, self-hosted-runner Keychain perms) unrelated to the release. Report their state; merging is the user's decision. Note the merge commit: the release is created from it.
 
 ### 3. Publish the GitHub release
 
@@ -45,7 +45,7 @@ Publishing a GitHub **release** creates its tag, unless the tag exists already, 
 
    `No full CI pass` means a run of the release PR has not passed or not finished, or the base branch moved between that run and the merge. With the user's go, start `tests.yml` and `kotlin-sdk-build.yml` with `--ref` on the dev branch while its tip is still the merge commit, or on `v<version>` if that tag already exists and names it, wait for them, and check again.
 2. Write concise, **non-technical** release notes: a short highlights list (main features), a bug-fixes/hardening summary, and a link to the changelog. Summarize from the version's `CHANGELOG.md` section (its `### Features` / `### Bug Fixes` blocks); don't paste the raw commit list. Changelog link: `https://github.com/dashpay/platform/blob/v<version>/CHANGELOG.md` (or the compare URL `.../compare/v<prev>...v<version>`).
-   - **Upgrade notices are not in the changelog.** `CHANGELOG.md` is regenerated from commit titles, so what operators and app developers must do lives in the book and has to be carried into the notes' **Upgrading** section by hand. For a release line that brings a new protocol version, check the book for an "Updating Apps for Protocol Version N" chapter and state its requirement under **Upgrading → App developers**, with a link. For 5.1 (protocol version 15) that is `book/src/sdk/protocol-version-15-upgrade.md`: wallets and apps must update to a 5.1 SDK before protocol version 15 activates, because a 5.0.x client can no longer read DPNS, DashPay, contracts created at protocol version 15, document history or 128-bit sums. Include it in every 5.1 prerelease's notes too, since testnet activates first.
+   - **Upgrade notices are not in the changelog.** `CHANGELOG.md` is regenerated from commit titles, so what operators and app developers must do lives in the book and has to be carried into the notes' **Upgrading** section by hand. For a release line that brings a new protocol version, check the book for an "Updating Apps for Protocol Version N" chapter and state its requirement under **Upgrading → App developers**, with a link. For 5.1 (protocol version 15) that is `book/src/sdk/protocol-version-15-upgrade.md`: wallets and apps must update to a 5.1 SDK before protocol version 15 activates, because a 5.0.x client can no longer read DPNS, DashPay, contracts created at protocol version 15, document history or 128-bit sums. For 5.2 (protocol version 16) it is `book/src/sdk/protocol-version-16-upgrade.md`: wallets and apps must update to a 5.2 SDK before protocol version 16 activates, because a 5.1 client can no longer fetch any contract, nor read or write documents that need one. Include the requirement in every prerelease's notes of that line too, since testnet activates first and gives about one hour between scheduling and activation.
 3. Check whether `v<version>` already exists on GitHub: a tag can exist without a release (`v4.1.2` does), and publishing a release for an existing tag uses that tag whatever `--target` says.
 
    ```sh
@@ -197,6 +197,8 @@ scripts/release/sign_dashmate_checksums.sh --tag=v<version> --key=<primary-finge
 ```
 
 The same run signs the three first-party image payloads with the signer's enrolled ECDSA P-384 image key over SHA-384, with no Rekor entry: an encrypted key on disk with `--image-key`, or a YubiKey holding it in PIV slot 9C with `--image-piv` instead (needs `yubikey-manager`).
+
+A maintainer who keeps all three signing keys on a YubiKey runs `yubikey/sign-release-yubikey.sh` from the private repository [`dashpay/release-key-derivation`](https://github.com/dashpay/release-key-derivation) instead, which runs this script with them. `yubikey/setup-yubikeys.sh` there creates the keys and `YUBIKEY.md` explains both.
 
 With the user's approval, the signer repeats the command with `--upload`. It attaches `SHA256SUMS.<signer>.asc` and `SHA256SUMS.<signer>.slhdsa`, verifies the uploaded bytes and dispatches `release-finalize.yml`. Check the finalizer run after the upload. It verifies the hybrid approval against the bound release and attaches the accepted publisher's existing signature as `SHA256SUMS.asc`. If a conflicting asset is reported, inspect the named asset and build before proceeding.
 

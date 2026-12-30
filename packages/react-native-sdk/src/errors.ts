@@ -6,6 +6,8 @@ import type {
   DocumentActionNotPermitted,
   HeldAssetLock,
   PaymentDelivery,
+  RefusalReceipt,
+  RefusalStateAroundBlock,
 } from './types';
 
 /**
@@ -105,6 +107,10 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
 
   readonly platformRefusal: boolean;
 
+  readonly refusalReceipt: RefusalReceipt | null;
+
+  readonly refusalStateAroundBlock: RefusalStateAroundBlock | null;
+
   readonly batchIntent: BatchIntent | null;
 
   readonly batchMayStillExecute: boolean | null;
@@ -124,6 +130,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.heldAssetLock = info.heldAssetLock ?? null;
     this.retryable = info.retryable;
     this.platformRefusal = info.platformRefusal ?? false;
+    this.refusalReceipt = info.refusalReceipt ?? null;
+    this.refusalStateAroundBlock = info.refusalStateAroundBlock ?? null;
     this.batchIntent = info.batchIntent ?? null;
     this.batchMayStillExecute = info.batchMayStillExecute ?? null;
     this.cause = cause;
@@ -155,6 +163,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
         heldAssetLock: info.heldAssetLock,
         retryable: info.retryable,
         platformRefusal: info.platformRefusal,
+        refusalReceipt: info.refusalReceipt,
+        refusalStateAroundBlock: info.refusalStateAroundBlock,
         batchIntent: info.batchIntent,
         batchMayStillExecute: info.batchMayStillExecute,
         message: info.message,

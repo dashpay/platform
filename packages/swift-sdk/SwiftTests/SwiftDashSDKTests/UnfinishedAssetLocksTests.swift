@@ -5,8 +5,8 @@ import XCTest
 
 /// The Swift side of the list of unfinished asset locks: every native row
 /// becomes the Swift one it stands for, a row this build cannot read is never
-/// passed over, and every call hands an error on. Which locks are listed and
-/// why one is stuck is Rust's, and tested there.
+/// passed over, and every call hands an error on. Which locks are listed, which
+/// refuse a new payment and why one is stuck is Rust's, and tested there.
 final class UnfinishedAssetLocksTests: XCTestCase {
     private let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data(repeating: 1, count: 32))
 
@@ -64,6 +64,28 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         }
     }
 
+    func testShouldDecodeWhetherTheUserAcknowledgedTheLock() throws {
+        for acknowledged in [false, true] {
+            var native = row()
+            native.acknowledged = acknowledged
+            XCTAssertEqual(try XCTUnwrap(UnfinishedAssetLock.decode(native)).acknowledged, acknowledged)
+        }
+    }
+
+    /// The refusal names its locks as text, and the acknowledgement takes the
+    /// outpoint of a list row, so the two have to be the same outpoint.
+    func testShouldReadAnOutPointFromTheTextARefusalNamesItWith() throws {
+        let listed = try XCTUnwrap(UnfinishedAssetLock.decode(row())).outPoint
+        XCTAssertEqual(AssetLockBuiltOutPoint(outPointHex: listed.outPointHex), listed)
+        let txid = String(repeating: "ab", count: 32)
+        for text in [
+            "", ":", txid, "\(txid):", ":0", "\(txid):-1", "\(txid):4294967296", "\(txid):0:0",
+            "\(txid.dropLast(2)):0", "\(txid.dropLast())g:0",
+        ] {
+            XCTAssertNil(AssetLockBuiltOutPoint(outPointHex: text), text)
+        }
+    }
+
     /// `decode` answers `nil`, which the list turns into an error, so that a
     /// lock the app cannot read is not missing without a word.
     func testShouldNotDecodeACodeThisBuildDoesNotKnow() {
@@ -91,11 +113,12 @@ final class UnfinishedAssetLocksTests: XCTestCase {
     }
 
     func testShouldPassEveryCallToTheNativeWallet() async throws {
-        let outPoint = try XCTUnwrap(AssetLockBuiltOutPoint(rawBytes: Data(repeating: 7, count: 36)))
+        let outPoint = try XCTUnwrap(AssetLockBuiltOutPoint(rawBytes: Data(repeating: 1, count: 36)))
         for call in [
             { [wallet] in _ = try await wallet.unfinishedAssetLocks() },
             { [wallet] in _ = try await wallet.refreshUnfinishedAssetLocks() },
             { [wallet] in _ = try await wallet.assetLockStuckReason(of: outPoint) },
+            { [wallet] in try await wallet.acknowledgeUnfinishedAssetLock(outPoint: outPoint) },
         ] as [@Sendable () async throws -> Void] {
             do {
                 try await call()

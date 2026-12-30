@@ -115,10 +115,19 @@ fn catch_address_top_up_panic(
 /// signed with AND the identity balance above the balance the top-up started
 /// from, the one in the identity fetched from Platform before signing; any
 /// other proof is 20 and nothing is reconciled from it. So is a broadcast an
-/// endpoint refused once a dispatch may have reached it: the refusal is no
-/// proof that the signed top-up was left out of every mempool, so an
-/// address-nonce refusal is 20 too, and this export never returns
-/// `ErrorAddressNonceMismatch` (21). The host must not submit it again and
+/// endpoint refused after an earlier dispatch that may have been delivered:
+/// the refusal can be that dispatch's effect.
+///
+/// A refusal by Platform's rules from the first node the top-up reached,
+/// with nothing possibly delivered before it, comes back at once, without
+/// the result wait: `ErrorUnknown` (99) with the refusal in `consensus_code`,
+/// `platform_refusal` set and `payment_delivery` `MaybeSent`. It is that
+/// node's word, no proof that the signed top-up was left out of every
+/// mempool, and the wallet sends the same bytes again, so the top-up may
+/// still execute. An address-nonce refusal comes back the same way: this
+/// export never returns `ErrorAddressNonceMismatch` (21).
+///
+/// After either, the host must not submit the top-up again and
 /// keeps it pending. The wallet keeps a record of it and looks for its
 /// outcome itself. While that record is open, a second top-up of this
 /// identity and any other spend from its input addresses are refused before
@@ -127,8 +136,13 @@ fn catch_address_top_up_panic(
 /// proved, with one exception: when the input nonces are used up and nothing
 /// shows after 24 hours whether this top-up used them, it is closed with the
 /// outcome unknown and the hold ends. So check the identity's balance before
-/// paying again. The record lasts only as long as the manager unless the
-/// manager was given a pending operation store that keeps it.
+/// paying again. When it is a second top-up of this identity that ends that
+/// wait, that top-up is refused once, before it is signed: `ErrorUnknown`
+/// (99), classed as not sent and not retryable, with a message that says
+/// the earlier top-up may have executed and to check the balance. The same
+/// top-up asked again goes ahead. The record lasts only as long as the
+/// manager unless the manager was given a pending operation store that
+/// keeps it.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
@@ -401,6 +415,14 @@ unsafe fn funding_rows(
 /// 50_500 duffs today); the wallet rejects a smaller amount with
 /// `ErrorInvalidParameter` before any lock is built.
 ///
+/// Refused with `ErrorUnfinishedAssetLocks` (132) while an unfinished lock of
+/// the wallet pays this identity, before anything is built: that top-up may
+/// still execute, and then both pay. Resume it with
+/// [`crate::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`],
+/// or, after the user agreed to a warning that names those locks, pass each to
+/// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`] and call
+/// again: a new payment.
+///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
 /// - `identity_id` must point at a 32-byte identity id buffer for the
@@ -538,6 +560,13 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 /// proof. In every one of these
 /// `out_asset_lock_outpoint` is all zero: nothing was built, nothing was
 /// paid, and a new call is safe.
+///
+/// `ErrorUnfinishedAssetLocks` (132) is different, although the outpoint is
+/// all zero and this call paid nothing: an unfinished lock of the wallet pays
+/// this identity, and that top-up may still execute. Resume it, or, after the
+/// user agreed to a warning that names those locks, pass each to
+/// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`]. A new call
+/// then pays the identity a second time when the earlier top-up executes too.
 ///
 /// `out_asset_lock_outpoint` receives the outpoint of the lock this call
 /// built, on success and on failure alike (a panic included), and is all zero

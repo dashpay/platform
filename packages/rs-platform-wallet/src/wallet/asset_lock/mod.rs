@@ -10,7 +10,7 @@ use crate::error::PlatformWalletError;
 mod build;
 pub(crate) mod catch_up;
 #[cfg(test)]
-mod funded_lock_tests;
+pub(crate) mod funded_lock_tests;
 pub(crate) mod funding_account;
 mod operation;
 pub use operation::{
@@ -29,9 +29,10 @@ pub(crate) mod sync;
 mod top_up_floor;
 pub mod tracked;
 pub(crate) mod unfinished;
+pub(crate) mod unsettled_spends;
 
-pub(crate) use build::HeldLifecycleGate;
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
+pub(crate) use build::{HeldLifecycleGate, InvitationTerms};
 pub use catch_up::AssetLockStuckReason;
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;

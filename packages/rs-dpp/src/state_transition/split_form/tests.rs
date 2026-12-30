@@ -1,4 +1,5 @@
 mod address_slots;
+mod asset_lock_usage_tag;
 mod batch_shielded;
 mod shield_kind15;
 mod shielded;

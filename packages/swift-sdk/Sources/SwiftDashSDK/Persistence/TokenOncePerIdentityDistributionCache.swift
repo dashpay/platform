@@ -5,8 +5,7 @@ import Foundation
 /// once-per-identity distribution block and whether the token is
 /// transferable (both protocol version 14).
 ///
-/// The type keeps its first value's name because the frozen schema snapshots
-/// call it by that name and are never edited.
+/// The type keeps the name of the first value it held.
 ///
 /// `PersistentToken.oncePerIdentityDistribution` has no column to read: the
 /// value is derived from the owning contract's `serializedContract`, and
@@ -20,7 +19,7 @@ import Foundation
 ///
 /// The contract JSON already persists the answer. A process-wide memo
 /// avoids adding a redundant column to the model graph or changing any
-/// released schema. Stored values also let frozen model copies use this cache.
+/// released schema.
 ///
 /// Thread-safe: SwiftData rows are read from whichever actor owns their
 /// context, so the map is guarded by a lock rather than pinned to the main

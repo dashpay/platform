@@ -64,7 +64,8 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         /// explicit resume may consume one; Platform rejects an
         /// already-spent outpoint with a typed error.
         case recoveredFromChain = 5
-        /// The wallet drain was proven and its owned output recorded durably.
+        /// The wallet drain's asset lock was proved used up in full and that
+        /// recorded durably, which does not prove that the recipient was paid.
         case drainCompleted = 6
         /// An external Platform-address funding whose recorded recipients were
         /// not paid: the network could no longer credit them, and
@@ -188,6 +189,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// `MnemonicResolver` whose vtable backs every per-input Core
     /// ECDSA signature; the credit-output private key is never
     /// exposed across the FFI. The resolver must outlive this call.
+    ///
+    /// Never throws `PlatformWalletError.unfinishedAssetLocks`: the caller
+    /// decides itself whether an unfinished lock of the wallet may still pay
+    /// for the same.
     public func buildTransaction(
         amountDuffs: UInt64,
         accountIndex: UInt32 = 0,
@@ -233,6 +238,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// Build, broadcast, and wait for an asset lock proof. Signing
     /// happens through the supplied `MnemonicResolver` — the
     /// credit-output private key never crosses the FFI boundary.
+    ///
+    /// Never throws `PlatformWalletError.unfinishedAssetLocks`, as a
+    /// registration and a top-up do: the caller decides itself whether an
+    /// unfinished lock of the wallet may still pay for the same.
     public func createFundedProof(
         amountDuffs: UInt64,
         accountIndex: UInt32 = 0,

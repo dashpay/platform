@@ -14,6 +14,15 @@ impl DataContractConfig {
     /// also never sends a config of a lower version than the stored one, which could not carry
     /// what the stored one holds; a V2 config sent against a stored V3 would otherwise drop its
     /// roles. Who holds a role stays dynamic, through the documents it finds.
+    ///
+    /// Fee shares are declared once: when the contract is created, or by one update to a
+    /// contract that declares none. An update can neither change nor remove a declaration the
+    /// contract holds, since the shares it handed out are held and traded from then on. The
+    /// declaration is compared as written, so its allocations in another order are a changed
+    /// declaration. Whether a declaration an update adds keeps its own rules is judged where
+    /// the contract is validated ([`ContractFeeShares::validate`]), not here.
+    ///
+    /// [`ContractFeeShares::validate`]: crate::data_contract::config::fee_shares::ContractFeeShares::validate
     #[inline(always)]
     pub(super) fn validate_update_v3(
         &self,
@@ -55,6 +64,18 @@ impl DataContractConfig {
                 .into(),
             );
         }
+
+        if let Some(stored) = self.fee_shares() {
+            if new_config.fee_shares() != Some(stored) {
+                return SimpleConsensusValidationResult::new_with_error(
+                    DataContractConfigUpdateError::new(
+                        contract_id,
+                        "contract can not change or remove its fee shares once they are declared",
+                    )
+                    .into(),
+                );
+            }
+        }
         SimpleConsensusValidationResult::new()
     }
 }
@@ -63,6 +84,10 @@ impl DataContractConfig {
 mod tests {
     use super::*;
     use crate::consensus::codes::ErrorWithCode;
+    use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use crate::data_contract::config::fee_shares::{
+        ContractFeeShareAllocation, ContractFeeShares, FeeShareReleaseRule, GradualFeeShareRelease,
+    };
     use crate::data_contract::config::role::ContractRole;
     use crate::data_contract::config::v2::DataContractConfigV2;
     use crate::data_contract::config::v3::DataContractConfigV3;
@@ -322,6 +347,115 @@ mod tests {
                 PlatformVersion::latest(),
             ),
             ROLE_CHANGE,
+        );
+    }
+
+    const FEE_SHARES_CHANGE: &str = "can not change or remove its fee shares";
+
+    fn allocation(identity: u8, shares: u32) -> ContractFeeShareAllocation {
+        ContractFeeShareAllocation {
+            identity: Identifier::new([identity; 32]),
+            shares,
+            release: None,
+        }
+    }
+
+    fn with_fee_shares(
+        total: u32,
+        locked_until: Option<u64>,
+        allocations: Vec<ContractFeeShareAllocation>,
+    ) -> DataContractConfig {
+        DataContractConfig::V3(DataContractConfigV3 {
+            fee_shares: Some(ContractFeeShares::V0(ContractFeeSharesV0 {
+                total,
+                locked_until,
+                allocations,
+            })),
+            ..DataContractConfigV3::default()
+        })
+    }
+
+    fn sixty_forty() -> DataContractConfig {
+        with_fee_shares(100, None, vec![allocation(1, 60), allocation(2, 40)])
+    }
+
+    /// Fee shares may be added once: by an update to a contract that declares none, whether
+    /// its stored config is a V3 or a V2.
+    #[test]
+    fn should_accept_adding_fee_shares_to_a_contract_declaring_none() {
+        let contract_id = Identifier::new([1u8; 32]);
+        for stored in [
+            with_roles(&[]),
+            DataContractConfig::V2(DataContractConfigV2::default()),
+        ] {
+            let result =
+                stored.validate_update_v3(&sixty_forty(), contract_id, PlatformVersion::latest());
+            assert!(result.is_valid(), "{:?}", result.errors);
+        }
+    }
+
+    #[test]
+    fn should_accept_an_update_keeping_the_fee_shares() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let stored = sixty_forty();
+        let result =
+            stored.validate_update_v3(&sixty_forty(), contract_id, PlatformVersion::latest());
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// Once declared, fee shares are never changed: not their total, not who gets what, not a
+    /// release rule or the contract-wide lock, and not the order the allocations are written
+    /// in.
+    #[test]
+    fn should_refuse_changing_declared_fee_shares() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let mut releasing = allocation(2, 40);
+        releasing.release = Some(FeeShareReleaseRule::Gradual(GradualFeeShareRelease {
+            start: 1,
+            first_release: 2,
+            end: 3,
+        }));
+        for changed in [
+            with_fee_shares(200, None, vec![allocation(1, 120), allocation(2, 80)]),
+            with_fee_shares(100, None, vec![allocation(1, 50), allocation(2, 50)]),
+            with_fee_shares(100, None, vec![allocation(1, 60), allocation(3, 40)]),
+            with_fee_shares(100, None, vec![allocation(1, 60), releasing]),
+            with_fee_shares(100, Some(5), vec![allocation(1, 60), allocation(2, 40)]),
+            with_fee_shares(100, None, vec![allocation(2, 40), allocation(1, 60)]),
+            with_fee_shares(
+                100,
+                None,
+                vec![allocation(1, 60), allocation(2, 30), allocation(3, 10)],
+            ),
+        ] {
+            assert_refused(
+                sixty_forty().validate_update_v3(&changed, contract_id, PlatformVersion::latest()),
+                FEE_SHARES_CHANGE,
+            );
+        }
+    }
+
+    /// Once declared, fee shares are never removed: an update sending a config without them is
+    /// refused.
+    #[test]
+    fn should_refuse_removing_declared_fee_shares() {
+        let contract_id = Identifier::new([1u8; 32]);
+        assert_refused(
+            sixty_forty().validate_update_v3(
+                &with_roles(&[]),
+                contract_id,
+                PlatformVersion::latest(),
+            ),
+            FEE_SHARES_CHANGE,
+        );
+        // A V2 config cannot carry them either, and is refused as a lowered config
+        assert_refused(
+            sixty_forty().validate_update_v3(
+                &DataContractConfig::V2(DataContractConfigV2::default()),
+                contract_id,
+                PlatformVersion::latest(),
+            ),
+            "can not lower its config from version 3 to version 2",
         );
     }
 }

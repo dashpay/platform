@@ -54,8 +54,9 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::broadcaster::SpvChannel;
 use crate::changeset::{
     persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CommitQueue,
-    CoreChangeSet, DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
-    PlatformWalletPersistence, Settlement, WalletCommits,
+    CoreChangeSet, DashPayBackfillRecord, DurableCursor, DurableCursors, PersistenceError,
+    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, Settlement,
+    WalletCommits,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{PlatformEventHandler, PlatformEventManager};
@@ -601,7 +602,35 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         entry.in_flight = entry.in_flight.saturating_add(retiring.in_flight);
         entry.epoch = entry.epoch.max(retiring.epoch);
         entry.account_generation = entry.account_generation.max(retiring.account_generation);
+        entry.forks_in_flight = entry
+            .forks_in_flight
+            .saturating_add(retiring.forks_in_flight);
         Ok(())
+    }
+
+    /// Refuse, for now, to take in a wallet that was removed before the store had answered a fork it
+    /// followed: the store still holds the replaced blocks, and the commits that owe it the fork are
+    /// not the ones the wallet would get. Called with the durable cursors held, which nothing that
+    /// removes a wallet and lets another take its id can overtake.
+    pub(super) fn refuse_a_store_behind_a_fork(&self, wallet_id: &WalletId) -> WalletResult<()> {
+        let behind = self
+            .durable_cursors
+            .retired()
+            .get(wallet_id)
+            .is_some_and(|retired| retired.forks_in_flight > 0);
+        if !behind {
+            return Ok(());
+        }
+        Err(PlatformWalletError::from_load_failure(
+            PersistenceError::backend_with_kind(
+                PersistenceErrorKind::Transient,
+                format!(
+                    "the store has yet to follow a chain fork of wallet {}, which was removed \
+                     meanwhile",
+                    hex::encode(wallet_id)
+                ),
+            ),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]

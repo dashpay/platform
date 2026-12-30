@@ -34,7 +34,7 @@ pub mod store_contract;
 mod tests;
 pub mod view;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,6 +42,7 @@ use dash_sdk::platform::transition::broadcast_request::{
     checked_raw_broadcast_request, decode_submission, BroadcastRequestForStateTransition,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::consensus::ConsensusError;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
@@ -59,7 +60,9 @@ use self::record::{
 };
 use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use self::view::{PendingOperationInfo, PendingOperationStoreStatus};
-use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery, DispatchStopped};
+use crate::broadcast_outcome::{
+    broadcast_stored_tracked, BroadcastDelivery, DispatchStopped, TrackedBroadcast,
+};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -183,6 +186,14 @@ pub(crate) struct Sent {
     pub(crate) hash: [u8; 32],
     /// What the dispatches proved.
     pub(crate) delivery: SentDelivery,
+    /// Platform's refusal, when it is the reason the send ended: the first node a dispatch
+    /// reached answered with it, and no dispatch of these bytes before it may have delivered
+    /// them ([`TrackedBroadcast::refusal`]), a rebroadcast that ran beside the send included
+    /// ([`Outbox::refusal_as_reason`]). It is that node's word and not a proof, so `delivery`
+    /// stays [`SentDelivery::MaybeDelivered`] and the record stays as it is. It says nothing
+    /// of an earlier attempt of the operation, signed as other bytes
+    /// ([`Outbox::send_further_attempt`]).
+    pub(crate) refusal: Option<Box<ConsensusError>>,
 }
 
 /// What the dispatches of a sent operation proved.
@@ -354,6 +365,9 @@ pub(crate) struct Outbox {
     /// Withdrawals the store failed, tried again before the engine next
     /// reserves, lists or checks gates.
     unwithdrawn: Unwithdrawn,
+    /// The open operations whose identity nonce this process offered to the
+    /// identity's next transition. Forgotten in a restart, as the offer is.
+    nonce_offered: Mutex<BTreeSet<OperationId>>,
 }
 
 impl Outbox {
@@ -367,6 +381,7 @@ impl Outbox {
             resolving: Mutex::new(HashMap::new()),
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
+            nonce_offered: Mutex::default(),
         }
     }
 
@@ -465,6 +480,7 @@ impl Outbox {
             self.store.abandon(wallet_id, id, at)?;
             before
         };
+        self.nonce_offered().remove(&id);
         if let (Some(summary), Some(observer)) = (closed, &self.observer) {
             observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
         }
@@ -498,10 +514,61 @@ impl Outbox {
                 },
             })
         };
+        self.nonce_offered().remove(&id);
         if let Some(record) = closed {
             self.announce(&OperationSummary::of(&record));
         }
         Ok(())
+    }
+
+    fn nonce_offered(&self) -> MutexGuard<'_, BTreeSet<OperationId>> {
+        self.nonce_offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note that the identity nonce of the open operation `id` is offered to
+    /// the identity's next transition.
+    pub(crate) fn note_nonce_offered(&self, id: OperationId) {
+        self.nonce_offered().insert(id);
+    }
+
+    /// Whether this process offered the identity nonce of the operation `id`
+    /// to the identity's next transition.
+    pub(crate) fn is_nonce_offered(&self, id: OperationId) -> bool {
+        self.nonce_offered().contains(&id)
+    }
+
+    /// Whether another operation of the wallet, open or closed, is proved to
+    /// be in a block with the input of `record`, as `input` reads it: a nonce
+    /// that Platform lets one transition use, whether that transition
+    /// succeeds or fails and pays. `record` can then no longer execute.
+    ///
+    /// `false` says nothing: the input may have been used by a transition the
+    /// wallet keeps no record of. A record this build cannot read is passed
+    /// over.
+    pub(crate) fn another_operation_used<Input: PartialEq>(
+        &self,
+        record: &PendingOperation,
+        input: impl Fn(&PendingOperation) -> Option<Input>,
+    ) -> Result<bool, OutboxStoreError> {
+        let Some(used) = input(record) else {
+            return Ok(false);
+        };
+        for summary in self.store.summaries(record.wallet_id)? {
+            let in_a_block = matches!(
+                summary.state,
+                Some(OperationState::Landed { .. } | OperationState::FailedPaid { .. })
+            );
+            if summary.id == record.id || !in_a_block || !summary.readable {
+                continue;
+            }
+            let other = self.store.get(summary.id)?;
+            if other.as_ref().and_then(&input).as_ref() == Some(&used) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The lock a record is read and then changed under.
@@ -753,7 +820,7 @@ impl Outbox {
         // it inside the check, so a send cancelled while a dispatch is in
         // flight leaves the record dispatched.
         let unclaimed = &mut reservation.withdraw_on_drop;
-        let delivery = broadcast_stored_checked(
+        let broadcast = broadcast_stored_tracked(
             sdk,
             &state_transition,
             &raw,
@@ -771,6 +838,10 @@ impl Outbox {
         )
         .await;
         let claimed = !reservation.withdraw_on_drop;
+        let (delivery, refusal) = match broadcast {
+            Ok(TrackedBroadcast { delivery, refusal }) => (Ok(delivery), refusal),
+            Err(stopped) => (Err(stopped), None),
+        };
         if claimed && !matches!(delivery, Ok(BroadcastDelivery::NeverDelivered(_))) {
             self.reached(Stage::Dispatched);
         }
@@ -782,6 +853,7 @@ impl Outbox {
                     id,
                     hash,
                     delivery: SentDelivery::Admitted,
+                    refusal: None,
                 })
             }
             Ok(BroadcastDelivery::MaybeDelivered(error)) => {
@@ -790,6 +862,7 @@ impl Outbox {
                     id,
                     hash,
                     delivery: SentDelivery::MaybeDelivered(error),
+                    refusal: self.refusal_as_reason(id, &hash, refusal),
                 })
             }
             Ok(BroadcastDelivery::NeverDelivered(never_sent)) => {
@@ -912,7 +985,7 @@ impl Outbox {
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 
-        let delivery = broadcast_stored_checked(
+        let TrackedBroadcast { delivery, refusal } = broadcast_stored_tracked(
             sdk,
             &submission.transition,
             &submission.raw,
@@ -929,9 +1002,10 @@ impl Outbox {
             DispatchStopped {
                 error,
                 may_have_been_delivered: true,
-            } => Ok(BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
-                error.to_string(),
-            ))),
+            } => Ok(
+                BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string()))
+                    .into(),
+            ),
         })?;
         match delivery {
             BroadcastDelivery::Admitted => {
@@ -941,6 +1015,7 @@ impl Outbox {
                     id,
                     hash: submission.hash,
                     delivery: SentDelivery::Admitted,
+                    refusal: None,
                 })
             }
             BroadcastDelivery::MaybeDelivered(error) => {
@@ -949,6 +1024,7 @@ impl Outbox {
                     id,
                     hash: submission.hash,
                     delivery: SentDelivery::MaybeDelivered(error),
+                    refusal: self.refusal_as_reason(id, &submission.hash, refusal),
                 })
             }
             BroadcastDelivery::NeverDelivered(never_sent) => {
@@ -972,6 +1048,45 @@ impl Outbox {
             }),
             Some(_) | None => Ok(()),
         }
+    }
+
+    /// `refusal`, which the tracker gave as the reason a send of the attempt `hash` ended, when
+    /// the record agrees that no other send of those bytes ran beside it.
+    ///
+    /// The tracker sees the dispatches of its own send only. A rebroadcast can run beside a
+    /// send that is still under way, and a node it reached may hold the bytes: the refusal can
+    /// then be its effect (the address nonce it used). A rebroadcast is counted on the record
+    /// before its dispatch, so a record that counts none had none before the refusal came
+    /// back. A record that counts one, whose attempt a node admitted, that was resolved
+    /// meanwhile or that cannot be read gives no reason, and the caller waits for the result.
+    fn refusal_as_reason(
+        &self,
+        id: OperationId,
+        hash: &[u8; 32],
+        refusal: Option<Box<ConsensusError>>,
+    ) -> Option<Box<ConsensusError>> {
+        let refusal = refusal?;
+        let record = match self.store.get(id) {
+            Ok(Some(record)) => record,
+            // Purged with its wallet since.
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(operation = %id, %error,
+                    "a pending operation could not be read to judge why its send ended; its \
+                     result is waited for");
+                return None;
+            }
+        };
+        let sent_by_this_send_only = record.state == OperationState::Dispatched
+            && record.rebroadcasts == 0
+            && record.attempts.last().is_some_and(|latest| {
+                latest.hash == *hash
+                    && match latest.dispatch {
+                        DispatchState::MaybeSent => true,
+                        DispatchState::NotYet | DispatchState::Admitted => false,
+                    }
+            });
+        sent_by_this_send_only.then_some(refusal)
     }
 
     /// Note what the dispatches proved. The record is already marked

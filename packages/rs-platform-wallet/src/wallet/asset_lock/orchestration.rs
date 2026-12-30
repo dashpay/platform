@@ -36,7 +36,7 @@ use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::registration_slot::{refuse_a_used_slot, registration_slot};
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
-use crate::wallet::asset_lock::unfinished::LockReconciliation;
+use crate::wallet::asset_lock::unfinished::{LockReconciliation, NewLockAdmission};
 use crate::wallet::asset_lock::AssetLockOperationContext;
 use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
@@ -153,6 +153,16 @@ impl AssetLockFunding {
             | Self::DrainWalletBalance { .. }
             | Self::DrainAccountBalance { .. } => error.before_dispatch(),
             Self::FromExistingAssetLock { .. } => error.after_dispatch(),
+        }
+    }
+
+    /// Whether this funding builds and pays for a new lock.
+    pub(crate) fn funds_a_new_lock(&self) -> bool {
+        match self {
+            Self::FromWalletBalance { .. }
+            | Self::DrainWalletBalance { .. }
+            | Self::DrainAccountBalance { .. } => true,
+            Self::FromExistingAssetLock { .. } => false,
         }
     }
 }
@@ -919,14 +929,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// none included, is
     /// [`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`].
     ///
+    /// `admission` is what the rule about unfinished locks let through: a new
+    /// lock is refused beside one built since. An existing lock, and a flow
+    /// the rule does not cover, have none.
+    ///
     /// `on_built` receives the outpoint of a newly built lock; see
     /// [`AssetLockBuiltObserver`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_funding_with_is_timeout_fallback<AS>(
         &self,
         funding: AssetLockFunding,
         funding_type: AssetLockFundingType,
         destination_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
     ) -> WalletResult<FundingResolution>
@@ -938,6 +954,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_type,
             destination_index,
             recipient,
+            admission,
             asset_lock_signer,
             on_built,
             |_| {},
@@ -952,6 +969,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         destination_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
@@ -965,6 +983,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             destination_index,
             recipient,
             ExistingLockAuthority::RoleMatch,
+            admission,
             asset_lock_signer,
             on_built,
             on_out_point,
@@ -1019,6 +1038,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         destination_index: u32,
         recipient: Option<AssetLockRecipient>,
         authority: ExistingLockAuthority,
+        admission: Option<&NewLockAdmission<'_>>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
@@ -1046,6 +1066,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         funding_type,
                         destination_index,
                         recipient,
+                        admission,
                         asset_lock_signer,
                         on_built,
                         on_out_point,
@@ -1115,6 +1136,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         funding_type,
                         destination_index,
                         recipient,
+                        admission,
                         asset_lock_signer,
                         on_built,
                         on_out_point,

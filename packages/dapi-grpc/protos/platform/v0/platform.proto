@@ -64,6 +64,15 @@ service Platform {
       returns (GetContractModerationActionCountsResponse);
   rpc getContractFeePots(GetContractFeePotsRequest)
       returns (GetContractFeePotsResponse);
+  // What one identity holds of a contract's fee shares, with the owner fee pot
+  // and what was paid out of it, which say what the holding is owed (protocol
+  // version 16 and later)
+  rpc getContractFeeShareHolding(GetContractFeeShareHoldingRequest)
+      returns (GetContractFeeShareHoldingResponse);
+  // One page of the identities that hold a contract's fee shares (protocol
+  // version 16 and later)
+  rpc getContractFeeShareHolders(GetContractFeeShareHoldersRequest)
+      returns (GetContractFeeShareHoldersResponse);
   rpc getDocumentHistory(GetDocumentHistoryRequest)
       returns (GetDocumentHistoryResponse);
   rpc getDocuments(GetDocumentsRequest) returns (GetDocumentsResponse);
@@ -1306,6 +1315,85 @@ message GetContractFeePotsResponse {
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
   }
   oneof version { GetContractFeePotsResponseV0 v0 = 1; }
+}
+
+// One identity's holding of the shares a contract divides its owner fee pot into
+message ContractFeeShareHolding {
+  uint32 shares = 1; // How many of the contract's shares the identity holds
+  bytes settled_index = 2; // The credits one share had earned when the holding
+                           // was last settled: a u128, 16 bytes big-endian
+  uint64 unclaimed = 3
+      [ jstype = JS_STRING ]; // The credits the holding earned up to its last
+                              // settle and has not claimed
+}
+
+message GetContractFeeShareHoldingRequest {
+  message GetContractFeeShareHoldingRequestV0 {
+    bytes contract_id = 1; // The 32-byte id of the data contract
+    bytes identity_id = 2; // The 32-byte id of the identity
+    bool prove = 3;        // Flag to request a proof as the response
+  }
+  oneof version { GetContractFeeShareHoldingRequestV0 v0 = 1; }
+}
+
+message GetContractFeeShareHoldingResponse {
+  // Everything stored that says what the holding is owed. The number of shares
+  // the contract has is in the contract itself (config.feeShares.total)
+  message ContractFeeShareHoldingState {
+    ContractFeeShareHolding holding =
+        1; // Unset when the identity holds no fee shares of the contract
+    uint64 pot_credits = 2
+        [ jstype = JS_STRING ]; // What the contract's owner fee pot holds
+    optional bytes paid_out = 3; // The credits the shareholders were ever paid
+                                 // out of that pot: a u128, 16 bytes
+                                 // big-endian. Unset when the contract declares
+                                 // no fee shares
+  }
+
+  message GetContractFeeShareHoldingResponseV0 {
+    oneof result {
+      ContractFeeShareHoldingState holding_state =
+          1;           // The holding, the pot and what was paid out of it
+      Proof proof = 2; // Cryptographic proof of the three, if requested
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
+  oneof version { GetContractFeeShareHoldingResponseV0 v0 = 1; }
+}
+
+message GetContractFeeShareHoldersRequest {
+  message GetContractFeeShareHoldersRequestV0 {
+    bytes contract_id = 1; // The 32-byte id of the data contract
+    optional bytes start_after =
+        2; // Continue after this identity id; unset for the first page
+    optional uint32 limit = 3; // At most this many holders, from 1 to the most
+                               // elements a query returns, which is also what an
+                               // unset limit asks for
+    bool prove = 4;            // Flag to request a proof as the response
+  }
+  oneof version { GetContractFeeShareHoldersRequestV0 v0 = 1; }
+}
+
+message GetContractFeeShareHoldersResponse {
+  message ContractFeeShareHolder {
+    bytes identity_id = 1; // The 32-byte id of the holder
+    ContractFeeShareHolding holding = 2;
+  }
+
+  message ContractFeeShareHolders {
+    repeated ContractFeeShareHolder holders =
+        1; // In identity id order. A page with fewer than the limit is the last
+           // one. Empty when the contract declares no fee shares
+  }
+
+  message GetContractFeeShareHoldersResponseV0 {
+    oneof result {
+      ContractFeeShareHolders holders = 1; // The page of holders
+      Proof proof = 2; // Cryptographic proof of the page, if requested
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
+  oneof version { GetContractFeeShareHoldersResponseV0 v0 = 1; }
 }
 
 message GetContractGroupsForContractRequest {
@@ -2973,6 +3061,10 @@ message WaitForStateTransitionResultRequest {
     // `state_before_block` is a merged proof of the keys its items name, as
     // its `proof` is, of the block before. A version 1 response carries
     // `transaction_receipt` whether or not this flag is set.
+    //
+    // A refusal the signer paid for is in a block too, and a version 1
+    // response carries its pair as `state_before_block` and
+    // `state_after_block` beside the `error`.
     bool prove_state_before_block = 4;
   }
   oneof version {
@@ -3084,6 +3176,10 @@ message WaitForStateTransitionResultResponse {
     // the same keys as `proof`, each present or absent at the block before the
     // one that executed the batch: a key several items name is there once, with
     // the state it held before any of them.
+    //
+    // On a paid refusal it is present beside `state_after_block`, which then
+    // holds what `proof` and `metadata` hold on a success: the block is the
+    // one that refused the transition.
     StateBeforeBlock state_before_block = 5;
     // On committed success or paid refusal, even when prove is false.
     // Absence leaves inclusion and execution unresolved. A receipt may be
@@ -3094,12 +3190,49 @@ message WaitForStateTransitionResultResponse {
     // Beside `state_before_block` it ties the two state proofs to the
     // transition's block, by the two block id checks the V0 field describes,
     // and an answer without a receipt has no `state_before_block`.
+    //
+    // On a paid refusal it does the same for `state_before_block` and
+    // `state_after_block`.
     TransactionReceipt transaction_receipt = 6;
+    // The state of the transition's keys at the block that refused it after
+    // its signer paid: what `proof` and `metadata` are on a success, which a
+    // refusal has no place for, since `result` holds its `error`.
+    //
+    // Present only on a paid refusal (`result` is `error` and
+    // `transaction_receipt.code` is not 0) of a wait that set `prove` and
+    // `prove_state_before_block`, when the node made the two proofs and
+    // could build the receipt of that block. It always comes with
+    // `state_before_block` and `transaction_receipt`, and never beside
+    // `proof`. With `state_before_block` it shows what the block changed in
+    // those keys, the fee the refusal cost its signer included, and
+    // `transaction_receipt` ties both to the block by the two block id checks
+    // the V0 receipt describes, with this field's proof in the place of
+    // `proof`. A client that receives one of the two state fields without
+    // the other, or either without a receipt of a refusal, should refuse the
+    // answer.
+    //
+    // Both proofs are of the keys the transition names, made by the prover a
+    // success is proved with. The transition did not execute, so the keys
+    // are read as they stand, each a value or absent, and are not held to
+    // what an execution would have left.
+    //
+    // Absent on a refusal that never entered a block, on a version 0 answer,
+    // from a node before protocol version 16, and whenever the node has no
+    // pair, as `state_before_block` is on a success.
+    StateAfterBlock state_after_block = 7;
   }
   // A proof of a state transition's keys at the block before the one that
   // executed it, with that block's metadata. That the transition is in the
   // block after this one is what the response's `transaction_receipt` proves.
   message StateBeforeBlock {
+    Proof proof = 1;
+    ResponseMetadata metadata = 2;
+  }
+  // A proof of a state transition's keys at the block that holds it, with
+  // that block's metadata, for an answer whose `result` is not that proof: a
+  // refusal the signer paid for. That the transition is in this block, with
+  // its result code, is what the response's `transaction_receipt` proves.
+  message StateAfterBlock {
     Proof proof = 1;
     ResponseMetadata metadata = 2;
   }

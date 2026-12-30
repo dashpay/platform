@@ -106,9 +106,12 @@ impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
             let platform_version = platform.state.current_platform_version()?;
             let contract_ids: BTreeSet<Identifier> = self
                 .transitions_iter()
-                .map(|member| match member {
-                    BatchedTransitionRef::Document(document) => document.data_contract_id(),
-                    BatchedTransitionRef::Token(token) => token.data_contract_id(),
+                .filter_map(|member| match member {
+                    BatchedTransitionRef::Document(document) => Some(document.data_contract_id()),
+                    BatchedTransitionRef::Token(token) => Some(token.data_contract_id()),
+                    // A group has no fee shares among its members, so a group-bound key covers
+                    // none whatever the memberships are: they are not read
+                    BatchedTransitionRef::Share(_) => None,
                 })
                 .collect();
             for contract_id in contract_ids {

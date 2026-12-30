@@ -68,6 +68,9 @@ public enum PendingOperationKind: Sendable, Equatable {
     case identityTopUpFromAddresses(identityId: Data)
     /// A withdrawal of an identity's credits to a Core address.
     case identityCreditWithdrawal(identityId: Data)
+    /// A transfer of the credits of the identity `identityId` to another
+    /// identity.
+    case identityCreditTransfer(identityId: Data)
     /// A kind this build does not know, stored under `tag`.
     case unknown(tag: UInt16)
 }
@@ -79,7 +82,8 @@ public enum PendingOperationStatus: Sendable, Equatable {
     case dispatched
     /// It executed, by `height`.
     case landed(height: UInt64)
-    /// The block at `height` holds it with an error it paid for.
+    /// It failed in a block, by `height`, with an error it paid for. With a `code` of 0 the error is
+    /// not known, and `height` can be that of a later block.
     case failedPaid(height: UInt64, code: UInt32)
     /// It did not execute and never will.
     case cannotLand
@@ -118,6 +122,9 @@ extension PendingOperation {
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_WITHDRAWAL:
             kind = .identityCreditWithdrawal(
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+        case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER:
+            kind = .identityCreditTransfer(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_UNKNOWN:
             kind = .unknown(tag: ffi.kind_tag)

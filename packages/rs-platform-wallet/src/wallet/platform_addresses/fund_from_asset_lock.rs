@@ -653,6 +653,7 @@ impl PlatformAddressWallet {
                 /* destination_index */ 0,
                 recipient,
                 authority,
+                None,
                 asset_lock_signer,
                 Some(&observe_built),
                 |_| {},

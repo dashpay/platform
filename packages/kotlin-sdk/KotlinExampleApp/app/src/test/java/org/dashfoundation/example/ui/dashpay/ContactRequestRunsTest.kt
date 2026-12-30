@@ -1570,6 +1570,33 @@ class ContactRequestRunsTest {
     }
 
     /**
+     * Another request of an older type costs again: the screen that found one offers it, says how
+     * it is paid, and promises no new Dash addresses. Neither a reply nor one through a key exchange
+     * is offered so.
+     */
+    @Test
+    fun `should offer to send an older request again only with its price`() {
+        fun already(kind: Kind, way: Way) =
+            ContactRequestCoordinator.Ended(Request(kind, "Bob", way), ContactRequestEnd.AlreadySent, number = 1)
+        val prices = mapOf(
+            Way.PRIVATE to "shielded balance, about 0.002 DASH",
+            Way.PUBLIC to "this identity's credits",
+        )
+        for ((way, price) in prices) {
+            val again = checkNotNull(already(Kind.FIRST, way).toSendAgain(isPrivatePair = false))
+            assertEquals(way, again.way)
+            assertNull(already(Kind.REPLY, way).toSendAgain(isPrivatePair = false))
+            assertNull(already(Kind.FIRST, way).copy(end = ContactRequestEnd.Sent).toSendAgain(isPrivatePair = false))
+            assertEquals(Way.PRIVATE, already(Kind.FIRST, way).toSendAgain(isPrivatePair = true)?.way)
+            val message = ContactRequestClosingNotice.alreadySentOfferingAgain(again).message
+            for (said in listOf("nothing was paid", "If Bob cannot pay you", price, "same Dash addresses as before")) {
+                assertTrue(message, said in message)
+            }
+        }
+        assertNull(already(Kind.FIRST, Way.KEY_EXCHANGE).toSendAgain(isPrivatePair = false))
+    }
+
+    /**
      * The wallet found an earlier rotation that it had not read. Nothing was paid,
      * so nothing is held: after the sync the text asks for, another one may start.
      */

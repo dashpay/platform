@@ -3,6 +3,8 @@ package org.dashfoundation.dashsdk.reactnative
 import java.security.GeneralSecurityException
 import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchException
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.DocumentActionNotPermitted
@@ -40,6 +42,17 @@ internal data class ErrorInfo(
      */
     val platformRefusal: Boolean = false,
     val documentActionNotPermitted: Map<String, Any?>? = null,
+    /**
+     * `RefusalReceipt`: the verified receipt of the refusal
+     * ([DashSdkError.refusalReceipt]), `null` when the error carries none.
+     */
+    val refusalReceipt: Map<String, Any?>? = null,
+    /**
+     * `RefusalStateAroundBlock`: the verified state around the refusal's
+     * block ([DashSdkError.refusalStateAroundBlock]), `null` when the error
+     * carries none.
+     */
+    val refusalStateAroundBlock: Map<String, Any?>? = null,
 ) {
     /** The fields as the map the promise rejects with. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -52,6 +65,8 @@ internal data class ErrorInfo(
         "heldAssetLock" to heldAssetLock,
         "retryable" to retryable,
         "platformRefusal" to platformRefusal,
+        "refusalReceipt" to refusalReceipt,
+        "refusalStateAroundBlock" to refusalStateAroundBlock,
         "message" to message,
         "batchIntent" to batchIntent,
         "batchMayStillExecute" to batchMayStillExecute,
@@ -130,7 +145,10 @@ internal data class ErrorInfo(
          * also holds when the wrapped error is `maybeSent`. A record whose
          * ids are not base58 text (Rust writes only base58) crosses as
          * `null` rather than failing the rejection: `batchMayStillExecute`
-         * always crosses.
+         * always crosses. The receipt a [BatchError.Refused] or
+         * [BatchError.MissingDetail] carries crosses as `refusalReceipt`, and
+         * the state around its block as `refusalStateAroundBlock`; every other
+         * batch error, and one of those without them, crosses none.
          */
         fun ofBatch(error: BatchError, underlying: DashSdkError, mayStillExecute: Boolean): ErrorInfo {
             val intent = try {
@@ -138,7 +156,17 @@ internal data class ErrorInfo(
             } catch (_: BridgeException) {
                 null
             }
-            return ofSdkError(underlying).copy(batchIntent = intent, batchMayStillExecute = mayStillExecute)
+            val (receipt, stateAroundBlock) = when (error) {
+                is BatchError.Refused -> error.refusal.receipt to error.refusal.stateAroundBlock
+                is BatchError.MissingDetail -> error.receipt to error.stateAroundBlock
+                else -> null to null
+            }
+            return ofSdkError(underlying).copy(
+                batchIntent = intent,
+                batchMayStillExecute = mayStillExecute,
+                refusalReceipt = receipt?.let(::refusalReceipt),
+                refusalStateAroundBlock = stateAroundBlock?.let(::refusalStateAroundBlock),
+            )
         }
 
         private fun documentActionNotPermitted(refusal: DocumentActionNotPermitted): Map<String, Any?>? {
@@ -187,8 +215,28 @@ internal data class ErrorInfo(
                 message = error.userMessage.ifEmpty { messageOf(error) },
                 heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
                 platformRefusal = error.isPlatformRefusal,
+                refusalReceipt = error.refusalReceipt?.let(::refusalReceipt),
+                refusalStateAroundBlock = error.refusalStateAroundBlock?.let(::refusalStateAroundBlock),
             )
         }
+
+        /**
+         * `RefusalStateAroundBlock`: each side as the state before a block
+         * crosses. An identifier that does not convert drops the pair, never
+         * the error.
+         */
+        private fun refusalStateAroundBlock(state: RefusalStateAroundBlock): Map<String, Any?>? =
+            runCatching { BatchMarshal.refusalStateAroundBlock(state) }.getOrNull()
+
+        /**
+         * `RefusalReceipt`: the block height and the fee as decimal strings,
+         * as every 64-bit number crosses, and the code as a number.
+         */
+        private fun refusalReceipt(receipt: VerifiedTransactionReceipt): Map<String, Any?> = mapOf(
+            "blockHeight" to receipt.blockHeight.toString(),
+            "code" to receipt.code.toDouble(),
+            "gasUsed" to receipt.gasUsed.toString(),
+        )
 
         /** `HeldAssetLock`: the txid in display order, the output index and the stored outpoint text. */
         private fun heldAssetLock(outPoint: AssetLockBuiltOutPoint): Map<String, Any?> = mapOf(

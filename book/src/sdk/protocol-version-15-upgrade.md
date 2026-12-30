@@ -136,8 +136,9 @@ As long as its nodes are not banned by one of the failures above:
 
 ## The next upgrade
 
-A 5.1 SDK will be the older client when a later protocol version arrives, so it handles that
-case differently from 5.0.x:
+A 5.1 SDK will be the older client when a later protocol version arrives. The next one is
+version 16: see [Updating Apps for Protocol Version 16](protocol-version-16-upgrade.md). A 5.1
+SDK handles that case differently from 5.0.x:
 
 - Every verified answer tells the SDK which protocol version signed it. Once one names a
   version the build does not know, `Sdk::protocol_version_info()` reports

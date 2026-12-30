@@ -25,6 +25,17 @@ pub enum PaymentStatus {
     Failed,
 }
 
+impl PaymentStatus {
+    /// The status of a payment of `direction` once a chain fork dropped its transaction's block. A
+    /// received payment keeps its status: the wallet records one only when it sees the coin.
+    pub fn after_fork(self, direction: PaymentDirection) -> Self {
+        match (direction, self) {
+            (PaymentDirection::Sent, Self::Confirmed) => Self::Pending,
+            (_, status) => status,
+        }
+    }
+}
+
 /// Match result from
 /// [`IdentityWallet::match_incoming_dashpay_address`](crate::wallet::identity::IdentityWallet).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +95,14 @@ impl PaymentEntry {
             status: PaymentStatus::Confirmed,
         }
     }
+
+    /// Take back the confirmation of a sent payment whose block a chain fork dropped. Returns
+    /// whether there was one.
+    pub fn unconfirm(&mut self) -> bool {
+        let before = self.status;
+        self.status = before.after_fork(self.direction);
+        self.status != before
+    }
 }
 
 #[cfg(test)]
@@ -98,6 +117,28 @@ mod tests {
         assert_eq!(entry.status, PaymentStatus::Pending);
         assert_eq!(entry.amount_duffs, 12_000);
         assert_eq!(entry.memo.as_deref(), Some("lunch"));
+    }
+
+    #[test]
+    fn should_take_back_only_the_confirmation_of_a_sent_payment() {
+        use PaymentDirection::{Received, Sent};
+        use PaymentStatus::{Confirmed, Failed, Pending};
+        for (direction, status, after) in [
+            (Sent, Confirmed, Pending),
+            (Sent, Pending, Pending),
+            (Sent, Failed, Failed),
+            (Received, Confirmed, Confirmed),
+            (Received, Failed, Failed),
+        ] {
+            assert_eq!(status.after_fork(direction), after);
+            let mut entry = PaymentEntry {
+                direction,
+                status,
+                ..PaymentEntry::new_sent(Identifier::from([1u8; 32]), 1, None)
+            };
+            assert_eq!(entry.unconfirm(), after != status);
+            assert_eq!(entry.status, after);
+        }
     }
 
     #[test]

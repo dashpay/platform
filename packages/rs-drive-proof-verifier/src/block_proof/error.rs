@@ -91,6 +91,24 @@ pub enum BlockProofError {
     )]
     StateBeforeBlockWithoutReceipt,
 
+    /// An answer that reports a paid refusal carries one of the two state proofs around the
+    /// refusal's block without the other, or carries them beside something else than a
+    /// refusal. One proof alone shows no change of a block.
+    #[error(
+        "the wait answer carries one side of the state around a refused transition's block without the other, or beside no refusal"
+    )]
+    RefusalStateIncomplete,
+
+    /// A receipt the caller verified and passed in beside an answer is not the receipt that
+    /// answer carries: they name the same block and differ in `field` (the result code, the
+    /// result data, the fee or the block time), as the receipts of two transactions of one block
+    /// do.
+    #[error("the verified receipt passed in is not the answer's receipt: its {field} differs")]
+    InclusionNotOfAnswer {
+        /// Which field of the two receipts differs.
+        field: &'static str,
+    },
+
     /// The wait result contradicts the committed ABCI code.
     #[error("the wait result disagrees with proved transaction code {code}")]
     ReceiptResultMismatch {

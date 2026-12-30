@@ -1,6 +1,6 @@
 {
   "name": "@dashevo/platform",
-  "version": "5.2.0-dev.2",
+  "version": "5.2.0-dev.3",
   "private": true,
   "scripts": {
     "setup:single-node": "yarn install && yarn build && env MASTERNODES_COUNT=1 MINING_INTERVAL_IN_SECONDS=10 yarn configure",
@@ -27,9 +27,9 @@
     "test:dpp": "ultra -r test",
     "test:drive": "cargo test -p drive",
     "test:grpc-common": "ultra -r --filter \"packages/@(js-grpc-common|dapi-grpc|dapi|js-dapi-client|js-dash-sdk|js-drive|wallet-lib)\" test",
-    "test:suite": "cargo run --locked -p platform-e2e --",
-    "test:e2e": "cargo run --locked -p platform-e2e --",
-    "test:e2e:smoke": "cargo run --locked -p platform-e2e -- --tier smoke --deadline 600",
+    "test:suite": "cargo run --locked -p platform-test-suite --",
+    "test:e2e": "cargo run --locked -p platform-test-suite --",
+    "test:e2e:smoke": "cargo run --locked -p platform-test-suite -- --tier smoke --deadline 600",
     "test:wallet-lib": "ultra -r --filter \"packages/@(wallet-lib|js-dash-sdk)\" test",
     "build": "ultra --recursive $* --build",
     "lint": "ultra --recursive $* lint",

@@ -6,7 +6,6 @@ mod settlement;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use super::BatchRewinds;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::types::execution_event::ExecutionEvent;
@@ -28,7 +27,7 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::document::MaxDocumentsTransitionsExceededError;
 use dpp::state_transition::split_form::SplitStateTransitionV0;
-use dpp::state_transition::{StateTransition, StateTransitionOwned};
+use dpp::state_transition::StateTransition;
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::ProtocolError;
@@ -45,28 +44,19 @@ impl<C: CoreRPCLike> Platform<C> {
         split: Option<&SplitStateTransitionV0>,
         phase: BatchPhase<'_>,
         witness_budget_exceeded: bool,
-        rewinds: &mut BatchRewinds,
         block_info: &BlockInfo,
         tx: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<Outcome, Error> {
-        let StateTransition::Batch(batch) = transition else {
+        let StateTransition::Batch(_) = transition else {
             return Err(ExecutionError::CorruptedCodeExecution("expected a batch trial").into());
         };
         let mut trial = Trial {
             tx,
             entry_depth: tx.undo_scope_depth(),
             drive: &self.drive,
-            owner: batch.owner_id(),
             proposer: phase.proposing(),
             witness_budget_exceeded,
-            paid_limit: platform_version
-                .system_limits
-                .max_paid_rewinds_per_block
-                .ok_or(ExecutionError::CorruptedCodeExecution(
-                    "batch rewind limit is unset",
-                ))?,
-            rewinds,
             inner: false,
             clean: true,
         };
@@ -77,18 +67,6 @@ impl<C: CoreRPCLike> Platform<C> {
             ));
         }
         if trial.proposer {
-            if self
-                .config
-                .abci
-                .proposer_batch_rewind_limit
-                .saturating_sub(trial.rewinds.local)
-                < 2
-                || trial.rewinds.owners.contains(&trial.owner)
-            {
-                return trial.exit(Outcome::NotExecuted(
-                    NotExecutedReason::ProposerRewindCapReached,
-                ));
-            }
             trial.begin()?;
         }
 
@@ -291,16 +269,11 @@ impl<C: CoreRPCLike> Platform<C> {
 
             if index > 0 {
                 trial.rewind()?;
-                if trial.rewinds.paid >= trial.paid_limit {
-                    return Ok(Outcome::NotExecuted(
-                        NotExecutedReason::PaidRewindLimitReached,
-                    ));
-                }
             }
             // The inner scope has been consumed. From here on even a partial
             // settlement belongs to the proposer's outer scope.
             trial.clean = false;
-            let paid = settlement.refuse(
+            return settlement.refuse(
                 self,
                 item,
                 index,
@@ -308,15 +281,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 trial,
                 block_info,
                 platform_version,
-            )?;
-            if index > 0 {
-                trial.rewinds.paid = trial
-                    .rewinds
-                    .paid
-                    .checked_add(1)
-                    .ok_or(ExecutionError::Overflow("paid batch rewind count"))?;
-            }
-            return Ok(paid);
+            );
         }
         settlement.success(self, trial, block_info, platform_version)
     }

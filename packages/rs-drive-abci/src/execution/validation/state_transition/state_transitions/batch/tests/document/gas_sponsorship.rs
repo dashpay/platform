@@ -954,7 +954,6 @@ pub(crate) mod gas_sponsorship_tests {
     ) -> StateTransitionExecutionResult {
         let mut v = TEST_PLATFORM_V8;
         v.system_limits.max_transitions_in_documents_batch = 2;
-        v.system_limits.max_paid_rewinds_per_block = Some(1);
         v.drive_abci
             .methods
             .state_transition_processing

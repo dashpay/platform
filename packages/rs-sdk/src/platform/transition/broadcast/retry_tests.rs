@@ -4,6 +4,7 @@ use super::super::broadcast_request::BroadcastRequestForStateTransition;
 #[cfg(feature = "mocks")]
 use super::tests::document_create;
 use super::*;
+use crate::error::test_statuses::failed_check_tx;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 #[cfg(feature = "mocks")]
 use crate::SdkBuilder;
@@ -128,6 +129,15 @@ async fn retrying_submission(
     attempts: Vec<Attempt>,
     retries: usize,
 ) -> (Result<(), Error>, Vec<Vec<u8>>, usize) {
+    retrying_submission_with_banning(submission, attempts, retries, None).await
+}
+
+async fn retrying_submission_with_banning(
+    submission: &TransitionSubmission<'_>,
+    attempts: Vec<Attempt>,
+    retries: usize,
+    ban_failed_address: Option<bool>,
+) -> (Result<(), Error>, Vec<Vec<u8>>, usize) {
     let addresses =
         "http://127.0.0.1:3001,http://127.0.0.1:3002,http://127.0.0.1:3003,http://127.0.0.1:3004"
             .parse::<AddressList>()
@@ -142,6 +152,7 @@ async fn retrying_submission(
         RequestSettings {
             retries: Some(retries),
             timeout: Some(Duration::from_millis(1)),
+            ban_failed_address,
             ..Default::default()
         },
         |request, settings| {
@@ -185,7 +196,11 @@ fn signed_transition() -> StateTransition {
 }
 
 fn refusal() -> Attempt {
-    Attempt::Error(Status::resource_exhausted("mempool is full"))
+    Attempt::Error(mempool_full())
+}
+
+fn mempool_full() -> Status {
+    Status::resource_exhausted("mempool is full")
 }
 
 #[tokio::test(start_paused = true)]
@@ -847,6 +862,8 @@ async fn should_keep_unsigned_wait_errors_unconfirmed_without_double_wrapping() 
                     code: 20000,
                     message: "owner missing".into(),
                     cause: Some(IdentityNotFoundError::new(Identifier::from([1; 32])).into()),
+                    receipt: None,
+                    state_around_block: None,
                 },
             ))
         })
@@ -929,4 +946,186 @@ fn should_preserve_committed_for_a_non_batch_broadcast() {
         Some(TenderdashErrorCode::TxAlreadyCommitted)
     );
     check_broadcast_for_wait(Err(error)).unwrap();
+}
+
+const DRIVE_ERROR: &str = "storage: identity: critical balance overflow error";
+
+fn failed_check_tx_attempt() -> Attempt {
+    Attempt::Error(failed_check_tx(DRIVE_ERROR))
+}
+
+/// The error of a broadcast every node answered with a failed CheckTx: one node's word does not
+/// show the transition was refused, so it is unconfirmed, and it names Drive's failure.
+fn assert_unconfirmed_with_drive_error(error: &Error) {
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("reconcile the original operation"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(&format!("Drive internal error: {DRIVE_ERROR}")),
+        "{message}"
+    );
+}
+
+/// Run the wait that follows `outcome` and require that it asks no node for a result.
+async fn error_without_waiting(outcome: Result<(), Error>) -> Error {
+    wait_after_broadcast::<()>(outcome, async {
+        panic!("a failed CheckTx leaves no result to wait for")
+    })
+    .await
+    .expect_err("the broadcast fails")
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_return_a_failed_check_tx_as_unconfirmed_without_waiting() {
+    let (outcome, sent, _) =
+        retrying_broadcast(&signed_transition(), vec![failed_check_tx_attempt()], 0).await;
+    assert_eq!(sent.len(), 1);
+    assert_unconfirmed_with_drive_error(&error_without_waiting(outcome).await);
+}
+
+/// A node that never got the request adds nothing to wait for.
+#[tokio::test(start_paused = true)]
+async fn should_not_wait_when_only_a_connection_failure_precedes_a_failed_check_tx() {
+    let (outcome, sent, _) = retrying_broadcast(
+        &signed_transition(),
+        vec![Attempt::Error(connect_failure()), failed_check_tx_attempt()],
+        1,
+    )
+    .await;
+    assert_eq!(sent.len(), 2);
+    assert_unconfirmed_with_drive_error(&error_without_waiting(outcome).await);
+}
+
+/// What a later attempt ends in does not take back a failed CheckTx: the node that answered it
+/// may have kept the transition, and the later answer may be the effect of its execution.
+#[tokio::test(start_paused = true)]
+async fn should_wait_when_a_failed_check_tx_is_followed_by_another_answer() {
+    for other in [consensus_refusal(), connect_failure(), mempool_full()] {
+        let (outcome, sent, _) = retrying_broadcast(
+            &signed_transition(),
+            vec![failed_check_tx_attempt(), Attempt::Error(other)],
+            1,
+        )
+        .await;
+        assert_eq!(sent.len(), 2);
+        let error = outcome.as_ref().unwrap_err();
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert_eq!(
+            wait_after_broadcast(outcome, async { Ok(42) })
+                .await
+                .unwrap(),
+            42
+        );
+    }
+}
+
+/// A later failed CheckTx does not put away a different answer that came between.
+#[tokio::test(start_paused = true)]
+async fn should_wait_when_another_answer_came_between_failed_check_txs() {
+    for other in [connect_failure(), mempool_full()] {
+        let (outcome, sent, _) = retrying_broadcast(
+            &signed_transition(),
+            vec![
+                failed_check_tx_attempt(),
+                Attempt::Error(other),
+                failed_check_tx_attempt(),
+            ],
+            2,
+        )
+        .await;
+        assert_eq!(sent.len(), 3);
+        let error = outcome.as_ref().unwrap_err();
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert_eq!(
+            wait_after_broadcast(outcome, async { Ok(42) })
+                .await
+                .unwrap(),
+            42
+        );
+    }
+}
+
+/// A custom relay may hand back the transport status itself, without the DAPI client's history.
+#[tokio::test]
+async fn should_keep_a_relayed_failed_check_tx_admitted() {
+    let mut possibly_admitted = false;
+    let result: Result<(), Error> = track_admission(&mut possibly_admitted, async {
+        Err(Error::DapiClientError(DapiClientError::Transport(
+            TransportError::Grpc(failed_check_tx(DRIVE_ERROR)),
+        )))
+    })
+    .await;
+    assert!(possibly_admitted);
+    let error = result.unwrap_err();
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+}
+
+/// A batch keeps the raw status for its item index; a failed CheckTx is not such a refusal.
+#[test]
+fn should_keep_a_failed_check_tx_with_an_item_index_unconfirmed_for_a_batch() {
+    let mut status = failed_check_tx(DRIVE_ERROR);
+    status
+        .metadata_mut()
+        .insert("dash-batch-item-index", "0".parse().unwrap());
+    let error = batch_broadcast_error(DapiClientError::Transport(TransportError::Grpc(status)));
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_wait_when_an_attempt_before_or_after_a_failed_check_tx_was_uncertain() {
+    for attempts in [
+        vec![Attempt::Stall, failed_check_tx_attempt()],
+        vec![failed_check_tx_attempt(), Attempt::Stall],
+    ] {
+        let (outcome, sent, _) = retrying_broadcast(&signed_transition(), attempts, 1).await;
+        assert_eq!(sent.len(), 2);
+        assert!(outcome
+            .as_ref()
+            .unwrap_err()
+            .is_state_transition_result_unconfirmed());
+        assert_eq!(
+            wait_after_broadcast(outcome, async { Ok(42) })
+                .await
+                .unwrap(),
+            42
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_succeed_when_another_node_accepts_after_a_failed_check_tx() {
+    let (outcome, sent, _) = retrying_broadcast(
+        &signed_transition(),
+        vec![failed_check_tx_attempt(), Attempt::Success],
+        1,
+    )
+    .await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+}
+
+/// With banning, the four nodes of the fixture run out before the retries do. Either way the
+/// error says what the nodes answered.
+#[test_case::test_case(true, 4; "the nodes run out")]
+#[test_case::test_case(false, 6; "the retries run out")]
+#[tokio::test(start_paused = true)]
+async fn should_return_without_waiting_when_failed_check_txs_exhaust_the_nodes(
+    banning: bool,
+    sends: usize,
+) {
+    let transition = signed_transition();
+    let submission = TransitionSubmission::for_legacy_wait(&transition).unwrap();
+    let (outcome, sent, _) = retrying_submission_with_banning(
+        &submission,
+        (0..sends).map(|_| failed_check_tx_attempt()).collect(),
+        5,
+        Some(banning),
+    )
+    .await;
+    assert_eq!(sent.len(), sends);
+    assert_unconfirmed_with_drive_error(&error_without_waiting(outcome).await);
 }

@@ -396,6 +396,80 @@ describe('DataContract', () => {
       expect(dataContract.config.canBeDeleted).to.equal(true);
     });
 
+    it('should set, read back and remove fee shares', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const feeShares: wasm.ContractFeeShares = {
+        $formatVersion: '0',
+        total: 100,
+        lockedUntil: 1798761600000,
+        allocations: [
+          { identity: ownerId, shares: 60 },
+          {
+            identity: id,
+            shares: 40,
+            release: {
+              type: 'gradual', start: 1798761600000, firstRelease: 1830297600000, end: 1924992000000,
+            },
+          },
+        ],
+      };
+
+      dataContract.setConfig({ feeShares }, platformVersion);
+
+      // JSON keeps the declaration as given; the config holds bytes and bigint times
+      const inJson = dataContract.toJSON(platformVersion) as { config: { feeShares: object } };
+      expect(inJson.config.feeShares).to.deep.equal(feeShares);
+      const { config } = dataContract;
+      expect(config.$formatVersion).to.equal('3');
+      expect(config.feeShares!.lockedUntil).to.equal(BigInt(1798761600000));
+      expect(config.feeShares!.allocations[1].identity).to.be.an.instanceof(Uint8Array);
+      expect(config.feeShares!.allocations[1].release!.end).to.equal(BigInt(1924992000000));
+
+      // What the config gives is taken back
+      dataContract.setConfig(config, platformVersion);
+      expect(dataContract.config).to.deep.equal(config);
+
+      dataContract.setConfig({ feeShares: null }, platformVersion);
+      expect(dataContract.config.feeShares).to.equal(undefined);
+    });
+
+    it('should keep a fee shares time past the safe integers exact through JSON', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const lockedUntil = BigInt(Number.MAX_SAFE_INTEGER) + BigInt(1);
+      dataContract.setConfig({
+        feeShares: {
+          $formatVersion: '0',
+          total: 1,
+          lockedUntil,
+          allocations: [{ identity: ownerId, shares: 1 }],
+        },
+      }, platformVersion);
+
+      const { config } = dataContract.toJSON(platformVersion) as {
+        config: { feeShares: wasm.ContractFeeShares },
+      };
+      expect(config.feeShares.lockedUntil).to.equal('9007199254740992');
+
+      dataContract.setConfig({ feeShares: config.feeShares }, platformVersion);
+      expect(dataContract.config.feeShares!.lockedUntil).to.equal(lockedUntil);
+    });
+
+    it('should refuse a misspelled key of fee shares rather than drop it', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const feeShares = {
+        $formatVersion: '0' as const,
+        total: 1,
+        lockedUntill: 1798761600000,
+        allocations: [{ identity: ownerId, shares: 1 }],
+      };
+
+      expect(() => dataContract.setConfig({ feeShares }, platformVersion)).to.throw(/lockedUntill/);
+      expect(dataContract.config.feeShares).to.equal(undefined);
+    });
+
     it('should refuse an array or a Map of settings, and leave the contract usable after a refusal', () => {
       const platformVersion = PlatformVersion.latest();
       const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);

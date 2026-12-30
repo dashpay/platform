@@ -34,6 +34,8 @@ pub enum OperationKind {
     IdentityCreditWithdrawal(IdentityWithdrawal),
     /// A registration of an identity paid by an asset lock.
     IdentityCreateFromAssetLock(AssetLockIdentityCreate),
+    /// A transfer of an identity's credits to another identity.
+    IdentityCreditTransfer(IdentityCreditTransfer),
     /// A scripted kind for the tests of the engine and of its stores.
     #[cfg(any(test, feature = "test-utils"))]
     Probe(Probe),
@@ -65,6 +67,7 @@ const KIND_PROBE: u16 = 0;
 pub(super) const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
 pub(super) const KIND_IDENTITY_CREDIT_WITHDRAWAL: u16 = 2;
 pub(super) const KIND_IDENTITY_CREATE_FROM_ASSET_LOCK: u16 = 3;
+pub(super) const KIND_IDENTITY_CREDIT_TRANSFER: u16 = 16;
 
 /// What a top-up of an identity from Platform addresses was signed over:
 /// what tells its own outcome from another transition's.
@@ -258,6 +261,40 @@ impl AssetLockIdentityCreate {
     }
 }
 
+/// A transfer of an identity's credits to another identity.
+///
+/// The amount and the nonce are not kept here: they are read from the signed
+/// bytes the record stores. The recipient is, for a host to show without
+/// reading them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityCreditTransfer {
+    /// The identity the credits are taken from.
+    pub identity_id: Identifier,
+    /// The identity they go to.
+    pub recipient_id: Identifier,
+}
+
+impl IdentityCreditTransfer {
+    /// The stored payload: version 1, the sender, then the recipient.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload.extend_from_slice(self.recipient_id.as_slice());
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, rest) = payload.split_first()? else {
+            return None;
+        };
+        let (identity_id, recipient_id) = rest.split_first_chunk::<32>()?;
+        Some(Self {
+            identity_id: Identifier::from(*identity_id),
+            recipient_id: Identifier::from(<[u8; 32]>::try_from(recipient_id).ok()?),
+        })
+    }
+}
+
 /// What the engine found, which a kind is asked to read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Evidence<'a> {
@@ -309,6 +346,13 @@ pub enum Attribution {
     /// read at or past that block may. The record stays open and the engine
     /// asks again, however old the record is.
     ReadBehind,
+    /// Proved state shows that every attempt that may have reached a node
+    /// failed in a block and paid for it, so none can execute any more. It
+    /// does not show the code of the error.
+    FailedPaid {
+        /// The height by which they failed.
+        by_height: u64,
+    },
 }
 
 /// The proof that an outcome is durably in the wallet's state, without which
@@ -376,6 +420,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(_) => KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
             OperationKind::IdentityCreditWithdrawal(_) => KIND_IDENTITY_CREDIT_WITHDRAWAL,
             OperationKind::IdentityCreateFromAssetLock(_) => KIND_IDENTITY_CREATE_FROM_ASSET_LOCK,
+            OperationKind::IdentityCreditTransfer(_) => KIND_IDENTITY_CREDIT_TRANSFER,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => KIND_PROBE,
         }
@@ -387,6 +432,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(top_up) => top_up.payload(),
             OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal.payload(),
             OperationKind::IdentityCreateFromAssetLock(create) => create.payload(),
+            OperationKind::IdentityCreditTransfer(transfer) => transfer.payload(),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
@@ -395,6 +441,7 @@ impl OperationKind {
                     Attribution::Unknown => (2, 0),
                     Attribution::InputConsumed { by_height } => (3, by_height),
                     Attribution::ReadBehind => (4, 0),
+                    Attribution::FailedPaid { by_height } => (5, by_height),
                 };
                 let flags = if probe.stores { PROBE_STORES } else { 0 }
                     | if probe.further_attempts {
@@ -421,6 +468,9 @@ impl OperationKind {
             }
             KIND_IDENTITY_CREATE_FROM_ASSET_LOCK => AssetLockIdentityCreate::decode(payload)
                 .map(OperationKind::IdentityCreateFromAssetLock),
+            KIND_IDENTITY_CREDIT_TRANSFER => {
+                IdentityCreditTransfer::decode(payload).map(OperationKind::IdentityCreditTransfer)
+            }
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
                 let &[1, attribution, flags, ref height @ ..] = payload else {
@@ -437,6 +487,7 @@ impl OperationKind {
                         2 => Attribution::Unknown,
                         3 => Attribution::InputConsumed { by_height: height },
                         4 => Attribution::ReadBehind,
+                        5 => Attribution::FailedPaid { by_height: height },
                         _ => return None,
                     },
                     stores: flags & PROBE_STORES != 0,
@@ -460,7 +511,11 @@ impl OperationKind {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_) => true,
             OperationKind::IdentityCreditWithdrawal(_) => false,
+            // Before this can change, its handler needs an answer for a lock
+            // that shows a paid failure of some of the attempts only: today
+            // it says it cannot tell, and the others would be sent again.
             OperationKind::IdentityCreateFromAssetLock(_) => false,
+            OperationKind::IdentityCreditTransfer(_) => false,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => probe.further_attempts,
         }
@@ -477,7 +532,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(top_up) => {
                 context
                     .wallet
-                    .attribute_address_top_up(top_up, evidence)
+                    .attribute_address_top_up(top_up, record, evidence)
                     .await
             }
             OperationKind::IdentityCreditWithdrawal(withdrawal) => {
@@ -490,6 +545,9 @@ impl OperationKind {
                 .wallet
                 .attribute_asset_lock_identity_create(create, record, evidence)
                 .await),
+            OperationKind::IdentityCreditTransfer(_) => context
+                .wallet
+                .attribute_identity_credit_transfer(record, evidence),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => Ok(probe.attribution),
         }
@@ -518,13 +576,19 @@ impl OperationKind {
             OperationKind::IdentityCreditWithdrawal(withdrawal) => {
                 context
                     .wallet
-                    .apply_identity_withdrawal_outcome(withdrawal, outcome, lifecycle)
+                    .apply_identity_balance_outcome(&withdrawal.identity_id, outcome, lifecycle)
                     .await
             }
             OperationKind::IdentityCreateFromAssetLock(create) => {
                 context
                     .wallet
                     .apply_asset_lock_identity_create_outcome(create, record, outcome, lifecycle)
+                    .await
+            }
+            OperationKind::IdentityCreditTransfer(transfer) => {
+                context
+                    .wallet
+                    .apply_identity_balance_outcome(&transfer.identity_id, outcome, lifecycle)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]

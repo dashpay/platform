@@ -79,6 +79,8 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
             let billed_by_v1 = self.transitions_iter().any(|member| match member {
                 BatchedTransitionRef::Document(document) => document.data_contract_id() == issuer,
                 BatchedTransitionRef::Token(token) => token.data_contract_id() == issuer,
+                // v1 refuses it for a group-bound key without asking for memberships
+                BatchedTransitionRef::Share(_) => false,
             });
             if !billed_by_v1 {
                 execution_context.add_operation(ValidationOperation::PrecalculatedOperation(

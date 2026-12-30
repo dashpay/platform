@@ -18,6 +18,10 @@ pub use self::batched_transition::{
     document_erase_transition::DocumentEraseTransition, document_index_only_delete_transition,
     document_index_only_delete_transition::DocumentIndexOnlyDeleteTransition,
     document_replace_transition, document_replace_transition::DocumentReplaceTransition,
+    share_base_transition, share_base_transition::ShareBaseTransition, share_purchase_transition,
+    share_purchase_transition::SharePurchaseTransition, share_set_price_transition,
+    share_set_price_transition::ShareSetPriceTransition, share_transfer_transition,
+    share_transfer_transition::ShareTransferTransition, share_transition::ShareTransition,
     token_base_transition, token_burn_from_pool_transition,
     token_burn_from_pool_transition::TokenBurnFromPoolTransition, token_burn_transition,
     token_burn_transition::TokenBurnTransition, token_claim_to_pool_transition,
@@ -218,5 +222,9 @@ pub fn get_security_level_requirement(v: &Value, default: SecurityLevel) -> Secu
 
 impl OptionallyAssetLockProved for BatchTransition {}
 
+#[cfg(all(test, feature = "validation", feature = "state-transition-signing"))]
+mod share_sale_tests;
+#[cfg(all(test, feature = "validation", feature = "state-transition-signing"))]
+mod share_tests;
 #[cfg(test)]
 mod tests;

@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn should_prove_and_verify_epoch_infos_ascending() {
-        let platform_version = PlatformVersion::get(15).unwrap();
+        let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn should_prove_and_verify_epoch_infos_descending() {
-        let platform_version = PlatformVersion::get(15).unwrap();
+        let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 
@@ -478,9 +478,11 @@ mod tests {
     }
 
     /// An ascending query starting at epoch `n` with `count = 2` proves whether
-    /// `n` is the newest started epoch: the pre-created empty tree at `n + 1`
-    /// consumes query limit without contributing elements, so a single-element
-    /// result is proof that `n + 1` has not started.
+    /// the next epoch, `n + 1`, has started: its pre-created empty tree consumes
+    /// query limit without contributing elements, so a single-element result is
+    /// proof that `n + 1` has not started. Where `n + 1` begins a new leading key
+    /// byte (`n % 256 == 255`), a one-byte pool key can sort between the two
+    /// epochs and take a row of the limit, so there it takes `count = 3`.
     ///
     /// The SDK's `ExtendedEpochInfo::fetch_current` relies on this to turn the
     /// unsigned current-epoch hint in response metadata into an authenticated
@@ -488,7 +490,7 @@ mod tests {
     /// is rejected, a hint above it yields none.
     #[test]
     fn should_prove_that_no_epoch_started_above_the_current_one() {
-        let platform_version = PlatformVersion::get(15).unwrap();
+        let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 

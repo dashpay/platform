@@ -70,7 +70,7 @@ struct UnfinishedAssetLockRow: View {
                     .font(.body)
                     .lineLimit(1)
                     .accessibilityIdentifier("unfinishedLocks.row.\(outPointHex)")
-                Text(summary)
+                Text(Self.summary(row.lock))
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Text(explanation)
@@ -113,9 +113,10 @@ struct UnfinishedAssetLockRow: View {
         }
     }
 
-    private var summary: String {
-        let dash = LowerBoundDashText.dash(Decimal(row.lock.amountDuffs) / 100_000_000)
-        let status = PersistentAssetLock.statusLabel(statusRaw: Int(row.lock.status.rawValue))
+    /// The lock's amount and status.
+    nonisolated static func summary(_ lock: UnfinishedAssetLock) -> String {
+        let dash = LowerBoundDashText.dash(Decimal(lock.amountDuffs) / 100_000_000)
+        let status = PersistentAssetLock.statusLabel(statusRaw: Int(lock.status.rawValue))
         return "\(dash) DASH · \(status)"
     }
 

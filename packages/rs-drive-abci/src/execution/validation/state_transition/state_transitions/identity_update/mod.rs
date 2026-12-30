@@ -3400,6 +3400,7 @@ mod tests {
         use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
         use dpp::identity::{IdentityPublicKey, TimestampMillis};
         use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
+        use dpp::util::ecdsa_p384;
         use drive::drive::identity::key::fetch::{
             IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap,
         };
@@ -3414,8 +3415,8 @@ mod tests {
         const NEW_KEY_ID: u32 = 2;
 
         /// The longest a temporary classical key may last and the most it may spend, at the
-        /// latest protocol version. The key [`add_key`] adds is an ECDSA_SECP256K1 key, so
-        /// with an expiry it is such a key.
+        /// latest protocol version. An ECDSA_P384 key that [`add_key`] adds above MEDIUM with an
+        /// expiry is such a key; an ECDSA_SECP256K1 key may be added without one and is not.
         fn temporary_classical_key_bounds() -> (TimestampMillis, u64) {
             let limits = &PlatformVersion::latest().system_limits;
             (
@@ -3429,6 +3430,7 @@ mod tests {
         }
 
         struct AddedKey {
+            key_type: KeyType,
             purpose: Purpose,
             security_level: SecurityLevel,
             total_budget: Option<u64>,
@@ -3456,13 +3458,20 @@ mod tests {
 
             let mut rng = SecpStdRng::seed_from_u64(292);
             let new_key_pair = random_secret_key(&mut rng);
+            let p384_private_key = [0x38; ecdsa_p384::PRIVATE_KEY_SIZE];
+            let data = match added_key.key_type {
+                ECDSA_SECP256K1 => new_key_pair.public_key().to_compressed().to_vec(),
+                KeyType::ECDSA_P384 => ecdsa_p384::public_key_from_private_key(&p384_private_key)
+                    .expect("expected a public key"),
+                other => panic!("no key of type {other} in this helper"),
+            };
             let mut new_key = IdentityPublicKeyInCreationV1 {
                 id: NEW_KEY_ID,
                 purpose: added_key.purpose,
                 security_level: added_key.security_level,
-                key_type: ECDSA_SECP256K1,
+                key_type: added_key.key_type,
                 read_only: false,
-                data: new_key_pair.public_key().to_compressed().to_vec().into(),
+                data: data.into(),
                 contract_bounds: None,
                 total_budget: added_key.total_budget,
                 expires_at: added_key.expires_at,
@@ -3489,10 +3498,15 @@ mod tests {
             let signable_bytes = transition_adding(new_key.clone())
                 .signable_bytes()
                 .expect("expected signable bytes");
-            new_key.signature = signer::sign(&signable_bytes, new_key_pair.to_bytes().as_ref())
-                .expect("expected to sign")
-                .to_vec()
-                .into();
+            new_key.signature = match added_key.key_type {
+                KeyType::ECDSA_P384 => {
+                    ecdsa_p384::sign(&signable_bytes, &p384_private_key).expect("expected to sign")
+                }
+                _ => signer::sign(&signable_bytes, new_key_pair.to_bytes().as_ref())
+                    .expect("expected to sign")
+                    .to_vec(),
+            }
+            .into();
 
             let mut update_transition = transition_adding(new_key);
             update_transition.set_signature(
@@ -3566,6 +3580,7 @@ mod tests {
         #[tokio::test]
         async fn should_register_a_key_with_a_budget_and_an_expiry() {
             let (platform, identity_id, execution) = add_key(AddedKey {
+                key_type: ECDSA_SECP256K1,
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
                 total_budget: Some(5_000_000),
@@ -3599,6 +3614,7 @@ mod tests {
         async fn should_reject_paid_a_key_that_is_already_expired() {
             // Seconds instead of milliseconds is the usual way to get here.
             let (platform, identity_id, execution) = add_key(AddedKey {
+                key_type: ECDSA_SECP256K1,
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
                 total_budget: Some(5_000_000),
@@ -3621,6 +3637,7 @@ mod tests {
             let (_, update) = update_adding(
                 &mut platform,
                 AddedKey {
+                    key_type: ECDSA_SECP256K1,
                     purpose: Purpose::AUTHENTICATION,
                     security_level: SecurityLevel::HIGH,
                     total_budget: Some(5_000_000),
@@ -3653,6 +3670,41 @@ mod tests {
             }
         }
 
+        /// An ECDSA_SECP256K1 key may still be added at the latest protocol version: without
+        /// limits, and with an expiry beyond the longest a temporary classical
+        /// key may last and no budget, since it is no temporary key.
+        #[tokio::test]
+        async fn should_register_a_lasting_secp256k1_key_and_one_with_any_expiry() {
+            let (max_lifetime_ms, _) = temporary_classical_key_bounds();
+            for (security_level, expires_at) in [
+                (SecurityLevel::HIGH, None),
+                (SecurityLevel::CRITICAL, None),
+                (
+                    SecurityLevel::HIGH,
+                    Some(BLOCK_TIME_MS + 2 * max_lifetime_ms),
+                ),
+            ] {
+                let (platform, identity_id, execution) = add_key(AddedKey {
+                    key_type: ECDSA_SECP256K1,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level,
+                    total_budget: None,
+                    expires_at,
+                })
+                .await;
+                assert_matches!(
+                    execution,
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "{security_level:?}/{expires_at:?}"
+                );
+                let key = stored_key(&platform, identity_id).expect("expected the new key");
+                assert_eq!(key.key_type(), ECDSA_SECP256K1);
+                assert_eq!(key.security_level(), security_level);
+                assert_eq!(key.total_budget(), None);
+                assert_eq!(key.expires_at(), expires_at);
+            }
+        }
+
         /// A temporary classical key is added with the largest budget and the longest lifetime
         /// such a key may have.
         #[tokio::test]
@@ -3660,6 +3712,7 @@ mod tests {
             let (max_lifetime_ms, max_total_budget) = temporary_classical_key_bounds();
 
             let (platform, identity_id, execution) = add_key(AddedKey {
+                key_type: KeyType::ECDSA_P384,
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
                 total_budget: Some(max_total_budget),
@@ -3683,6 +3736,7 @@ mod tests {
             let (_, max_total_budget) = temporary_classical_key_bounds();
             for total_budget in [None, Some(max_total_budget + 1)] {
                 let (platform, identity_id, execution) = add_key(AddedKey {
+                    key_type: KeyType::ECDSA_P384,
                     purpose: Purpose::AUTHENTICATION,
                     security_level: SecurityLevel::HIGH,
                     total_budget,
@@ -3703,6 +3757,7 @@ mod tests {
         async fn should_reject_paid_a_temporary_classical_key_that_lasts_too_long() {
             let (max_lifetime_ms, _) = temporary_classical_key_bounds();
             let (platform, identity_id, execution) = add_key(AddedKey {
+                key_type: KeyType::ECDSA_P384,
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
                 total_budget: Some(5_000_000),
@@ -3723,6 +3778,7 @@ mod tests {
                 (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
             ] {
                 let (platform, identity_id, execution) = add_key(AddedKey {
+                    key_type: ECDSA_SECP256K1,
                     purpose,
                     security_level,
                     total_budget: Some(5_000_000),
@@ -3740,6 +3796,7 @@ mod tests {
         #[tokio::test]
         async fn should_reject_a_budget_of_zero() {
             let (_, _, execution) = add_key(AddedKey {
+                key_type: ECDSA_SECP256K1,
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
                 total_budget: Some(0),
@@ -8377,6 +8434,8 @@ mod tests {
                     KeyType::ML_DSA_65_ECDSA_P384,
                     KeyType::ML_DSA_65_ECDSA_P384_HASH256,
                     KeyType::SLH_DSA_SHA2_128S,
+                    // Still taken while identities move to post-quantum keys.
+                    ECDSA_SECP256K1,
                 ] {
                     let platform = new_platform(platform_version);
                     let (owner, transition) =
@@ -8404,8 +8463,8 @@ mod tests {
 
         /// A new master key that rests on ML-DSA alone fails basic structure validation: check_tx
         /// refuses the update and a block refuses it unpaid, with the error that names the key
-        /// and its type. A classical one keeps the error every classical key gets. The identity
-        /// is left as it was.
+        /// and its type. A classical one other than ECDSA_SECP256K1 keeps the error every
+        /// classical key gets. The identity is left as it was.
         #[tokio::test]
         async fn should_refuse_unpaid_a_new_master_key_of_another_type() {
             let platform_version = PlatformVersion::latest();
@@ -8413,7 +8472,6 @@ mod tests {
                 (KeyType::ML_DSA_65, 10543),
                 (KeyType::ML_DSA_65_HASH256, 10543),
                 (KeyType::ML_DSA_44, 10543),
-                (ECDSA_SECP256K1, 10541),
                 (KeyType::ECDSA_P384, 10541),
             ] {
                 let platform = new_platform(platform_version);

@@ -16,7 +16,9 @@ final class SDKIdentityCreateKeysRefusedErrorTests: XCTestCase {
             message: message,
             consensus_code: 0,
             consensus_kind: ConsensusErrorKindNone,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil,
+            refusal_state_around_block: nil
         ))
         free(message)
 
@@ -35,7 +37,9 @@ final class SDKIdentityCreateKeysRefusedErrorTests: XCTestCase {
             message: nil,
             consensus_code: 0,
             consensus_kind: ConsensusErrorKindNone,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil,
+            refusal_state_around_block: nil
         )
         let contextual = SDKError.stateTransitionFailure(
             "Identity registration refused", ffiError: ffi,
@@ -54,7 +58,9 @@ final class SDKIdentityCreateKeysRefusedErrorTests: XCTestCase {
             message: nil,
             consensus_code: 0,
             consensus_kind: ConsensusErrorKindNone,
-            consensus_detail: nil
+            consensus_detail: nil,
+            refusal_receipt: nil,
+            refusal_state_around_block: nil
         )
         for error in [
             SDKError.fromDashSDKError(ffi),
