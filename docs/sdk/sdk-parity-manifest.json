@@ -37,6 +37,10 @@
     "dash_sdk_add_known_contracts": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_contested_resource_cast_vote_with_signer": "packages/rs-sdk-ffi/src/contested_resource/transitions/cast_vote.rs",
     "dash_sdk_contract_get_fee_pots": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
+    "dash_sdk_contract_get_fee_share_holding": "packages/rs-sdk-ffi/src/contract_fee_shares.rs",
+    "dash_sdk_contract_get_fee_share_holders": "packages/rs-sdk-ffi/src/contract_fee_shares.rs",
+    "dash_sdk_contract_get_fee_share_offers": "packages/rs-sdk-ffi/src/contract_fee_shares.rs",
+    "dash_sdk_contract_get_fee_share_offer": "packages/rs-sdk-ffi/src/contract_fee_shares.rs",
     "dash_sdk_contract_moderation_get_action_counts": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_contract_moderation_get_document_removals": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_contract_moderation_get_document_removals_by_ids": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
@@ -122,6 +126,10 @@
     "platform_wallet_classical_dashpay_keys": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
+    "platform_wallet_contract_fee_share_transfer": "packages/rs-platform-wallet-ffi/src/contract_fee_shares.rs",
+    "platform_wallet_contract_fee_share_offer": "packages/rs-platform-wallet-ffi/src/contract_fee_shares.rs",
+    "platform_wallet_contract_fee_share_withdraw_offer": "packages/rs-platform-wallet-ffi/src/contract_fee_shares.rs",
+    "platform_wallet_contract_fee_share_purchase": "packages/rs-platform-wallet-ffi/src/contract_fee_shares.rs",
     "platform_wallet_contract_document_change_fields": "packages/rs-platform-wallet-ffi/src/contract_user_moderation.rs",
     "platform_wallet_contract_document_delete": "packages/rs-platform-wallet-ffi/src/contract_user_moderation.rs",
     "platform_wallet_contract_document_propose_settled_deletion": "packages/rs-platform-wallet-ffi/src/contract_user_moderation.rs",
@@ -5196,6 +5204,69 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
           "id": "shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "contracts.fee_shares",
+      "title": "Read, transfer, offer and buy a contract's fee shares (protocol version 16)",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_contract_get_fee_share_holding",
+        "dash_sdk_contract_get_fee_share_holders",
+        "dash_sdk_contract_get_fee_share_offers",
+        "dash_sdk_contract_get_fee_share_offer",
+        "platform_wallet_contract_fee_share_transfer",
+        "platform_wallet_contract_fee_share_offer",
+        "platform_wallet_contract_fee_share_withdraw_offer",
+        "platform_wallet_contract_fee_share_purchase"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.contractFeeShareHolding, contractFeeShareHolders, contractFeeShareOffers and contractFeeShareOffer wrap the four reads, and ManagedPlatformWallet.transferFeeShares, offerFeeShares, withdrawFeeShareOffer and purchaseFeeShares the four writes; each is one FFI call that marshals its arguments and decodes Rust's JSON, and checks no number. The claim of a holding is contracts.fee_claim, whose result now carries sharedOwnerPot and whose eligibility carries feeShareOwed. The SwiftExampleApp Fee Shares screen lists holders and offers and sends the five actions (TEST_PLAN DC-15 to DC-19). Partial because no simulator or network run is recorded. Each write is one transition whose proved balances Rust persists as it returns; there is nothing to resume."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge (rs-unified-sdk-jni/src/contract_fee_shares.rs) and its Kotlin declarations (ffi/ContractFeeSharesNative.kt) exist; the public Kotlin API, its models and the KotlinExampleApp screen are not written yet."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/contract_fee_shares.rs",
+          "id": "should_return_a_holders_page_after_a_cursor_with_its_next_cursor",
+          "command": "cargo test -p rs-sdk-ffi --lib contract_fee_shares",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/contract_fee_shares.rs",
+          "id": "should_refuse_null_pointers_before_the_wallet_is_looked_up_and_no_number",
+          "command": "cargo test -p platform-wallet-ffi --lib contract_fee_shares",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ContractFeeSharesDecodingTests.swift",
+          "id": "testShouldDecodeTheStateAPurchaseAffects",
+          "command": "swift test --package-path packages/swift-sdk --filter ContractFeeSharesDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DC-19",
           "covers_restart": false
         }
       ]
