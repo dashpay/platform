@@ -709,12 +709,72 @@ impl PlatformWallet {
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
+        self.token_transfer_admitted(
+            coordinator,
+            &keyset,
+            account,
+            data_contract_id,
+            token_contract_position,
+            recipient,
+            amount,
+            prover,
+        )
+        .await
+    }
+
+    /// [`shielded_token_transfer`](Self::shielded_token_transfer) with the spend authority
+    /// supplied as `account`'s full `OrchardKeySet` instead of the wallet seed, checked before
+    /// anything else as in
+    /// [`shielded_transfer_to_with_keyset`](Self::shielded_transfer_to_with_keyset).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_transfer_with_keyset<P: OrchardProver>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        keyset: &OrchardKeySet,
+        account: u32,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        recipient: &OrchardAddress,
+        amount: TokenAmount,
+        prover: P,
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
+        let _lifecycle = self.admit_current_generation().await?;
+        let _config = self.shielded().config.lock().await;
+        self.ensure_shielded_bound_on(coordinator)?;
+        self.check_spend_keyset(keyset, account).await?;
+        self.token_transfer_admitted(
+            coordinator,
+            keyset,
+            account,
+            data_contract_id,
+            token_contract_position,
+            recipient,
+            amount,
+            prover,
+        )
+        .await
+    }
+
+    /// The token transfer of `account`'s notes with `keyset`, already checked, while the caller
+    /// holds the spend's admission and the shielded configuration lock.
+    #[allow(clippy::too_many_arguments)]
+    async fn token_transfer_admitted<P: OrchardProver>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        keyset: &OrchardKeySet,
+        account: u32,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        recipient: &OrchardAddress,
+        amount: TokenAmount,
+        prover: P,
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
         token_pool_spend(
             &self.core().sdk,
             coordinator.store(),
             Some(self.persister()),
             self.wallet_id(),
-            &keyset,
+            keyset,
             account,
             *data_contract_id,
             token_contract_position,
