@@ -17,6 +17,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::split_form::{
     split_transaction_len, DecodedStateTransition, RawStateTransition, SlotDeclaration,
@@ -73,27 +74,16 @@ impl<'a> BatchBuilder<'a> {
         // A fee share item is judged with the tables of protocol version 16, which an SDK
         // that has not heard from the network yet does not hold: the network is asked first,
         // before the version to build at is read, and before a nonce is reserved.
-        let share_contracts: BTreeSet<Identifier> = self
+        if self
             .items
             .iter()
-            .filter_map(|item| match item {
-                BatchItem::Share(share) => Some(share.data_contract_id()),
-                _ => None,
-            })
-            .collect();
-        if !share_contracts.is_empty() {
+            .any(|item| matches!(item, BatchItem::Share(_)))
+        {
             sdk.establish_protocol_requirement(
                 fee_shares_requirement(),
                 Some(self.settings.request_settings),
             )
             .await?;
-        }
-        // The proof of a fee share item is checked through the contract the context provider
-        // resolves, and the item is built without the contract. So a contract the provider
-        // does not hold is fetched before a nonce is reserved, and one that does not exist is
-        // refused here, where Platform would refuse the batch with a fee.
-        for contract_id in share_contracts {
-            ensure_provider_resolves_contract(sdk, contract_id, false).await?;
         }
         let mut intent = self
             .build_at(sdk, key, signer, bundle, sdk.version())
@@ -140,6 +130,28 @@ impl<'a> BatchBuilder<'a> {
         BatchTransition::V1(batch.clone())
             .validate_batch_count_v1(platform_version)
             .map_err(|e| BatchError::refusal(e.into(), None, None, None))?;
+        // The proof of a fee share item is checked through the contract the context provider
+        // resolves, and the item is built without the contract. So a contract the provider
+        // does not hold is fetched here: after the count of the items was held to dpp's
+        // limit, which reads nothing, and before a nonce is reserved. One that does not exist
+        // is refused here, where Platform would refuse the batch with a fee.
+        let share_contracts: BTreeSet<Identifier> = batch
+            .transitions
+            .iter()
+            .filter_map(|item| match item {
+                BatchedTransition::Share(share) => Some(share.data_contract_id()),
+                _ => None,
+            })
+            .collect();
+        for contract_id in share_contracts {
+            ensure_provider_resolves_contract(
+                sdk,
+                contract_id,
+                false,
+                Some(self.settings.request_settings),
+            )
+            .await?;
+        }
         let first_contract = first.borrow_as_ref().data_contract_id();
         let mut positions = BTreeMap::<Identifier, Vec<usize>>::new();
         for (index, item) in batch.transitions.iter().enumerate() {
