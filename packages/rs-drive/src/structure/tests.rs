@@ -434,7 +434,9 @@ mod fixtures {
     use dpp::data_contract::associated_token::token_pre_programmed_distribution::v0::TokenPreProgrammedDistributionV0;
     use dpp::data_contract::associated_token::token_pre_programmed_distribution::TokenPreProgrammedDistribution;
     use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
-    use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
+    use dpp::data_contract::config::fee_shares::{
+        ContractFeeShareAllocation, ContractFeeShareOffer, ContractFeeShares,
+    };
     use dpp::data_contract::config::moderation::{
         ContractDocumentRemoval, ContractModerationConfig, ContractModerationReason,
         ContractModerators, ContractTeamAction, ContractTeamActionEvent, ContractWarning, ElectedModerators,
@@ -1159,12 +1161,13 @@ mod fixtures {
         conformance_of(&drive, "elected_contract", run);
     }
 
-    /// A contract that declares fee shares, with one holding per allocation. Applied at the
-    /// Drive level: no protocol version admits such a contract through a state transition yet.
+    /// A contract that declares fee shares, with one holding per allocation and one holder's
+    /// offer of shares for sale. Applied at the Drive level: no protocol version admits such a
+    /// contract, or an offer, through a state transition yet.
     fn contract_with_fee_shares(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
-        setup_contract(
+        let contract = setup_contract(
             &drive,
             "tests/supporting_files/contract/family/family-contract.json",
             Some([13; 32]),
@@ -1192,6 +1195,24 @@ mod fixtures {
             None,
             Some(platform_version),
         );
+        drive
+            .apply_drive_operations(
+                vec![DriveOperation::ContractFeePotOperation(
+                    ContractFeePotOperationType::SetFeeShareOffer {
+                        contract_id: contract.id(),
+                        seller_id: Identifier::from([0x31; 32]),
+                        offer: ContractFeeShareOffer {
+                            shares: 250_000,
+                            price_per_share: 1_000,
+                        },
+                    },
+                )],
+                true,
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to store an offer of fee shares");
         conformance_of(&drive, "contract_with_fee_shares", run);
     }
 
