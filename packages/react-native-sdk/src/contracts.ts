@@ -1835,7 +1835,8 @@ export function contractFeeShareOffer(
  *
  * Resolves with the state the proof shows, which is not evidence that the
  * transfer executed. A rejection whose `delivery` is `maybeSent` may have
- * gone through: read the holding again before sending another.
+ * gone through: do not send it again by itself. The holding read again shows
+ * the state it is in, not whether this transfer executed.
  *
  * iOS: `ManagedPlatformWallet.transferFeeShares(senderIdentityId:contractId:recipientIdentityId:shares:signer:)`.
  * Android: `ManagedPlatformWallet.transferFeeShares(senderIdentityId, contractId, recipientIdentityId, shares, signerHandle)`.
@@ -1889,7 +1890,8 @@ export function withdrawFeeShareOffer(
  * Resolves with the state the proof shows, which is not evidence that the
  * purchase executed and does not say what was charged. A rejection whose
  * `delivery` is `maybeSent` may have gone through, and the buyer may have
- * paid: read the buyer's holding again, and never buy again before that.
+ * paid: do not buy again by itself. The buyer's holding and balance read
+ * again show the state they are in, not whether this purchase executed.
  *
  * iOS: `ManagedPlatformWallet.purchaseFeeShares(buyerIdentityId:contractId:sellerIdentityId:shares:totalAgreedPrice:signer:)`.
  * Android: `ManagedPlatformWallet.purchaseFeeShares(buyerIdentityId, contractId, sellerIdentityId, shares, totalAgreedPrice, signerHandle)`.
