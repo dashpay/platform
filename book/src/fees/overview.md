@@ -112,6 +112,18 @@ Signature verification adds a fixed cost per algorithm:
 | ECDSA hash160 | 15,500 |
 | BIP13 script hash | 300,000 |
 | EdDSA ed25519 hash160 | 3,500 |
+| `ML_DSA_44` | 60,000 |
+| `ML_DSA_65` | 100,000 |
+| `ML_DSA_65_HASH256` | 105,000 |
+| `SLH_DSA_SHA2_128S` | 75,000 |
+| `ECDSA_P384` | 400,000 |
+| `ML_DSA_65_ECDSA_P384` | 500,000 |
+| `ML_DSA_65_ECDSA_P384_HASH256` | 505,000 |
+
+The last seven are the key types of protocol version 16. Verification is the
+small part of what a post-quantum signature costs there. Its bytes pay the
+[archive fee](#archive-fee): an ML-DSA-65 signature is 3,309 bytes, which is
+22,335,750 credits in the legacy form and 2,792,796 in the split form.
 
 Hashing costs scale with the number of blocks processed:
 
@@ -144,9 +156,22 @@ emergency switch is free; this changes neither.
 
 ## Minimum Fees
 
-Every state transition type has a minimum fee that must be met regardless of the
-actual computation cost. This prevents zero-cost spam. The minimums are defined
-in `StateTransitionMinFees`:
+Every state transition type has a minimum: an amount its payer must be able to
+cover before the transition is executed. A transition whose payer cannot cover
+it is refused without a fee. This keeps a transition that cannot pay out of a
+block.
+
+The minimum is not the fee. The fee is what execution meters (state storage,
+the [archive fee](#archive-fee) and processing), and it can be above or below
+the minimum. Measured in Drive's tests at protocol version 16:
+
+| Transition | Minimum | Fee charged |
+|---|---|---|
+| Credit transfer between identities, signed with an `ECDSA_SECP256K1` key | 100,000 | 1,510,300 |
+| Transfer from one P2PKH address to an address that already holds credits | 6,500,000 | 1,459,590 |
+| Credit withdrawal from an identity | 400,000,000 | 212,237,830 |
+
+The minimums are defined in `StateTransitionMinFees`:
 
 ### Identity-Based Transitions (protocol versions 1--9)
 
