@@ -231,10 +231,10 @@ interface DocumentDao {
 
     /**
      * Keep these claims past the deletion of their spender's row, without a
-     * verdict ([PendingInputEntity.isDetached]). A tombstone is a verdict of
-     * its own wallet already, and stays as it is. Chunked by the caller.
+     * verdict ([PendingInputEntity.isDetached]). A tombstone among them is
+     * detached already, and stays the verdict it is. Chunked by the caller.
      */
-    @Query("UPDATE pending_inputs SET spendingTransactionTxid = NULL WHERE id IN (:ids) AND isSweptTombstone = 0")
+    @Query("UPDATE pending_inputs SET spendingTransactionTxid = NULL WHERE id IN (:ids)")
     suspend fun detachPendingInputs(ids: List<Long>)
 
     /**

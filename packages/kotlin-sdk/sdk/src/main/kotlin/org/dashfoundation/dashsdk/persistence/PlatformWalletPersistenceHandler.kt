@@ -3504,12 +3504,7 @@ class PlatformWalletPersistenceHandler internal constructor(
         }
         val leftToTheirWallets = (heldTxos + releasedTxos).filterNot { settlesFor(it.walletId) }.flatMap { txo ->
             val key = txo.outpoint.toHex()
-            spenders[key].orEmpty().values.filter { loser ->
-                db.chainForkDao().isRecordedBy(loser, txo.walletId) &&
-                    claimsByOutpoint[key].orEmpty().none {
-                        it.walletId.contentEquals(txo.walletId) && it.spendingTxid.contentEquals(loser)
-                    }
-            }.map { loser ->
+            spenders[key].orEmpty().values.filter { db.chainForkDao().isRecordedBy(it, txo.walletId) }.map { loser ->
                 PendingInputEntity(
                     outpoint = txo.outpoint,
                     inputIndex = inputs[key]?.inputIndex ?: 0,

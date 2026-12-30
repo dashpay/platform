@@ -836,6 +836,10 @@ abstract class ChainForkStoreTest {
             store(mine, 2, context = 2, height = above + 1, spends = listOf(out(1)), coin = false)
             assertTrue(coin(1)!!.isSpent)
             assertEquals("another wallet's claim is not this one's to erase", if (both) 0 else 1, claims().size)
+
+            // The coin goes once more. By now both recorded the spender, and one claim is there already.
+            follow(mine, removed = listOf(1), unconfirmed = listOf(2))
+            assertEquals(listOf(a, b).map { it.toHex() }, claims().map { it[1].toString().lowercase() })
         }
     }
 
@@ -1226,6 +1230,17 @@ abstract class ChainForkStoreTest {
             assertArrayEquals(txid(5), coin(1)!!.supersededByTxid)
             assertEquals(0, detached())
         }
+    }
+
+    /** The wallet's own round records the locked winner, which only links the coin, and sweeps the loser. */
+    @Test
+    fun shouldHoldACoinForAWinnerItsWalletRecordsInTheRoundOfItsSweep() {
+        seed { loser() }
+        sweep(b, listOf(2), 3, mined = true)
+        sweep(a, listOf(2), 3) { put(a, 3, 1, 0, listOf(out(1), out(4)), coin = false) }
+        assertTrue(coin(1)!!.isSpent)
+        assertArrayEquals(txid(3), coin(1)!!.supersededByTxid)
+        assertEquals(0, detached())
     }
 
     /** The loser comes back in a chain-locked block, and the wallet records it again. */
