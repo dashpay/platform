@@ -3,7 +3,7 @@
 
 use super::super::{batch::expect_inclusion, test_versions::split_version};
 use crate::test_support::{
-    outbox::{still_possible, ScriptedReads},
+    outbox::{consensus_refusal, still_possible, ScriptedReads},
     prelude::*,
     scenario::WalletScenario,
     RecordingPersister,
@@ -32,10 +32,7 @@ use dash_sdk::{
         BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
         WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
     },
-    dapi_grpc::tonic::{
-        metadata::{MetadataMap, MetadataValue},
-        Code, Status,
-    },
+    dapi_grpc::tonic::Status,
     platform::transition::{
         asset_lock_submission::as_state_transition_max_size_exceeded,
         broadcast::default_wait_request,
@@ -55,7 +52,6 @@ use dpp::{
     },
     dashcore::signer,
     identity::{signer::Signer, IdentityV0},
-    serialization::PlatformSerializableWithPlatformVersion,
     state_transition::{
         identity_topup_from_addresses_transition::{
             methods::IdentityTopUpFromAddressesTransitionMethodsV0,
@@ -1649,25 +1645,6 @@ fn not_enough_funds() -> ConsensusError {
     ConsensusError::StateError(StateError::AddressesNotEnoughFundsError(
         AddressesNotEnoughFundsError::new(BTreeMap::from([(ADDRESS, (0, AMOUNT))]), AMOUNT + 1),
     ))
-}
-
-/// A node's answer to a broadcast it refuses with `refusal`, as it arrives.
-fn consensus_refusal(refusal: &ConsensusError) -> MockResult<BroadcastStateTransitionRequest> {
-    let bytes = refusal
-        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
-        .unwrap();
-    let mut metadata = MetadataMap::new();
-    metadata.insert_bin(
-        "dash-serialized-consensus-error-bin",
-        MetadataValue::from_bytes(&bytes),
-    );
-    let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
-    Err(ExecutionError {
-        inner: DapiClientError::Transport(TransportError::Grpc(status)),
-        possibly_accepted: false,
-        retries: 0,
-        address: None,
-    })
 }
 
 /// A top-up the one node it is sent to answers with `broadcast_result`.

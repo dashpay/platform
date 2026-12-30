@@ -34,7 +34,7 @@ pub mod store_contract;
 mod tests;
 pub mod view;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -365,6 +365,9 @@ pub(crate) struct Outbox {
     /// Withdrawals the store failed, tried again before the engine next
     /// reserves, lists or checks gates.
     unwithdrawn: Unwithdrawn,
+    /// The open operations whose identity nonce this process offered to the
+    /// identity's next transition. Forgotten in a restart, as the offer is.
+    nonce_offered: Mutex<BTreeSet<OperationId>>,
 }
 
 impl Outbox {
@@ -378,6 +381,7 @@ impl Outbox {
             resolving: Mutex::new(HashMap::new()),
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
+            nonce_offered: Mutex::default(),
         }
     }
 
@@ -476,6 +480,7 @@ impl Outbox {
             self.store.abandon(wallet_id, id, at)?;
             before
         };
+        self.nonce_offered().remove(&id);
         if let (Some(summary), Some(observer)) = (closed, &self.observer) {
             observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
         }
@@ -509,10 +514,61 @@ impl Outbox {
                 },
             })
         };
+        self.nonce_offered().remove(&id);
         if let Some(record) = closed {
             self.announce(&OperationSummary::of(&record));
         }
         Ok(())
+    }
+
+    fn nonce_offered(&self) -> MutexGuard<'_, BTreeSet<OperationId>> {
+        self.nonce_offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note that the identity nonce of the open operation `id` is offered to
+    /// the identity's next transition.
+    pub(crate) fn note_nonce_offered(&self, id: OperationId) {
+        self.nonce_offered().insert(id);
+    }
+
+    /// Whether this process offered the identity nonce of the operation `id`
+    /// to the identity's next transition.
+    pub(crate) fn is_nonce_offered(&self, id: OperationId) -> bool {
+        self.nonce_offered().contains(&id)
+    }
+
+    /// Whether another operation of the wallet, open or closed, is proved to
+    /// be in a block with the input of `record`, as `input` reads it: a nonce
+    /// that Platform lets one transition use, whether that transition
+    /// succeeds or fails and pays. `record` can then no longer execute.
+    ///
+    /// `false` says nothing: the input may have been used by a transition the
+    /// wallet keeps no record of. A record this build cannot read is passed
+    /// over.
+    pub(crate) fn another_operation_used<Input: PartialEq>(
+        &self,
+        record: &PendingOperation,
+        input: impl Fn(&PendingOperation) -> Option<Input>,
+    ) -> Result<bool, OutboxStoreError> {
+        let Some(used) = input(record) else {
+            return Ok(false);
+        };
+        for summary in self.store.summaries(record.wallet_id)? {
+            let in_a_block = matches!(
+                summary.state,
+                Some(OperationState::Landed { .. } | OperationState::FailedPaid { .. })
+            );
+            if summary.id == record.id || !in_a_block || !summary.readable {
+                continue;
+            }
+            let other = self.store.get(summary.id)?;
+            if other.as_ref().and_then(&input).as_ref() == Some(&used) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The lock a record is read and then changed under.
@@ -1010,7 +1066,17 @@ impl Outbox {
         refusal: Option<Box<ConsensusError>>,
     ) -> Option<Box<ConsensusError>> {
         let refusal = refusal?;
-        let record = self.store.get(id).ok().flatten()?;
+        let record = match self.store.get(id) {
+            Ok(Some(record)) => record,
+            // Purged with its wallet since.
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(operation = %id, %error,
+                    "a pending operation could not be read to judge why its send ended; its \
+                     result is waited for");
+                return None;
+            }
+        };
         let sent_by_this_send_only = record.state == OperationState::Dispatched
             && record.rebroadcasts == 0
             && record.attempts.last().is_some_and(|latest| {

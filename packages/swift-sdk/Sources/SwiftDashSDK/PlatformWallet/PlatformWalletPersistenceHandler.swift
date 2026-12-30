@@ -1937,6 +1937,40 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    /// Replace the wallet's DashPay backfill record with the one Rust sent
+    /// through the extension's `on_persist_wallet_dashpay_backfill_fn`. Fired
+    /// inside the round's begin/end bracket, after the changeset callback, so
+    /// the record and the `syncedHeight` the round lowers sit on one row and
+    /// commit or roll back together.
+    ///
+    /// Always a whole replace, never a merge. An empty record is stored like
+    /// any other: it is how Rust clears coverage this store still holds, and
+    /// keeping the old one would let a later load skip a scan the wallet needs.
+    ///
+    /// Throws to fail the round. A call outside a round throws too: its write
+    /// would wait in the context and commit with an unrelated save. A wallet
+    /// with no row (a stale callback after its deletion) is not a failure.
+    func persistWalletDashPayBackfill(
+        walletId: Data, floor: UInt32, rewoundFrom: UInt32, covered: Data
+    ) throws {
+        try onQueue {
+            guard inChangeset else {
+                throw PlatformWalletError.walletOperation("The DashPay backfill record requires a changeset")
+            }
+            switch roundWalletLookup(walletId: walletId, callback: "wallet_dashpay_backfill") {
+            case .failed:
+                throw PlatformWalletError.walletOperation("Could not read the wallet of the DashPay backfill record")
+            case .absent: return
+            case .found(let wallet):
+                wallet.dashpayBackfillFloor = floor
+                wallet.dashpayBackfillRewoundFrom = rewoundFrom
+                wallet.dashpayBackfillCovered = covered
+                wallet.lastUpdated = Date()
+            }
+            // No save(): bracketed by changesetBegin/End.
+        }
+    }
+
     /// Per-round state the sweep phase threads through its helpers: the
     /// round-wide swept set and a memo of decoded input sets, so a stored
     /// transaction's bytes are decoded at most once per round.
@@ -3926,6 +3960,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // A lock can come after the block, where no record shows it.
         extensionCallbacks.on_persist_wallet_changeset_instant_locks_fn =
             persistWalletChangesetInstantLocksCallback
+        // The DashPay backfill record comes back on the wallet's restore
+        // entry. It needs no capability bit: Rust counts it as durable from
+        // this slot and the atomic rounds declared above.
+        extensionCallbacks.on_persist_wallet_dashpay_backfill_fn = persistWalletDashPayBackfillCallback
         return extensionCallbacks
     }
 
@@ -8988,8 +9026,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // input comes back spendable and the balance re-counts the
             // coin — permanently, for a send that never reached the
             // network. Asset-lock funding rows are excluded here because
-            // they already ride the array above and `resume_asset_lock`
-            // owns them.
+            // a replayed send is also sent again, and sending a lock is
+            // `resume_asset_lock`'s decision. The Rust load applies the
+            // spend of a lock from its row in `tracked_asset_locks`.
             let (unconfirmedBuf, unconfirmedCount) =
                 buildUnconfirmedOutgoingTxRecordBuffer(
                     rows: unspentBuckets[w.walletId] ?? [],
@@ -9010,6 +9049,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 )
             entry.provider_special_txs = providerTxBuf.map { UnsafePointer($0) }
             entry.provider_special_txs_count = UInt(providerTxCount)
+
+            restoreDashPayBackfill(of: w, into: &entry, allocation: allocation)
 
             // Primary-identity selection + gap-limit scan watermark
             // were dropped from the FFI shape — both moved off the
@@ -9032,6 +9073,37 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         )
         return (typed, restorable.count, false)
         }  // onQueue
+    }
+
+    /// Hand the wallet's stored DashPay backfill record back on `entry`. With
+    /// any of its columns `nil` the entry keeps its zero-initialised "no
+    /// record". So does a cover set that is not whole entries: without a
+    /// record Rust scans the contacts' range once more, while a wrong one
+    /// could make it skip a scan the wallet needs.
+    private func restoreDashPayBackfill(
+        of wallet: PersistentWallet, into entry: inout WalletRestoreEntryFFI, allocation: LoadAllocation
+    ) {
+        guard let floor = wallet.dashpayBackfillFloor,
+              let rewoundFrom = wallet.dashpayBackfillRewoundFrom,
+              let stored = wallet.dashpayBackfillCovered else { return }
+        guard let covered = DashPayBackfillCoverSet.decode(stored) else {
+            SDKLogger.event(
+                "persistence_dashpay_backfill_record_unreadable",
+                category: .persistence,
+                severity: .warning,
+                fields: ["wallet_reference": .reference(wallet.walletId)]
+            )
+            return
+        }
+        entry.has_dashpay_backfill = true
+        entry.dashpay_backfill_floor = floor
+        entry.dashpay_backfill_rewound_from = rewoundFrom
+        guard !covered.isEmpty else { return }
+        let buf = UnsafeMutablePointer<DashPayBackfillCoveredContactFFI>.allocate(capacity: covered.count)
+        buf.initialize(from: covered, count: covered.count)
+        allocation.dashpayBackfillCoveredArrays.append((buf, covered.count))
+        entry.dashpay_backfill_covered = UnsafePointer(buf)
+        entry.dashpay_backfill_covered_count = UInt(covered.count)
     }
 
     /// Allocate a contiguous `[IdentityRestoreEntryFFI]` buffer for
@@ -9525,9 +9597,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// drops out on its own — important, because the FFI restore does not
     /// rebuild `observed_spent`, so Rust could not make that judgement.
     ///
-    /// Asset-lock funding transactions are excluded: they ride
-    /// `unresolved_asset_lock_tx_records` and already have an owner in
-    /// `resume_asset_lock`. One owner per transaction.
+    /// Asset-lock funding transactions are excluded: `resume_asset_lock`
+    /// decides whether to send them again, and the Rust load applies their
+    /// spend from the lock rows. One owner per transaction.
     ///
     /// Takes the bucketed `isSpent == false` rows the caller already
     /// fetched rather than querying by `walletId` again: that bucketing
@@ -11126,6 +11198,9 @@ private final class LoadAllocation {
     /// each entry points at are staged on `scalarBuffers`, like the
     /// asset-lock records above.
     var unconfirmedOutgoingTxRecordArrays: [(UnsafeMutablePointer<UnconfirmedOutgoingTxRecordFFI>, Int)] = []
+    /// `DashPayBackfillCoveredContactFFI` arrays, one per wallet whose stored
+    /// backfill record covers at least one receiving account.
+    var dashpayBackfillCoveredArrays: [(UnsafeMutablePointer<DashPayBackfillCoveredContactFFI>, Int)] = []
     /// Per-wallet `ProviderSpecialTxRestoreEntryFFI` arrays — provider
     /// special txs re-staged so #876 retention keeps them resident after a
     /// restart. The `tx_bytes` buffer each row references lives in
@@ -11207,6 +11282,10 @@ private final class LoadAllocation {
             ptr.deallocate()
         }
         for (ptr, count) in unconfirmedOutgoingTxRecordArrays {
+            ptr.deinitialize(count: count)
+            ptr.deallocate()
+        }
+        for (ptr, count) in dashpayBackfillCoveredArrays {
             ptr.deinitialize(count: count)
             ptr.deallocate()
         }
@@ -11346,6 +11425,44 @@ private func copyBytes<T>(_ src: Data, into dst: inout T) {
     }
 }
 
+/// The stored form of a DashPay backfill record's cover set
+/// (`PersistentWallet.dashpayBackfillCovered`). Written field by field, so
+/// what is on disk does not depend on the C struct's memory layout.
+enum DashPayBackfillCoverSet {
+    /// Two 32-byte identity ids and two `UInt32`s.
+    static let entrySize = 72
+
+    static func encode(_ entries: UnsafeBufferPointer<DashPayBackfillCoveredContactFFI>) -> Data {
+        var data = Data(capacity: entries.count * entrySize)
+        for entry in entries {
+            data.append(hashData(entry.owner_identity_id))
+            data.append(hashData(entry.contact_identity_id))
+            for value in [entry.account_index, entry.covered_from] {
+                Swift.withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+            }
+        }
+        return data
+    }
+
+    /// The entries in stored order, or `nil` when `data` is not a whole
+    /// number of them.
+    static func decode(_ data: Data) -> [DashPayBackfillCoveredContactFFI]? {
+        guard data.count.isMultiple(of: entrySize) else { return nil }
+        return data.withUnsafeBytes { raw in
+            stride(from: 0, to: raw.count, by: entrySize).map { start in
+                var entry = DashPayBackfillCoveredContactFFI()
+                copyBytes(Data(raw[start..<start + 32]), into: &entry.owner_identity_id)
+                copyBytes(Data(raw[start + 32..<start + 64]), into: &entry.contact_identity_id)
+                entry.account_index = UInt32(
+                    littleEndian: raw.loadUnaligned(fromByteOffset: start + 64, as: UInt32.self))
+                entry.covered_from = UInt32(
+                    littleEndian: raw.loadUnaligned(fromByteOffset: start + 68, as: UInt32.self))
+                return entry
+            }
+        }
+    }
+}
+
 // MARK: - C Callbacks
 
 private func persistAddressBalancesCallback(
@@ -11462,6 +11579,27 @@ private func persistWalletChangesetChainLockHeightCallback(
         walletId: walletId,
         height: chainLockHeight
     ) ? 0 : 1
+}
+
+/// C shim for the extension's `on_persist_wallet_dashpay_backfill_fn`. Copies
+/// the cover set before calling the handler, so Rust can drop its array on
+/// return. A non-zero return fails the round, and with it the lowered cursor
+/// the record vouches for.
+private func persistWalletDashPayBackfillCallback(
+    context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
+    floor: UInt32, rewoundFrom: UInt32,
+    covered: UnsafePointer<DashPayBackfillCoveredContactFFI>?, coveredCount: UInt
+) -> Int32 {
+    guard let context, let walletId else { return -1 }
+    guard coveredCount == 0 || covered != nil else { return -1 }
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    do {
+        try handler.persistWalletDashPayBackfill(
+            walletId: Data(bytes: walletId, count: 32), floor: floor, rewoundFrom: rewoundFrom,
+            covered: DashPayBackfillCoverSet.encode(
+                UnsafeBufferPointer(start: covered, count: Int(coveredCount))))
+        return 0
+    } catch { return -1 }
 }
 
 /// C shim for the extension's
