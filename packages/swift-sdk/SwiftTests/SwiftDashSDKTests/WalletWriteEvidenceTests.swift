@@ -82,6 +82,9 @@ final class WalletWriteEvidenceTests: XCTestCase {
         XCTAssertEqual(evidence.waitEvidence(for: .identityTopUp), Self.wait)
     }
 
+    /// A credit transfer and a withdrawal whose wait returned no verified
+    /// result, proved afterwards to have executed, and a create that took
+    /// over an earlier call's result.
     func testShouldReadEachReasonAStepHasNoWait() throws {
         XCTAssertEqual(
             try WalletWriteEvidence.decode(json: Self.evidenceJSON(Self.absentStep("identity_create", Self.adopted))),
@@ -94,6 +97,13 @@ final class WalletWriteEvidenceTests: XCTestCase {
             WalletWriteEvidence(steps: [
                 WalletWriteStepEvidence(step: .identityCreditWithdrawal, wait: .absent(.provedByLaterRead)),
             ]))
+
+        let transfer = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
+            Self.absentStep("identity_credit_transfer", Self.readLater)))
+        XCTAssertEqual(transfer, WalletWriteEvidence(steps: [
+            WalletWriteStepEvidence(step: .identityCreditTransfer, wait: .absent(.provedByLaterRead)),
+        ]))
+        XCTAssertNil(transfer.waitEvidence(for: .identityCreditTransfer), "the step succeeded with no wait")
     }
 
     func testShouldKeepTheStepsInTheOrderTheyWereSent() throws {

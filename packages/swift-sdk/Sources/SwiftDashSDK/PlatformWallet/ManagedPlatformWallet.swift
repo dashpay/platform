@@ -5325,7 +5325,13 @@ extension ManagedPlatformWallet {
     /// the evidence of its waits (``WalletWriteEvidence``), or why the call
     /// handed out none (``WalletWriteEvidenceError``): returning at all means
     /// the transfer succeeded. Refuses, fails and succeeds exactly as the
-    /// plain call does.
+    /// plain call does, pending operation included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the transfer executed.
     public func transferCreditsWithWaitResult(
         fromIdentityId: Identifier,
         toIdentityId: Identifier,
@@ -5592,6 +5598,11 @@ extension ManagedPlatformWallet {
     /// out none (``WalletWriteEvidenceError``): returning at all means the
     /// withdrawal succeeded. Refuses, fails and succeeds exactly as the plain
     /// call does, pending operation included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result and proved reads then showed
+    /// that the withdrawal executed.
     public func withdrawCreditsWithWaitResult(
         identityId: Identifier,
         amount: UInt64,
