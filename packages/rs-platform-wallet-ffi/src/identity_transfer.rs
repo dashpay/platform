@@ -81,9 +81,10 @@ pub struct PlatformAddressCreditOutputFFI {
 ///   transfers.
 ///
 /// A panic in the call, where panics unwind, is reported as
-/// `ErrorTransactionBroadcastUnconfirmed` (20), maybe sent: the transfer may
-/// have been recorded and sent before it, and the pending-operations list
-/// says whether it was.
+/// `ErrorTransactionBroadcastUnconfirmed` (20), maybe sent. Check the
+/// pending-operations list for a record and its outcome. A record that is
+/// only dispatched does not establish whether the transfer was sent: it is
+/// marked so before the first send, and a panic can come in between.
 ///
 /// An error whose delivery class is "maybe sent" usually leaves the
 /// operation open: the host must not transfer again on its own, and a

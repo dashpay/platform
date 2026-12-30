@@ -177,7 +177,8 @@ class AppTransitions internal constructor(
      * [AppTransitionOutcome.Pending]. That is a result that could not be handed to Kotlin, or a
      * panic in the wallet, which is reported so where panics unwind (Android, host builds; an
      * iOS build still ends the process). For [AppTransitionOutcome.Pending], submit the same
-     * signed bytes again with [mayHaveBeenSent] set, and sign no new transition for the same
+     * signed bytes again with [mayHaveBeenSent] set, so that their result is looked up with a
+     * proof; do not pass false for these bytes again, and sign no new transition for the same
      * change before that. Treat any other throwable the same way. After an identity update is
      * confirmed, call [IdentityUpdates.refreshIdentity] so the wallet's own copy follows.
      */

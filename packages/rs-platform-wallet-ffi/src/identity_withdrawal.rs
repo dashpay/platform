@@ -114,9 +114,10 @@ pub unsafe extern "C" fn platform_wallet_manager_identity_withdrawal_amounts(
 ///   withdraws.
 ///
 /// A panic in the call, where panics unwind, is reported as
-/// `ErrorTransactionBroadcastUnconfirmed` (20), maybe sent: the withdrawal may
-/// have been recorded and sent before it, and the pending-operations list
-/// says whether it was.
+/// `ErrorTransactionBroadcastUnconfirmed` (20), maybe sent. Check the
+/// pending-operations list for a record and its outcome. A record that is
+/// only dispatched does not establish whether the withdrawal was sent: it is
+/// marked so before the first send, and a panic can come in between.
 ///
 /// An error whose delivery class is "maybe sent" usually leaves the
 /// operation open: the host must not withdraw again on its own, and a

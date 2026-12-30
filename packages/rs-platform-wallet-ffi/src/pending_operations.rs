@@ -25,8 +25,9 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 pub(crate) const PENDING_OPERATION_PANIC_GUIDANCE: &str = "The write may have been signed and \
      broadcast and may still execute: do NOT send it again. If it was sent, the wallet holds a \
      record of it among its pending operations and looks for its outcome itself; until then a \
-     second write of its kind for this identity is refused. Read the pending operations to see \
-     where it stands.";
+     second write of its kind for this identity is refused. Read the pending operations for \
+     the record and its outcome: a record that is only dispatched does not show whether it \
+     was sent.";
 
 /// What kind of operation a pending operation is.
 #[repr(C)]

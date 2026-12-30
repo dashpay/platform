@@ -65,7 +65,11 @@ pub const APP_TRANSITION_OUTCOME_PENDING: u8 = 1;
 /// `AppTransitionOutcomeFFI::outcome`: no node took it and no earlier copy was
 /// sent. Submitting the same bytes again is safe.
 pub const APP_TRANSITION_OUTCOME_NOT_SENT: u8 = 2;
-/// `AppTransitionOutcomeFFI::outcome`: its nonce or revision is out of date.
+/// `AppTransitionOutcomeFFI::outcome`: its nonce or revision is out of date,
+/// and the app has to rebuild it. Answered from a node's refusal alone only
+/// for a submission passed as the first of its bytes
+/// (`may_have_been_sent` false); never pass that after
+/// [`platform_wallet_submit_app_transition`] returned the error of a panic.
 pub const APP_TRANSITION_OUTCOME_STALE: u8 = 3;
 /// `AppTransitionOutcomeFFI::outcome`: the identity cannot pay for it.
 pub const APP_TRANSITION_OUTCOME_INSUFFICIENT_CREDITS: u8 = 4;
@@ -281,11 +285,11 @@ fn submit_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
 
 /// What a host should know after a submission panicked. An error from the submit call
 /// otherwise means nothing was sent, and this one does not: it is to be read as `PENDING`.
-pub(crate) const SUBMIT_PANIC_GUIDANCE: &str =
-    "The transition may or may not have been sent, so this is not \
-     NOT_SENT. Treat it as PENDING: submit the same signed bytes again with may_have_been_sent \
-     set, which looks up what became of the earlier copy. Do not sign a new transition for the \
-     same change before that.";
+pub(crate) const SUBMIT_PANIC_GUIDANCE: &str = "The transition may or may not have been sent, so \
+     this is not NOT_SENT. Treat it as PENDING: submit the same signed bytes again with \
+     may_have_been_sent set, which looks up what became of the earlier copy with a proof. Do \
+     not pass may_have_been_sent as false for these bytes again, and do not sign a new \
+     transition for the same change before that.";
 
 /// Check the unsigned transition in `transition_bytes` (tagged
 /// `StateTransition` bytes) and describe it for approval, with the key that
@@ -381,14 +385,25 @@ pub unsafe extern "C" fn platform_wallet_sign_app_transition(
 /// Pass `may_have_been_sent` as `true` unless this is known to be the first
 /// submission of these bytes: a refusal then says nothing about the earlier
 /// copy, so its result is looked up, and `PENDING` is what remains unknown.
+/// With `false`, a node's refusal of the nonce or the revision is answered
+/// as `STALE`, which tells the app to rebuild the transition: right only
+/// when no earlier copy can have executed.
 ///
 /// An error result means nothing was sent (`NotFound` when the wallet was
-/// removed), with one exception: `ErrorTransactionBroadcastUnconfirmed`
-/// (20), classed as maybe sent, is a panic in the submission, where panics
-/// unwind. The bytes may or may not have reached a node then, so it is what
-/// `PENDING` is: submit the same bytes again with `may_have_been_sent` set,
-/// and do not sign a new transition for the same change before that. On
-/// `Success`, release `*out_outcome` with
+/// removed), with one exception, which is a change of this call's behaviour
+/// where panics unwind (Android, host builds): a panic in the submission is
+/// now returned as `ErrorTransactionBroadcastUnconfirmed` (20), classed as
+/// maybe sent, where it used to end the process. The bytes may or may not
+/// have reached a node then, and the wallet keeps no record that would
+/// tell. A host that reads every error of this call as "not sent" has to
+/// read the payment class first. After this error the bytes are no longer
+/// known to be a first submission: submit the same bytes again with
+/// `may_have_been_sent` set, so that their result is looked up with a
+/// proof, and neither pass `false` again nor sign a new transition for the
+/// same change before that. An iOS build aborts on a panic and never
+/// returns this error.
+///
+/// On `Success`, release `*out_outcome` with
 /// [`platform_wallet_app_transition_outcome_free`]; after an error it holds
 /// nothing to release.
 ///
