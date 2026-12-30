@@ -217,14 +217,13 @@ impl WalletInfoInterface for PlatformWalletInfo {
             .map(|record| (record.account_type, record.context.clone()))
             .collect();
         let changed = self.core_wallet.mark_instant_send_utxos(txid, lock);
-        // The lock sweeps what it beats, and key-wallet does not say so.
-        if changed {
-            let accounts = self.core_wallet.accounts.all_accounts();
-            let locked = accounts.iter().find_map(|it| it.transactions().get(txid));
-            if let Some(locked) = locked {
-                let sends = self.generation.sends_in_flight();
-                sends.note_locked(&locked.transaction);
-            }
+        // key-wallet names no transaction that the lock beats, and reports no change for a lock on
+        // one that is in a block already.
+        let accounts = self.core_wallet.accounts.all_accounts();
+        let locked = accounts.iter().find_map(|it| it.transactions().get(txid));
+        if let Some(locked) = locked {
+            let sends = self.generation.sends_in_flight();
+            sends.note_locked(&locked.transaction);
         }
         if confirmed.is_empty() {
             return changed;
@@ -324,11 +323,10 @@ impl WalletTransactionChecker for PlatformWalletInfo {
             .await;
         if update_state {
             self.lock_arrived_tracked_collaterals(tx, &mut result);
-            let sends = self.generation.sends_in_flight();
-            if !result.swept_transactions.is_empty() {
-                sends.note_swept(&result.swept_transactions, tx.txid());
-            }
+            // A winner in a block sweeps as well, but that block can still be replaced.
             if locked {
+                let sends = self.generation.sends_in_flight();
+                sends.note_swept(&result.swept_transactions, tx.txid());
                 sends.note_locked(tx);
             }
         }

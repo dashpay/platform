@@ -1,6 +1,6 @@
 use crate::test_support::prelude::*;
 
-use dashcore::{Address as DashAddress, BlockHash, InstantLock};
+use dashcore::{Address as DashAddress, BlockHash, InstantLock, TxIn};
 use futures::FutureExt;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 
@@ -175,47 +175,97 @@ async fn should_not_call_a_settled_transaction_superseded() {
     );
 }
 
-/// An earlier send had the wallet record the payment, and the sweep comes before the next one: only
-/// a watch from before the record sees it.
+/// The wallet sweeps for a winner in a block as well, but that block can still be replaced.
 #[tokio::test]
-async fn should_count_a_sweep_between_the_record_and_the_send() {
+async fn should_count_a_sweep_only_when_its_winner_is_locked() {
+    for (context, final_winner) in [(locked(), true), (in_block(), false)] {
+        let payer = Payer::new().await;
+        let payment = payer.pay().await.unwrap();
+        let core = payer.core.clone();
+        payer.core.broadcaster.meanwhile(move |sent| async move {
+            let ledger = core.ledger();
+            fixtures::observe(ledger, &sent, TransactionContext::Mempool).await;
+            fixtures::observe(ledger, &competitor(&sent), context).await;
+            let info = core.read_info().await.unwrap();
+            let history = info.core_wallet.transaction_history();
+            assert!(history.iter().all(|record| record.txid != sent.txid()));
+        });
+
+        let sent = payer.core.broadcast_finalized_transaction(&payment).await;
+
+        if final_winner {
+            let winner = competitor(payment.transaction()).txid();
+            assert_superseded(sent, payment.transaction(), winner);
+        } else {
+            assert_matches!(
+                sent,
+                Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
+            );
+        }
+    }
+}
+
+/// The child shares no input with the winner, so only the sweep says that it lost. An earlier send
+/// had the wallet record it: only a watch from before the sweep sees that.
+#[tokio::test]
+async fn should_count_the_sweep_of_a_child_of_the_loser() {
     let payer = Payer::new().await;
-    let payment = payer.pay().await.unwrap();
-    let transaction = payment.transaction();
-    let sends = payer.core.generation().sends_in_flight();
-    let _watched = sends.watch(transaction);
-    let winner = competitor(transaction);
+    let parent = payer.pay().await.unwrap().transaction().clone();
     let ledger = payer.core.ledger();
-    fixtures::observe(ledger, transaction, TransactionContext::Mempool).await;
-    fixtures::observe(ledger, &winner, in_block()).await;
+    fixtures::observe(ledger, &parent, TransactionContext::Mempool).await;
+    let change = {
+        let info = payer.core.read_info().await.unwrap();
+        let mut coins = info.core_wallet.utxos().into_iter();
+        coins
+            .find(|coin| coin.outpoint.txid == parent.txid())
+            .unwrap()
+            .outpoint
+    };
+    let spend = TxIn {
+        previous_output: change,
+        ..Default::default()
+    };
+    let child = fixtures::transaction(2, vec![spend], Vec::new());
+    let sends = payer.core.generation().sends_in_flight();
+    let _watched = sends.watch(&child);
+    fixtures::observe(ledger, &child, TransactionContext::Mempool).await;
+    let winner = competitor(&parent);
+    fixtures::observe(ledger, &winner, locked()).await;
 
-    let sent = payer.core.broadcast_finalized_transaction(&payment).await;
+    let sent = payer.core.send(&child).await;
 
-    assert_superseded(sent, transaction, winner.txid());
+    assert_matches!(
+        sent,
+        Err(BroadcastError::Superseded { txid, by })
+            if txid == child.txid() && by == winner.txid()
+    );
     assert_eq!(payer.core.broadcaster.sent(), 0);
 }
 
-/// key-wallet reports no sweep for a lock on a transaction it already holds, and drops the record
-/// of the winner once a ChainLock covers its block.
+/// key-wallet reports no sweep for a lock on a transaction it already holds, nor any change when
+/// that transaction is in a block, and drops the record of the winner once a ChainLock covers its
+/// block.
 #[tokio::test]
 async fn should_remember_a_locked_winner_whose_record_is_gone() {
-    let payer = Payer::new().await;
-    let payment = payer.pay().await.unwrap();
-    let core = payer.core.clone();
-    payer.core.broadcaster.meanwhile(move |sent| async move {
-        let winner = competitor(&sent);
-        fixtures::observe(core.ledger(), &winner, TransactionContext::Mempool).await;
-        let mut info = core.write_info().await.unwrap();
-        info.mark_instant_send_utxos(&winner.txid(), &InstantLock::default());
-        for mut account in info.core_wallet.accounts.all_accounts_mut() {
-            account.transactions_mut().remove(&winner.txid());
-        }
-    });
+    for seen in [TransactionContext::Mempool, in_block()] {
+        let payer = Payer::new().await;
+        let payment = payer.pay().await.unwrap();
+        let core = payer.core.clone();
+        payer.core.broadcaster.meanwhile(move |sent| async move {
+            let winner = competitor(&sent);
+            fixtures::observe(core.ledger(), &winner, seen).await;
+            let mut info = core.write_info().await.unwrap();
+            info.mark_instant_send_utxos(&winner.txid(), &InstantLock::default());
+            for mut account in info.core_wallet.accounts.all_accounts_mut() {
+                account.transactions_mut().remove(&winner.txid());
+            }
+        });
 
-    let sent = payer.core.broadcast_finalized_transaction(&payment).await;
+        let sent = payer.core.broadcast_finalized_transaction(&payment).await;
 
-    let winner = competitor(payment.transaction()).txid();
-    assert_superseded(sent, payment.transaction(), winner);
+        let winner = competitor(payment.transaction()).txid();
+        assert_superseded(sent, payment.transaction(), winner);
+    }
 }
 
 #[tokio::test]

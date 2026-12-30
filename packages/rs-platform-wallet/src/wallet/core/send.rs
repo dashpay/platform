@@ -20,9 +20,10 @@ use crate::CoreWallet;
 /// The transactions one wallet registration sends or is about to send, by txid, and the transaction
 /// that won over each meanwhile.
 ///
-/// The wallet does not keep that proof: a sweep removes the loser and names the winner only while it
-/// runs, and the record of a locked winner goes once a ChainLock covers its block. So the wallet
-/// notes the winner here as it learns of it, under its own lock.
+/// Only an InstantSend-locked winner is noted. The wallet does not keep that proof: a sweep removes
+/// the loser and names the winner only while it runs, and the record of a locked winner goes once a
+/// ChainLock covers its block. So the wallet notes the winner here as it learns of it, under its own
+/// lock.
 ///
 /// Watch a transaction from before the wallet records it, or a sweep in between is missed. For most
 /// sends that is [`send`] itself, because the wallet records a transaction only once it is sent. One
@@ -57,7 +58,8 @@ impl SendsInFlight {
         }
     }
 
-    /// The wallet removed `swept`, because `superseded_by` won over them.
+    /// The wallet removed `swept`, because `superseded_by`, which is InstantSend-locked, won over
+    /// them. They include what was built on a loser and shares no input with the winner.
     pub(crate) fn note_swept(&self, swept: &[Txid], superseded_by: Txid) {
         let mut sends = self.lock();
         for txid in swept {
@@ -142,15 +144,11 @@ pub(crate) async fn send<B: TransactionBroadcaster + ?Sized>(
 /// The transaction that provably won over `transaction`: the one noted for it while it was
 /// `watched`, or one the wallet holds that spends an input of it and is InstantSend-locked.
 ///
-/// A sweep counts even when its winner is only in a block: the wallet has already removed
-/// `transaction` and given back the coins the winner did not take, so an unknown outcome would be
-/// about a payment it no longer holds.
-///
-/// Without a sweep, a competitor that is only in the mempool or in a block proves nothing: the block
-/// can still be replaced. One marked ChainLocked does not either: key-wallet sets the mark by height, without a
-/// look at the block, which may have been replaced while the wallet was offline. By default the
-/// wallet drops a record it marks so, and the ones it holds were restored by the host. Nor does any
-/// competitor of a transaction that is itself settled. `None` also when the registration is gone.
+/// A competitor that is only in the mempool or in a block proves nothing, even when the wallet has
+/// swept `transaction` for it: the block can still be replaced, and `transaction` confirm. One marked
+/// ChainLocked does not either: key-wallet sets the mark by height, without a look at the block,
+/// which may have been replaced while the wallet was offline. Nor does any competitor of a
+/// transaction that is itself settled. `None` also when the registration is gone.
 async fn winner_over(
     ledger: &WalletLedger,
     transaction: &Transaction,

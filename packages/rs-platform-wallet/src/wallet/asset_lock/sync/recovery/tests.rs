@@ -2687,6 +2687,38 @@ async fn should_end_a_resume_whose_transaction_was_superseded() {
     }
 }
 
+/// The block of the winner can still be replaced, and then the lock confirms, so the resume waits
+/// for the proof as after any unknown outcome.
+#[tokio::test(start_paused = true)]
+async fn should_not_remove_a_lock_swept_for_a_winner_that_is_only_in_a_block() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+        let fixture = tracked_lock_at(network, status).await;
+        let core = Arc::clone(&fixture.manager.core);
+        broadcaster.meanwhile(move |lock| async move {
+            let winner = fixtures::transaction(2, lock.input.clone(), Vec::new());
+            let block = BlockInfo::new(7, BlockHash::from([7; 32]), 1_700_000_000);
+            fixtures::observe(core.ledger(), &lock, TransactionContext::Mempool).await;
+            fixtures::observe(core.ledger(), &winner, TransactionContext::InBlock(block)).await;
+        });
+
+        let error = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(1)))
+            .await
+            .unwrap_err();
+
+        assert_matches!(error, PlatformWalletError::FinalityTimeout(out_point) if out_point == fixture.out_point);
+        assert_eq!(fixture.status().await, Some(AssetLockStatus::Broadcast));
+        let stored = fixture.persister.stored_changesets();
+        assert!(stored
+            .iter()
+            .filter_map(|changes| changes.asset_locks.as_ref())
+            .all(|locks| locks.removed.is_empty()));
+    }
+}
+
 /// The wallet never recorded the transaction of such a lock, so no sweep would ever name it, and
 /// the row would stand against every new registration or top-up.
 #[tokio::test]

@@ -25,8 +25,8 @@ pub enum BroadcastError {
     #[error("transaction broadcast outcome unknown — the network may already have accepted it: {reason}")]
     MaybeSent { reason: String },
 
-    /// Another transaction won an input of this one, so this one can never confirm. The wallet's
-    /// own finding, from what it saw on the chain: a [`TransactionBroadcaster`] does not report it.
+    /// An InstantSend-locked transaction won an input of this one, so this one can never confirm.
+    /// The wallet's own finding: a [`TransactionBroadcaster`] does not report it.
     #[error(
         "transaction {txid} can never confirm: transaction {by} already spent a coin it depends on"
     )]

@@ -765,11 +765,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         })
     }
 
-    /// Remove the locks of `txid`, a transaction that lost an input for good, as its sweep does.
+    /// Remove the locks of `txid`, a transaction that lost an input to an InstantSend-locked one.
     ///
-    /// The sweep alone is not enough: it names only transactions the wallet recorded, and one that
-    /// had already lost when it was loaded never is. Its row would stand against every new
-    /// registration or top-up. A lock that has a proof meanwhile stays.
+    /// The sweep is not enough: it names only transactions the wallet recorded, and one that had
+    /// already lost when it was loaded never is. Its row would stand against every new registration
+    /// or top-up. A lock that has a proof meanwhile stays.
     async fn remove_superseded_locks(&self, txid: &Txid) {
         let mut removal = AssetLockChangeSet::default();
         if let Ok(mut info) = self.core.write_info().await {

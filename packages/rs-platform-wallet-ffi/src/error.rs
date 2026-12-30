@@ -290,8 +290,9 @@ pub enum PlatformWalletFFIResultCode {
     ///
     /// - `PlatformWalletError::TransactionBroadcast`: this send did not leave the
     ///   device (no SPV client running, or no connected peer).
-    /// - `PlatformWalletError::TransactionSuperseded`: another transaction won one
-    ///   of its inputs, known before the send or learned while it waited. The
+    /// - `PlatformWalletError::TransactionSuperseded`: an InstantSend-locked
+    ///   transaction won one of its inputs, or of one it builds on, known before
+    ///   the send or learned while it waited. The
     ///   message names the winner. A resumed asset lock reports it too: that lock
     ///   can never confirm, and its row is removed.
     ///

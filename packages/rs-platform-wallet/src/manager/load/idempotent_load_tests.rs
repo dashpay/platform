@@ -1,10 +1,10 @@
 use crate::changeset::{UnaccountedHistory, WalletAccounting};
 use crate::test_support::prelude::*;
-use dashcore::{BlockHash, OutPoint, Transaction, Txid};
+use dashcore::{InstantLock, OutPoint, Transaction, Txid};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use std::sync::Mutex;
 
 use super::rollback_targets;
@@ -251,9 +251,9 @@ async fn should_not_resend_what_was_swept_since_the_load() {
     });
     manager.load_from_persistor().await.unwrap();
     let ledger = Arc::clone(manager.registered_wallet(&wallet_id).await.core().ledger());
-    let block = BlockInfo::new(7, BlockHash::from([7; 32]), 1_700_000_000);
     let winner = spend_to(coin, 50_000);
-    fixtures::observe(&ledger, &winner, TransactionContext::InBlock(block)).await;
+    let locked = TransactionContext::InstantSend(InstantLock::default());
+    fixtures::observe(&ledger, &winner, locked).await;
 
     let broadcaster = UnansweredBroadcaster::default();
     let outcome = super::resend_one(&ledger, &broadcaster, &spend).await;

@@ -245,7 +245,8 @@ impl UnansweredBroadcaster {
         *self.meanwhile.lock().unwrap() = Some(Box::new(|sent| Box::pin(event(sent))));
     }
 
-    /// During the next send, the wallet of `generation` sweeps the transaction for `winner`.
+    /// During the next send, the wallet of `generation` sweeps the transaction for `winner`, which
+    /// is InstantSend-locked.
     pub(crate) fn sweep_meanwhile(&self, generation: &Arc<WalletGeneration>, winner: Txid) {
         let generation = Arc::clone(generation);
         self.meanwhile(move |sent| async move {
