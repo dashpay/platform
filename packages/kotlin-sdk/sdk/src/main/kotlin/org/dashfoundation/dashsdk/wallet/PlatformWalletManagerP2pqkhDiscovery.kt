@@ -236,6 +236,11 @@ internal class RunningP2pqkhDiscoveries {
         }
     }
 
+    /** Stop the running searches of [walletId]. One that starts later runs. */
+    fun stopThoseOf(walletId: String) {
+        synchronized(this) { running.filter { it.walletId == walletId }.forEach { it.stop() } }
+    }
+
     /** Stop every running search and each one that starts from now on. */
     fun stopAll() {
         synchronized(this) {
@@ -334,6 +339,12 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  * lacks, runs a balance pass over the wallet, and does both again until a
  * pass finds no further address used.
  *
+ * It covers [keyType] and every other key type the wallet already holds an
+ * address of, and [P2pqkhDiscovery.isComplete] and
+ * [P2pqkhDiscovery.showsEveryCredit] speak for those. A restored wallet holds
+ * the default one only, so an app that hands out addresses of another key
+ * type searches for that one too.
+ *
  * Call it once when a wallet is restored and once each time it is unlocked,
  * at a moment the mnemonic can be read. Do not loop over
  * [deriveP2pqkhAddresses] and a sync instead: when to derive more is this
@@ -349,9 +360,10 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  * Suspends until the search ends, which takes several network round trips
  * for every stretch of used addresses; the blocking call runs off the
  * caller's thread, under the manager's teardown gate. A second call for the
- * same wallet waits for the first. Four things end it early, each as
+ * same wallet waits for the first. Five things end it early, each as
  * [P2pqkhDiscoveryEnd.STOPPED]: [stop], made before this call; cancelling
  * the caller, which then gets the cancellation in place of a result;
+ * locking the wallet ([PlatformWalletManager.lockWallet]);
  * removing the wallet ([PlatformWalletManager.removeWallet], which waits for
  * the search); and closing the manager. A balance pass under way is finished
  * first.
@@ -371,7 +383,7 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  *
  * @param stop ends this search early; null for a search only cancellation
  *   and the manager's teardown end. It stays the caller's to close.
- *   Cancellation, removal and teardown end the search through it, so it is
+ *   Cancellation, a lock, removal and teardown end the search through it, so it is
  *   used after any of them: make a new one for the next search.
  * @throws org.dashfoundation.dashsdk.errors.DashSdkError without reading the
  *   mnemonic when no wallet is registered under [walletId], on a manager that
