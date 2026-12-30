@@ -45,7 +45,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 | Fixture | Needed for | Notes |
 |---|---|---|
 | **Network selected** (testnet / devnet) | everything | Confirm the SDK protocol-version floor is applied. |
-| **Funded Core wallet** | all `Layer=Core` and `Layer=Cross` | A wallet with confirmed, mature, spendable UTXOs. Asset-lock funding needs InstantSend/ChainLock, so masternode sync must complete. |
+| **Funded Core wallet** | all `Layer=Core` and `Layer=Cross` | A wallet with confirmed, mature, spendable UTXOs. Asset-lock funding needs InstantSend/ChainLock, so masternode sync must complete. On a local network that takes four masternodes: set it up with `dashmate setup local --node-count=4` and point the app at the seed node (Settings, "Use custom SPV peers", `10.0.2.2:20401` on an emulator). |
 | **A registered identity with credit balance** | almost all `Layer=Platform` | Created via `ID-01`. Many transitions also need a specific **key purpose/security level** present on the identity. |
 | **A loaded data contract** (with a token + a document type) | `Domain=Token`, `Domain=Document`, group | Token actions are gated by the contract's on-chain permission rules. |
 | **A contested-name scenario** | `DPNS-05`, `DPNS-11`, `VOTE-*` | Register a premium/contested name to create a live vote poll. `DPNS-11` needs one the vote has already awarded to the identity. |
