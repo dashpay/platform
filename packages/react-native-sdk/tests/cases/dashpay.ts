@@ -11,6 +11,13 @@ import {
   W,
 } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
+
+/** A reclaim whose top-up an earlier call sent: this call adopted its proved result. */
+const reclaimEvidence: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [{ step: 'identity_top_up', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+};
 
 const profile = {
   displayName: 'Alice',
@@ -354,10 +361,24 @@ export const cases: ForwardCase[] = [
     '12000000000',
   ),
   forward(
+    'reclaimInvitationAsTopUpWithWaitResult',
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
+    'reclaimInvitationAsTopUpWithWaitResult',
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
+    { value: '12000000000', evidence: reclaimEvidence },
+  ),
+  forward(
     'reclaimInvitationAsNewIdentity',
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     'reclaimInvitationAsNewIdentity',
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     C,
+  ),
+  forward(
+    'reclaimInvitationAsNewIdentityWithWaitResult',
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    'reclaimInvitationAsNewIdentityWithWaitResult',
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    { value: C, evidence: reclaimEvidence },
   ),
 ];

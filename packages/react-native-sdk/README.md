@@ -52,6 +52,16 @@ so far:
   example's screens have Jest tests, and the iOS module builds in the
   example's Debug build for the iOS Simulator. The Android module compiles
   against the Kotlin SDK and its JVM tests pass.
+- **The evidence of the identity credit writes' waits** (their
+  `...WithWaitResult` forms; see
+  [Evidence of a write's wait](#evidence-of-a-writes-wait)): not run yet on
+  either platform. The TypeScript layer and the example's screens have Jest
+  tests, and the iOS module builds in the example's Debug build for the iOS
+  Simulator. The Android module compiles against the Kotlin SDK and its JVM
+  tests check its shapes against
+  `android/src/test/resources/wallet-write-evidence.json`. The iOS
+  conversion was checked against the same file once, on macOS, by hand: no
+  test of the package runs it.
 - **The search for post-quantum addresses** (`discoverPostQuantumAddresses`):
   not run yet on either platform. The TypeScript layer and the example's
   screen have Jest tests, and the iOS module builds in the example's Debug
@@ -918,6 +928,103 @@ Platform address and DashPay syncs on a match, is read and set with
 tells the nodes streamed from which addresses belong together (see its doc
 comment): a host that keeps the choice sets it again on each manager it
 opens.
+
+## Evidence of a write's wait
+
+A write that waits for Platform's response can also return what the SDK
+verified of that wait: the proof's guarantee, the owner's balance, the
+response metadata, the verified receipt and, from protocol version 16, the
+state before the block. Ask for it by calling the write's `...WithWaitResult`
+form instead of its plain form; it takes the same arguments, signs and sends
+the same transition and fails the same way. Rust verifies everything and
+gives every reason; the native modules only convert it, on both platforms
+into the same shape (`src/tokens.ts`), and nothing is read from the network
+again to fill it in.
+
+- The votes (`castDecisionProposalVoteWithWaitResult`,
+  `castMultipleChoiceProposalVoteWithWaitResult`,
+  `castContestedResourceVoteWithWaitResult`) resolve with their
+  `WaitEvidence`.
+- The wallet's identity credit writes resolve with a
+  `WalletWriteResult<T>`: `value`, what the plain form returns, and
+  `evidence`, a `WalletWriteEvidenceResult`. The two that return nothing,
+  `transferCreditsWithWaitResult` and `withdrawCreditsWithWaitResult`,
+  resolve with the `WalletWriteEvidenceResult` alone.
+
+```typescript
+const { value: balance, evidence } = await topUpIdentityFromCoreWithWaitResult(
+  manager, walletId, identityId, { amountDuffs: '100000', accountIndex: 0 },
+);
+showBalance(balance); // the top-up succeeded, whatever `evidence` says
+if (evidence.kind === 'available') {
+  for (const { step, wait } of evidence.steps) {
+    if (wait.kind === 'waited') {
+      showReceipt(step, wait.evidence.receipt); // `null` when the node sent none
+    } else {
+      showWhyNoWait(step, wait.reason.type); // earlierResultAdopted, provedByLaterRead or other
+    }
+  }
+}
+```
+
+| Call | Resolves with | Its step |
+|---|---|---|
+| `registerIdentityWithFundingWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` |
+| `registerIdentityFromAddressesWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create_from_addresses` |
+| `resumeIdentityWithAssetLockWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` |
+| `topUpIdentityFromAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` |
+| `topUpIdentityFromAccountAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` |
+| `topUpIdentityFromCoreWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` |
+| `resumeTopUpWithAssetLockWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` |
+| `resumeTopUpToRecordedRecipientWithWaitResult` | `WalletWriteResult<IdentityTopUpResult>` | `identity_top_up` |
+| `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` |
+| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` |
+| `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` |
+| `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` |
+| `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` |
+
+How to read a wallet write's result:
+
+- **A resolved promise means the write succeeded**, whether or not its
+  evidence could be read. Broken or missing evidence never rejects it:
+  `evidence.kind` is then `notWritten` (the call wrote none, a bug on the
+  Rust side) or `unreadable` (this version of the SDK cannot read what was
+  written; `reason` is for people). The value stands either way.
+- **An `available` evidence with no steps** is evidence, not missing
+  evidence: the call holds no result of a wait. It never says that nothing
+  was sent.
+- Each step is named as Rust writes it (`step`, for example
+  `identity_top_up`), in the order the transitions were sent. A step's
+  `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
+  call holds no result of a wait for it: `earlierResultAdopted` (an earlier
+  call sent the transition and this one took over its proved result) or
+  `provedByLaterRead` (the wait returned no verified result and proved reads
+  then showed the transition executed). A step name or a reason this version
+  does not know passes on as written: the name as it is, the reason as a
+  `BatchOtherValue`.
+- A `WaitEvidence` with no receipt or no balance has the field set to
+  `null` on both platforms, never left out.
+- **A rejected promise does not by itself mean that nothing was sent.** It
+  is the plain form's error: read `delivery` (`maybeSent`: show the write as
+  pending and never make it again), `heldAssetLock` (resume the funding from
+  that lock, which `trackedAssetLocks` lists, instead of paying again) and
+  `retryable` first (see [Errors](#errors)). Both SDKs keep a credit
+  transfer or withdrawal whose outcome is not known as a pending operation
+  (`PlatformWalletManager.pendingOperations`), which this package does not
+  bridge yet.
+- On Android a write whose native call is running when React Native tears
+  the module down (a JavaScript reload) still resolves its promise with its
+  result, as long as React Native can still deliver it: the Kotlin SDK
+  hands a completed write back to a cancelled caller, and the module does
+  not suspend before settling. It is never turned into a rejection.
+
+The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
+provisional: an open decision (D-100) may change what a host returns there.
+
+Not every wallet write has the form yet. `claimInvitation` has none: neither
+SDK returns the evidence of a claim. The document, token, data contract and
+app transition writes of the wallet have it in the Swift SDK and not yet in
+the Kotlin SDK, so this package does not offer it for them.
 
 ## Errors
 

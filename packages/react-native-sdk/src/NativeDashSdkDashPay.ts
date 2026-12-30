@@ -9,7 +9,9 @@
  * (their fields are those of the public type named in the function's doc
  * comment in `dashpay.ts`), required numbers are nullable (native refuses
  * `null`), results are plain shapes, and every promise rejects with code
- * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields.
+ * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. A `...WithWaitResult`
+ * method resolves with a `WalletWriteResult` of `tokens.ts`, a union codegen
+ * cannot declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -314,11 +316,21 @@ export interface Spec extends TurboModule {
   invitations(managerId: string, walletId: string): Promise<Array<NativeStoredInvitation>>;
   claimInvitation(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
   reclaimInvitationAsTopUp(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  reclaimInvitationAsTopUpWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   reclaimInvitationAsNewIdentity(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  reclaimInvitationAsNewIdentityWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkDashPay');

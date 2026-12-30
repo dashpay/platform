@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.reactnative
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import org.dashfoundation.dashsdk.batch.AbsentWait
 import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchItem
 import org.dashfoundation.dashsdk.batch.BatchItemKind
@@ -20,12 +21,15 @@ import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.StateEntry
 import org.dashfoundation.dashsdk.batch.StateKey
 import org.dashfoundation.dashsdk.batch.StateValue
+import org.dashfoundation.dashsdk.batch.StepEvidence
+import org.dashfoundation.dashsdk.batch.StepWait
 import org.dashfoundation.dashsdk.batch.TokenDistribution
 import org.dashfoundation.dashsdk.batch.TokenPaymentInfo
 import org.dashfoundation.dashsdk.batch.TokenPriceTier
 import org.dashfoundation.dashsdk.batch.TokenPricing
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.batch.WaitEvidence
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 
 /**
  * Conversions of the batch calls of the tokens module (`executeBatch`,
@@ -41,6 +45,12 @@ import org.dashfoundation.dashsdk.batch.WaitEvidence
  * `type`; a value the SDK does not model crosses as `{type: "other", tag,
  * json}`, `json` being the whole value as it came. Nothing is checked beyond
  * what converting needs: Rust and Platform judge every item.
+ *
+ * It also converts the evidence of a wait for every module that hands one
+ * out: a typed write's [WaitEvidence] (the votes) and a wallet write's
+ * [WalletWriteEvidenceResult] with its value (the identity credit writes), in
+ * the shapes of `src/tokens.ts`, the same as `DashSdkBatchMarshal.swift` gives
+ * them on iOS.
  */
 internal object BatchMarshal {
 
@@ -331,6 +341,38 @@ internal object BatchMarshal {
         "receipt" to evidence.receipt?.let(::receipt),
         "stateBeforeBlock" to stateBeforeBlock(evidence.stateBeforeBlock),
     )
+
+    /** `WalletWriteResult` of `src/tokens.ts`: a wallet write's [value], already in its plain shape, beside its evidence. */
+    fun walletWriteResult(value: Any?, evidence: WalletWriteEvidenceResult): Map<String, Any?> =
+        mapOf("value" to value, "evidence" to walletWriteEvidence(evidence))
+
+    /**
+     * `WalletWriteEvidenceResult` of `src/tokens.ts`: the steps of a wallet write's evidence in
+     * the order they came, or why the call handed out none. A step's name and an absent reason
+     * the SDK does not know pass on as they came.
+     */
+    fun walletWriteEvidence(result: WalletWriteEvidenceResult): Map<String, Any?> = when (result) {
+        is WalletWriteEvidenceResult.Available -> mapOf(
+            "kind" to "available",
+            "steps" to result.evidence.steps.map(::walletWriteStep),
+        )
+        WalletWriteEvidenceResult.NotWritten -> mapOf("kind" to "notWritten")
+        is WalletWriteEvidenceResult.Unreadable -> mapOf("kind" to "unreadable", "reason" to result.reason)
+    }
+
+    private fun walletWriteStep(step: StepEvidence): Map<String, Any?> = mapOf(
+        "step" to step.step.name,
+        "wait" to when (val wait = step.wait) {
+            is StepWait.Waited -> mapOf("kind" to "waited", "evidence" to waitEvidence(wait.evidence))
+            is StepWait.Absent -> mapOf("kind" to "absent", "reason" to absentWait(wait.reason))
+        },
+    )
+
+    private fun absentWait(reason: AbsentWait): Map<String, Any?> = when (reason) {
+        AbsentWait.EarlierResultAdopted -> mapOf("type" to "earlierResultAdopted")
+        AbsentWait.ProvedByLaterRead -> mapOf("type" to "provedByLaterRead")
+        is AbsentWait.Other -> other(reason.tag, reason.payload)
+    }
 
     private fun guarantee(guarantee: ProofGuarantee): Map<String, Any?> = when (guarantee) {
         ProofGuarantee.ExecutionProved -> mapOf("type" to "executionProved")
