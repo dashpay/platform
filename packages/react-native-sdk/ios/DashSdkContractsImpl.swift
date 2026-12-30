@@ -902,6 +902,184 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }
     }
 
+    // MARK: - Contract fee shares (protocol version 16)
+    //
+    // Each method reads its arguments and makes one Swift SDK call. A number
+    // of shares and a price are passed on as they are: the SDK and Platform
+    // say what they may be.
+
+    @objc(contractFeeShareHolding:contractId:identityId:resolve:reject:)
+    public func contractFeeShareHolding(
+        _ managerId: Any?, contractId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try Self.manager(managerId),
+             contract: try DashSdkArguments.string(contractId, "contractId"),
+             identity: try DashSdkArguments.string(identityId, "identityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let state = try await Self.sdk(input.manager).contractFeeShareHolding(
+                contractId: input.contract, identityId: input.identity)
+            return state.map(DashSdkContractsMarshal.feeShareHoldingState) ?? NSNull()
+        }
+    }
+
+    @objc(contractFeeShareHolders:contractId:options:resolve:reject:)
+    public func contractFeeShareHolders(
+        _ managerId: Any?, contractId: Any?, options: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject.optional(options, "options")
+            return (
+                manager: try Self.manager(managerId),
+                contract: try DashSdkArguments.string(contractId, "contractId"),
+                startAfter: try given?.optionalString("startAfter"),
+                limit: try given?.optionalNumber("limit"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let page = try await Self.sdk(input.manager).contractFeeShareHolders(
+                contractId: input.contract, startAfter: input.startAfter, limit: input.limit)
+            return page.map(DashSdkContractsMarshal.feeShareHoldersPage) ?? NSNull()
+        }
+    }
+
+    @objc(contractFeeShareOffers:contractId:options:resolve:reject:)
+    public func contractFeeShareOffers(
+        _ managerId: Any?, contractId: Any?, options: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject.optional(options, "options")
+            return (
+                manager: try Self.manager(managerId),
+                contract: try DashSdkArguments.string(contractId, "contractId"),
+                startAfter: try given?.optionalString("startAfter"),
+                limit: try given?.optionalNumber("limit"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let page = try await Self.sdk(input.manager).contractFeeShareOffers(
+                contractId: input.contract, startAfter: input.startAfter, limit: input.limit)
+            return page.map(DashSdkContractsMarshal.feeShareOffersPage) ?? NSNull()
+        }
+    }
+
+    @objc(contractFeeShareOffer:contractId:sellerId:resolve:reject:)
+    public func contractFeeShareOffer(
+        _ managerId: Any?, contractId: Any?, sellerId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try Self.manager(managerId),
+             contract: try DashSdkArguments.string(contractId, "contractId"),
+             seller: try DashSdkArguments.string(sellerId, "sellerId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let offer = try await Self.sdk(input.manager).contractFeeShareOffer(
+                contractId: input.contract, sellerId: input.seller)
+            return offer.map(DashSdkContractsMarshal.feeShareOpenOffer) ?? NSNull()
+        }
+    }
+
+    @objc(transferFeeShares:walletId:args:resolve:reject:)
+    public func transferFeeShares(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject(args, "args")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                sender: try given.id("senderId"),
+                contract: try given.id("contractId"),
+                recipient: try given.id("recipientId"),
+                shares: try given.number("shares"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let state = try await DashSdkCalls.wallet(entry, input.ids.wallet).transferFeeShares(
+                senderIdentityId: input.sender, contractId: input.contract,
+                recipientIdentityId: input.recipient, shares: input.shares, signer: signer)
+            return DashSdkContractsMarshal.feeShareTransferState(state)
+        }
+    }
+
+    @objc(offerFeeShares:walletId:args:resolve:reject:)
+    public func offerFeeShares(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject(args, "args")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                seller: try given.id("sellerId"),
+                contract: try given.id("contractId"),
+                shares: try given.number("shares"),
+                price: try given.uint64("pricePerShare"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let state = try await DashSdkCalls.wallet(entry, input.ids.wallet).offerFeeShares(
+                sellerIdentityId: input.seller, contractId: input.contract,
+                shares: input.shares, pricePerShare: input.price, signer: signer)
+            return DashSdkContractsMarshal.feeShareOfferState(state)
+        }
+    }
+
+    @objc(withdrawFeeShareOffer:walletId:args:resolve:reject:)
+    public func withdrawFeeShareOffer(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject(args, "args")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                seller: try given.id("sellerId"),
+                contract: try given.id("contractId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let state = try await DashSdkCalls.wallet(entry, input.ids.wallet).withdrawFeeShareOffer(
+                sellerIdentityId: input.seller, contractId: input.contract, signer: signer)
+            return DashSdkContractsMarshal.feeShareOfferState(state)
+        }
+    }
+
+    @objc(purchaseFeeShares:walletId:args:resolve:reject:)
+    public func purchaseFeeShares(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject(args, "args")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                buyer: try given.id("buyerId"),
+                contract: try given.id("contractId"),
+                seller: try given.id("sellerId"),
+                shares: try given.number("shares"),
+                total: try given.uint64("totalAgreedPrice"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let state = try await DashSdkCalls.wallet(entry, input.ids.wallet).purchaseFeeShares(
+                buyerIdentityId: input.buyer, contractId: input.contract, sellerIdentityId: input.seller,
+                shares: input.shares, totalAgreedPrice: input.total, signer: signer)
+            return DashSdkContractsMarshal.feeSharePurchaseState(state)
+        }
+    }
+
     @objc(contractModerationOffer:walletId:contractId:resolve:reject:)
     public func contractModerationOffer(
         _ managerId: Any?, walletId: Any?, contractId: Any?,

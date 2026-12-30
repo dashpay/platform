@@ -629,10 +629,29 @@ export interface ContractFeePots {
 /** A contract fee pot. */
 export type ContractFeePot = 'owner' | 'moderators';
 
+/** What a claim of a shared owner pot would pay one identity (id base58). */
+export interface ContractFeeShareOwed {
+  identityId: string;
+  /** The credits its holding is owed, as the SDK computed them when the holding was read. */
+  owed: Credits;
+}
+
 /** Who may claim a contract's fee pots (ids base58). */
 export interface ContractFeeClaimEligibility {
   contractId: string;
+  /**
+   * The wallet's identities that may claim the owner pot: the contract owner,
+   * or, for a contract that declares fee shares, the identities that hold a
+   * holding of them now.
+   */
   ownerPotClaimants: string[];
+  /**
+   * What a claim of the owner pot would pay each of its claimants, for a
+   * contract that declares fee shares (protocol version 16); empty for any
+   * other contract. A claim is worth sending when the amount is more than
+   * its fee.
+   */
+  feeShareOwed: ContractFeeShareOwed[];
   moderatorsPotClaimants: string[];
   /** The moderators pot's team, as the Swift SDK names it. */
   moderatorsPotTeam: string;
@@ -651,12 +670,227 @@ export interface ContractFeeClaimBalance {
   balance: Credits;
 }
 
+/**
+ * What the wait of a claim established about the payout the claim made out of
+ * a shared owner pot, as the SDK decided it from the proof and the receipt:
+ *
+ * - `holding`: the claim paid the claimant's holding;
+ * - `wholePotOrHolding`: the claim executed in a block that also records a
+ *   payout of the whole pot by the claimant, and the proof does not say which
+ *   of the two this claim was;
+ * - `notEstablished`: the proved block holds no receipt of the claim.
+ */
+export type ContractSharedOwnerPotPayout = 'holding' | 'wholePotOrHolding' | 'notEstablished';
+
+/**
+ * The state of a shared owner pot beside the pot and the claimant's balance
+ * ({@link ClaimedContractFees.sharedOwnerPot}). It names no amount paid: no
+ * proof gives one. {@link ContractFeeClaimEligibility.feeShareOwed} gives
+ * what a holding is owed before a claim.
+ */
+export interface ContractSharedOwnerPotClaim {
+  /** The identity that claimed, base58. */
+  claimantId: string;
+  payout: ContractSharedOwnerPotPayout;
+  /** The claimant's holding in the proved state; `null` when the claim removed one without shares. */
+  holding: ContractFeeShareHolding | null;
+  /** What the holding is owed again in the proved state: `"0"` right after a claim that paid it. */
+  owed: Credits;
+  /** What the holders were ever paid out of the pot. */
+  paidOut: UInt128String;
+}
+
 /** What {@link claimContractFees} claimed. */
 export interface ClaimedContractFees {
   contractId: string;
   pot: ContractFeePot;
   potAfterClaim: ContractFeePotState;
   balances: ContractFeeClaimBalance[];
+  /**
+   * Set for the owner pot of a contract that shares it among the holders of
+   * its fee shares (protocol version 16), `null` for a pot paid out whole.
+   * `potAfterClaim` is then the owner pot in the proved state, and its last
+   * claim is the last payout of the whole pot, `null` when there was none.
+   * Which of the two a claim is follows from what the network held when it
+   * took the claim, not from the contract the caller read.
+   */
+  sharedOwnerPot: ContractSharedOwnerPotClaim | null;
+}
+
+// ---------------------------------------------------------------------------
+// Types: contract fee shares (protocol version 16)
+// ---------------------------------------------------------------------------
+
+/**
+ * An unsigned 128-bit integer as a decimal string. JavaScript numbers hold
+ * neither 64 nor 128 bits: read it with `BigInt(value)`.
+ */
+export type UInt128String = string;
+
+/** What one identity holds of a contract's fee shares. */
+export interface ContractFeeShareHolding {
+  /** How many of the contract's shares the identity holds. */
+  shares: number;
+  /** The credits one share had earned when the holding was last settled. */
+  settledIndex: UInt128String;
+  /**
+   * The credits the holding had earned when it was last settled and has not
+   * claimed. It is not what the holding is owed now, which also counts what
+   * its shares earned since.
+   */
+  unclaimed: Credits;
+}
+
+/** A standing offer of fee shares for sale. */
+export interface ContractFeeShareOffer {
+  /** How many of the seller's shares are for sale. */
+  shares: number;
+  /** The credits a buyer pays for one share. */
+  pricePerShare: Credits;
+}
+
+/**
+ * One identity's holding of a contract's fee shares, with the owner pot and
+ * what the holders were paid out of it ({@link contractFeeShareHolding}). It
+ * does not say what the holding is owed: for the identities of a wallet,
+ * {@link contractFeeClaimEligibility} gives that (`feeShareOwed`).
+ */
+export interface ContractFeeShareHoldingState {
+  /** The contract the holding was read for, base58. */
+  contractId: string;
+  /** `null` when the identity holds no fee shares of the contract. */
+  holding: ContractFeeShareHolding | null;
+  /** The credits in the contract's owner fee pot, on a contract without fee shares too. */
+  potCredits: Credits;
+  /** What the holders were ever paid out of the pot; `null` when the contract declares no fee shares. */
+  paidOut: UInt128String | null;
+}
+
+/** One holder of a contract's fee shares (id base58). */
+export interface ContractFeeShareHolder extends ContractFeeShareHolding {
+  identityId: string;
+}
+
+/** Options of {@link contractFeeShareHolders} and {@link contractFeeShareOffers}. */
+export interface ContractFeeSharePageOptions {
+  /** The previous page's `nextStartAfter` (base58); left out for the first page. */
+  startAfter?: string;
+  /** Left out, the page cap of the network queried. Passed on as it is. */
+  limit?: number;
+}
+
+/** One page of the holders of a contract's fee shares, in identity id order. */
+export interface ContractFeeShareHoldersPage {
+  holders: ContractFeeShareHolder[];
+  /** The cursor of the next page; `null` when this page is the last. */
+  nextStartAfter: string | null;
+}
+
+/** One identity's open offer of fee shares for sale (id base58). */
+export interface ContractFeeShareOpenOffer extends ContractFeeShareOffer {
+  sellerId: string;
+}
+
+/**
+ * One page of the open offers of a contract's fee shares, in seller id order:
+ * the only order the offers are stored in. No page is sorted by price, so the
+ * cheapest offer is found by reading every page.
+ */
+export interface ContractFeeShareOffersPage {
+  offers: ContractFeeShareOpenOffer[];
+  /** The cursor of the next page; `null` when this page is the last. */
+  nextStartAfter: string | null;
+}
+
+/** Arguments of {@link transferFeeShares}. */
+export interface TransferFeeSharesArgs {
+  /** The identity that holds the shares and signs, one the wallet holds. */
+  senderId: IdentityId;
+  contractId: Hex;
+  /** The identity that receives them. It must exist. */
+  recipientId: IdentityId;
+  /** How many shares move. Passed on as it is. */
+  shares: number;
+}
+
+/** Arguments of {@link offerFeeShares}. */
+export interface OfferFeeSharesArgs {
+  /** The identity that holds the shares and signs, one the wallet holds. */
+  sellerId: IdentityId;
+  contractId: Hex;
+  /** How many of its shares it offers. Passed on as it is. */
+  shares: number;
+  /** The credits a buyer pays for one share. Passed on as it is. */
+  pricePerShare: Credits;
+}
+
+/** Arguments of {@link withdrawFeeShareOffer}. */
+export interface WithdrawFeeShareOfferArgs {
+  /** The identity whose offer is withdrawn and that signs, one the wallet holds. */
+  sellerId: IdentityId;
+  contractId: Hex;
+}
+
+/** Arguments of {@link purchaseFeeShares}. */
+export interface PurchaseFeeSharesArgs {
+  /** The identity that buys and signs, one the wallet holds. */
+  buyerId: IdentityId;
+  contractId: Hex;
+  /** The identity whose offer it buys from. */
+  sellerId: IdentityId;
+  /** How many of the offered shares it buys. Any part of an offer may be bought. */
+  shares: number;
+  /**
+   * The most credits the buyer agrees to pay for the shares, in all. It is
+   * the caller's own limit and nothing fills it in: for an offer read at
+   * `pricePerShare`, `String(BigInt(shares) * BigInt(offer.pricePerShare))`.
+   * Platform charges the seller's price when it comes to less, and refuses
+   * the purchase, with a fee, when it comes to more.
+   */
+  totalAgreedPrice: Credits;
+}
+
+/**
+ * The state the proof of a transfer of fee shares shows (ids base58). It is
+ * the affected state at the proof's block, not evidence that the transfer
+ * executed.
+ */
+export interface ContractFeeShareTransferState {
+  contractId: string;
+  senderId: string;
+  senderHolding: ContractFeeShareHolding | null;
+  /** The sender's offer, which a transfer lowers when it leaves the sender with fewer free shares than it offers. */
+  senderOffer: ContractFeeShareOffer | null;
+  recipientId: string;
+  recipientHolding: ContractFeeShareHolding | null;
+}
+
+/**
+ * The state the proof of the setting of an offer, or of its withdrawal, shows
+ * (ids base58): the seller's offer, `null` when it has none.
+ */
+export interface ContractFeeShareOfferState {
+  contractId: string;
+  sellerId: string;
+  offer: ContractFeeShareOffer | null;
+}
+
+/**
+ * The state the proof of a purchase of fee shares shows (ids base58): the
+ * holdings and the balances of both, and the seller's offer. It is the
+ * affected state, not evidence that the purchase executed, and it does not
+ * say what was charged.
+ */
+export interface ContractFeeSharePurchaseState {
+  contractId: string;
+  buyerId: string;
+  buyerHolding: ContractFeeShareHolding | null;
+  buyerBalance: Credits;
+  sellerId: string;
+  sellerHolding: ContractFeeShareHolding | null;
+  sellerOffer: ContractFeeShareOffer | null;
+  /** `null` when the proof shows no balance of the seller. */
+  sellerBalance: Credits | null;
 }
 
 /** The approvals a settled deletion needs. */
@@ -1502,7 +1736,11 @@ export function contractFeeClaimEligibility(
 }
 
 /**
- * Claims a contract fee pot for one of the wallet's identities.
+ * Claims a contract fee pot for one of the wallet's identities. The owner pot
+ * of a contract that declares fee shares (protocol version 16) is shared
+ * among the holders of the shares: a claim of it pays the claimant's own
+ * holding, and the result carries `sharedOwnerPot`. No result names an amount
+ * paid.
  *
  * iOS: `ManagedPlatformWallet.claimContractFees(claimantIdentityId:contractId:pot:signer:)`.
  * Android: `ManagedPlatformWallet.claimContractFees(claimantIdentityId, contractId, pot, signerHandle)`.
@@ -1519,6 +1757,149 @@ export function claimContractFees(
       args,
     ) as Promise<ClaimedContractFees>,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Contract fee shares (protocol version 16)
+// ---------------------------------------------------------------------------
+
+/**
+ * What one identity holds of a contract's fee shares, with the credits in the
+ * contract's owner fee pot and what the holders were paid out of it. Ids are
+ * base58. The identity need not exist: one that does not holds none.
+ *
+ * iOS: `SDK.contractFeeShareHolding(contractId:identityId:)`. Android:
+ * `Sdk.contractFeeShares.holding(contractId, identityId)`.
+ */
+export function contractFeeShareHolding(
+  managerId: ManagerId,
+  contractId: string,
+  identityId: string,
+): Promise<ContractFeeShareHoldingState | null> {
+  return call(() => NativeDashSdkContracts.contractFeeShareHolding(managerId, contractId, identityId));
+}
+
+/**
+ * One page of the holders of a contract's fee shares, in identity id order.
+ * A contract that declares no fee shares has an empty page.
+ *
+ * iOS: `SDK.contractFeeShareHolders(contractId:startAfter:limit:)`. Android:
+ * `Sdk.contractFeeShares.holders(contractId, startAfter, limit)`.
+ */
+export function contractFeeShareHolders(
+  managerId: ManagerId,
+  contractId: string,
+  options?: ContractFeeSharePageOptions,
+): Promise<ContractFeeShareHoldersPage | null> {
+  return call(() => NativeDashSdkContracts.contractFeeShareHolders(managerId, contractId, options ?? null));
+}
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order. The page is not sorted by price.
+ *
+ * iOS: `SDK.contractFeeShareOffers(contractId:startAfter:limit:)`. Android:
+ * `Sdk.contractFeeShares.offers(contractId, startAfter, limit)`.
+ */
+export function contractFeeShareOffers(
+  managerId: ManagerId,
+  contractId: string,
+  options?: ContractFeeSharePageOptions,
+): Promise<ContractFeeShareOffersPage | null> {
+  return call(() => NativeDashSdkContracts.contractFeeShareOffers(managerId, contractId, options ?? null));
+}
+
+/**
+ * The offer one identity has open of a contract's fee shares, `null` when it
+ * has none. Ids are base58. The offer is what the network held when it
+ * answered: whoever buys from it names the price it agrees to itself.
+ *
+ * iOS: `SDK.contractFeeShareOffer(contractId:sellerId:)`. Android:
+ * `Sdk.contractFeeShares.offer(contractId, sellerId)`.
+ */
+export function contractFeeShareOffer(
+  managerId: ManagerId,
+  contractId: string,
+  sellerId: string,
+): Promise<ContractFeeShareOpenOffer | null> {
+  return call(() => NativeDashSdkContracts.contractFeeShareOffer(managerId, contractId, sellerId));
+}
+
+/**
+ * Hands fee shares of a contract from one of the wallet's identities to
+ * another identity. The sender keeps what the shares earned until now. The
+ * numbers are passed on as they are: the SDK refuses no shares and a transfer
+ * to the sender before anything is signed, and Platform, with a fee, more
+ * shares than the sender holds or has free, a recipient that is no identity,
+ * and a contract that declares no fee shares or is locked.
+ *
+ * Resolves with the state the proof shows, which is not evidence that the
+ * transfer executed. A rejection whose `delivery` is `maybeSent` may have
+ * gone through: read the holding again before sending another.
+ *
+ * iOS: `ManagedPlatformWallet.transferFeeShares(senderIdentityId:contractId:recipientIdentityId:shares:signer:)`.
+ * Android: `ManagedPlatformWallet.transferFeeShares(senderIdentityId, contractId, recipientIdentityId, shares, signerHandle)`.
+ */
+export function transferFeeShares(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TransferFeeSharesArgs,
+): Promise<ContractFeeShareTransferState> {
+  return call(() => NativeDashSdkContracts.transferFeeShares(managerId, walletId, args));
+}
+
+/**
+ * Offers some of an identity's fee shares of a contract for sale at a price
+ * for each, in place of the offer it has: a seller has one offer for a
+ * contract. The offered shares stay in its holding and keep earning.
+ *
+ * iOS: `ManagedPlatformWallet.offerFeeShares(sellerIdentityId:contractId:shares:pricePerShare:signer:)`.
+ * Android: `ManagedPlatformWallet.offerFeeShares(sellerIdentityId, contractId, shares, pricePerShare, signerHandle)`.
+ */
+export function offerFeeShares(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: OfferFeeSharesArgs,
+): Promise<ContractFeeShareOfferState> {
+  return call(() => NativeDashSdkContracts.offerFeeShares(managerId, walletId, args));
+}
+
+/**
+ * Withdraws the offer an identity has of a contract's fee shares. Platform
+ * refuses it, with a fee, when the identity has none. Resolves with the
+ * seller's offer as the proof shows it, `null` once it is gone.
+ *
+ * iOS: `ManagedPlatformWallet.withdrawFeeShareOffer(sellerIdentityId:contractId:signer:)`.
+ * Android: `ManagedPlatformWallet.withdrawFeeShareOffer(sellerIdentityId, contractId, signerHandle)`.
+ */
+export function withdrawFeeShareOffer(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: WithdrawFeeShareOfferArgs,
+): Promise<ContractFeeShareOfferState> {
+  return call(() => NativeDashSdkContracts.withdrawFeeShareOffer(managerId, walletId, args));
+}
+
+/**
+ * Buys fee shares of a contract from another identity's offer, for no more
+ * than `totalAgreedPrice` credits in all. The total is the caller's own
+ * limit: read the offer with {@link contractFeeShareOffer}, decide, and pass
+ * it. Nothing fills it in.
+ *
+ * Resolves with the state the proof shows, which is not evidence that the
+ * purchase executed and does not say what was charged. A rejection whose
+ * `delivery` is `maybeSent` may have gone through, and the buyer may have
+ * paid: read the buyer's holding again, and never buy again before that.
+ *
+ * iOS: `ManagedPlatformWallet.purchaseFeeShares(buyerIdentityId:contractId:sellerIdentityId:shares:totalAgreedPrice:signer:)`.
+ * Android: `ManagedPlatformWallet.purchaseFeeShares(buyerIdentityId, contractId, sellerIdentityId, shares, totalAgreedPrice, signerHandle)`.
+ */
+export function purchaseFeeShares(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: PurchaseFeeSharesArgs,
+): Promise<ContractFeeSharePurchaseState> {
+  return call(() => NativeDashSdkContracts.purchaseFeeShares(managerId, walletId, args));
 }
 
 /**
