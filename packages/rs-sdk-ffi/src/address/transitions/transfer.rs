@@ -25,6 +25,10 @@ use crate::types::{
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 
 /// Simple address signer that holds private keys for addresses
+///
+/// It holds ECDSA keys only, so it refuses the post-quantum addresses, `P2pqkh` and `P2pqsh`.
+/// No shipped signer signs for a `P2pqsh` address: credits can be sent to one, and no function
+/// of this FFI can move them.
 #[derive(Debug, Default)]
 pub struct AddressSigner {
     /// Maps address hash to private key
