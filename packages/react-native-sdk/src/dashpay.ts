@@ -15,6 +15,7 @@
 import NativeDashSdkDashPay from './NativeDashSdkDashPay';
 import { call } from './internal/call';
 import type { IdentityKey } from './identities';
+import type { WalletWriteResult } from './tokens';
 import type {
   ContactRequestIntent,
   ContactRequestOutcome,
@@ -1426,6 +1427,34 @@ export function reclaimInvitationAsTopUp(
 }
 
 /**
+ * {@link reclaimInvitationAsTopUp}, returning the identity's new balance with
+ * the evidence of the write's waits (one step, `identity_top_up`, `waited`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see `WalletWriteResult`). It
+ * consumes the invitation as the plain form does. {@link claimInvitation}
+ * has no such form: neither SDK returns the evidence of a claim.
+ *
+ * iOS: `ManagedPlatformWallet.resumeTopUpWithAssetLockWithWaitResult(identityId:outPointTxid:outPointVout:consumeInvitationVoucher: true)`.
+ * Android: `identityCredits.reclaimInvitationAsTopUpWithWaitResult`.
+ */
+export function reclaimInvitationAsTopUpWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ReclaimInvitationAsTopUpArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkDashPay.reclaimInvitationAsTopUpWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
+}
+
+/**
  * Reclaims an unclaimed invitation this wallet created by registering a new
  * identity of the wallet at `identityIndex` with exactly `keys`, funded by
  * it, and returns its id. Reads the stored mnemonic. Each key's private key
@@ -1442,4 +1471,35 @@ export function reclaimInvitationAsNewIdentity(
   args: ReclaimInvitationAsNewIdentityArgs,
 ): Promise<IdentityId> {
   return call(() => NativeDashSdkDashPay.reclaimInvitationAsNewIdentity(managerId, walletId, args));
+}
+
+/**
+ * {@link reclaimInvitationAsNewIdentity}, returning the new identity's id with
+ * the evidence of the write's waits (one step, `identity_create`). When an
+ * earlier reclaim of this voucher had registered the identity, the step is
+ * `absent` with `earlierResultAdopted`: this call took that identity in and
+ * sent nothing.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see `WalletWriteResult`). It
+ * consumes the invitation as the plain form does. {@link claimInvitation}
+ * has no such form: neither SDK returns the evidence of a claim.
+ *
+ * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher: true)`.
+ * Android: `identityRegistration.reclaimInvitationAsNewIdentityWithWaitResult`.
+ */
+export function reclaimInvitationAsNewIdentityWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ReclaimInvitationAsNewIdentityArgs,
+): Promise<WalletWriteResult<IdentityId>> {
+  return call(
+    () => NativeDashSdkDashPay.reclaimInvitationAsNewIdentityWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<IdentityId>>,
+  );
 }

@@ -1,0 +1,223 @@
+{
+  "about": [
+    "The evidence of a wallet write's waits as each host SDK hands it to the native modules, and the",
+    "JavaScript shape (WalletWriteEvidenceResult of src/tokens.ts) both modules must give it.",
+    "evidenceJson is the text a platform_wallet_*_with_wait_result call writes (rs-platform-wallet-ffi",
+    "src/wait_result.rs); null with a null unreadableReason is a call that wrote none (notWritten), and",
+    "unreadableReason is the reason a host gives for text it cannot read. A js reason of \"*\" is any",
+    "non-empty text: the platforms word it differently (malformedIdentity: the Swift SDK cannot read",
+    "an identity id that is not base58, the Kotlin SDK keeps the text and the Android module cannot",
+    "convert it; both give unreadable, and the write's value stands). BatchMarshalWalletWriteTest",
+    "builds the same host values in Kotlin and checks js; tests/wallet-write-evidence.test.ts checks",
+    "that js is the public type and that every ...WithWaitResult call returns it unchanged."
+  ],
+  "cases": [
+    {
+      "name": "waited",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_top_up\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":1000,\"metadata\":{\"height\":42,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000042,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":42,\"code\":0,\"gas_used\":123},\"state_before_block\":{\"type\":\"verified_identity\",\"tag\":4,\"identity\":{\"identity_id\":\"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq\",\"balance\":900,\"revision\":null},\"owner_balance\":null,\"metadata\":{\"height\":41,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000041,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_top_up",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "1000",
+                "metadata": {
+                  "height": "42",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000042",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "42",
+                  "code": 0,
+                  "gasUsed": "123"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedIdentity",
+                  "identity": {
+                    "identityId": "0404040404040404040404040404040404040404040404040404040404040404",
+                    "balance": "900",
+                    "revision": null
+                  },
+                  "ownerBalance": null,
+                  "metadata": {
+                    "height": "41",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000041",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "waitedWithoutReceipt",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_credit_transfer\",\"wait_result\":{\"guarantee\":{\"type\":\"execution_proved\",\"tag\":0},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_credit_transfer",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "executionProved"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "43",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000043",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": null,
+                "stateBeforeBlock": {
+                  "type": "notInResponse"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "earlierResultAdopted",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"earlier_result_adopted\",\"tag\":0}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_create",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "earlierResultAdopted"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "provedByLaterRead",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_credit_withdrawal\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_credit_withdrawal",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "provedByLaterRead"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknownStepAndReason",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_later_step\",\"wait_result\":null,\"absent\":{\"note\":\"x\",\"tag\":7,\"type\":\"later_reason\"}},{\"step\":\"identity_top_up\",\"wait_result\":{\"guarantee\":{\"type\":\"execution_proved\",\"tag\":0},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_later_step",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "other",
+                "tag": 7,
+                "json": "{\"note\":\"x\",\"tag\":7,\"type\":\"later_reason\"}"
+              }
+            }
+          },
+          {
+            "step": "identity_top_up",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "executionProved"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "43",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000043",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": null,
+                "stateBeforeBlock": {
+                  "type": "notInResponse"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "noSteps",
+      "evidenceJson": "{\"steps\":[]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": []
+      }
+    },
+    {
+      "name": "malformedIdentity",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_top_up\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":1000,\"metadata\":{\"height\":42,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000042,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":42,\"code\":0,\"gas_used\":123},\"state_before_block\":{\"type\":\"verified_identity\",\"tag\":4,\"identity\":{\"identity_id\":\"0OIl0OIl\",\"balance\":900,\"revision\":null},\"owner_balance\":null,\"metadata\":{\"height\":41,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000041,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "unreadable",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "notWritten",
+      "evidenceJson": null,
+      "unreadableReason": null,
+      "js": {
+        "kind": "notWritten"
+      }
+    },
+    {
+      "name": "unreadable",
+      "evidenceJson": null,
+      "unreadableReason": "evidence.steps[0]: expected exactly one of wait_result and absent",
+      "js": {
+        "kind": "unreadable",
+        "reason": "evidence.steps[0]: expected exactly one of wait_result and absent"
+      }
+    }
+  ]
+}

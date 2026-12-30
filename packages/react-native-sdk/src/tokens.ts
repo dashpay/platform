@@ -1731,6 +1731,107 @@ export interface WaitEvidence {
 }
 
 /**
+ * Why a successful step of a wallet write holds no result of a wait, as Rust
+ * gives it (`platform_wallet::AbsentWait`; Swift `WalletWriteAbsentWait`,
+ * Kotlin `AbsentWait`).
+ *
+ * - `earlierResultAdopted`: an earlier call sent the step's transition. This
+ *   call found its result with a proved read and took it over: it sent
+ *   nothing and waited for nothing. Of the identity credit writes, only a
+ *   resumed registration gives it today (`resumeIdentityWithAssetLock` and
+ *   `reclaimInvitationAsNewIdentity`, when an earlier attempt with the same
+ *   lock registered the identity). A resumed top-up never does: the wallet
+ *   refuses a lock that was already used.
+ * - `provedByLaterRead`: this call sent the transition and its wait returned
+ *   no verified result (it failed, or the node that refused the transition
+ *   was not waited on). Proved reads made afterwards showed that the
+ *   transition executed. Of the identity credit writes, a credit transfer
+ *   between identities and a withdrawal give it today.
+ * - `other`: a reason this version of the SDK does not know, passed on as it
+ *   came (see {@link BatchOtherValue}).
+ *
+ * Every other identity credit write gives `waited` steps only, today; a
+ * later version of the wallet may give any step a reason, so a host handles
+ * `absent` for every step.
+ */
+export type WalletWriteAbsentWait =
+  | { type: 'earlierResultAdopted' }
+  | { type: 'provedByLaterRead' }
+  | BatchOtherValue;
+
+/**
+ * What a wallet write's call knows of the wait for one of its state
+ * transitions (Rust's `platform_wallet::StepWait`): `waited`, with what the
+ * wait established, or `absent`, with why this call holds no result of a
+ * wait for it. Either way the step succeeded.
+ */
+export type WalletWriteStepWait =
+  | { kind: 'waited'; evidence: WaitEvidence }
+  | { kind: 'absent'; reason: WalletWriteAbsentWait };
+
+/** One state transition of a wallet write and what the call knows of the wait for it. */
+export interface WalletWriteStepEvidence {
+  /**
+   * Which of the write's transitions this is, by the name Rust writes for it
+   * (`platform_wallet::WriteStep::name`), passed on as written, also when
+   * this version does not know it. The identity credit writes name
+   * `identity_create`, `identity_create_from_addresses`, `identity_top_up`,
+   * `identity_top_up_from_addresses`, `identity_credit_transfer`,
+   * `identity_credit_transfer_to_addresses` and `identity_credit_withdrawal`.
+   */
+  step: string;
+  wait: WalletWriteStepWait;
+}
+
+/**
+ * The evidence of a wallet write's waits, or why the call hands out none
+ * (Swift `Result<WalletWriteEvidence, WalletWriteEvidenceError>`, Kotlin
+ * `WalletWriteEvidenceResult`). It never fails the write: a write whose
+ * evidence could not be read still resolves, with its value.
+ *
+ * - `available`: one entry per state transition the write is made of, in
+ *   the order they were sent. Rust verified the proofs and the receipts and
+ *   gave every reason; nothing was read from the network again to fill it
+ *   in. An empty `steps` is evidence, not missing evidence: this call holds
+ *   no result of a wait. It never says that nothing was sent.
+ * - `notWritten`: the call succeeded and wrote no evidence. Rust writes it
+ *   for every successful write, so this is a bug on the Rust side.
+ * - `unreadable`: the call succeeded and wrote evidence this version of the
+ *   SDK cannot read, or the native module could not convert what the SDK
+ *   read; `reason` says what did not read, for people (its text differs
+ *   between the platforms).
+ *
+ * This shape for missing or unreadable evidence is provisional: an open
+ * decision (D-100) may change what a host returns there.
+ */
+export type WalletWriteEvidenceResult =
+  | { kind: 'available'; steps: WalletWriteStepEvidence[] }
+  | { kind: 'notWritten' }
+  | { kind: 'unreadable'; reason: string };
+
+/**
+ * A wallet write's value with the evidence of its waits (Rust's
+ * `platform_wallet::Written`; Swift and Kotlin `WalletWriteResult`), what a
+ * wallet `...WithWaitResult` call returns when its plain form returns a
+ * value. One whose plain form returns nothing returns the
+ * {@link WalletWriteEvidenceResult} alone.
+ *
+ * A returned result means the write succeeded: `value` is what the plain
+ * form returns, whatever `evidence` says. A rejection is the plain form's,
+ * and by itself does not mean that nothing was sent: read its `delivery`
+ * (`maybeSent`: never make the write again), `heldAssetLock` (resume from
+ * that lock, listed by `trackedAssetLocks`, instead of paying again) and
+ * `retryable` (see `DashSdkError`) first. Both SDKs keep a credit transfer
+ * or withdrawal whose outcome is not known as a pending operation
+ * (`PlatformWalletManager.pendingOperations`), which this package does not
+ * bridge yet.
+ */
+export interface WalletWriteResult<T> {
+  value: T;
+  evidence: WalletWriteEvidenceResult;
+}
+
+/**
  * The verified outcome of an executed batch (`BatchResult`), in two parts
  * that are never folded into one: the final state the merged proof shows at
  * `metadata.height` (one result per item in wire order, the batch's own

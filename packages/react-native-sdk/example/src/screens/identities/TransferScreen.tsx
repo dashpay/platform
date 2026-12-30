@@ -14,6 +14,8 @@ import {
   resolveName,
   transferCredits,
   transferCreditsToAddresses,
+  transferCreditsToAddressesWithWaitResult,
+  transferCreditsWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { AddressDestinationCredits } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -105,6 +107,12 @@ export function TransferScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="transferCreditsWithWaitResult"
+        note="The same transfer with the recipient and amount above, returning the evidence of its wait alone (the transfer returns nothing). It is a transfer of its own: press one of the two."
+        run={() => transferCreditsWithWaitResult(managerId, walletId, { fromIdentityId, toIdentityId: recipient, amount })}
+      />
+
+      <Action
         call="transferCreditsToAddresses"
         note="Uses managerId, walletId and fromIdentityId. Each recipient is a Platform address by its storage bytes: the type byte (02 P2PQKH, 03 P2PQSH; 00 P2PKH and 01 P2SH before protocol version 16), then its hash."
         run={() =>
@@ -119,6 +127,19 @@ export function TransferScreen({ params }: ScreenProps) {
           placeholder='[{"destination":"02<64 hex>","credits":"100000"}]'
         />
       </Action>
+
+      <Action
+        call="transferCreditsToAddressesWithWaitResult"
+        note="The same transfer to the destinations above, returning the remaining balance with the evidence of its wait. It is a transfer of its own: press one of the two."
+        run={() =>
+          transferCreditsToAddressesWithWaitResult(
+            managerId,
+            walletId,
+            fromIdentityId,
+            jsonArg(destinations) as AddressDestinationCredits[],
+          )
+        }
+      />
     </>
   );
 }
