@@ -1526,9 +1526,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       action fee or token cost applies. The price is what the batch removes from its
 ///       signer's balance, as the price of a token direct purchase is: fee validation refuses a
 ///       buyer that does not hold it, and it counts against the budget of the signing key.
-///     - An offer never covers more shares than its seller holds. `setPrice` refuses more than
-///       the signer's free shares, and a transfer or a purchase that leaves the seller with
-///       fewer shares than it offers lowers the offer to what is left, or removes it:
+///     - An offer never covers more shares than its seller has free (what it holds less what the
+///       release rule of its original allocation still locks). `setPrice` refuses more, and a
+///       transfer or a purchase that leaves the seller with fewer free shares than it offers
+///       lowers the offer to them, or removes it:
 ///       `share_transfer_transition_state_validation` `Some(0)` reads the sender's offer for
 ///       that, and `share_transfer_transition` `Some(0)` writes it where it changes. Shares an
 ///       identity receives are therefore never for sale under an offer it made before. Check

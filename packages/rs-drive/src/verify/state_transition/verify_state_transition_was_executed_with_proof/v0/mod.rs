@@ -1570,8 +1570,8 @@ impl Drive {
                     // verified once and strictly. The keys follow from the transition and its
                     // signer alone, so the same keys are read whatever the contract the
                     // verifier holds declares. Every generation of this verifier runs this
-                    // body, and decoding refuses a batch carrying a fee share item as not
-                    // active on every protocol version, so no earlier verification changes.
+                    // body, and an earlier one refuses the item as not active
+                    // (`verify_fee_share_item`).
                     BatchedTransitionRef::Share(share) => {
                         let contract_id = share.data_contract_id();
                         known_contracts_provider_fn(&contract_id)?.ok_or(Error::Proof(
@@ -1580,7 +1580,7 @@ impl Drive {
                                 contract_id
                             )),
                         ))?;
-                        let (root_hash, result, owner_balance) = Self::verify_fee_share_item_v0(
+                        let (root_hash, result, owner_balance) = Self::verify_fee_share_item(
                             proof,
                             share,
                             owner_id,

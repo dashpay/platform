@@ -414,7 +414,7 @@ pub(crate) fn structure() -> StructureNode {
                                 "One offer: how many of the seller's shares are for sale \
                                      and what a buyer pays for each. The offered shares \
                                      stay in the seller's holding and keep earning. It \
-                                     never covers more shares than the seller holds: a \
+                                     never covers more shares than the seller has free: a \
                                      transfer or a purchase that leaves the seller with \
                                      fewer lowers it, and it is removed when nothing is \
                                      left of it or the seller withdraws it.",

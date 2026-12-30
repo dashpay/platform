@@ -44,8 +44,9 @@
 //! credits and no shares: the offered shares stay in the seller's holding and keep earning.
 //! A purchase settles both holdings, moves the shares, moves the price from the buyer's
 //! balance to the seller's, and lowers the offer by what was bought. An offer never covers
-//! more shares than its seller holds: a transfer or a purchase that leaves the seller with
-//! fewer lowers the offer to what is left, and removes it at 0. No other record of the open
+//! more shares than its seller has free (what it holds less what its release rule locks): a
+//! transfer or a purchase that leaves the seller with fewer lowers the offer to them, and
+//! removes it at 0. No other record of the open
 //! offers is kept. The arithmetic is dpp's (`data_contract::config::fee_shares::sale`).
 //!
 //! What was paid out and a holding's settled index are 128 bits wide, where every amount of

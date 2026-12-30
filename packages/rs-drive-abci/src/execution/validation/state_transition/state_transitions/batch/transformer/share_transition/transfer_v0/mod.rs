@@ -7,7 +7,6 @@ use crate::execution::types::state_transition_execution_context::{
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::share_transition::refuse_share_transition;
 use dpp::block::block_info::BlockInfo;
-use dpp::consensus::basic::contract_moderation::FeeShareTransferToOurselfError;
 use dpp::consensus::state::contract_moderation::{
     ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
     FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
@@ -41,10 +40,11 @@ pub(super) const FEE_SHARES_READS: usize = 5;
 /// fee shares of `contract` to the recipient.
 ///
 /// Read from the contract alone, in the mempool and in a block:
-/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126);
-/// * the recipient is not the signer. The batch's pure-data rules refuse that without a fee
-///   before any action is built; it is refused here too, so that no action ever writes one
-///   holding twice.
+/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126).
+///
+/// That the recipient is not the signer, so that no action writes one holding twice, is a
+/// pure-data rule of the batch (`ShareTransferTransition::validate_structure`), which refuses
+/// it without a fee before any action is built.
 ///
 /// Then, only with `validate_against_state`, in this order, each read billed:
 /// * the block time has reached the contract's `lockedUntil`
@@ -70,7 +70,7 @@ pub(super) const FEE_SHARES_READS: usize = 5;
 /// move, and no action fee or token cost applies.
 ///
 /// It also reads the signer's offer of shares for sale. An offer never covers more shares
-/// than its seller holds, so one above the shares the transfer leaves the signer with is
+/// than its seller has free, so one above the free shares the transfer leaves the signer with is
 /// lowered to them, and removed when none is left (`ContractFeeShareOffer::limited_to`).
 /// Shares the signer receives later are then never for sale under an offer it made before.
 ///
@@ -110,9 +110,6 @@ pub(super) fn transform_share_transfer_transition_v0(
     let Some(fee_shares) = contract.config().fee_shares() else {
         return refuse(ContractFeeSharesNotDeclaredError::new(contract_id).into());
     };
-    if recipient_id == owner_id {
-        return refuse(FeeShareTransferToOurselfError::new(contract_id, owner_id).into());
-    }
 
     if !validate_against_state {
         return Ok(ConsensusValidationResult::new_with_data(
@@ -221,9 +218,9 @@ pub(super) fn transform_share_transfer_transition_v0(
         platform_version,
     )?;
     execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
-    // The signer holds at least `shares`: checked above.
-    let shares_left = holding.shares.saturating_sub(shares);
-    let sender_offer_change = offer.and_then(|offer| offer.limited_to(shares_left));
+    // The signer holds at least `shares` beside what is locked: checked above.
+    let free_shares_left = holding.shares.saturating_sub(shares).saturating_sub(locked);
+    let sender_offer_change = offer.and_then(|offer| offer.limited_to(free_shares_left));
 
     Ok(ConsensusValidationResult::new_with_data(
         BatchedTransitionAction::ShareAction(ShareTransitionAction::TransferAction(

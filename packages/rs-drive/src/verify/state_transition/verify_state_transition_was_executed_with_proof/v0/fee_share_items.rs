@@ -10,6 +10,7 @@ use crate::drive::contract::paths::{
     contract_fee_share_holdings_path_vec, contract_fee_share_offers_path_vec,
 };
 use crate::drive::Drive;
+use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::util::common::batch_proof::fee_share_item_queries;
@@ -121,7 +122,40 @@ impl Drive {
     ///
     /// The third value is the signer's credit balance, read in the same pass: `Some` with
     /// `carries_owner_balance`, so that the caller does not verify the proof again for it.
-    pub(super) fn verify_fee_share_item_v0(
+    pub(super) fn verify_fee_share_item(
+        proof: &[u8],
+        share: &ShareTransition,
+        owner_id: Identifier,
+        carries_owner_balance: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, StateTransitionProofResult, Option<Credits>), Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_fee_share_item
+        {
+            Some(0) => Self::verify_fee_share_item_v0(
+                proof,
+                share,
+                owner_id,
+                carries_owner_balance,
+                platform_version,
+            ),
+            Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_fee_share_item".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })),
+            None => Err(Error::Drive(DriveError::VersionNotActive {
+                method: "verify_fee_share_item".to_string(),
+                known_versions: vec![0],
+            })),
+        }
+    }
+
+    fn verify_fee_share_item_v0(
         proof: &[u8],
         share: &ShareTransition,
         owner_id: Identifier,

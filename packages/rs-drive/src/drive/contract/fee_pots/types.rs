@@ -350,7 +350,6 @@ mod tests {
                 shares: 1,
                 price_per_share: 1,
             },
-            ContractFeeShareOffer::default(),
         ] {
             assert_eq!(
                 decode_fee_share_offer(&encode_fee_share_offer(&offer)),

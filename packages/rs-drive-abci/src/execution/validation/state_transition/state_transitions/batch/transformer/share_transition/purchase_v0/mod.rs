@@ -6,7 +6,6 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::share_transition::refuse_share_transition;
 use dpp::block::block_info::BlockInfo;
-use dpp::consensus::basic::contract_moderation::FeeSharePurchaseFromOurselfError;
 use dpp::consensus::state::contract_moderation::{
     ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
     FeeShareHoldingInsufficientError, FeeShareOfferInsufficientError, FeeShareOfferNotFoundError,
@@ -42,10 +41,11 @@ pub(super) const FEE_SHARES_READS_AFTER_THE_OFFER: usize = 4;
 /// agreed to.
 ///
 /// Read from the contract alone, in the mempool and in a block:
-/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126);
-/// * the seller is not the signer. The batch's pure-data rules refuse that without a fee
-///   before any action is built; it is refused here too, so that no action ever writes one
-///   holding twice.
+/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126).
+///
+/// That the seller is not the signer, so that no action writes one holding twice, is a
+/// pure-data rule of the batch (`SharePurchaseTransition::validate_structure`), which refuses
+/// it without a fee before any action is built.
 ///
 /// Then the seller's offer is read, billed, in the mempool and in a block, as a token direct
 /// purchase reads the token's price in both: an offer that was withdrawn, changed or bought up
@@ -66,8 +66,8 @@ pub(super) const FEE_SHARES_READS_AFTER_THE_OFFER: usize = 4;
 ///   write depends on, so it is checked where the write is decided;
 /// * no more than the seller's free shares move (`FeeSharesNotReleasedError`, 41129, naming
 ///   the seller): what it holds less what the release rule of its original allocation still
-///   locks at the block time. A transfer can leave a seller holding the shares it offers with
-///   some of them locked.
+///   locks at the block time. An offer never covers more than its seller's free shares, and
+///   time only frees shares, so this too refuses nothing the rules above let through.
 ///
 /// Every refusal is paid for by bumping the signer's nonce for the contract and changes
 /// nothing else. Whether the signer holds the price is judged where the price of a token
@@ -120,9 +120,6 @@ pub(super) fn transform_share_purchase_transition_v0(
     let Some(fee_shares) = contract.config().fee_shares() else {
         return refuse(ContractFeeSharesNotDeclaredError::new(contract_id).into());
     };
-    if seller_id == owner_id {
-        return refuse(FeeSharePurchaseFromOurselfError::new(contract_id, owner_id).into());
-    }
 
     let (fee, offer) = drive.fetch_contract_fee_share_offer_with_fee(
         contract_id,
@@ -250,7 +247,13 @@ pub(super) fn transform_share_purchase_transition_v0(
     let index = fee_shares_index(pot_credits, paid_out, fee_shares.total())
         .map_err(|error| corrupted(error.to_string()))?;
     let settlement = offer
-        .purchased_at(shares, &seller_holding, buyer_holding.as_ref(), index)
+        .purchased_at(
+            shares,
+            &seller_holding,
+            locked,
+            buyer_holding.as_ref(),
+            index,
+        )
         .map_err(|error| corrupted(error.to_string()))?;
 
     Ok(ConsensusValidationResult::new_with_data(

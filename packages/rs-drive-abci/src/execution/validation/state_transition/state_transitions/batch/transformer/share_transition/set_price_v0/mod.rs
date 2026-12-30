@@ -4,11 +4,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::share_transition::refuse_share_transition;
-use dpp::balances::credits::MAX_CREDITS;
 use dpp::block::block_info::BlockInfo;
-use dpp::consensus::basic::contract_moderation::{
-    InvalidFeeShareAmountError, InvalidFeeSharePriceError,
-};
 use dpp::consensus::state::contract_moderation::{
     ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
     FeeShareHoldingInsufficientError, FeeShareOfferNotFoundError, FeeSharesNotReleasedError,
@@ -38,12 +34,13 @@ pub(super) const FEE_SHARES_READS: usize = 1;
 /// shares of the fee shares of `contract` for sale at a price in credits a share, in place of
 /// the offer it has, or withdraws its offer.
 ///
-/// Read from the contract and the transition alone, in the mempool and in a block:
-/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126);
-/// * the offer is one that may be stored: at least one share, at least 1 credit a share, and
-///   costing as a whole no more credits than there are. The batch's pure-data rules refuse
-///   anything else without a fee before any action is built; it is refused here too, so that
-///   no offer is ever stored that a purchase cannot price.
+/// Read from the contract alone, in the mempool and in a block:
+/// * the contract declares fee shares (`ContractFeeSharesNotDeclaredError`, 41126).
+///
+/// That the offer is one that may be stored, of at least one share at 1 credit or more and
+/// costing as a whole no more credits than there are, is a pure-data rule of the batch
+/// (`ShareSetPriceTransition::validate_structure`), which refuses anything else without a fee
+/// before any action is built.
 ///
 /// Then, only with `validate_against_state`, each read billed.
 ///
@@ -98,30 +95,6 @@ pub(super) fn transform_share_set_price_transition_v0(
         return refuse(ContractFeeSharesNotDeclaredError::new(contract_id).into());
     };
     let offer = set_price.offer();
-    if let Some(offer) = offer {
-        if offer.shares == 0 {
-            return refuse(
-                InvalidFeeShareAmountError::new(
-                    contract_id,
-                    offer.shares,
-                    platform_version.system_limits.max_contract_fee_shares,
-                )
-                .into(),
-            );
-        }
-        if offer.price_per_share == 0 || offer.total_price().is_none() {
-            return refuse(
-                InvalidFeeSharePriceError::new(
-                    contract_id,
-                    offer.shares,
-                    offer.price_per_share,
-                    MAX_CREDITS,
-                )
-                .into(),
-            );
-        }
-    }
-
     if !validate_against_state {
         return Ok(ConsensusValidationResult::new_with_data(
             BatchedTransitionAction::ShareAction(ShareTransitionAction::SetPriceAction(

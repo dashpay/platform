@@ -7,14 +7,12 @@
 //! so what the shares earned before the sale stays with the seller.
 //!
 //! One rule holds an offer to its seller: **an offer never covers more shares than its seller
-//! holds**. An offer is refused above the seller's free shares when it is set (what it holds
-//! less what the release rule of its original allocation still locks), and whatever takes
-//! shares out of the seller's holding afterwards, a transfer or a purchase, lowers the offer
-//! to the shares that are left, removing it at 0. Shares the seller receives later are
-//! therefore never for sale under an offer it made before: it has to offer them.
-//!
-//! Whether the shares a purchase takes are free is judged again when they are bought: a
-//! transfer can leave a seller holding the shares it offers with some of them locked.
+//! has free**, which is what it holds less what the release rule of its original allocation
+//! still locks. An offer above that is refused when it is set, and whatever takes shares out of
+//! the seller's holding afterwards, a transfer or a purchase, lowers the offer to the free
+//! shares that are left, removing it at 0. Time only frees shares. Shares the seller receives
+//! later, or that are released later, are therefore never for sale in place of ones it gave
+//! away: it has to offer them.
 //!
 //! Every product is taken in 128 bits and nothing here panics, whatever the values are.
 
@@ -38,17 +36,7 @@ use thiserror::Error;
 /// id, in 12 bytes.
 #[cfg_attr(feature = "json-conversion", json_safe_fields)]
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    Serialize,
-    Deserialize,
-    Encode,
-    Decode,
-    DecodeUntrusted,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ContractFeeShareOffer {
@@ -196,20 +184,20 @@ impl ContractFeeShareOffer {
         self.price_of(self.shares)
     }
 
-    /// What is left of this offer once its seller holds only `shares_held`: nothing to change
-    /// (`None`) while the offer fits, the offer lowered to `shares_held`, or its removal when
-    /// no share is left.
+    /// What is left of this offer once its seller has only `free_shares` it may move: nothing
+    /// to change (`None`) while the offer fits, the offer lowered to `free_shares`, or its
+    /// removal when no share is free.
     ///
-    /// This is what keeps an offer from ever covering more shares than its seller holds: a
-    /// transfer calls it with the shares the transfer leaves its sender.
-    pub fn limited_to(&self, shares_held: u32) -> Option<FeeShareOfferChange> {
-        if self.shares <= shares_held {
+    /// This is what keeps an offer from ever covering more shares than its seller has free: a
+    /// transfer calls it with the free shares the transfer leaves its sender.
+    pub fn limited_to(&self, free_shares: u32) -> Option<FeeShareOfferChange> {
+        if self.shares <= free_shares {
             None
-        } else if shares_held == 0 {
+        } else if free_shares == 0 {
             Some(FeeShareOfferChange::Removed)
         } else {
             Some(FeeShareOfferChange::Updated(ContractFeeShareOffer {
-                shares: shares_held,
+                shares: free_shares,
                 ..*self
             }))
         }
@@ -217,11 +205,12 @@ impl ContractFeeShareOffer {
 
     /// The purchase of `shares` shares from this offer, at `index`.
     ///
-    /// `seller` is the seller's holding and `buyer` the buyer's, `None` for an identity
-    /// without one. Both holdings are settled at `index` and the shares move
+    /// `seller` is the seller's holding, of which the release rule of its original allocation
+    /// still locks `seller_locked` shares, and `buyer` the buyer's holding, `None` for an
+    /// identity without one. Both holdings are settled at `index` and the shares move
     /// ([`ContractFeeShareHolding::transferred_at`]). The buyer pays the shares at this
-    /// offer's price. The offer shrinks by what was bought, never stays above the shares the
-    /// seller is left with, and is removed when nothing is left of it.
+    /// offer's price. The offer shrinks by what was bought, never stays above the free shares
+    /// the seller is left with, and is removed when nothing is left of it.
     ///
     /// Whoever calls this has checked that the offer covers `shares` and that the seller may
     /// move them: a purchase the offer or the holding does not cover is an error here, as is
@@ -230,6 +219,7 @@ impl ContractFeeShareOffer {
         &self,
         shares: u32,
         seller: &ContractFeeShareHolding,
+        seller_locked: u32,
         buyer: Option<&ContractFeeShareHolding>,
         index: FeeSharesIndex,
     ) -> Result<FeeSharePurchaseSettlement, FeeShareSaleError> {
@@ -248,8 +238,11 @@ impl ContractFeeShareOffer {
             })?;
         let holdings = seller.transferred_at(shares, buyer, index)?;
         // `transferred_at` has checked that the seller holds the shares.
-        let held_left = seller.shares.saturating_sub(shares);
-        let offer = match offered_left.min(held_left) {
+        let free_left = seller
+            .shares
+            .saturating_sub(shares)
+            .saturating_sub(seller_locked);
+        let offer = match offered_left.min(free_left) {
             0 => FeeShareOfferChange::Removed,
             left => FeeShareOfferChange::Updated(ContractFeeShareOffer {
                 shares: left,
@@ -339,7 +332,7 @@ mod tests {
         let seller = holding(600_000, 2, 40);
         let buyer = holding(100_000, 5, 7);
         let settlement = offer(300_000, 11)
-            .purchased_at(250_000, &seller, Some(&buyer), 9)
+            .purchased_at(250_000, &seller, 0, Some(&buyer), 9)
             .expect("the purchase settles");
 
         // The seller keeps what 600,000 shares earned from index 2 to 9.
@@ -358,7 +351,7 @@ mod tests {
     #[test]
     fn should_remove_an_offer_bought_up_and_a_seller_left_with_nothing() {
         let settlement = offer(5, 3)
-            .purchased_at(5, &holding(5, 9, 0), None, 9)
+            .purchased_at(5, &holding(5, 9, 0), 0, None, 9)
             .expect("the purchase settles");
         assert_eq!(settlement.offer, FeeShareOfferChange::Removed);
         assert_eq!(settlement.seller, FeeShareHoldingAfterTransfer::Removed);
@@ -366,20 +359,30 @@ mod tests {
         assert_eq!(settlement.price, 15);
     }
 
-    /// The offer left never exceeds the shares the seller is left with, whatever the two were
-    /// before: an offer above the holding is state nothing writes, and it is not kept.
+    /// The offer left never exceeds the free shares the seller is left with, whatever the two
+    /// were before: an offer above them is state nothing writes, and it is not kept.
     #[test]
-    fn should_never_leave_an_offer_above_the_shares_the_seller_is_left_with() {
+    fn should_never_leave_an_offer_above_the_free_shares_the_seller_is_left_with() {
         let settlement = offer(100, 2)
-            .purchased_at(30, &holding(100, 0, 0), None, 0)
+            .purchased_at(30, &holding(100, 0, 0), 0, None, 0)
             .expect("the purchase settles");
         assert_eq!(settlement.offer, FeeShareOfferChange::Updated(offer(70, 2)));
         let settlement = offer(100, 2)
-            .purchased_at(30, &holding(60, 0, 0), None, 0)
+            .purchased_at(30, &holding(60, 0, 0), 0, None, 0)
             .expect("the purchase settles");
         assert_eq!(settlement.offer, FeeShareOfferChange::Updated(offer(30, 2)));
         let settlement = offer(100, 2)
-            .purchased_at(60, &holding(60, 0, 0), None, 0)
+            .purchased_at(60, &holding(60, 0, 0), 0, None, 0)
+            .expect("the purchase settles");
+        assert_eq!(settlement.offer, FeeShareOfferChange::Removed);
+        // 50 of the 100 are locked: of the 20 left free, the offer keeps 20 and not 40.
+        let settlement = offer(70, 2)
+            .purchased_at(30, &holding(100, 0, 0), 50, None, 0)
+            .expect("the purchase settles");
+        assert_eq!(settlement.offer, FeeShareOfferChange::Updated(offer(20, 2)));
+        // Every share left is locked.
+        let settlement = offer(70, 2)
+            .purchased_at(30, &holding(100, 0, 0), 70, None, 0)
             .expect("the purchase settles");
         assert_eq!(settlement.offer, FeeShareOfferChange::Removed);
     }
@@ -388,14 +391,14 @@ mod tests {
     fn should_report_a_purchase_its_rules_do_not_allow_as_an_error_and_never_panic() {
         let seller = holding(10, 0, 0);
         assert_eq!(
-            offer(5, 1).purchased_at(6, &seller, None, 0),
+            offer(5, 1).purchased_at(6, &seller, 0, None, 0),
             Err(FeeShareSaleError::NotEnoughOffered {
                 offered: 5,
                 shares: 6
             })
         );
         assert_eq!(
-            offer(5, MAX_CREDITS).purchased_at(2, &seller, None, 0),
+            offer(5, MAX_CREDITS).purchased_at(2, &seller, 0, None, 0),
             Err(FeeShareSaleError::PriceOverflow {
                 shares: 2,
                 price_per_share: MAX_CREDITS
@@ -403,7 +406,7 @@ mod tests {
         );
         // An offer above the holding: the holding is what gives.
         assert_eq!(
-            offer(20, 1).purchased_at(11, &seller, None, 0),
+            offer(20, 1).purchased_at(11, &seller, 0, None, 0),
             Err(FeeShareSaleError::Transfer(
                 FeeShareTransferError::NotEnoughShares {
                     held: 10,
@@ -413,7 +416,7 @@ mod tests {
         );
         // A holding settled above the index.
         assert_eq!(
-            offer(5, 1).purchased_at(1, &holding(10, 8, 0), None, 7),
+            offer(5, 1).purchased_at(1, &holding(10, 8, 0), 0, None, 7),
             Err(FeeShareSaleError::Transfer(
                 FeeShareTransferError::Accounting(FeeSharesAccountingError::SettledAboveIndex {
                     settled_index: 8,

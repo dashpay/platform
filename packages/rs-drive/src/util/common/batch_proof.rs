@@ -124,9 +124,10 @@ pub(crate) fn check_wire_bounds(
             BatchedTransition::Share(ShareTransition::Transfer(_)) => expansion += 2,
             // An offer of fee shares for sale names one: the signer's offer
             BatchedTransition::Share(ShareTransition::SetPrice(_)) => {}
-            // A purchase names five: the holdings and the credit balances of the buyer and
-            // of the seller, and the seller's offer
-            BatchedTransition::Share(ShareTransition::Purchase(_)) => expansion += 4,
+            // A purchase names five: the holdings of the buyer and of the seller, the
+            // seller's offer and the seller's balance, and the buyer's balance, which is the
+            // signer's and is counted once for the batch above
+            BatchedTransition::Share(ShareTransition::Purchase(_)) => expansion += 3,
         }
         if let Some(actions) = item.shielded_actions() {
             if has_bundle
@@ -302,8 +303,10 @@ pub(crate) fn items_query(
         query.query.limit = None;
         let terminals = query.terminal_keys(bound + 1, grove)?;
         keys.extend(terminals.iter().cloned());
-        if terminals.is_empty() || keys.len() >= bound {
-            return Err(invalid("invalid batch proof key count including signer balance").into());
+        // The signer's balance, one of a purchase's own keys, joins the others below, where
+        // the whole union is held to the limit.
+        if terminals.is_empty() || keys.len() > bound {
+            return Err(invalid("invalid batch proof key count").into());
         }
         items.push((contract, terminals));
         queries.push(query);

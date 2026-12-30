@@ -18,7 +18,8 @@ pub struct SharePurchaseTransitionActionV0 {
     pub shares: u32,
     /// The credits that leave the signer's balance for the seller's: the shares at the price
     /// of the seller's offer as whoever built the action read it, which is at most what the
-    /// signer agreed to.
+    /// signer agreed to. Read it through `price()`, which answers from the settlement once
+    /// there is one.
     pub price: Credits,
     /// The two holdings and the seller's offer as the purchase leaves them, as whoever built
     /// the action read and settled them. `None` for an action built without reading the

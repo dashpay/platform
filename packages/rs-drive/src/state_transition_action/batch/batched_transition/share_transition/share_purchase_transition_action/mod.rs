@@ -46,7 +46,12 @@ impl SharePurchaseTransitionActionAccessorsV0 for SharePurchaseTransitionAction 
 
     fn price(&self) -> Credits {
         match self {
-            SharePurchaseTransitionAction::V0(v0) => v0.price,
+            // One value settles the purchase and moves the credits: the settlement's, once
+            // there is one.
+            SharePurchaseTransitionAction::V0(v0) => v0
+                .settlement
+                .as_ref()
+                .map_or(v0.price, |settlement| settlement.price),
         }
     }
 

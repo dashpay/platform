@@ -262,7 +262,10 @@ impl DriveLowLevelOperationConverter for ContractFeePotOperationType {
                     drive.set_contract_fee_share_offer_operations(
                         contract_id,
                         seller_id,
-                        &ContractFeeShareOffer::default(),
+                        &ContractFeeShareOffer {
+                            shares: 1,
+                            price_per_share: 1,
+                        },
                         estimated_costs_only_with_layer_info,
                         platform_version,
                     )

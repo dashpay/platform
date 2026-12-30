@@ -1033,27 +1033,30 @@ async fn should_hold_an_offer_and_a_purchase_to_the_release_rule_of_the_seller()
         .await;
 
     // It transfers 100 of its 150 free shares away. It still holds 350, more than the 150 it
-    // offers, so the offer stays; but only 50 of them are free.
+    // offers, but only 50 of them are free: the offer is lowered to those.
     let transaction = setup.platform.drive.grove.start_transaction();
     setup
         .transfer_moving(seller, &setup.partner_b, 100, NOW + 2_000, &transaction)
         .await;
     setup.commit(transaction);
     assert_eq!(setup.holding(seller, None), held(350, 0, 0));
-    assert_eq!(setup.offer(seller, None), offered(150, 3));
-    // The mempool reads the offer, which covers the purchase, and not the release rule.
+    assert_eq!(setup.offer(seller, None), offered(50, 3));
     setup
         .refused(
             buyer,
             purchase_item(contract_id, buyer.contract_nonce(), seller.id(), 51, 153),
             NOW + 2_000,
-            FEE_SHARES_NOT_RELEASED,
-            &[],
+            FEE_SHARE_OFFER_INSUFFICIENT,
+            &[FEE_SHARE_OFFER_INSUFFICIENT],
         )
         .await;
     setup.buys(buyer, seller, 50, 150, 150, NOW + 2_000).await;
-    assert_eq!(setup.offer(seller, None), offered(100, 3));
-    // It holds 300, all of them still locked at this time: not one more is sold.
+    assert_eq!(setup.offer(seller, None), None);
+
+    // It holds 300, all of them still locked at this time. No transition leaves an offer of
+    // locked shares; one written past the rules sells none, and the mempool, which reads the
+    // offer and not the release rule, leaves that to the block.
+    setup.write_offer(seller, 10, 3);
     setup
         .refused(
             buyer,
@@ -1063,10 +1066,14 @@ async fn should_hold_an_offer_and_a_purchase_to_the_release_rule_of_the_seller()
             &[],
         )
         .await;
-    // At 3,500 the rule has freed 250 of the 400, so it locks 150 of the 300 it holds: the
-    // 100 it still offers are free.
+    // At 3,500 the rule has freed 250 of the 400, so it locks 150 of the 300 it holds.
+    not_released(151, NOW + 3_500).await;
+    setup
+        .offers_for_sale(seller, Some((150, 3)), NOW + 3_500)
+        .await;
+    // A purchase leaves the offer the free shares too: 50 of the 150 stay for sale.
     setup.buys(buyer, seller, 100, 300, 300, NOW + 3_500).await;
-    assert_eq!(setup.offer(seller, None), None);
+    assert_eq!(setup.offer(seller, None), offered(50, 3));
     assert_eq!(setup.holding(seller, None), held(200, 0, 0));
     assert_eq!(setup.holding(buyer, None), held(150, 0, 0));
     // The buyer has no allocation: what it bought is free at once.
@@ -1075,9 +1082,92 @@ async fn should_hold_an_offer_and_a_purchase_to_the_release_rule_of_the_seller()
         .await;
 }
 
-/// An offer never covers more shares than its seller holds: a transfer that leaves the seller
-/// with fewer shares than it offers lowers the offer to what is left, and removes it with the
-/// last share. One that leaves enough leaves the offer alone.
+/// An original holder that hands on the free shares it offers has nothing left to offer, though
+/// it still holds as many shares, all of them locked: what it receives afterwards, and what its
+/// rule frees later, is not for sale under the old offer.
+#[tokio::test]
+async fn should_not_sell_shares_received_or_released_after_the_offered_ones_were_given_away() {
+    let rule = FeeShareReleaseRule::Gradual(GradualFeeShareRelease {
+        start: NOW + 1_000,
+        first_release: NOW + 2_000,
+        end: NOW + 5_000,
+    });
+    let setup = Setup::with_rules([600, 400, 0], None, [None, Some(rule), None]).await;
+    let seller = &setup.partner_a;
+    let buyer = &setup.stranger;
+    setup
+        .offers_for_sale(seller, Some((100, 3)), NOW + 2_000)
+        .await;
+
+    // The 100 free shares go, 300 locked ones stay, and 100 others come in.
+    let transaction = setup.platform.drive.grove.start_transaction();
+    setup
+        .transfer_moving(seller, &setup.partner_b, 100, NOW + 2_000, &transaction)
+        .await;
+    assert_eq!(setup.offer(seller, Some(&transaction)), None);
+    setup
+        .transfer_moving(&setup.owner, seller, 100, NOW + 2_000, &transaction)
+        .await;
+    setup.commit(transaction);
+    assert_eq!(setup.holding(seller, None), held(400, 0, 0));
+
+    for time_ms in [NOW + 2_000, NOW + 5_000] {
+        setup
+            .refused(
+                buyer,
+                purchase_item(
+                    setup.contract.id(),
+                    buyer.contract_nonce(),
+                    seller.id(),
+                    1,
+                    3,
+                ),
+                time_ms,
+                FEE_SHARE_OFFER_NOT_FOUND,
+                &[FEE_SHARE_OFFER_NOT_FOUND],
+            )
+            .await;
+    }
+}
+
+/// Purchases that each fit and together cost more than fits in 64 bits are refused by check tx
+/// for the signer's balance, as any batch it cannot pay for, and not with an internal error.
+#[tokio::test]
+async fn should_refuse_a_batch_for_its_balance_when_its_prices_add_up_past_64_bits() {
+    let setup = Setup::new([600_000, 300_000, 100_000]).await;
+    let buyer = &setup.stranger;
+    // Room for the gas of an item below the most credits there are.
+    let price = MAX_CREDITS - dash_to_credits!(1);
+    let sellers = [&setup.owner, &setup.partner_a, &setup.partner_b];
+    for seller in sellers {
+        setup.offers_for_sale(seller, Some((1, price)), NOW).await;
+    }
+    let items = sellers
+        .into_iter()
+        .map(|seller| {
+            purchase_item(
+                setup.contract.id(),
+                buyer.contract_nonce(),
+                seller.id(),
+                1,
+                price,
+            )
+        })
+        .collect();
+    let batch = signed_batch(buyer, items).await;
+
+    for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+        assert_eq!(
+            setup.check_tx_codes(&batch, level, &multi_item_version()),
+            vec![IDENTITY_INSUFFICIENT_BALANCE],
+            "{level:?}"
+        );
+    }
+}
+
+/// An offer never covers more shares than its seller has free, which for an identity no rule
+/// binds are all it holds: a transfer that leaves the seller with fewer shares than it offers
+/// lowers the offer to what is left, and removes it with the last share. One that leaves enough leaves the offer alone.
 #[tokio::test]
 async fn should_lower_the_offer_of_a_sender_whose_transfer_leaves_fewer_shares() {
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
@@ -2134,6 +2224,18 @@ async fn should_not_verify_a_tampered_proof_of_a_sale_or_the_proof_of_another_it
             }
         }
 
+        // A protocol version without fee shares verifies no such item, however it was built.
+        assert!(matches!(
+            setup.verify(
+                transition,
+                &proof,
+                &setup.contract,
+                PlatformVersion::get(15).expect("expected protocol version 15")
+            ),
+            Err(drive::error::Error::Drive(
+                drive::error::drive::DriveError::VersionNotActive { .. }
+            ))
+        ));
         // An item of another seller names other keys, which this proof does not hold.
         assert!(setup
             .verify(other, &proof, &setup.contract, version())

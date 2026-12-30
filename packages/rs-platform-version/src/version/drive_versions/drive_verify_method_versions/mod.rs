@@ -263,6 +263,10 @@ pub struct DriveVerifyStateTransitionMethodVersions {
     /// clients while it finalizes a block: an optional, node-local proof. No block's acceptance,
     /// fees, results or state depend on it, so it cannot change consensus.
     pub verify_state_transition_prior_state_with_proof: OptionalFeatureVersion,
+    /// `verify_fee_share_item`: the proof of a batch of one fee share item, a transfer, the
+    /// setting of a price or a purchase. `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5`
+    /// (protocol version 16), `None` before.
+    pub verify_fee_share_item: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
