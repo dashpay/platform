@@ -4,6 +4,9 @@ use super::broadcast_request::{
     checked_broadcast_request, checked_raw_broadcast_request, decode_submission, wait_request,
     wait_request_v1, TransitionSubmission,
 };
+use super::contract_fee_claim::{
+    owner_pot_claim_contract, verify_owner_pot_claim_wait, wait_proof_shows_fee_shares,
+};
 use super::put_settings::PutSettings;
 use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 #[cfg(feature = "mocks")]
@@ -65,6 +68,7 @@ use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, Req
 use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
 use std::mem;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
@@ -1657,6 +1661,9 @@ impl TransitionSubmission<'_> {
         settings: Option<PutSettings>,
         policy: WaitPolicy,
     ) -> Result<StateTransitionWaitResult, E> {
+        // Whether this wait fetched the claimed contract again: once, whatever the number of
+        // answers it reads.
+        let refetched_contract = &AtomicBool::new(false);
         self.wait_with_verifier(
             sdk,
             settings,
@@ -1674,12 +1681,33 @@ impl TransitionSubmission<'_> {
                     });
                 }
                 let provider = sdk.context_provider_arc();
-                sdk.verify_wait_fetching_quorum_keys(
-                    request,
-                    response,
-                    inclusion,
-                    provider.as_ref(),
-                    arrival,
+                let provider = provider.as_ref();
+                // The proof of a claim of an owner fee pot is read with the contract this
+                // client holds, which may be from before the contract declared its fee
+                // shares: then it is fetched again, once, and the same answer read with it.
+                let Some(contract_id) = owner_pot_claim_contract(self.transition) else {
+                    return sdk
+                        .verify_wait_fetching_quorum_keys(
+                            request, response, inclusion, provider, arrival,
+                        )
+                        .await;
+                };
+                let (request, response, inclusion) = (&request, &response, &inclusion);
+                verify_owner_pot_claim_wait(
+                    sdk,
+                    contract_id,
+                    provider,
+                    refetched_contract,
+                    || wait_proof_shows_fee_shares(sdk, request, response, provider),
+                    || {
+                        sdk.verify_wait_fetching_quorum_keys(
+                            request.clone(),
+                            response.clone(),
+                            inclusion.clone(),
+                            provider,
+                            arrival,
+                        )
+                    },
                 )
                 .await
             },

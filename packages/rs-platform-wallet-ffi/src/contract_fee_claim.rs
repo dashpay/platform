@@ -30,7 +30,9 @@ use std::os::raw::c_char;
 use std::ptr;
 
 use dash_sdk::platform::contract_fee_pots::ContractFeePotState;
-use dash_sdk::platform::transition::contract_fee_claim::ClaimedContractFees;
+use dash_sdk::platform::transition::contract_fee_claim::{
+    ClaimedContractFees, ClaimedFeeShareHolding, ContractFeeClaimResult,
+};
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
@@ -81,23 +83,70 @@ fn pot_name(pot: ContractFeePot) -> &'static str {
 /// claim left it (its credits and its last claim, in the fee pot read's
 /// shape) and the balance after the claim of every identity the proof
 /// shows, in identity id order.
-pub(crate) fn claimed_contract_fees_json(claimed: &ClaimedContractFees) -> JsonValue {
-    let pot_after_claim = ContractFeePotState {
-        credits: claimed.remaining_credits,
-        last_claim: Some(claimed.last_claim),
+///
+/// The claim of a holding of a contract's fee shares has the same four
+/// keys, so a host that reads only them reads a true answer: the owner pot
+/// as the claim left it, whose last claim is the last payout of the whole
+/// pot from before the contract declared its shares (absent when there was
+/// none), and the claimant's balance. It carries `feeShareClaim` beside
+/// them: what the claim paid and the holding it left.
+pub(crate) fn claimed_contract_fees_json(claimed: &ContractFeeClaimResult) -> JsonValue {
+    let (pot_after_claim, fee_share_claim) = match claimed {
+        ContractFeeClaimResult::WholePot(ClaimedContractFees {
+            last_claim,
+            remaining_credits,
+            ..
+        }) => (
+            ContractFeePotState {
+                credits: *remaining_credits,
+                last_claim: Some(*last_claim),
+            },
+            None,
+        ),
+        ContractFeeClaimResult::FeeShareHolding(claimed) => (
+            ContractFeePotState {
+                credits: claimed.state.pot_credits,
+                last_claim: claimed.state.last_claim,
+            },
+            Some(fee_share_claim_json(claimed)),
+        ),
     };
     let balances: Vec<JsonValue> = claimed
-        .balances
+        .balances()
         .iter()
         .map(
             |(identity_id, balance)| json!({"identityId": base58(identity_id), "balance": balance}),
         )
         .collect();
-    json!({
-        "contractId": base58(&claimed.contract_id),
-        "pot": pot_name(claimed.pot),
+    let mut json = json!({
+        "contractId": base58(&claimed.contract_id()),
+        "pot": pot_name(claimed.pot()),
         "potAfterClaim": contract_fee_pot_json(&pot_after_claim),
         "balances": balances,
+    });
+    if let (Some(fee_share_claim), Some(object)) = (fee_share_claim, json.as_object_mut()) {
+        object.insert("feeShareClaim".to_string(), fee_share_claim);
+    }
+    json
+}
+
+/// What the claim of a holding of fee shares left, beside the pot and the
+/// claimant's balance: the credits the claim's block paid the holding
+/// (`null` when the wait did not show it), the holding left (`null` when
+/// the claim removed one without shares), what it is owed again in the
+/// proved state, and what the shareholders were ever paid out. The two
+/// values 128 bits wide are decimal strings.
+fn fee_share_claim_json(claimed: &ClaimedFeeShareHolding) -> JsonValue {
+    json!({
+        "claimantId": base58(&claimed.state.claimant_id),
+        "claimed": claimed.claimed,
+        "holding": claimed.state.holding.map(|holding| json!({
+            "shares": holding.shares,
+            "settledIndex": holding.settled_index.to_string(),
+            "unclaimed": holding.unclaimed,
+        })),
+        "owed": claimed.state.owed,
+        "paidOut": claimed.state.paid_out.to_string(),
     })
 }
 
@@ -111,14 +160,22 @@ pub(crate) fn moderators_pot_team_name(team: ModeratorsPotTeam) -> &'static str 
     }
 }
 
-/// Who of the wallet may claim which pot, each list in identity id order.
+/// Who of the wallet may claim which pot, each list in identity id order,
+/// and for a contract with fee shares what a claim of the owner pot would
+/// pay each of its claimants (`feeShareOwed`, empty for any other contract).
 pub(crate) fn contract_fee_claim_eligibility_json(
     eligibility: &ContractFeeClaimEligibility,
 ) -> JsonValue {
     let ids = |set: &BTreeSet<Identifier>| -> Vec<String> { set.iter().map(base58).collect() };
+    let fee_share_owed: Vec<JsonValue> = eligibility
+        .fee_share_owed
+        .iter()
+        .map(|(identity_id, owed)| json!({"identityId": base58(identity_id), "owed": owed}))
+        .collect();
     json!({
         "contractId": base58(&eligibility.contract_id),
         "ownerPotClaimants": ids(&eligibility.owner_pot_claimants),
+        "feeShareOwed": fee_share_owed,
         "moderatorsPotClaimants": ids(&eligibility.moderators_pot_claimants),
         "moderatorsPotTeam": moderators_pot_team_name(eligibility.moderators_pot_team),
     })
@@ -183,6 +240,16 @@ unsafe fn write_paid_json(
 /// shape of one pot of `dash_sdk_contract_get_fee_pots` (its credits are
 /// what the split left over plus any fee collected since). Release it with
 /// `platform_wallet_string_free`. On any error `*out_json` is left null.
+///
+/// The owner pot of a contract that declares fee shares pays the claimant's
+/// holding of them. The JSON then has the same four keys (the last claim of
+/// `potAfterClaim` is the last payout of the whole pot from before the
+/// shares, absent when there was none, and `balances` holds the claimant
+/// alone) and also `"feeShareClaim": {"claimantId", "claimed": credits |
+/// null, "holding": {"shares", "settledIndex", "unclaimed"} | null, "owed",
+/// "paidOut"}`: what the claim paid when the wait showed it, the holding
+/// left, what it is owed again and what the shareholders were ever paid
+/// out. `settledIndex` and `paidOut` are decimal strings.
 ///
 /// # Errors
 /// - `ErrorInvalidParameter` for a `pot` other than 0 or 1;
@@ -281,10 +348,12 @@ unsafe fn contract_fee_claim_inner(
 /// `contract_id`, read through `IdentityWallet::contract_fee_claim_eligibility`
 /// on the platform-wallet 8 MB worker stack.
 ///
-/// The owner pot is the contract owner's. The moderators pot is its seated
-/// team's (the charter's leader and active members) for an elected contract
-/// with a seated charter, and otherwise the team the contract's declaration
-/// names. It says who may sign a claim: whether the pot holds enough and
+/// The owner pot is the contract owner's, or, for a contract that declares
+/// fee shares, the identities' that hold a holding of them now, read with a
+/// proof for each of the wallet's signing identities. The moderators pot is
+/// its seated team's (the charter's leader and active members) for an
+/// elected contract with a seated charter, and otherwise the team the
+/// contract's declaration names. It says who may sign a claim: whether the pot holds enough and
 /// whether it was already paid out this epoch are Platform's to refuse at
 /// claim time.
 ///
@@ -293,8 +362,11 @@ unsafe fn contract_fee_claim_inner(
 /// and its claim fails at claim time with that error, which the host shows.
 ///
 /// On success writes to `*out_json` `{"contractId", "ownerPotClaimants":
-/// [base58], "moderatorsPotClaimants": [base58], "moderatorsPotTeam":
-/// "noModeration" | "declared" | "electedInterim" | "electedSeated"}`;
+/// [base58], "feeShareOwed": [{"identityId", "owed"}],
+/// "moderatorsPotClaimants": [base58], "moderatorsPotTeam":
+/// "noModeration" | "declared" | "electedInterim" | "electedSeated"}`,
+/// where `feeShareOwed` names what a claim would pay each owner pot
+/// claimant of a contract with fee shares and is empty for any other;
 /// release it with `platform_wallet_string_free`. On any error `*out_json`
 /// is left null.
 ///
@@ -361,6 +433,9 @@ mod tests {
     use dash_sdk::error::StateTransitionBroadcastError;
     use dpp::consensus::state::contract_moderation::ContractFeesAlreadyClaimedThisEpochError;
     use dpp::consensus::ConsensusError;
+    use dpp::data_contract::config::fee_shares::{
+        ContractFeeShareClaimState, ContractFeeShareHolding,
+    };
     use dpp::data_contract::document_type::action_fees::ContractFeePotLastClaim;
     use std::collections::BTreeMap;
 
@@ -400,7 +475,7 @@ mod tests {
             remaining_credits: 2,
             balances: BTreeMap::from([(id(4), 900), (id(3), 1_500)]),
         };
-        let json = claimed_contract_fees_json(&claimed);
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::WholePot(claimed.clone()));
         assert_eq!(
             json,
             json!({
@@ -426,11 +501,88 @@ mod tests {
             })
         );
         assert_eq!(
-            claimed_contract_fees_json(&ClaimedContractFees {
+            claimed_contract_fees_json(&ContractFeeClaimResult::WholePot(ClaimedContractFees {
                 pot: ContractFeePot::Owner,
                 ..claimed
-            })["pot"],
+            }))["pot"],
             "owner"
+        );
+    }
+
+    /// The claim of a holding of fee shares is written with the keys of a whole pot's
+    /// claim, which a host that knows only those reads truly, and with what the claim
+    /// paid and the holding it left beside them.
+    #[test]
+    fn should_write_the_claim_of_a_fee_share_holding_beside_the_pot_it_left() {
+        let state = ContractFeeShareClaimState {
+            contract_id: id(1),
+            claimant_id: id(3),
+            balance: 9_000_000,
+            holding: Some(ContractFeeShareHolding {
+                shares: 600_000,
+                settled_index: u128::from(u64::MAX) + 1,
+                unclaimed: 0,
+            }),
+            pot_credits: 5_145_000,
+            paid_out: u128::MAX,
+            owed: 0,
+            last_claim: None,
+        };
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::FeeShareHolding(
+            ClaimedFeeShareHolding {
+                state,
+                claimed: Some(7_200_000),
+            },
+        ));
+        assert_eq!(
+            json,
+            json!({
+                "contractId": base58(&id(1)),
+                "pot": "owner",
+                "potAfterClaim": contract_fee_pot_json(&ContractFeePotState {
+                    credits: 5_145_000,
+                    last_claim: None,
+                }),
+                "balances": [{"identityId": base58(&id(3)), "balance": 9_000_000}],
+                "feeShareClaim": {
+                    "claimantId": base58(&id(3)),
+                    "claimed": 7_200_000,
+                    "holding": {
+                        "shares": 600_000,
+                        "settledIndex": "18446744073709551616",
+                        "unclaimed": 0,
+                    },
+                    "owed": 0,
+                    "paidOut": "340282366920938463463374607431768211455",
+                },
+            })
+        );
+
+        // A holding the claim removed, paid an amount the wait did not show, and a pot whose
+        // whole payout from before the shares is still its last claim.
+        let last_claim = ContractFeePotLastClaim {
+            epoch_index: 2,
+            time_ms: 1_600_000_000_000,
+            claimant_id: id(9),
+        };
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::FeeShareHolding(
+            ClaimedFeeShareHolding {
+                state: ContractFeeShareClaimState {
+                    holding: None,
+                    last_claim: Some(last_claim),
+                    ..state
+                },
+                claimed: None,
+            },
+        ));
+        assert_eq!(json["feeShareClaim"]["claimed"], JsonValue::Null);
+        assert_eq!(json["feeShareClaim"]["holding"], JsonValue::Null);
+        assert_eq!(
+            json["potAfterClaim"],
+            contract_fee_pot_json(&ContractFeePotState {
+                credits: 5_145_000,
+                last_claim: Some(last_claim),
+            })
         );
     }
 
@@ -439,6 +591,7 @@ mod tests {
         let eligibility = ContractFeeClaimEligibility {
             contract_id: id(1),
             owner_pot_claimants: BTreeSet::from([id(2)]),
+            fee_share_owed: BTreeMap::from([(id(2), 7_200_000)]),
             moderators_pot_claimants: BTreeSet::from([id(5), id(2)]),
             moderators_pot_team: ModeratorsPotTeam::ElectedSeated,
         };
@@ -447,6 +600,7 @@ mod tests {
             json!({
                 "contractId": base58(&id(1)),
                 "ownerPotClaimants": [base58(&id(2))],
+                "feeShareOwed": [{"identityId": base58(&id(2)), "owed": 7_200_000}],
                 "moderatorsPotClaimants": [base58(&id(2)), base58(&id(5))],
                 "moderatorsPotTeam": "electedSeated",
             })

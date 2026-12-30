@@ -270,6 +270,11 @@ pub struct DriveVerifyStateTransitionMethodVersions {
     /// setting of a price or a purchase. `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5`
     /// (protocol version 16), `None` before.
     pub verify_fee_share_item: OptionalFeatureVersion,
+    /// `verify_owner_pot_claim_shows_fee_shares`: whether the state the proof of a claim of a
+    /// contract's owner fee pot is of holds fee shares of the contract. A client asks it to
+    /// find out that its copy of the contract is from before the contract declared them.
+    /// `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version 16), `None` before.
+    pub verify_owner_pot_claim_shows_fee_shares: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

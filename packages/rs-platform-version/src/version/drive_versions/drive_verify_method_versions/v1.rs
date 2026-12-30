@@ -162,6 +162,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_state_transition_was_executed_with_proof: 0,
         verify_state_transition_prior_state_with_proof: None,
         verify_fee_share_item: None,
+        verify_owner_pot_claim_shows_fee_shares: None,
     },
     shielded: DriveVerifyShieldedMethodVersions {
         verify_shielded_pool_state: 0,

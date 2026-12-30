@@ -191,6 +191,34 @@ impl ContractFeeShareHolding {
         });
         Ok((owed, remaining))
     }
+
+    /// What claims paid this holding between this state of it and `after`, the same holding
+    /// one block later (`None` once it was removed), when the two states show it.
+    ///
+    /// A claim pays a holding what it is owed and leaves it settled with nothing unclaimed, or
+    /// removes it when it has no shares left. Nothing else lowers what is unclaimed: a
+    /// transfer or a purchase settles a holding, which only adds to it. So a holding that has
+    /// the same shares afterwards and nothing unclaimed was paid what it was owed at the index
+    /// it is settled at afterwards, and a holding without shares that is gone was paid what it
+    /// had unclaimed. It is 0 for a holding no claim paid.
+    ///
+    /// `None` when the two states do not show it: the shares changed in the block, or
+    /// something is unclaimed afterwards, so a transfer or a purchase touched the holding
+    /// after any claim.
+    ///
+    /// The two states are a block apart, and a block may hold several transitions of one
+    /// holder. The amount is what the block paid the holding, the sum of its claims in it. It
+    /// is off in one case the two states cannot show: shares that left the holding and came
+    /// back to the same number within the block, with a fee reaching the pot in between.
+    pub fn paid_between(&self, after: Option<&Self>) -> Option<Credits> {
+        match after {
+            Some(after) if after.shares == self.shares && after.unclaimed == 0 => {
+                self.owed_at(after.settled_index).ok()
+            }
+            None if self.shares == 0 => Some(self.unclaimed),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +239,49 @@ mod tests {
             settled_index,
             unclaimed,
         }
+    }
+
+    #[test]
+    fn should_tell_what_a_block_paid_a_holding_from_its_two_states() {
+        // A claim at index 12 of a holding settled at 5 with 40 unclaimed.
+        let before = holding(600, 5, 40);
+        let (paid, after) = before.claimed_at(12).expect("expected the claim");
+        assert_eq!(paid, 40 + 600 * 7);
+        assert_eq!(before.paid_between(after.as_ref()), Some(paid));
+
+        // A holding without shares is paid what it had unclaimed, and is gone.
+        let emptied = holding(0, 9, 77);
+        let (paid, after) = emptied.claimed_at(30).expect("expected the claim");
+        assert_eq!((paid, after), (77, None));
+        assert_eq!(emptied.paid_between(None), Some(77));
+
+        // A holding the block did not touch, or only settled where it was, was paid nothing.
+        assert_eq!(
+            holding(600, 5, 0).paid_between(Some(&holding(600, 5, 0))),
+            Some(0)
+        );
+
+        // What the two states do not show: the shares changed, something is unclaimed
+        // afterwards, a holding with shares that is gone, or a state nothing writes.
+        for after in [
+            Some(holding(599, 12, 0)),
+            Some(holding(601, 12, 0)),
+            Some(holding(600, 12, 1)),
+            Some(holding(600, 4, 0)),
+            None,
+        ] {
+            assert_eq!(before.paid_between(after.as_ref()), None, "{after:?}");
+        }
+        // An amount that does not fit is not made up.
+        assert_eq!(
+            holding(u32::MAX, 0, 0).paid_between(Some(&holding(u32::MAX, u128::MAX, 0))),
+            None
+        );
+        // The index above 64 bits.
+        assert_eq!(
+            holding(3, OLD_LIMIT, 1).paid_between(Some(&holding(3, OLD_LIMIT + 2, 0))),
+            Some(7)
+        );
     }
 
     #[test]

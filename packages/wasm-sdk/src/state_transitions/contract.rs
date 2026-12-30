@@ -1202,6 +1202,20 @@ export interface ContractClaimFeesResult {
    * team, which the contract does not name, the claimant's balance alone
    */
   balances: Map<string, bigint>;
+  /**
+   * Set only when the claim paid the claimant's holding of the contract's fee shares, which
+   * `contractClaimFees` meets only for a contract that gained its fee shares after the claim
+   * was checked: it refuses the owner pot of a contract that declares them before sending
+   * anything. The three `lastClaim` fields are then of the last payout of the whole pot from
+   * before the shares, and absent when there was none. `claimed` is what the claim's block
+   * paid, when the answer showed it; `holding` what the claim left, absent once it is gone.
+   */
+  feeShareClaim?: {
+    claimed?: bigint;
+    holding?: { shares: number; settledIndex: bigint; unclaimed: bigint };
+    owed: bigint;
+    paidOut: bigint;
+  };
 }
 "#;
 
@@ -1218,6 +1232,98 @@ extern "C" {
 #[serde(rename_all = "camelCase")]
 struct ContractClaimFeesOptionsInput {
     pot: String,
+}
+
+/// The claim of a fee share holding in the shape of `ContractClaimFeesResult`, for the one
+/// case this binding meets one: a contract that gained its fee shares after the claim was
+/// checked. The pot's credits and the claimant's balance are as the proof shows them. The
+/// three fields of the pot's last claim are set only when the pot was paid out whole before
+/// the contract declared its shares. `feeShareClaim` carries what the claim paid, when the
+/// wait showed it, and the holding left.
+fn fee_share_claim_as_pot_result(
+    claimed: &dash_sdk::platform::transition::contract_fee_claim::ClaimedFeeShareHolding,
+) -> Result<ContractClaimFeesResultJs, WasmSdkError> {
+    use wasm_dpp2::IdentifierWasm;
+
+    let set_on = |target: &js_sys::Object, key: &str, value: JsValue| {
+        js_sys::Reflect::set(target, &key.into(), &value)
+            .map(|_| ())
+            .map_err(|_| {
+                WasmSdkError::generic(format!("failed to set `{key}` on the fee claim result"))
+            })
+    };
+    let state = &claimed.state;
+    let result = js_sys::Object::new();
+    set_on(
+        &result,
+        "contractId",
+        IdentifierWasm::from(state.contract_id).into(),
+    )?;
+    set_on(&result, "pot", "owner".into())?;
+    if let Some(last_claim) = state.last_claim {
+        set_on(
+            &result,
+            "lastClaimEpoch",
+            JsValue::from(last_claim.epoch_index),
+        )?;
+        set_on(
+            &result,
+            "lastClaimTimeMs",
+            js_sys::BigInt::from(last_claim.time_ms).into(),
+        )?;
+        set_on(
+            &result,
+            "lastClaimantId",
+            IdentifierWasm::from(last_claim.claimant_id).into(),
+        )?;
+    }
+    set_on(
+        &result,
+        "remainingCredits",
+        js_sys::BigInt::from(state.pot_credits).into(),
+    )?;
+    let balances = js_sys::Map::new();
+    balances.set(
+        &JsValue::from_str(&IdentifierWasm::from(state.claimant_id).to_base58()),
+        &js_sys::BigInt::from(state.balance).into(),
+    );
+    set_on(&result, "balances", balances.into())?;
+
+    let fee_share_claim = js_sys::Object::new();
+    if let Some(paid) = claimed.claimed {
+        set_on(
+            &fee_share_claim,
+            "claimed",
+            js_sys::BigInt::from(paid).into(),
+        )?;
+    }
+    if let Some(holding) = state.holding {
+        let left = js_sys::Object::new();
+        set_on(&left, "shares", JsValue::from(holding.shares))?;
+        set_on(
+            &left,
+            "settledIndex",
+            js_sys::BigInt::from(holding.settled_index).into(),
+        )?;
+        set_on(
+            &left,
+            "unclaimed",
+            js_sys::BigInt::from(holding.unclaimed).into(),
+        )?;
+        set_on(&fee_share_claim, "holding", left.into())?;
+    }
+    set_on(
+        &fee_share_claim,
+        "owed",
+        js_sys::BigInt::from(state.owed).into(),
+    )?;
+    set_on(
+        &fee_share_claim,
+        "paidOut",
+        js_sys::BigInt::from(state.paid_out).into(),
+    )?;
+    set_on(&result, "feeShareClaim", fee_share_claim.into())?;
+    Ok(JsValue::from(result).into())
 }
 
 #[wasm_bindgen]
@@ -1237,7 +1343,9 @@ impl WasmSdk {
         options: ContractClaimFeesOptionsJs,
     ) -> Result<ContractClaimFeesResultJs, WasmSdkError> {
         use dash_sdk::dpp::data_contract::document_type::action_fees::ContractFeePot;
-        use dash_sdk::platform::transition::contract_fee_claim::ClaimContractFees;
+        use dash_sdk::platform::transition::contract_fee_claim::{
+            ClaimContractFees, ContractFeeClaimResult,
+        };
         use wasm_dpp2::data_contract::contract_fee_pot_from_str;
         use wasm_dpp2::identity::IdentityWasm;
         use wasm_dpp2::IdentifierWasm;
@@ -1266,11 +1374,29 @@ impl WasmSdk {
         // contract update, so the contract is fetched again, whatever copy is cached, before
         // anything is paid for. The Rust SDK fetches it too, but what it registers with the
         // context provider does not reach the trusted context of this SDK.
-        self.refresh_contract(contract_id).await?;
+        let contract = self.refresh_contract(contract_id).await?;
+        // The owner pot of a contract that declares fee shares pays the claimant's holding,
+        // and this binding does not give the result of such a claim yet. It is refused before
+        // the nonce is taken, so nobody pays for a claim whose result is not shown.
+        if pot.claims_fee_share_holding(&contract) {
+            return Err(WasmSdkError::generic(
+                "the claim of a fee share holding is not supported yet",
+            ));
+        }
 
-        let claimed = identity
+        let claimed = match identity
             .claim_contract_fees(self.inner_sdk(), contract_id, pot, None, signer, settings)
-            .await?;
+            .await?
+        {
+            ContractFeeClaimResult::WholePot(claimed) => claimed,
+            // The contract gained its fee shares between the fetch above and the block that
+            // took the claim, which then paid the claimant's holding. The claim executed: it
+            // is given with the fields this result has, never as a failure. The pot's last
+            // claim is the last payout of the whole pot, from before the shares.
+            ContractFeeClaimResult::FeeShareHolding(claimed) => {
+                return fee_share_claim_as_pot_result(&claimed);
+            }
+        };
 
         let result = js_sys::Object::new();
         let set = |key: &str, value: JsValue| {

@@ -2,6 +2,8 @@
 //! as one entry per key.
 use crate::drive::address_funds::queries::CLEAR_ADDRESS_POOL_U8;
 use crate::drive::balances::balance_path_vec;
+use crate::drive::contract::fee_pots::types::decode_fee_share_holding;
+use crate::drive::contract::paths::contract_fee_share_holdings_path_vec;
 use crate::drive::identity::IdentityRootStructure;
 use crate::drive::shielded::paths::{
     shielded_credit_pool_nullifiers_path_vec, token_shielded_pool_nullifiers_path_vec,
@@ -20,6 +22,7 @@ use crate::verify::state_transition::verify_state_transition_was_executed_with_p
 use crate::verify::RootHash;
 use dpp::address_funds::PlatformAddress;
 use dpp::prelude::Identifier;
+use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::proof_result::{
     EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     StateValue,
@@ -280,6 +283,15 @@ impl Drive {
                 (StateKey::CreditPoolNullifier { .. } | StateKey::TokenPoolNullifier { .. }, _) => {
                     return Err(incorrect("expected an item for a nullifier"))
                 }
+                (StateKey::FeeShareHolding { .. }, Element::Item(bytes, _)) => {
+                    EntryState::Value(StateValue::FeeShareHolding(
+                        decode_fee_share_holding(bytes)
+                            .map_err(|_| incorrect("malformed fee share holding"))?,
+                    ))
+                }
+                (StateKey::FeeShareHolding { .. }, _) => {
+                    return Err(incorrect("expected an item for a fee share holding"))
+                }
                 (_, Element::Item(bytes, _)) => {
                     EntryState::Value(StateValue::RawBytes(bytes.clone()))
                 }
@@ -341,6 +353,18 @@ impl Drive {
             StateTransition::TokenPurchaseFromShieldedPool(st) => Some(st.token_id()),
             _ => None,
         };
+        // The holding a claim of a contract's owner fee pot names: the claimant's, of the
+        // contract's fee shares. It is given as a holding, so that a client tells what the
+        // claim's block paid from the holding before it and the one after it.
+        if let StateTransition::ContractFeeClaim(claim) = state_transition {
+            let contract_id = claim.data_contract_id();
+            if path == contract_fee_share_holdings_path_vec(contract_id.as_slice()) {
+                return Ok(StateKey::FeeShareHolding {
+                    contract_id,
+                    identity_id: Identifier::from_bytes(&key)?,
+                });
+            }
+        }
         if let Some(token_id) = token_id {
             let id = token_id.to_buffer();
             if path == token_balances_path_vec(id) {
