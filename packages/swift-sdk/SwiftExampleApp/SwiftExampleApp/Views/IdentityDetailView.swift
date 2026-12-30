@@ -279,6 +279,10 @@ private struct IdentityDetailContent: View {
 
             }
 
+            if let walletId = identity.wallet?.walletId, walletManager.wallet(for: walletId) != nil {
+                PrivateBalanceSection(identity: identity, walletId: walletId)
+            }
+
             // DPNS Names Section
             // Every persisted identity exists on Platform, so the
             // section always renders.
