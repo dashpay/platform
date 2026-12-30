@@ -259,14 +259,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
 /// wire. `nativeCreate` creates its manager from it and
 /// `nativeEffectivePersistenceCapabilityBits` asks what that manager would
 /// attest, so the two cannot drift apart.
-struct BridgePersistence {
+pub(crate) struct BridgePersistence {
     /// The boxed context the vtable points at. Its `release_fn` frees it
     /// once a manager (or `effective_persistence_capabilities`) takes the
     /// vtable; a caller that hands it to neither frees it.
-    context: *mut KotlinPersistenceCtx,
-    callbacks: PersistenceCallbacks,
-    extension: PersistenceCallbacksExtension,
-    declared: PersistenceCapabilitiesFFI,
+    pub(crate) context: *mut KotlinPersistenceCtx,
+    pub(crate) callbacks: PersistenceCallbacks,
+    pub(crate) extension: PersistenceCallbacksExtension,
+    pub(crate) declared: PersistenceCapabilitiesFFI,
 }
 
 /// Build [`BridgePersistence`] for `persistence_bridge`. The backend's
@@ -275,7 +275,10 @@ struct BridgePersistence {
 /// subclass stays fail-closed even though JNI wires a structurally complete
 /// callback table. Throws and returns `None` when the declaration cannot be
 /// read or the global reference made.
-fn bridge_persistence(env: &mut JNIEnv, persistence_bridge: &JObject) -> Option<BridgePersistence> {
+pub(crate) fn bridge_persistence(
+    env: &mut JNIEnv,
+    persistence_bridge: &JObject,
+) -> Option<BridgePersistence> {
     let version = match env
         .call_method(
             persistence_bridge,
