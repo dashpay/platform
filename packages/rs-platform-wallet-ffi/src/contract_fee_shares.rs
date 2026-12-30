@@ -35,6 +35,15 @@
 //! purchase charged. A failure after a transition was signed leaves its
 //! result open, and the result's payment class says so: the wallet reads no
 //! balance to decide otherwise, and neither does a host.
+//!
+//! # Locks and threads
+//!
+//! Every export clones the wallet's identity handle under the wallet
+//! registry's lock and runs the operation after releasing it, as the DPNS
+//! marketplace exports do: an operation waits on the host's signer and on the
+//! network. Every export refuses a call made from inside a Tokio runtime (a
+//! wallet callback), where blocking would panic, and classes that refusal as
+//! not sent.
 
 use std::os::raw::c_char;
 use std::ptr;
@@ -46,14 +55,18 @@ use dash_sdk::platform::transition::fee_shares::{
 use dpp::data_contract::config::fee_shares::ContractFeeShareHolding;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
+use platform_wallet::broadcaster::SpvBroadcaster;
+use platform_wallet::wallet::IdentityWallet;
 use platform_wallet::{panicked_payment_class, PlatformWalletError};
-use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use rs_sdk_ffi::{
+    contract_fee_share_holding_json, contract_fee_share_offer_json, SignerHandle, VTableSigner,
+};
 use serde_json::{json, Value as JsonValue};
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -61,26 +74,17 @@ fn base58(id: &Identifier) -> String {
     id.to_string(Encoding::Base58)
 }
 
-/// A holding, `null` when the proof shows none. `settledIndex` is 128 bits
-/// wide and a decimal string, as the fee claim writes it.
+/// A holding, `null` when the proof shows none: the object rs-sdk-ffi's fee
+/// share reads write (`rs_sdk_ffi::contract_fee_share_holding_json`), so a
+/// host decodes a holding with one type wherever it comes from.
 fn holding_json(holding: Option<&ContractFeeShareHolding>) -> JsonValue {
-    holding.map_or(JsonValue::Null, |holding| {
-        json!({
-            "shares": holding.shares,
-            "settledIndex": holding.settled_index.to_string(),
-            "unclaimed": holding.unclaimed,
-        })
-    })
+    holding.map_or(JsonValue::Null, contract_fee_share_holding_json)
 }
 
-/// An offer, `null` when the proof shows none.
+/// An offer, `null` when the proof shows none: the object rs-sdk-ffi's fee
+/// share reads write (`rs_sdk_ffi::contract_fee_share_offer_json`).
 fn offer_json(offer: Option<&ContractFeeShareOffer>) -> JsonValue {
-    offer.map_or(JsonValue::Null, |offer| {
-        json!({
-            "shares": offer.shares,
-            "pricePerShare": offer.price_per_share,
-        })
-    })
+    offer.map_or(JsonValue::Null, contract_fee_share_offer_json)
 }
 
 /// The state a transfer affects: the holdings of both identities and the
@@ -123,15 +127,44 @@ pub(crate) fn fee_share_purchase_json(state: &ContractFeeSharePurchaseState) -> 
 
 /// What a host should know after a write of fee shares panicked: the panic
 /// can strike after the transition was broadcast, so whether it took effect
-/// is unknown until the holding and the offer are read again.
-const WRITE_PANIC_GUIDANCE: &str = "The fee share transition may or may not have been broadcast; \
-     read the holding and the offer again before sending it once more.";
+/// is unknown. Reading the holding and the offer again shows the state they
+/// are in, not whether this transition executed: another transition can have
+/// left the same state.
+const WRITE_PANIC_GUIDANCE: &str = "The fee share transition may or may not have been broadcast.      Do not send it again by itself: the holding and the offer read again show their state, not      whether this transition executed.";
 
 /// What a host should know after a purchase panicked: the buyer may have
 /// paid.
-const PURCHASE_PANIC_GUIDANCE: &str = "The purchase may or may not have been broadcast, and the \
-     buyer may have paid; read the buyer's holding again and do not send it once more before \
-     that.";
+const PURCHASE_PANIC_GUIDANCE: &str = "The purchase may or may not have been broadcast, and the      buyer may have paid. Do not send it again by itself: the holding and the balance read again      show their state, not whether this purchase executed.";
+
+/// Which of the two `setPrice` operations an export asked for. The export
+/// names it, so no value of an argument selects the operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfferAction {
+    /// Offer `shares` at `price_per_share` credits each, in place of the
+    /// offer the seller has.
+    Set { shares: u32, price_per_share: u64 },
+    /// Withdraw the offer the seller has.
+    Withdraw,
+}
+
+/// The identity wallet behind `wallet_handle`, cloned under the wallet
+/// registry's lock, which is released before this returns. A write waits on
+/// the host's signer and on the network; held across that wait, the registry
+/// lock would stall every wallet's creation and removal, and a signer
+/// callback that tears a wallet down would wait on the write it is called
+/// from.
+fn identity_wallet_of(wallet_handle: Handle) -> Option<IdentityWallet<SpvBroadcaster>> {
+    PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone())
+}
+
+/// Refuses `operation` when the calling thread is inside a Tokio runtime, as
+/// it is in a callback the wallet invokes: blocking there would panic, which
+/// aborts the host on the iOS profiles and elsewhere would be classed as a
+/// transition that may have been sent. Checked before the wallet is asked,
+/// so the refusal is classed as not sent.
+fn not_on_runtime(operation: &str) -> Result<(), PlatformWalletFFIResult> {
+    ensure_not_on_runtime(operation).map_err(PlatformWalletFFIResult::refused_before_submission)
+}
 
 /// Write the state of a transition that was sent to `*out_json`, handing its
 /// ownership to the caller: a failure to write it is a handback failure.
@@ -243,24 +276,23 @@ unsafe fn fee_share_transfer_inner(
     let contract_id = unwrap_result_or_return!(read_identifier(contract_id));
     let recipient_id = unwrap_result_or_return!(read_identifier(recipient_identity_id));
     let signer_addr = signer_handle as usize;
+    unwrap_result_or_return!(not_on_runtime("fee share transfer"));
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let state = identity_wallet
-                .fee_share_transfer_with_external_signer(
-                    sender_id,
-                    contract_id,
-                    recipient_id,
-                    shares,
-                    signer,
-                )
-                .await?;
-            Ok::<_, PlatformWalletError>(fee_share_transfer_json(&state))
-        })
+    let found = identity_wallet_of(wallet_handle);
+    let identity_wallet = unwrap_option_or_return!(found);
+    let result = block_on_worker(async move {
+        let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let state = identity_wallet
+            .fee_share_transfer_with_external_signer(
+                sender_id,
+                contract_id,
+                recipient_id,
+                shares,
+                signer,
+            )
+            .await?;
+        Ok::<_, PlatformWalletError>(fee_share_transfer_json(&state))
     });
-    let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
@@ -316,7 +348,10 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_offer(
                 wallet_handle,
                 seller_identity_id,
                 contract_id,
-                Some((shares, price_per_share)),
+                OfferAction::Set {
+                    shares,
+                    price_per_share,
+                },
                 signer_handle,
                 out_json,
             )
@@ -364,7 +399,7 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_withdraw_offer(
                 wallet_handle,
                 seller_identity_id,
                 contract_id,
-                None,
+                OfferAction::Withdraw,
                 signer_handle,
                 out_json,
             )
@@ -372,11 +407,12 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_withdraw_offer(
     )
 }
 
-/// The body of [`platform_wallet_contract_fee_share_offer`] (`offer` is the
-/// shares and the price of one) and of
-/// [`platform_wallet_contract_fee_share_withdraw_offer`] (`offer` is `None`),
-/// run inside their panic guards. Which wallet operation runs follows from
-/// which export was called, never from a value.
+/// The body of [`platform_wallet_contract_fee_share_offer`]
+/// ([`OfferAction::Set`]) and of
+/// [`platform_wallet_contract_fee_share_withdraw_offer`]
+/// ([`OfferAction::Withdraw`]), run inside their panic guards. Which wallet
+/// operation runs follows from the action the export names, never from a
+/// number.
 ///
 /// # Safety
 /// As [`platform_wallet_contract_fee_share_offer`].
@@ -384,7 +420,7 @@ unsafe fn fee_share_offer_inner(
     wallet_handle: Handle,
     seller_identity_id: *const u8,
     contract_id: *const u8,
-    offer: Option<(u32, u64)>,
+    action: OfferAction,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
@@ -397,37 +433,38 @@ unsafe fn fee_share_offer_inner(
     let seller_id = unwrap_result_or_return!(read_identifier(seller_identity_id));
     let contract_id = unwrap_result_or_return!(read_identifier(contract_id));
     let signer_addr = signer_handle as usize;
+    unwrap_result_or_return!(not_on_runtime(match action {
+        OfferAction::Set { .. } => "fee share offer",
+        OfferAction::Withdraw => "fee share offer withdrawal",
+    }));
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let state = match offer {
-                Some((shares, price_per_share)) => {
-                    identity_wallet
-                        .fee_share_offer_with_external_signer(
-                            seller_id,
-                            contract_id,
-                            shares,
-                            price_per_share,
-                            signer,
-                        )
-                        .await?
-                }
-                None => {
-                    identity_wallet
-                        .fee_share_withdraw_offer_with_external_signer(
-                            seller_id,
-                            contract_id,
-                            signer,
-                        )
-                        .await?
-                }
-            };
-            Ok::<_, PlatformWalletError>(fee_share_offer_json(&state))
-        })
+    let found = identity_wallet_of(wallet_handle);
+    let identity_wallet = unwrap_option_or_return!(found);
+    let result = block_on_worker(async move {
+        let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let state = match action {
+            OfferAction::Set {
+                shares,
+                price_per_share,
+            } => {
+                identity_wallet
+                    .fee_share_offer_with_external_signer(
+                        seller_id,
+                        contract_id,
+                        shares,
+                        price_per_share,
+                        signer,
+                    )
+                    .await?
+            }
+            OfferAction::Withdraw => {
+                identity_wallet
+                    .fee_share_withdraw_offer_with_external_signer(seller_id, contract_id, signer)
+                    .await?
+            }
+        };
+        Ok::<_, PlatformWalletError>(fee_share_offer_json(&state))
     });
-    let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
@@ -464,8 +501,9 @@ unsafe fn fee_share_offer_inner(
 /// (41130), an offer of fewer shares (41131), a price above the total agreed
 /// (41132) and a balance that does not cover the price (40210). A failure
 /// after the purchase was signed leaves it open whether the buyer paid: the
-/// result's `payment_delivery` says so, and the host reads the buyer's
-/// holding again before it sends another.
+/// result's `payment_delivery` says so, and the host sends no second
+/// purchase by itself. The buyer's holding and balance read again show the
+/// state they are in, not whether this purchase executed.
 ///
 /// # Safety
 /// - `buyer_identity_id`, `contract_id` and `seller_identity_id` must each
@@ -533,25 +571,24 @@ unsafe fn fee_share_purchase_inner(
     let contract_id = unwrap_result_or_return!(read_identifier(contract_id));
     let seller_id = unwrap_result_or_return!(read_identifier(seller_identity_id));
     let signer_addr = signer_handle as usize;
+    unwrap_result_or_return!(not_on_runtime("fee share purchase"));
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let state = identity_wallet
-                .fee_share_purchase_with_external_signer(
-                    buyer_id,
-                    contract_id,
-                    seller_id,
-                    shares,
-                    total_agreed_price,
-                    signer,
-                )
-                .await?;
-            Ok::<_, PlatformWalletError>(fee_share_purchase_json(&state))
-        })
+    let found = identity_wallet_of(wallet_handle);
+    let identity_wallet = unwrap_option_or_return!(found);
+    let result = block_on_worker(async move {
+        let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let state = identity_wallet
+            .fee_share_purchase_with_external_signer(
+                buyer_id,
+                contract_id,
+                seller_id,
+                shares,
+                total_agreed_price,
+                signer,
+            )
+            .await?;
+        Ok::<_, PlatformWalletError>(fee_share_purchase_json(&state))
     });
-    let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
@@ -800,6 +837,77 @@ mod tests {
                 assert!(out.is_null());
             }
         }
+    }
+
+    /// A write called from inside a Tokio runtime, as from a wallet callback, is refused
+    /// before the wallet is asked, and the refusal says nothing was sent. Without the check
+    /// the call would panic when it blocks, and a panic is classed as maybe sent.
+    #[test]
+    fn should_refuse_a_write_from_inside_a_runtime_as_not_sent() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let _inside = runtime.enter();
+        let id = [0u8; 32];
+        let id = id.as_ptr();
+        let signer = ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        // A stale, non-null value each call must overwrite; never read.
+        let stale = || ptr::NonNull::<c_char>::dangling().as_ptr();
+        let (mut a, mut b, mut c, mut d) = (stale(), stale(), stale(), stale());
+        let results = unsafe {
+            [
+                platform_wallet_contract_fee_share_transfer(0, id, id, id, 1, signer, &mut a),
+                platform_wallet_contract_fee_share_offer(0, id, id, 1, 1, signer, &mut b),
+                platform_wallet_contract_fee_share_withdraw_offer(0, id, id, signer, &mut c),
+                platform_wallet_contract_fee_share_purchase(0, id, id, id, 1, 1, signer, &mut d),
+            ]
+        };
+        for result in results {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(!result.retryable);
+        }
+        for out in [a, b, c, d] {
+            assert!(out.is_null());
+        }
+    }
+
+    /// The two exports of an offer name their action: no number selects the operation.
+    #[test]
+    fn should_name_the_offer_action_each_export_asks_for() {
+        assert_ne!(
+            OfferAction::Set {
+                shares: 0,
+                price_per_share: 0
+            },
+            OfferAction::Withdraw
+        );
+    }
+
+    /// A holding and an offer a write proves are written by the reads' own writers.
+    #[test]
+    fn should_write_a_holding_and_an_offer_as_the_reads_write_them() {
+        let held = holding(7);
+        let offer = ContractFeeShareOffer {
+            shares: 3,
+            price_per_share: u64::MAX,
+        };
+        assert_eq!(
+            holding_json(Some(&held)),
+            contract_fee_share_holding_json(&held)
+        );
+        assert_eq!(
+            offer_json(Some(&offer)),
+            contract_fee_share_offer_json(&offer)
+        );
+        assert_eq!(holding_json(None), JsonValue::Null);
+        assert_eq!(offer_json(None), JsonValue::Null);
     }
 
     /// Platform refuses a purchase whose shares cost more than the buyer agreed to; the host
