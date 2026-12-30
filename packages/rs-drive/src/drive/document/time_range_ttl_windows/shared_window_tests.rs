@@ -30,6 +30,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const START: u64 = 1_000_000_000;
 
+// Windows and lifetimes of the documents with tags, in seconds. Short windows expire before the
+// documents in them do, long ones after.
+const WINDOW_RANGE: u32 = 2;
+const SHORT_WINDOWS: u32 = 2;
+const DOCUMENTS: u32 = 3_600;
+const LONG_WINDOWS: u32 = 604_800;
+/// Seconds after `START` at which blocks end: after the short windows have expired, after the
+/// documents have, and after the long windows have.
+const BLOCK_ENDS: [u32; 3] = [100, DOCUMENTS + 400, LONG_WINDOWS + 95_200];
+
 fn block_at(time_ms: u64) -> BlockInfo {
     BlockInfo {
         time_ms,
@@ -147,27 +157,22 @@ fn insert_at(
     time_ms: u64,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
-) -> FeeResult {
-    drive
-        .add_document_for_contract(
-            DocumentAndContractInfo {
-                owned_document_info: OwnedDocumentInfo {
-                    document_info: DocumentRefInfo((
-                        document,
-                        StorageFlags::optional_default_as_cow(),
-                    )),
-                    owner_id: None,
-                },
-                contract,
-                document_type: document_type_of(contract),
+) -> Result<FeeResult, Error> {
+    drive.add_document_for_contract(
+        DocumentAndContractInfo {
+            owned_document_info: OwnedDocumentInfo {
+                document_info: DocumentRefInfo((document, StorageFlags::optional_default_as_cow())),
+                owner_id: None,
             },
-            false,
-            block_at(time_ms),
-            true,
-            transaction,
-            platform_version,
-        )
-        .expect("the document is inserted")
+            contract,
+            document_type: document_type_of(contract),
+        },
+        false,
+        block_at(time_ms),
+        true,
+        transaction,
+        platform_version,
+    )
 }
 
 fn delete_at(
@@ -177,18 +182,16 @@ fn delete_at(
     time_ms: u64,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
-) -> FeeResult {
-    drive
-        .delete_document_for_contract(
-            id,
-            contract,
-            "post",
-            block_at(time_ms),
-            true,
-            transaction,
-            platform_version,
-        )
-        .expect("the document is deleted")
+) -> Result<FeeResult, Error> {
+    drive.delete_document_for_contract(
+        id,
+        contract,
+        "post",
+        block_at(time_ms),
+        true,
+        transaction,
+        platform_version,
+    )
 }
 
 fn drive_with(contract: &DataContract, platform_version: &PlatformVersion) -> Drive {
@@ -412,25 +415,13 @@ fn write(
     platform_version: &PlatformVersion,
 ) -> Result<FeeResult, Error> {
     match write {
-        Write::Create(document) => Ok(insert_at(
-            drive,
-            contract,
-            document,
-            time_ms,
-            None,
-            platform_version,
-        )),
+        Write::Create(document) => {
+            insert_at(drive, contract, document, time_ms, None, platform_version)
+        }
         Write::Change { document, .. } => {
             change_document(drive, contract, document, time_ms, None, platform_version)
         }
-        Write::Delete(id) => Ok(delete_at(
-            drive,
-            contract,
-            *id,
-            time_ms,
-            None,
-            platform_version,
-        )),
+        Write::Delete(id) => delete_at(drive, contract, *id, time_ms, None, platform_version),
     }
 }
 
@@ -519,7 +510,8 @@ fn should_change_a_document_whose_indexes_share_a_window_as_if_created_afresh() 
             START,
             None,
             platform_version,
-        );
+        )
+        .expect("the document is inserted");
         let now = START + 1_000;
         change_document(
             &drive,
@@ -539,7 +531,8 @@ fn should_change_a_document_whose_indexes_share_a_window_as_if_created_afresh() 
             now,
             None,
             platform_version,
-        );
+        )
+        .expect("the document is inserted");
         assert_eq!(
             indexed(&drive, &contract, None, platform_version),
             indexed(&afresh, &contract, None, platform_version),
@@ -563,7 +556,8 @@ fn should_fail_or_leave_an_empty_tree_at_protocol_versions_14_and_15() {
                 START,
                 None,
                 platform_version,
-            );
+            )
+            .expect("the document is inserted");
             let root_before = root_hash(&drive, None, platform_version);
             let now = START + 1_000;
             let outcome = change_document(
@@ -587,7 +581,8 @@ fn should_fail_or_leave_an_empty_tree_at_protocol_versions_14_and_15() {
                 now,
                 None,
                 platform_version,
-            );
+            )
+            .expect("the document is inserted");
             let changed = indexed(&drive, &contract, None, platform_version);
             let created = indexed(&afresh, &contract, None, platform_version);
             assert!(changed.is_superset(&created), "{name}");
@@ -667,7 +662,8 @@ fn should_change_documents_of_random_types_as_if_created_afresh() {
 
         let afresh = drive_with(&contract, platform_version);
         for document in &documents {
-            insert_at(&afresh, &contract, document, now, None, platform_version);
+            insert_at(&afresh, &contract, document, now, None, platform_version)
+                .expect("the document is inserted");
         }
         let (changed, created) = (
             indexed(&drive, &contract, None, platform_version),
@@ -687,7 +683,8 @@ fn should_change_documents_of_random_types_as_if_created_afresh() {
                 now,
                 None,
                 platform_version,
-            );
+            )
+            .expect("the document is deleted");
         }
         // Only the trees the contract created are left, one for each first property
         let left = indexed(&drive, &contract, None, platform_version);
@@ -763,7 +760,7 @@ fn tagged_contract(
         platform_value!({
             "name": name,
             "properties": properties,
-            "timeRange": {"on": "$updatedAt", "range": 2, "step": 1, "ttl": windows_live},
+            "timeRange": {"on": "$updatedAt", "range": WINDOW_RANGE, "step": 1, "ttl": windows_live},
         })
     };
     let set = |schema: &mut Value, key: &str, value: Value| {
@@ -864,6 +861,14 @@ fn trees_in_windows(elements: &BTreeSet<(Vec<Vec<u8>>, String)>) -> usize {
         .count()
 }
 
+/// The entries among `elements`, without the trees they are in.
+fn entries(elements: &BTreeSet<(Vec<Vec<u8>>, String)>) -> BTreeSet<&(Vec<Vec<u8>>, String)> {
+    elements
+        .iter()
+        .filter(|(_, element)| !element.starts_with("tree"))
+        .collect()
+}
+
 /// What the replacement of a document does with the operations of each index built apart.
 #[derive(PartialEq)]
 enum Apart {
@@ -875,8 +880,10 @@ enum Apart {
 /// Replaces `before` with `after` at `now`, beside `neighbour`. Checks that this leaves the
 /// indexes as if `after` were created then, that it is estimated high enough, and that nothing
 /// is left in the indexes once windows and documents have expired. Where all its windows are
-/// new, it also prepays what the creation does.
+/// new, it also prepays what the creation does. A failure names the `case`.
+#[allow(clippy::too_many_arguments)]
 fn replace_as_if_created_afresh(
+    case: &str,
     drive: &Drive,
     contract: &DataContract,
     neighbour: Option<&Document>,
@@ -892,7 +899,7 @@ fn replace_as_if_created_afresh(
         .values()
         .find_map(|level| level.time_range()?.ttl_seconds)
         .expect("the windows expire");
-    let expiring = document_type.documents_ttl_seconds().is_some();
+    let documents_live = document_type.documents_ttl_seconds().map(u64::from);
     let info = || DocumentAndContractInfo {
         owned_document_info: OwnedDocumentInfo {
             document_info: DocumentRefInfo((after, StorageFlags::optional_default_as_cow())),
@@ -909,7 +916,8 @@ fn replace_as_if_created_afresh(
             time_ms,
             transaction,
             platform_version,
-        );
+        )
+        .expect("the document is inserted");
     };
     let changed = drive.grove.start_transaction();
     let changed_apart = drive.grove.start_transaction();
@@ -922,9 +930,9 @@ fn replace_as_if_created_afresh(
     insert(before, START, Some(&changed));
     insert(before, START, Some(&changed_apart));
 
-    // The windows of two seconds that `now` is in are all new, and so is every tree in them. An
-    // expiring document prepays its own deletion too, which a change of it does not do again
-    if now >= START + 2_000 && !expiring {
+    // The windows that `now` is in are all new, and so is every tree in them. An expiring
+    // document prepays its own deletion too, which a change of it does not do again
+    if now >= START + u64::from(WINDOW_RANGE) * 1_000 && documents_live.is_none() {
         let by_change = drive
             .update_document_for_contract_operations(
                 info(),
@@ -946,7 +954,7 @@ fn replace_as_if_created_afresh(
                 platform_version,
             )
             .expect("the operations are built");
-        assert_eq!(prepaid(by_change), prepaid(by_creation));
+        assert_eq!(prepaid(by_change), prepaid(by_creation), "{case}");
     }
     insert(after, now, Some(&created));
     let afresh = indexed(drive, contract, Some(&created), platform_version);
@@ -957,7 +965,8 @@ fn replace_as_if_created_afresh(
             Err(_) => Apart::Fails,
             Ok(_) => {
                 let left = indexed(drive, contract, Some(&changed_apart), &apart);
-                assert!(left.is_superset(&afresh));
+                assert!(left.is_superset(&afresh), "{case}");
+                assert_eq!(entries(&left), entries(&afresh), "{case}");
                 if left == afresh {
                     Apart::IsTheSame
                 } else {
@@ -979,57 +988,67 @@ fn replace_as_if_created_afresh(
                 Some(&changed),
                 platform_version,
             )
-            .expect("the document is replaced")
+            .unwrap_or_else(|error| panic!("{case}: the document is not replaced: {error}"))
     };
     let (estimated, paid) = (replace(false), replace(true));
     assert!(
         estimated.processing_fee >= paid.processing_fee
             && estimated.storage_fee >= paid.storage_fee,
-        "{estimated:?} for {paid:?}"
+        "{case}: {estimated:?} for {paid:?}"
     );
     assert_eq!(
         indexed(drive, contract, Some(&changed), platform_version),
-        afresh
+        afresh,
+        "{case}"
     );
 
     let mut removed = (0, 0);
-    for later in [100_000, 4_000_000, 700_000_000] {
-        let end = |transaction| end_block(drive, START + later, transaction, platform_version);
+    for later in BLOCK_ENDS {
+        let time_ms = START + u64::from(later) * 1_000;
+        let end = |transaction| end_block(drive, time_ms, transaction, platform_version);
         let (documents, windows) = end(Some(&changed));
         let (documents_afresh, windows_afresh) = end(Some(&created));
-        assert_eq!(documents, documents_afresh);
-        assert_eq!(windows.dropped_trees, windows_afresh.dropped_trees);
-        assert_eq!(windows.orphaned_entries, 0);
+        assert_eq!(documents, documents_afresh, "{case}");
+        assert_eq!(
+            windows.dropped_trees, windows_afresh.dropped_trees,
+            "{case}"
+        );
+        assert_eq!(windows.orphaned_entries, 0, "{case}");
         removed.0 += usize::from(documents);
         removed.1 += windows.dropped_trees as usize;
     }
-    let documents = if expiring {
+    let documents = if documents_live.is_some() {
         1 + usize::from(neighbour.is_some())
     } else {
         0
     };
     // Windows that outlive the documents go with their last entry
-    let trees = if windows_live == 2 {
-        trees_in_windows(&afresh)
-    } else {
+    let trees = if documents_live.is_some_and(|documents_live| windows_live > documents_live) {
         0
+    } else {
+        trees_in_windows(&afresh)
     };
-    assert_eq!(removed, (documents, trees));
+    assert_eq!(removed, (documents, trees), "{case}");
     let left = indexed(drive, contract, Some(&changed), platform_version);
-    assert!(left.iter().all(|(path, _)| path.len() == 5), "{left:?}");
+    assert!(
+        left.iter().all(|(path, _)| path.len() == 5),
+        "{case}: {left:?}"
+    );
     let (_, windows) = end_block(drive, u64::MAX / 2, Some(&changed), platform_version);
-    assert_eq!(windows, DrainedTimeRangeWindows::default());
+    assert_eq!(windows, DrainedTimeRangeWindows::default(), "{case}");
     done_apart
 }
 
 /// Replacements that add, remove, reorder, repeat, exchange and keep tags, or drop all of them,
 /// in the same windows, in windows of which one is shared, and in others.
 fn replace_tags_as_if_created_afresh(contract: &DataContract, platform_version: &PlatformVersion) {
-    let tags: [(&[&str], &[&str]); 10] = [
+    let tags: [(&[&str], &[&str]); 12] = [
         (&["a", "b"], &["a", "b", "c"]),
         (&["a", "b", "c"], &["b"]),
         (&["a", "b"], &["b", "a"]),
         (&["a", "b"], &["a", "a", "b"]),
+        (&["a", "a", "b"], &["a", "b"]),
+        (&["a", "a", "b"], &["c"]),
         (&["a", "b"], &["a", "b"]),
         (&["a", "b"], &["b", "c"]),
         (&["a", "b"], &["c", "d"]),
@@ -1058,7 +1077,7 @@ fn replace_tags_as_if_created_afresh(contract: &DataContract, platform_version: 
     for (tags_before, tags_after) in tags {
         for (note_before, note_after, has_neighbour) in notes {
             for (group_after, later) in moves {
-                println!(
+                let case = format!(
                     "{tags_before:?} {note_before:?} to {tags_after:?} {note_after:?} in \
                      {group_after} after {later} ms, neighbour: {has_neighbour}"
                 );
@@ -1067,6 +1086,7 @@ fn replace_tags_as_if_created_afresh(contract: &DataContract, platform_version: 
                 after.set_revision(Some(2));
                 after.set_updated_at(Some(START + later));
                 match replace_as_if_created_afresh(
+                    &case,
                     &drive,
                     contract,
                     has_neighbour.then_some(&neighbour),
@@ -1092,35 +1112,29 @@ fn replace_tags_as_if_created_afresh(contract: &DataContract, platform_version: 
 #[test]
 fn should_replace_tags_right_below_shared_windows() {
     let platform_version = PlatformVersion::latest();
-    let contract = tagged_contract(true, 3, 2, None, platform_version);
+    let contract = tagged_contract(true, 3, SHORT_WINDOWS, None, platform_version);
     replace_tags_as_if_created_afresh(&contract, platform_version);
 }
 
 #[test]
 fn should_replace_tags_below_a_group_in_shared_windows() {
     let platform_version = PlatformVersion::latest();
-    let contract = tagged_contract(false, 3, 2, None, platform_version);
+    let contract = tagged_contract(false, 3, SHORT_WINDOWS, None, platform_version);
     replace_tags_as_if_created_afresh(&contract, platform_version);
 }
 
 #[test]
 fn should_replace_tags_of_an_expiring_document_that_outlives_its_windows() {
     let platform_version = PlatformVersion::latest();
-    let contract = tagged_contract(true, 2, 2, Some(3_600), platform_version);
+    let contract = tagged_contract(true, 2, SHORT_WINDOWS, Some(DOCUMENTS), platform_version);
     replace_tags_as_if_created_afresh(&contract, platform_version);
 }
 
 #[test]
 fn should_replace_tags_of_an_expiring_document_whose_windows_outlive_it() {
     let platform_version = PlatformVersion::latest();
-    let contract = tagged_contract(false, 2, 604_800, Some(3_600), platform_version);
+    let contract = tagged_contract(false, 2, LONG_WINDOWS, Some(DOCUMENTS), platform_version);
     replace_tags_as_if_created_afresh(&contract, platform_version);
-}
-
-/// The entries among `elements`, without the trees they are in.
-fn entries(mut elements: BTreeSet<(Vec<Vec<u8>>, String)>) -> BTreeSet<(Vec<Vec<u8>>, String)> {
-    elements.retain(|(_, element)| !element.starts_with("tree"));
-    elements
 }
 
 /// A document replaced at protocol version 15 is replaced, deleted and created again at the
@@ -1142,16 +1156,24 @@ fn should_go_on_with_windows_written_at_protocol_version_15() {
         for tags_at_15 in tags {
             for tags_after in tags {
                 for later in [0, 1_000, 10_000] {
-                    println!("{tags_first} {index_count}: {tags_at_15:?} {tags_after:?} {later}");
+                    let case = format!(
+                        "{index_count} indexes, tags first: {tags_first}, {tags_at_15:?} to \
+                         {tags_after:?} after {later} ms"
+                    );
                     let now = START + later;
                     let transaction = drive.grove.start_transaction();
                     let transaction = Some(&transaction);
                     let created = tagged_post(1, "one", Some("n"), &["a", "b"]);
                     let mut replaced = tagged_post(1, "two", Some("n"), tags_at_15);
                     replaced.set_revision(Some(2));
-                    insert_at(&drive, &contract, &created, START, transaction, before);
+                    insert_at(&drive, &contract, &created, START, transaction, before)
+                        .unwrap_or_else(|error| {
+                            panic!("{case}: the document is not inserted: {error}")
+                        });
                     change_document(&drive, &contract, &replaced, START, transaction, before)
-                        .expect("the document is replaced at protocol version 15");
+                        .unwrap_or_else(|error| {
+                            panic!("{case}: the document is not replaced at 15: {error}")
+                        });
 
                     let created_afresh = |document: &Document| {
                         let afresh = drive.grove.start_transaction();
@@ -1162,14 +1184,20 @@ fn should_go_on_with_windows_written_at_protocol_version_15() {
                             now,
                             Some(&afresh),
                             platform_version,
-                        );
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!("{case}: the document is not inserted: {error}")
+                        });
                         indexed(&drive, &contract, Some(&afresh), platform_version)
                     };
-                    let entries_of = |document: &Document| entries(created_afresh(document));
+                    let indexed_now = || indexed(&drive, &contract, transaction, platform_version);
                     let indexed_at_15 = indexed(&drive, &contract, transaction, before);
-                    left_trees += u32::from(indexed_at_15 != created_afresh(&replaced));
-                    let entries_now =
-                        || entries(indexed(&drive, &contract, transaction, platform_version));
+                    let afresh = created_afresh(&replaced);
+                    assert_eq!(entries(&indexed_at_15), entries(&afresh), "{case}");
+                    left_trees += indexed_at_15
+                        .iter()
+                        .filter(|(path, _)| !afresh.iter().any(|(afresh, _)| afresh == path))
+                        .count();
                     let mut after = tagged_post(1, "one", Some("n"), tags_after);
                     after.set_revision(Some(3));
                     after.set_updated_at(Some(now));
@@ -1181,8 +1209,14 @@ fn should_go_on_with_windows_written_at_protocol_version_15() {
                         transaction,
                         platform_version,
                     )
-                    .expect("the document is replaced");
-                    assert_eq!(entries_now(), entries_of(&after));
+                    .unwrap_or_else(|error| {
+                        panic!("{case}: the document is not replaced: {error}")
+                    });
+                    assert_eq!(
+                        entries(&indexed_now()),
+                        entries(&created_afresh(&after)),
+                        "{case}"
+                    );
 
                     delete_at(
                         &drive,
@@ -1191,8 +1225,9 @@ fn should_go_on_with_windows_written_at_protocol_version_15() {
                         now,
                         transaction,
                         platform_version,
-                    );
-                    assert!(entries_now().is_empty());
+                    )
+                    .unwrap_or_else(|error| panic!("{case}: the document is not deleted: {error}"));
+                    assert!(entries(&indexed_now()).is_empty(), "{case}");
 
                     after.set_revision(Some(1));
                     after.set_created_at(Some(now));
@@ -1203,8 +1238,15 @@ fn should_go_on_with_windows_written_at_protocol_version_15() {
                         now,
                         transaction,
                         platform_version,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("{case}: the document is not inserted: {error}")
+                    });
+                    assert_eq!(
+                        entries(&indexed_now()),
+                        entries(&created_afresh(&after)),
+                        "{case}"
                     );
-                    assert_eq!(entries_now(), entries_of(&after));
 
                     end_block(&drive, START + 2_000_000, transaction, platform_version);
                     let next_at = START + 3_000_000;
@@ -1217,10 +1259,16 @@ fn should_go_on_with_windows_written_at_protocol_version_15() {
                         next_at,
                         transaction,
                         platform_version,
-                    );
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("{case}: the document is not inserted: {error}")
+                    });
                     end_block(&drive, START + 5_000_000, transaction, platform_version);
-                    let left = indexed(&drive, &contract, transaction, platform_version);
-                    assert!(left.iter().all(|(path, _)| path.len() == 5), "{left:?}");
+                    let left = indexed_now();
+                    assert!(
+                        left.iter().all(|(path, _)| path.len() == 5),
+                        "{case}: {left:?}"
+                    );
                 }
             }
         }
