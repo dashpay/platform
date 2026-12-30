@@ -1937,6 +1937,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
     description: JString,
     config_json: JString,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner_identity_id, "ownerIdentityId") else {
@@ -1985,8 +1986,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
         };
 
         let mut out_contract_id = [0u8; 32];
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_create_data_contract_with_signer(
+            platform_wallet_ffi::platform_wallet_create_data_contract_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 documents_c.as_ptr(),
@@ -1997,13 +2002,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
                 opt_ptr(&config),
                 signer_handle as *mut SignerHandle,
                 out_contract_id.as_mut_ptr(),
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
 
-        paid_byte_array(env, &out_contract_id)
+        let contract_id = paid_byte_array(env, &out_contract_id);
+        evidence.deliver(env, &wait_result_out);
+        contract_id
     })
 }
 
@@ -2040,6 +2048,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
     config_json: JString,
     expected_current_version: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner_identity_id, "ownerIdentityId") else {
@@ -2096,8 +2105,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
         };
 
         let mut out_contract_id = [0u8; 32];
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_update_data_contract_with_signer(
+            platform_wallet_ffi::platform_wallet_update_data_contract_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 contract.as_ptr(),
@@ -2110,13 +2123,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
                 expected_current_version,
                 signer_handle as *mut SignerHandle,
                 out_contract_id.as_mut_ptr(),
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
 
-        paid_byte_array(env, &out_contract_id)
+        let contract_id = paid_byte_array(env, &out_contract_id);
+        evidence.deliver(env, &wait_result_out);
+        contract_id
     })
 }
 

@@ -6,7 +6,8 @@ import org.junit.Test
 
 /**
  * Source-scanning guard: every typed-destination method that moves funds,
- * every identity credit write that hands out the evidence of its waits and
+ * every wallet write that hands out the evidence of its waits (identity
+ * credits, tokens, documents, data contracts and the contract fee claim) and
  * its `...WithWaitResult` twin, and `Dashpay.sendPayment`, runs its blocking
  * JNI call through
  * `opReturningCompletedResult`, so a transfer, funding or payment that
@@ -31,7 +32,8 @@ class TypedPaymentCompletedResultLintTest {
         for ((path, names) in TYPED_PAYMENTS) {
             val src = File(root, path).readText()
             for (name in names) {
-                val header = Regex("""suspend fun $name\(""").find(src)
+                // A member, or an extension with its receiver (`Tokens.setPriceTiers`).
+                val header = Regex("""suspend fun (?:\w+\.)?$name\(""").find(src)
                 if (header == null) {
                     violations += "$path: suspend fun $name not found"
                     continue
@@ -112,6 +114,60 @@ class TypedPaymentCompletedResultLintTest {
                 "resumeWithExistingAssetLockWithWaitResult",
                 "reclaimInvitationAsNewIdentity",
                 "reclaimInvitationAsNewIdentityWithWaitResult",
+            ),
+            "tokens/Tokens.kt" to listOf(
+                "mint",
+                "mintWithWaitResult",
+                "burn",
+                "burnWithWaitResult",
+                "transfer",
+                "transferWithWaitResult",
+                "freeze",
+                "freezeWithWaitResult",
+                "unfreeze",
+                "unfreezeWithWaitResult",
+                "destroyFrozenFunds",
+                "destroyFrozenFundsWithWaitResult",
+                "pause",
+                "pauseWithWaitResult",
+                "resume",
+                "resumeWithWaitResult",
+                "setPrice",
+                "setPriceWithWaitResult",
+                "purchase",
+                "purchaseWithWaitResult",
+                "claim",
+                "claimWithWaitResult",
+                "updateConfigTagged",
+                "updateConfigTaggedWithWaitResult",
+            ),
+            "tokens/TokenPriceTiers.kt" to listOf("setPriceTiers", "setPriceTiersWithWaitResult"),
+            "documents/DocumentTransactions.kt" to listOf(
+                "purchase",
+                "purchaseWithWaitResult",
+                "setPrice",
+                "setPriceWithWaitResult",
+                "create",
+                "createWithWaitResult",
+                "replace",
+                "replaceWithWaitResult",
+                "delete",
+                "deleteWithWaitResult",
+                "eraseAndObserve",
+                "eraseAndObserveWithWaitResult",
+                "transfer",
+                "transferWithWaitResult",
+                "deleteByValues",
+            ),
+            "identity/DataContracts.kt" to listOf(
+                "create",
+                "createWithWaitResult",
+                "update",
+                "updateWithWaitResult",
+            ),
+            "wallet/ManagedPlatformWalletContractFeeClaims.kt" to listOf(
+                "claimContractFees",
+                "claimContractFeesWithWaitResult",
             ),
             "wallet/ManagedPlatformWallet.kt" to listOf(
                 "fundFromAssetLockToDestinations",
