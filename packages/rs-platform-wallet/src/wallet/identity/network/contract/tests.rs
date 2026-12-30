@@ -1947,6 +1947,154 @@ async fn should_accept_fee_shares_resent_unchanged_in_an_update_config() {
     );
 }
 
+/// A wallet whose SDK is seeded at the latest protocol version and enforces the protocol
+/// gate as a network SDK does, on a network a verified answer shows at `network_at`. It
+/// answers the fetch of `stored` when given one, and the owner's nonces.
+async fn wallet_ahead_of_a_network_at(
+    network_at: u32,
+    owner: Identifier,
+    stored: Option<&DataContract>,
+) -> (Arc<PlatformWallet>, MismatchedStoredKeys) {
+    use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
+
+    let mut sdk = fixtures::latest_sdk().with_protocol_gate_enforced();
+    sdk.mock_verified_protocol_version(network_at).unwrap();
+    sdk.mock()
+        .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+        .await
+        .expect("expects the nonce read");
+    if let Some(stored) = stored {
+        sdk.mock()
+            .expect_fetch(stored.id(), Some(stored.clone()))
+            .await
+            .expect("expects the contract fetch");
+        sdk.mock()
+            .expect_fetch((owner, stored.id()), Some(IdentityContractNonceFetcher(3)))
+            .await
+            .expect("expects the contract nonce read");
+    }
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    (wallet, MismatchedStoredKeys::holding_every_key())
+}
+
+fn refused_as_not_active_at_16(error: &PlatformWalletError) -> bool {
+    let not_active = |error: &PlatformWalletError| {
+        matches!(
+            error,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                required: 16,
+                network: 15,
+                ..
+            })
+        )
+    };
+    not_active(error)
+        || matches!(error, PlatformWalletError::RefusedBeforeDispatch { source }
+            if not_active(source))
+}
+
+/// An SDK seeded or pinned at protocol version 16 builds a contract that declares fee shares
+/// whatever the network runs: its own tables admit it. Nodes take the declaration from
+/// protocol version 16, so the wallet shows the network runs it before the contract is
+/// signed. On a network a verified answer shows at 15 the create is refused with the
+/// structured activation error, unsent, and the signer is never asked. A contract without
+/// fee shares is signed there as before, and the declaration is signed once the network runs
+/// protocol version 16.
+#[tokio::test]
+async fn should_not_sign_a_declaration_of_fee_shares_for_a_network_before_protocol_version_16() {
+    use crate::error::PaymentDelivery;
+
+    let owner = Identifier::default();
+    let create = |wallet: Arc<PlatformWallet>,
+                  signer: MismatchedStoredKeys,
+                  config: Option<String>| async move {
+        let result = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                MEMBER_DOCUMENT_SCHEMAS,
+                None,
+                None,
+                None,
+                None,
+                config.as_deref(),
+                &signer,
+            )
+            .await;
+        (result, signer)
+    };
+
+    let (wallet, signer) = wallet_ahead_of_a_network_at(15, owner, None).await;
+    let (result, signer) = create(wallet, signer, Some(config_declaring_fee_shares())).await;
+    let error = result.expect_err("expected the declaration to be refused");
+    assert!(refused_as_not_active_at_16(&error), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(signer.asked().is_empty(), "{error:?}");
+
+    // The same network takes a contract that declares none: it is signed and sent.
+    let (wallet, signer) = wallet_ahead_of_a_network_at(15, owner, None).await;
+    let (result, signer) = create(wallet, signer, None).await;
+    let error = result.expect_err("the mock answers no broadcast");
+    assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+
+    // Once the network runs protocol version 16 the declaration is signed and sent.
+    let (wallet, signer) =
+        wallet_ahead_of_a_network_at(dpp::version::LATEST_VERSION, owner, None).await;
+    let (result, signer) = create(wallet, signer, Some(config_declaring_fee_shares())).await;
+    let error = result.expect_err("the mock answers no broadcast");
+    assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+}
+
+/// The same holds for an update that adds fee shares to a contract that has none: the
+/// network is shown to run protocol version 16 before a nonce is taken and the update is
+/// signed.
+#[tokio::test]
+async fn should_not_sign_an_update_adding_fee_shares_for_a_network_before_protocol_version_16() {
+    use crate::error::PaymentDelivery;
+
+    // A contract of the wallet's identity, without fee shares.
+    let platform_version = PlatformVersion::latest();
+    let stored = contract_with_config(
+        build_config_object(None, platform_version).unwrap(),
+        platform_version,
+    )
+    .unwrap();
+    assert!(stored.config().fee_shares().is_none());
+    let owner = stored.owner_id();
+    for (network_at, signed) in [(15, false), (dpp::version::LATEST_VERSION, true)] {
+        let (wallet, signer) = wallet_ahead_of_a_network_at(network_at, owner, Some(&stored)).await;
+        let error = wallet
+            .identity()
+            .update_data_contract_with_signer(
+                &owner,
+                &stored.id(),
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                Some(&config_declaring_fee_shares()),
+                None,
+                &signer,
+            )
+            .await
+            .expect_err("refused, or the mock answers no broadcast");
+        assert_eq!(
+            refused_as_not_active_at_16(&error),
+            !signed,
+            "network at {network_at}: {error:?}"
+        );
+        assert_eq!(
+            !signer.asked().is_empty(),
+            signed,
+            "network at {network_at}: {error:?}"
+        );
+        if !signed {
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
+    }
+}
+
 /// A declaration, once stored, is never changed or removed. dpp's update rule says so, and
 /// the wallet asks it before anything is signed, also for a contract without roles.
 #[tokio::test]

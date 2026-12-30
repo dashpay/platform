@@ -28,6 +28,7 @@ use std::collections::BTreeSet;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::fee_shares::fee_shares_requirement;
 use dash_sdk::platform::transition::put_contract::{
     ensure_private_document_entries_fit, PutContract, CONTRACT_CREATE_SIGNING_LEVELS,
     CONTRACT_UPDATE_SIGNING_LEVELS,
@@ -319,6 +320,17 @@ impl IdentityWallet {
                     }
                 }
             };
+            // The loop above asks the network only when this SDK's own version does not
+            // admit the contract. A declaration of fee shares is taken by nodes from protocol
+            // version 16 whatever version this SDK was seeded or pinned at, so the network
+            // is shown to run it before the contract is signed: nothing is asked when a
+            // verified answer has shown it already.
+            if declares.fee_shares {
+                self.core
+                    .sdk
+                    .ensure_protocol_requirement(fee_shares_requirement())
+                    .await?;
+            }
             Ok::<_, PlatformWalletError>((first_key, data_contract))
         }
         .await
@@ -465,6 +477,16 @@ impl IdentityWallet {
                     expected_current_version,
                 )
                 .await?;
+
+            // An update of a contract that declares fee shares, or adds them, is taken by
+            // nodes from protocol version 16: the network is shown to run it before a nonce
+            // is taken and the update is signed.
+            if updated.config().fee_shares().is_some() {
+                self.core
+                    .sdk
+                    .ensure_protocol_requirement(fee_shares_requirement())
+                    .await?;
+            }
 
             let new_identity_contract_nonce = self
                 .core

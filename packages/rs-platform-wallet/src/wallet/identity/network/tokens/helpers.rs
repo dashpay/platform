@@ -63,22 +63,17 @@ pub(super) fn check_token_signing_key(
 /// chosen key: [`check_token_signing_key`] asks it last, so a failure before that is the
 /// check's refusal (a key that expired since selection, say) and nothing was sent. Each token
 /// operation runs that check after its own preparation, right before the SDK call.
-pub(in crate::wallet::identity::network) struct KeyCheckWitness<'a, S> {
+pub(super) struct KeyCheckWitness<'a, S> {
     signer: &'a S,
     key_checked: AtomicBool,
 }
 
 impl<'a, S> KeyCheckWitness<'a, S> {
-    pub(in crate::wallet::identity::network) fn new(signer: &'a S) -> Self {
+    pub(super) fn new(signer: &'a S) -> Self {
         Self {
             signer,
             key_checked: AtomicBool::new(false),
         }
-    }
-
-    /// Whether the signer was asked about the key and confirmed it: nothing was sent before.
-    pub(in crate::wallet::identity::network) fn key_was_checked(&self) -> bool {
-        self.key_checked.load(Ordering::Relaxed)
     }
 
     pub(super) fn failure(

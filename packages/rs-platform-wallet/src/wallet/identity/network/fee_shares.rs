@@ -9,20 +9,25 @@
 //! contract's fee shares (`ContractBounds::check_fee_share_operation`). The signer's next
 //! nonce for the contract is taken by rs-sdk, which gives it back when the item is not signed.
 //!
-//! dpp's structure rules for the item are asked before anything else, so what they refuse is
-//! reported as not sent, with dpp's consensus error. Every other refusal before the item is
-//! sent is reported as not sent too. Once it is sent, a failure
-//! leaves the operation's result unknown, and it is reported as such: nothing here reads a
-//! balance to decide that a purchase did not happen. The balances a result proves are kept as
-//! the proof's block confirms them.
+//! The network is shown to run protocol version 16 first, which raises the version of an SDK
+//! that has not heard from the network yet: dpp refuses every fee share item as not active at
+//! an older one. Then dpp's structure rules for the item are asked, so what they refuse is
+//! reported as not sent, with dpp's consensus error.
+//!
+//! Every failure up to the signer returning a signature is reported as not sent: a refusal by
+//! the wallet, a contract that cannot be read, a nonce that cannot be fetched, a signer that
+//! does not sign. A transition nobody signed cannot have been sent. Once a signature was
+//! returned, a failure leaves the operation's result unknown, and it is reported as such:
+//! nothing here reads a balance to decide that a purchase did not happen. The balances a
+//! result proves are kept as the proof's block confirms them.
 
 use std::sync::Arc;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::fee_shares::{
-    ContractFeeShareOfferState, ContractFeeSharePurchaseState, ContractFeeShareTransferState,
-    FeeShareItemState, FeeSharePurchaseTransitionBuilder, FeeShareSetPriceTransitionBuilder,
-    FeeShareTransferTransitionBuilder, ShareTransition,
+    fee_shares_requirement, ContractFeeShareOfferState, ContractFeeSharePurchaseState,
+    ContractFeeShareTransferState, FeeShareItemState, FeeSharePurchaseTransitionBuilder,
+    FeeShareSetPriceTransitionBuilder, FeeShareTransferTransitionBuilder, ShareTransition,
 };
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dpp::fee::Credits;
@@ -33,11 +38,9 @@ use dpp::state_transition::batch_transition::batched_transition::share_transitio
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 
 use super::key_selection::{
-    check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-    WALLET_SIGNING_KEY_TYPES,
+    check_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
-use super::signing_key::SigningAttempts;
-use super::tokens::KeyCheckWitness;
+use super::signing_key::{usable_signing_key_of_purposes, SigningAttempts};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::wallet::identity::network::IdentityWallet;
@@ -67,20 +70,6 @@ fn check_fee_share_signing_key(
         &PLATFORM_SIGNING_KEY_TYPES,
         SigningScope::FeeShares { contract_id },
     )
-}
-
-/// What an operation's failure is reported as: not sent while the signer was not yet asked
-/// about the key, and otherwise as the SDK gave it, which leaves a sent item's result open.
-fn fee_share_failure<S>(
-    witness: &KeyCheckWitness<'_, S>,
-    error: dash_sdk::Error,
-) -> PlatformWalletError {
-    let error = preserve_signer_key_unavailable_or(error, PlatformWalletError::Sdk);
-    if witness.key_was_checked() {
-        error
-    } else {
-        error.before_dispatch()
-    }
 }
 
 /// A fee share item to send, as the builder of its kind.
@@ -276,7 +265,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &S,
     ) -> WalletResult<FeeShareItemState> {
         let (identity_id, contract_id, item) = (send.signer_id(), send.contract_id(), send.item());
-        // dpp's rules for the item do not depend on its nonce: they are asked first, so what
+        // A wallet's first write may be this one, with an SDK that still holds a version from
+        // before protocol version 16, at which dpp refuses every fee share item as not
+        // active: the network is asked for its version first, which raises the SDK's. A
+        // network below 16, and an SDK pinned below it, are refused here, unsent.
+        self.core
+            .sdk
+            .ensure_protocol_requirement(fee_shares_requirement())
+            .await
+            .map_err(|error| PlatformWalletError::Sdk(error).before_dispatch())?;
+        // dpp's rules for the item do not depend on its nonce: they are asked next, so what
         // they refuse is known not to have been sent. rs-sdk asks them again before it signs.
         let rules = item
             .validate_structure(identity_id, self.core.sdk.version())
@@ -291,10 +289,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .sign_with_a_usable_key(
                 || self.fee_share_resolve_signing_key(&identity_id, contract_id, item, attempts),
                 |signing_key| async move {
-                    let witness = &KeyCheckWitness::new(attempts);
-                    self.fee_share_send_signed_with(send.clone(), item, &signing_key, witness)
+                    self.fee_share_send_signed_with(send.clone(), item, &signing_key, attempts)
                         .await
-                        .map_err(|error| fee_share_failure(witness, error))
+                        // Not sent while the signer has returned no signature: a key the
+                        // check refused, a nonce that could not be fetched and a signer that
+                        // did not sign all end before anything is broadcast. After a
+                        // signature the SDK broadcasts, so the failure is kept as it is,
+                        // which leaves the item's result open.
+                        .map_err(|error| {
+                            attempts.before_dispatch_unless_signed(
+                                preserve_signer_key_unavailable_or(error, PlatformWalletError::Sdk),
+                            )
+                        })
                 },
             )
             .await?;
@@ -363,8 +369,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// The key of `identity_id` that signs a batch of the one item `item`: a CRITICAL key of
-    /// a purpose dpp names for the item, AUTHENTICATION before TRANSFER, in the wallet's
-    /// signing key order, that the signer can sign with.
+    /// a purpose dpp names for the item that the signer can sign with, in the wallet's order
+    /// across purposes ([`usable_signing_key_of_purposes`]).
     async fn fee_share_resolve_signing_key(
         &self,
         identity_id: &Identifier,
@@ -389,34 +395,27 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let purposes = fee_share_signing_purposes(item);
         let stopped = self.core.sdk.stopped_key_types();
         let key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES.to_vec();
-        let mut unreachable = None;
-        for purpose in purposes {
-            match usable_signing_key(
-                &identity,
-                signer,
-                *purpose,
-                &FEE_SHARE_SIGNING_LEVELS,
-                &key_types,
-                SigningScope::FeeShares { contract_id },
-                &stopped,
-            ) {
-                Ok(Some(key)) => return Ok(key.clone()),
-                Ok(None) => {}
-                // A key of this purpose qualifies and the signer holds none of them: a key
-                // of the next purpose may still sign.
-                Err(error) => unreachable = Some(error),
-            }
-        }
-        Err(match unreachable {
-            Some(error) => PlatformWalletError::Sdk(error).before_dispatch(),
-            None => PlatformWalletError::NoUsableSigningKey {
+        // The wallet's order across purposes: a working key of a later purpose signs before
+        // a key of an earlier one whose type a switch stops.
+        match usable_signing_key_of_purposes(
+            &identity,
+            signer,
+            purposes,
+            &FEE_SHARE_SIGNING_LEVELS,
+            &key_types,
+            SigningScope::FeeShares { contract_id },
+            &stopped,
+        ) {
+            Ok(Some(key)) => Ok(key.clone()),
+            Ok(None) => Err(PlatformWalletError::NoUsableSigningKey {
                 identity_id: *identity_id,
                 purposes: purposes.to_vec(),
                 security_levels: FEE_SHARE_SIGNING_LEVELS.to_vec(),
                 key_types,
                 transition: format!("a fee share transition of contract {contract_id}"),
-            },
-        })
+            }),
+            Err(error) => Err(PlatformWalletError::Sdk(error).before_dispatch()),
+        }
     }
 
     /// The contract a fee share operation reads before it signs anything, registered with the

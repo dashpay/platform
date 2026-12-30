@@ -9,5 +9,4 @@ mod set_price;
 mod transfer;
 mod update_config;
 
-pub(super) use helpers::KeyCheckWitness;
 pub use update_config::TokenConfigUpdateOutcome;

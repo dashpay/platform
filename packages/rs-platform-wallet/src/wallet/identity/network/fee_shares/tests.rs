@@ -4,9 +4,13 @@
 use super::super::decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner};
 use super::*;
 use crate::error::PaymentDelivery;
+use crate::test_support::fixtures::sdk_behind_its_network;
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
-use crate::test_support::signing::{lock_checking_signer, wallet_with_signing_keys_on};
+use crate::test_support::signing::{
+    lock_checking_signer, sdk_stopping, wallet_with_signing_keys_on, CancelledPrompt,
+};
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
@@ -334,6 +338,226 @@ async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
         .await
         .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// A wallet's first write may be a fee share item, with an SDK that has not heard from the
+/// network yet and still holds a version from before protocol version 16, at which dpp
+/// refuses every fee share item as not active. The network is asked for its version before
+/// the item is judged, so the item is judged at the version the network runs: it gets as far
+/// as the fetch of its contract, which this SDK has no answer for.
+#[tokio::test]
+async fn should_ask_the_network_for_its_version_before_judging_the_first_fee_share_item() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let sdk = sdk_behind_its_network(15, latest).await;
+    assert_eq!(sdk.version().protocol_version, 15);
+    let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
+
+    let error = wallet
+        .identity()
+        .fee_share_transfer_with_external_signer(
+            owner(),
+            contract().id(),
+            id(2),
+            5,
+            &FixedSignatureSigner,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(sdk.version().protocol_version, latest);
+    // Not dpp's refusal of an item that is not active, and not a refusal of the version.
+    assert!(error.consensus_error().is_none(), "{error:?}");
+    assert!(
+        !format!("{error:?}").contains("ProtocolVersionNotActive"),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// A network a verified answer shows below protocol version 16, and an SDK pinned below it,
+/// are refused before the item is judged, with the structured activation error, unsent.
+#[tokio::test]
+async fn should_refuse_a_fee_share_item_the_network_does_not_serve_before_anything_is_signed() {
+    let pinned = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    // An SDK seeded at the latest version, on a network a verified answer shows at 15.
+    let ahead = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap()
+        .with_protocol_gate_enforced();
+    ahead.mock_verified_protocol_version(15).unwrap();
+    for sdk in [sdk_behind_its_network(15, 15).await, pinned, ahead] {
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let signer = CancelledPrompt::default();
+        let error = wallet
+            .identity()
+            .fee_share_purchase_with_external_signer(
+                owner(),
+                contract().id(),
+                id(2),
+                5,
+                5_000,
+                &signer,
+            )
+            .await
+            .unwrap_err();
+        let not_active = |error: &PlatformWalletError| {
+            matches!(
+                error,
+                PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                    required: 16,
+                    ..
+                })
+            )
+        };
+        assert!(
+            not_active(&error)
+                || matches!(&error, PlatformWalletError::RefusedBeforeDispatch { source }
+                    if not_active(source)),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(signer.times_asked(), 0);
+    }
+}
+
+/// A failure before the signer returned a signature is of an item nobody signed, which cannot
+/// have been sent. The signer confirming it holds the key does not change that: a nonce that
+/// cannot be fetched, and a signer that then does not sign, both end as not sent. For a
+/// purchase that is a payment that did not leave.
+#[tokio::test]
+async fn should_report_a_failure_before_a_signature_as_not_sent() {
+    // The contract is answered and the nonce is not: the key is chosen and checked, and the
+    // nonce fetch fails before the signer is asked to sign.
+    let wallet = wallet_with_signing_keys_on(
+        sdk_holding_the_contract(false).await,
+        Arc::new(NoPlatformPersistence),
+    )
+    .await;
+    let signer = CancelledPrompt::default();
+    let error = wallet
+        .identity()
+        .fee_share_purchase_with_external_signer(owner(), contract().id(), id(2), 5, 5_000, &signer)
+        .await
+        .unwrap_err();
+    assert_eq!(signer.times_asked(), 0, "{error:?}");
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error:?}"
+    );
+
+    // The nonce is answered, and the signer is asked and does not sign.
+    let wallet = wallet_with_signing_keys_on(
+        sdk_holding_the_contract(true).await,
+        Arc::new(NoPlatformPersistence),
+    )
+    .await;
+    let signer = CancelledPrompt::default();
+    let error = wallet
+        .identity()
+        .fee_share_purchase_with_external_signer(owner(), contract().id(), id(2), 5, 5_000, &signer)
+        .await
+        .unwrap_err();
+    assert_eq!(signer.times_asked(), 1, "{error:?}");
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error:?}"
+    );
+}
+
+/// An identity with a CRITICAL AUTHENTICATION key of `authentication` and a CRITICAL TRANSFER
+/// key of `transfer`, ids 1 and 2.
+fn identity_with_key_types(authentication: KeyType, transfer: KeyType) -> Identity {
+    let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+    for (key_id, purpose, key_type) in [
+        (1, Purpose::AUTHENTICATION, authentication),
+        (2, Purpose::TRANSFER, transfer),
+    ] {
+        identity.add_public_key(
+            IdentityPublicKeyV0 {
+                id: key_id,
+                purpose,
+                security_level: SecurityLevel::CRITICAL,
+                key_type,
+                data: vec![key_id as u8; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    identity
+}
+
+/// A key of a type an emergency switch stops is refused by the network, so it signs only when
+/// no working key can: a working TRANSFER key signs a transfer before a stopped
+/// AUTHENTICATION key, while the AUTHENTICATION key stays the first choice when both work,
+/// and the stopped key is still the choice when it is the only one the item takes.
+#[tokio::test]
+async fn should_sign_with_a_working_key_of_a_later_purpose_before_a_stopped_key_of_an_earlier_one()
+{
+    let chosen = |stopped: &StoppedKeyTypes, identity: &Identity, item: &ShareTransition| {
+        usable_signing_key_of_purposes(
+            identity,
+            &FixedSignatureSigner,
+            fee_share_signing_purposes(item),
+            &FEE_SHARE_SIGNING_LEVELS,
+            &WALLET_SIGNING_KEY_TYPES,
+            SigningScope::FeeShares {
+                contract_id: contract().id(),
+            },
+            stopped,
+        )
+        .unwrap()
+        .map(IdentityPublicKey::id)
+    };
+    let hash160_stopped = StoppedKeyTypes::new([KeyType::ECDSA_HASH160]);
+    let none = StoppedKeyTypes::none();
+    let stopped_authentication =
+        identity_with_key_types(KeyType::ECDSA_HASH160, KeyType::ECDSA_SECP256K1);
+
+    // The stopped AUTHENTICATION key is passed over for the working TRANSFER key.
+    assert_eq!(
+        chosen(&hash160_stopped, &stopped_authentication, &transfer_item()),
+        Some(2)
+    );
+    // With no switch on, AUTHENTICATION is the first purpose.
+    assert_eq!(
+        chosen(&none, &stopped_authentication, &transfer_item()),
+        Some(1)
+    );
+    // Both stopped: the earlier purpose, as before.
+    let both_stopped = identity_with_key_types(KeyType::ECDSA_HASH160, KeyType::ECDSA_HASH160);
+    assert_eq!(
+        chosen(&hash160_stopped, &both_stopped, &transfer_item()),
+        Some(1)
+    );
+    // A purchase takes an AUTHENTICATION key alone: the stopped one is all there is.
+    assert_eq!(
+        chosen(&hash160_stopped, &stopped_authentication, &purchase_item()),
+        Some(1)
+    );
+
+    // The wallet's own choice, with the switch its SDK read.
+    let wallet = WalletScenario::on(sdk_stopping(KeyType::ECDSA_HASH160).await)
+        .managing(stopped_authentication)
+        .wallet()
+        .await;
+    let key = wallet
+        .identity()
+        .fee_share_resolve_signing_key(
+            &owner(),
+            contract().id(),
+            &transfer_item(),
+            &FixedSignatureSigner,
+        )
+        .await
+        .unwrap();
+    assert_eq!(key.id(), 2);
 }
 
 /// The item the wallet signs, as rs-sdk signs it at the signer's next nonce.
