@@ -1707,22 +1707,28 @@ extension PlatformWalletManager {
     ///
     /// The identity is debited `amount` plus the metered fee plus the
     /// shielded compute fee (`estimateShieldedFee(kind: .shieldFromIdentity)`).
-    /// Returns the identity's proven post-debit balance; the wallet only
-    /// confirms on the identity's own balance proof, and any other result
-    /// throws `.shieldedSpendUnconfirmed` (do not resubmit).
+    /// Returns once the shield is proved to have executed, with the identity's
+    /// proven balance after the debit. That balance can still be the one from
+    /// before the debit when it could not be read or stored yet; the wallet
+    /// stores it later.
     ///
     /// Heavy CPU work (Halo 2 proof + the identity signature) runs on a
     /// detached task so the caller's actor isn't blocked.
     ///
-    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the
-    /// shield may have reached a node and its result is not proved (a
-    /// node's refusal or consensus verdict included): it may already be on
-    /// chain or may still execute, so the caller must
-    /// NOT retry (a retry signs a second transition;
-    /// a sync that does not show it yet does not prove it failed). Like every shield it spends
-    /// no notes. An unresolved debit blocks a fresh shield from that identity
-    /// with `.shieldedIdentityDebitPending`. Inspect durable records with
-    /// `shieldedIdentityDebitRecoveryRecords(walletId:)`; explicit abandonment
+    /// The shield is one of the wallet's pending operations
+    /// (`pendingOperations(walletId:)`), as a credit transfer is
+    /// (`ManagedPlatformWallet.transferCredits`): it settles by itself, also
+    /// after a restart. `PlatformWalletError.shieldedSpendUnconfirmed` means it
+    /// may have reached a node and its result is not proved (a node's refusal
+    /// included): the caller must NOT shield again on its own. Until the
+    /// operation is resolved, a second shield from the same identity, whoever
+    /// it pays, throws `.pendingOperationInProgress` and nothing is signed.
+    /// `.earlierOperationExecuted` means an earlier shield from this identity
+    /// turned out to have executed; calling again shields again.
+    ///
+    /// `.shieldedIdentityDebitPending` means a shield an older build of the app
+    /// sent is not settled. Inspect those with
+    /// `shieldedIdentityDebitRecoveryRecords(walletId:)`; giving one up
     /// requires acknowledging that another payment may be an additional debit.
     ///
     /// Admitted until its balance is returned, as [`shieldedTransfer`] is.
@@ -1745,12 +1751,13 @@ extension PlatformWalletManager {
     /// ``shieldedShieldFromIdentity(walletId:shieldedAccount:identityId:amount:identitySigner:)``
     /// with the evidence of its wait (``WalletWriteEvidence``) beside the
     /// identity's proven balance. Refuses, fails and succeeds exactly as the
-    /// plain call does, `.shieldedSpendUnconfirmed` included, after which it
-    /// must not be sent again.
+    /// plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, always holds
-    /// what the wait established: a shield succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result and proved reads then showed that
+    /// the shield executed.
     public func shieldedShieldFromIdentityWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -1835,8 +1842,8 @@ extension PlatformWalletManager {
     ///
     /// The identity is debited `amount` plus the metered fee plus the shielded
     /// compute fee (`estimateShieldedFee(kind: .shieldFromIdentity)`).
-    /// Returns the identity's proven post-debit balance; any unconfirmed
-    /// outcome throws `.shieldedSpendUnconfirmed` (do not resubmit).
+    /// Returns the identity's proven balance as `shieldedShieldFromIdentity`
+    /// does, and throws what it throws.
     ///
     /// `memo` follows [`shieldedShieldToRecipient`]'s rules: `nil` / empty
     /// means no memo; a non-empty memo's UTF-8 byte length must be at most 32
@@ -1866,12 +1873,13 @@ extension PlatformWalletManager {
     /// ``shieldedShieldFromIdentityToRecipient(walletId:shieldedAccount:identityId:recipientRaw43:amount:memo:identitySigner:)``
     /// with the evidence of its wait (``WalletWriteEvidence``) beside the
     /// identity's proven balance. Refuses, fails and succeeds exactly as the
-    /// plain call does, `.shieldedSpendUnconfirmed` included, after which it
-    /// must not be sent again.
+    /// plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, always holds
-    /// what the wait established: a shield succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result and proved reads then showed that
+    /// the shield executed.
     public func shieldedShieldFromIdentityToRecipientWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
