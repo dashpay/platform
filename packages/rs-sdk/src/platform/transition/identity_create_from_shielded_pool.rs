@@ -224,7 +224,7 @@ mod wait_result_tests {
     use dpp::state_transition::identity_create_from_shielded_pool_transition::derive_identity_id_from_actions;
     use dpp::state_transition::proof_result::StateTransitionProofOutcome;
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
-    use dpp::util::ml_dsa_65;
+    use dpp::util::slh_dsa_sha2_128s;
 
     /// A member of the denomination set of the latest protocol version.
     const DENOMINATION: u64 = 10_000_000_000;
@@ -252,13 +252,13 @@ mod wait_result_tests {
     fn master_key() -> IdentityPublicKeyInCreation {
         IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
             id: 0,
-            key_type: KeyType::ML_DSA_65,
+            key_type: KeyType::SLH_DSA_SHA2_128S,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::MASTER,
             contract_bounds: None,
             read_only: false,
-            data: BinaryData::new(ml_dsa_65::public_key_from_seed(&[3; 32])),
-            signature: BinaryData::new(vec![7; ml_dsa_65::SIGNATURE_SIZE]),
+            data: BinaryData::new(slh_dsa_sha2_128s::public_key_from_seed(&[3; 32])),
+            signature: BinaryData::new(vec![7; slh_dsa_sha2_128s::SIGNATURE_SIZE]),
         })
     }
 
