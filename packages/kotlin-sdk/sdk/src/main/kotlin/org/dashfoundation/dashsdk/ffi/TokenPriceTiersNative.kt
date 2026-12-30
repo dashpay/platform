@@ -28,5 +28,6 @@ internal object TokenPriceTiersNative {
         groupInfoActionId: ByteArray?,
         groupInfoActionIsProposer: Boolean,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

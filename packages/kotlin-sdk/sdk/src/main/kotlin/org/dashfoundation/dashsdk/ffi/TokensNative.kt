@@ -16,6 +16,12 @@ package org.dashfoundation.dashsdk.ffi
  * flattened `(kind, position, actionId?, actionIsProposer)` tuple. JSON
  * results are raw strings decoded by the public wrappers. Errors throw
  * [DashSDKException]; the public wrappers map them via `mapNativeErrors`.
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): a write that returns nothing
+ * takes `wantWaitResult` and returns the text; a write that returns a value
+ * takes `waitResultOut`, null for none or a one-element array that receives
+ * the text on success. No text means none was asked for or none was written.
  */
 internal object TokensNative {
 
@@ -40,6 +46,7 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     /** Burn [amount] from the caller. Returns post-burn balances JSON or null. */
@@ -56,6 +63,7 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     /** Transfer [amount] to [recipientId]. Single-signer. Returns balances JSON or null. */
@@ -69,6 +77,7 @@ internal object TokensNative {
         publicNote: String?,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     /** Freeze [frozenIdentityId]'s entire balance. Group-gatable. */
@@ -85,7 +94,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Unfreeze [frozenIdentityId]'s frozen balance. Group-gatable. */
     external fun tokenUnfreeze(
@@ -101,7 +111,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Destroy [frozenIdentityId]'s frozen balance. Group-gatable. */
     external fun tokenDestroyFrozenFunds(
@@ -117,7 +128,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Pause all token operations. Group-gatable. */
     external fun tokenPause(
@@ -132,7 +144,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Resume all token operations. Group-gatable. */
     external fun tokenResume(
@@ -147,7 +160,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Set the direct-purchase price ([pricePerToken] == 0 disables). Group-gatable. */
     external fun tokenSetPrice(
@@ -163,7 +177,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Purchase [amount] at the set price. Single-signer (never group-gated). */
     external fun tokenPurchase(
@@ -175,7 +190,8 @@ internal object TokensNative {
         expectedTotalCost: Long,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Claim a distribution. [distributionType]: 0 = pre-programmed, 1 = perpetual, 2 = once per identity. Single-signer. */
     external fun tokenClaim(
@@ -187,7 +203,8 @@ internal object TokensNative {
         publicNote: String?,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Update token configuration. [changeItemTag] selects the variant and
@@ -230,6 +247,7 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     // ── Group-action queries ─────────────────────────────────────────

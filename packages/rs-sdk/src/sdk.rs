@@ -353,8 +353,7 @@ pub struct Sdk {
     pub(crate) own_submissions: Arc<OwnSubmissions>,
 
     /// Where the emergency switches stood when this SDK last read them, which it does itself
-    /// when a node refuses a state transition by the switch of a key type. Shared between
-    /// clones.
+    /// when a node refuses a broadcast by the switch of a key type. Shared between clones.
     pub(crate) last_switches_read: Arc<LastSwitchesRead>,
 
     /// Context provider used by the SDK. All clones share it, so

@@ -52,7 +52,8 @@ use crate::support::{
     older_contact_send_longs, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
     throw_handback_failure, throw_sdk_exception, JCStringError,
 };
-use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, jobject, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::dashpay_profile::DashPayProfileFFI;
@@ -319,6 +320,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenMin
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(amount) = positive_token_u64_from_jlong(amount) else {
@@ -357,8 +359,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenMin
             return ptr::null_mut();
         };
         let mut out_json: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_mint(
+            platform_wallet_ffi::platform_wallet_token_mint_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -373,13 +379,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenMin
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             // On error nothing was written through out_json (FFI nulls it).
             return ptr::null_mut();
         }
-        unsafe { consume_paid_pw_string(env, out_json) }
+        let balances = unsafe { consume_paid_pw_string(env, out_json) };
+        evidence.deliver(env, &wait_result_out);
+        balances
     })
 }
 
@@ -402,6 +411,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenBur
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(amount) = positive_token_u64_from_jlong(amount) else {
@@ -436,8 +446,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenBur
             return ptr::null_mut();
         };
         let mut out_json: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_burn(
+            platform_wallet_ffi::platform_wallet_token_burn_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -451,13 +465,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenBur
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             // On error nothing was written through out_json (FFI nulls it).
             return ptr::null_mut();
         }
-        unsafe { consume_paid_pw_string(env, out_json) }
+        let balances = unsafe { consume_paid_pw_string(env, out_json) };
+        evidence.deliver(env, &wait_result_out);
+        balances
     })
 }
 
@@ -477,6 +494,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenTra
     public_note: JString,
     signing_key_id: jint,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(amount) = positive_token_u64_from_jlong(amount) else {
@@ -502,8 +520,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenTra
             return ptr::null_mut();
         };
         let mut out_json: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_transfer(
+            platform_wallet_ffi::platform_wallet_token_transfer_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -514,12 +536,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenTra
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        unsafe { consume_paid_pw_string(env, out_json) }
+        let balances = unsafe { consume_paid_pw_string(env, out_json) };
+        evidence.deliver(env, &wait_result_out);
+        balances
     })
 }
 
@@ -541,40 +566,42 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenFre
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(frozen) = read_id32(env, &frozen_identity_id, "frozenIdentityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_freeze(
+            platform_wallet_ffi::platform_wallet_token_freeze_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -587,9 +614,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenFre
                 group_info_action_is_proposer == JNI_TRUE,
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -611,40 +642,42 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUnf
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(frozen) = read_id32(env, &frozen_identity_id, "frozenIdentityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_unfreeze(
+            platform_wallet_ffi::platform_wallet_token_unfreeze_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -657,9 +690,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUnf
                 group_info_action_is_proposer == JNI_TRUE,
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -681,40 +718,42 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenDes
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(frozen) = read_id32(env, &frozen_identity_id, "frozenIdentityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_destroy_frozen_funds(
+            platform_wallet_ffi::platform_wallet_token_destroy_frozen_funds_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -727,9 +766,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenDes
                 group_info_action_is_proposer == JNI_TRUE,
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -750,37 +793,39 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenPau
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_pause(
+            platform_wallet_ffi::platform_wallet_token_pause_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -792,9 +837,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenPau
                 group_info_action_is_proposer == JNI_TRUE,
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -815,37 +864,39 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenRes
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_resume(
+            platform_wallet_ffi::platform_wallet_token_resume_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -857,9 +908,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenRes
                 group_info_action_is_proposer == JNI_TRUE,
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -882,40 +937,42 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenSet
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         // Zero is legal and clears the schedule. Every other raw bit pattern,
         // including signed-negative JVM carriers, is a valid token `u64`.
         let price_per_token = token_u64_from_jlong(price_per_token);
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_set_price(
+            platform_wallet_ffi::platform_wallet_token_set_price_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -928,9 +985,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenSet
                 group_info_action_is_proposer == JNI_TRUE,
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -949,29 +1010,31 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenPur
     expected_total_cost: jlong,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(amount) = positive_token_u64_from_jlong(amount) else {
             throw_sdk_exception(env, 1, "amount must be positive");
-            return;
+            return ptr::null_mut();
         };
         // Expected cost may legitimately be zero. As with every token value,
         // the `jlong` is a raw carrier for the complete `u64` domain.
         let expected_total_cost = token_u64_from_jlong(expected_total_cost);
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_purchase(
+            platform_wallet_ffi::platform_wallet_token_purchase_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -980,9 +1043,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenPur
                 expected_total_cost,
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -1001,25 +1068,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
     public_note: JString,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_claim(
+            platform_wallet_ffi::platform_wallet_token_claim_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -1028,9 +1097,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
                 opt_c_ptr(&note),
                 signing_key_id,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -1078,6 +1151,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpd
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
@@ -1118,8 +1192,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpd
             return ptr::null_mut();
         };
         let mut out_json: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_update_config_and_refresh(
+            platform_wallet_ffi::platform_wallet_token_update_config_and_refresh_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
@@ -1133,12 +1211,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpd
                 group_info_action_is_proposer == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        unsafe { consume_paid_pw_free_string(env, out_json) }
+        let outcome = unsafe { consume_paid_pw_free_string(env, out_json) };
+        evidence.deliver(env, &wait_result_out);
+        outcome
     })
 }
 

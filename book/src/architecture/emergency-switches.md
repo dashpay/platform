@@ -232,17 +232,20 @@ still sign, so the shared Rust client code steps past the stopped type:
 - `Sdk::stopped_key_types()` gives the key types a switch stops, as far as the
   SDK knows. It reads nothing.
 - The SDK does not read the switches before each state transition. It reads
-  them, with a proof, when a transition it broadcast is refused with 41400 for
-  the switch of a key type, by the node that took it or in the result it
-  waited for. What the refusal claims is not used, only the
-  proved read. A client that reads the switches itself with
+  them, with a proof, when a node refuses the broadcast of a transition with
+  41400 for the switch of a key type. What the refusal claims is not used, only
+  the proved read. A client that reads the switches itself with
   `Sdk::emergency_switch_snapshot()` gives the SDK the same knowledge.
+- A 41400 that arrives in the result the SDK waits for is returned to the caller
+  and reads nothing. It takes a switch that flips between check tx and the
+  block. The next transition signed with that key type is then refused at its
+  broadcast, and the SDK reads the switches after that one.
 - From a read on, a key type that is off stays stopped, and a paused one until
   its pause ends, by the block time of the read and the time passed since.
   Check tx decides a pause at the time of the last block, so while no block
   is committed the SDK can count a pause as ended before the nodes do. A
   transition sent then is refused once more.
-  Every later refusal by the switch of a key type reads again.
+  Every later broadcast refused by the switch of a key type reads again.
 - The rules that pick a key take the stopped types from their caller:
   `update_signing_key` in `rs-sdk` (the key of an identity update, also used by
   the JavaScript SDK) and `usable_signing_key` in `rs-platform-wallet` (every
@@ -252,13 +255,12 @@ still sign, so the shared Rust client code steps past the stopped type:
 
 So the first transition signed with a stopped key type is still refused, in
 each run of a client that has not read the switches. The refusal is not
-charged. The same call made again picks another key when the read that
-followed the refusal succeeded and the signer holds another key that may sign
+charged. The same call made again picks another key when the read that followed
+the refused broadcast succeeded and the signer holds another key that may sign
 the operation, of a type that is not stopped. When the read failed, the call
 may be refused again, and the SDK then reads again. An SDK built with proofs
-turned off does not make the read, which is a
-proved one, so a refusal teaches it no stopped type. A key the caller names is
-never replaced.
+turned off does not make the read, which is a proved one, so a refusal teaches
+it no stopped type. A key the caller names is never replaced.
 
 ## Adding a switch
 

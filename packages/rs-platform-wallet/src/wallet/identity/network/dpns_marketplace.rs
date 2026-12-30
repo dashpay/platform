@@ -28,6 +28,7 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::key_storage::DpnsNameInfo;
+use crate::write_evidence::Written;
 
 use super::*;
 
@@ -942,14 +943,15 @@ impl IdentityWallet {
     /// Pre-flight: `price` must be non-zero (see below); the name must resolve to a domain document
     /// owned by `owner_identity_id` (typed contested/not-found errors otherwise). The signing key
     /// is auto-selected on the owner. On success the local sale state is persisted from the
-    /// confirmed document and the updated state returned.
+    /// confirmed document and the updated state returned, with what the wait for the price
+    /// update established (`WriteStep::DocumentSetPrice`: the name is a document).
     pub async fn set_dpns_name_price<S>(
         &self,
         owner_identity_id: &Identifier,
         name: &str,
         price: Credits,
         signer: &S,
-    ) -> WalletResult<DpnsDomainState>
+    ) -> WalletResult<Written<DpnsDomainState>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -972,7 +974,10 @@ impl IdentityWallet {
             )));
         }
         let gated = GatedSigner::new(signer, self);
-        let confirmed = self
+        let Written {
+            value: confirmed,
+            evidence,
+        } = self
             .set_document_price_in_contract(
                 owner_identity_id,
                 contract,
@@ -982,26 +987,29 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?
-            .value;
+            .map_err(|error| self.removed_while_signing(&gated, error))?;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
         self.record_dpns_name_states(
             vec![confirmed_state.to_entry(*owner_identity_id, DpnsNameSaleStatus::Owned, now_ms())],
             vec![],
         )
         .await;
-        Ok(confirmed_state)
+        Ok(Written {
+            value: confirmed_state,
+            evidence,
+        })
     }
 
     /// Delist `name` — a transfer to the owner's own identity, which consensus strips `$price` from
     /// while leaving ownership unchanged (DPNS has no dedicated remove-price transition and
-    /// `documentsMutable=false` rules out a replace).
+    /// `documentsMutable=false` rules out a replace). The evidence is the transfer's
+    /// (`WriteStep::DocumentTransfer`).
     pub async fn delist_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
         name: &str,
         signer: &S,
-    ) -> WalletResult<DpnsDomainState>
+    ) -> WalletResult<Written<DpnsDomainState>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -1023,7 +1031,10 @@ impl IdentityWallet {
             .before_dispatch());
         }
         let gated = GatedSigner::new(signer, self);
-        let confirmed = self
+        let Written {
+            value: confirmed,
+            evidence,
+        } = self
             .transfer_document_in_contract(
                 owner_identity_id,
                 contract,
@@ -1033,8 +1044,7 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?
-            .value;
+            .map_err(|error| self.removed_while_signing(&gated, error))?;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
         if confirmed_state.price.is_some() || confirmed_state.owner_id != *owner_identity_id {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -1049,18 +1059,22 @@ impl IdentityWallet {
             vec![],
         )
         .await;
-        Ok(confirmed_state)
+        Ok(Written {
+            value: confirmed_state,
+            evidence,
+        })
     }
 
     /// Transfer `name` to `recipient_id` (gift / off-market handover).
-    /// Consensus strips any `$price` on transfer, so this also delists.
+    /// Consensus strips any `$price` on transfer, so this also delists. The evidence is the
+    /// transfer's (`WriteStep::DocumentTransfer`).
     pub async fn transfer_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
         name: &str,
         recipient_id: &Identifier,
         signer: &S,
-    ) -> WalletResult<DpnsDomainState>
+    ) -> WalletResult<Written<DpnsDomainState>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -1083,7 +1097,10 @@ impl IdentityWallet {
             )));
         }
         let gated = GatedSigner::new(signer, self);
-        let confirmed = self
+        let Written {
+            value: confirmed,
+            evidence,
+        } = self
             .transfer_document_in_contract(
                 owner_identity_id,
                 contract,
@@ -1093,8 +1110,7 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?
-            .value;
+            .map_err(|error| self.removed_while_signing(&gated, error))?;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
         self.record_dpns_handover(
             &confirmed_state,
@@ -1103,11 +1119,15 @@ impl IdentityWallet {
             DpnsNameSaleStatus::Transferred { to: *recipient_id },
         )
         .await;
-        Ok(confirmed_state)
+        Ok(Written {
+            value: confirmed_state,
+            evidence,
+        })
     }
 
     /// Purchase `name` at exactly `expected_price` credits (the price the
-    /// user confirmed) for `purchaser_identity_id`.
+    /// user confirmed) for `purchaser_identity_id`. The evidence is the purchase's
+    /// (`WriteStep::DocumentPurchase`).
     ///
     /// The broadcast transition carries `expected_price` — NEVER the re-read price — so a listing
     /// change between pre-flight and broadcast is rejected by consensus (code 40109) and surfaces
@@ -1118,7 +1138,7 @@ impl IdentityWallet {
         name: &str,
         expected_price: Credits,
         signer: &S,
-    ) -> WalletResult<DpnsDomainState>
+    ) -> WalletResult<Written<DpnsDomainState>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -1152,7 +1172,10 @@ impl IdentityWallet {
             .before_dispatch());
         }
         let gated = GatedSigner::new(signer, self);
-        let (confirmed, seller_id) = self
+        let Written {
+            value: (confirmed, seller_id),
+            evidence,
+        } = self
             .purchase_document_in_contract(
                 contract,
                 DPNS_DOCUMENT_TYPE,
@@ -1162,8 +1185,7 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?
-            .value;
+            .map_err(|error| self.removed_while_signing(&gated, error))?;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
 
         self.record_dpns_handover(
@@ -1182,7 +1204,10 @@ impl IdentityWallet {
             self.refresh_identity_after_trade(&seller_id, "purchase (seller)")
                 .await;
         }
-        Ok(confirmed_state)
+        Ok(Written {
+            value: confirmed_state,
+            evidence,
+        })
     }
 
     /// The trade timeline of `name`: registration, price changes, purchases (with price +

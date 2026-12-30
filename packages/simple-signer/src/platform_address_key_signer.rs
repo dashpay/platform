@@ -38,9 +38,13 @@ struct HeldP2pqkhKey {
 ///   does the same for a caller that generated the public key already.
 ///
 /// So one signer spends from addresses of both kinds in one transition. It signs for no
-/// `P2sh` or `P2pqsh` address. The private keys are wiped from memory when they are replaced
-/// or dropped, and are never printed; only the secp256k1 ones are handed out
-/// ([`Self::p2pkh_private_keys`]), as the JavaScript signer always did.
+/// `P2sh` or `P2pqsh` address. A spend from a `P2pqsh` key set is a co-signing flow between the
+/// holders of its keys, which no shipped signer has: its witness is made with dpp alone
+/// (`AddressWitness::p2pqsh_from_keys`).
+///
+/// The private keys are wiped from memory when they are replaced or dropped, and are never
+/// printed; only the secp256k1 ones are handed out ([`Self::p2pkh_private_keys`]), as the
+/// JavaScript signer always did.
 #[derive(Clone, Default)]
 pub struct PlatformAddressKeySigner {
     /// secp256k1 private keys, by the hash of their `P2pkh` address. Each is boxed, so the map

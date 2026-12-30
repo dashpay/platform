@@ -14,6 +14,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::Written;
 
 use super::proposals_contract::ProposalsPut;
 use super::signing_key::SigningAttempts;
@@ -29,12 +30,15 @@ impl IdentityWallet {
     ///
     /// Every failure before the signer returned a signature is
     /// [`PaymentDelivery::NotSent`](crate::PaymentDelivery::NotSent).
+    ///
+    /// Returns the confirmed document with what the wait for it established: a create is
+    /// `WriteStep::DocumentCreate`, an edit `WriteStep::DocumentReplace`.
     pub async fn create_decision_proposal_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
         input: &DecisionProposalInput,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -82,13 +86,16 @@ impl IdentityWallet {
     ///   belongs to another identity, or the edit changes nothing;
     /// * [`PlatformWalletError::Sdk`] for SDK and Platform failures,
     ///   Platform's refusals included.
+    ///
+    /// Returns the confirmed document with what the wait for it established: a create is
+    /// `WriteStep::DocumentCreate`, an edit `WriteStep::DocumentReplace`.
     pub async fn edit_decision_proposal_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
         proposal_id: &Identifier,
         edit: &DecisionProposalEdit,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

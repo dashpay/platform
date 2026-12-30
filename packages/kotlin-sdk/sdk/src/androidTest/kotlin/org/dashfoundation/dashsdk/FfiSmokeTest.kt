@@ -349,12 +349,27 @@ class FfiSmokeTest {
             prices: LongArray = longArrayOf(1),
             signer: Long = 1L,
         ) = TokenPriceTiersNative.setPriceTiers(
-            0L, id, ByteArray(32), position, amounts, prices, null, 0, 0, null, false, signer,
+            0L, id, ByteArray(32), position, amounts, prices, null, 0, 0, null, false, signer, false,
         )
         assertEquals(1, code { call(id = ByteArray(31)) })
         assertEquals(1, code { call(position = 65_536) })
         assertEquals(1, code { call(amounts = longArrayOf(1, 2)) })
         assertEquals(1, code { call(signer = 0L) })
+    }
+
+    /**
+     * The document, token and contract writes take the evidence slot: one that is not a single
+     * element is refused (code 1) before anything is signed or sent.
+     */
+    @Test
+    fun shouldRefuseAnEvidenceSlotThatIsNotOneElement() {
+        NativeLoader.ensureLoaded()
+        val error = assertThrows(DashSDKException::class.java) {
+            TransactionsNative.documentEraseAndObserve(
+                0L, ByteArray(32), ByteArray(32), "note", ByteArray(32), 0L, arrayOfNulls(2),
+            )
+        }
+        assertEquals(1, error.code)
     }
 
     /** The token and group query exports bind; a null SDK handle is the FFI's error. */
@@ -436,7 +451,7 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         val error = assertThrows(DashSDKException::class.java) {
             TransactionsNative.documentEraseAndObserve(
-                0L, ByteArray(32), ByteArray(32), "note", ByteArray(32), 0L,
+                0L, ByteArray(32), ByteArray(32), "note", ByteArray(32), 0L, null,
             )
         }
         assertEquals(1003, error.code)
@@ -842,7 +857,7 @@ class FfiSmokeTest {
         }
         val badVersion = assertThrows(DashSDKException::class.java) {
             IdentityNative.updateDataContractAtReviewedVersion(
-                0L, ByteArray(32), ByteArray(32), "{}", null, null, null, null, null, -1L, 0L,
+                0L, ByteArray(32), ByteArray(32), "{}", null, null, null, null, null, -1L, 0L, null,
             )
         }
         assertEquals(1, badVersion.code)

@@ -178,6 +178,27 @@ suspend fun Tokens.updateConfig(
 )
 
 /**
+ * The co-signing [updateConfig] with the evidence of its waits beside the outcome: the same call,
+ * refusing, failing and succeeding exactly as it does. Port of Swift's co-signing
+ * `tokenUpdateConfigWithWaitResult`. See [Tokens] for what a returned result, a thrown error and
+ * an evidence with no steps mean.
+ */
+@Suppress("LongParameterList")
+suspend fun Tokens.updateConfigWithWaitResult(
+    identityId: ByteArray,
+    tokenContractId: ByteArray,
+    tokenPosition: Int,
+    proposedChange: TokenProposedConfigChange,
+    publicNote: String? = null,
+    groupPosition: Int,
+    actionId: ByteArray,
+    signerHandle: Long,
+): org.dashfoundation.dashsdk.batch.WalletWriteResult<TokenConfigUpdateOutcome> = updateConfigTaggedWithWaitResult(
+    identityId, tokenContractId, tokenPosition, proposedChange.ffiTag, proposedChange.payloadJson,
+    publicNote, coSignature(groupPosition, actionId), signingKeyId = 0, signerHandle = signerHandle,
+)
+
+/**
  * The group authorization a co-signature sends: the existing proposal
  * [actionId] at [groupPosition], never flagged as the proposer's (Platform
  * reads a proposer's signature as a new proposal).
