@@ -184,8 +184,9 @@ impl BatchTransitionActionV0 {
                         }
                     }
                 }
-                // Token transitions are never sponsored.
-                BatchedTransitionAction::TokenAction(_) => None,
+                // Token and fee share transitions are never sponsored.
+                BatchedTransitionAction::TokenAction(_)
+                | BatchedTransitionAction::ShareAction(_) => None,
                 // A transition that already failed names no payer of its own: the execution
                 // event drops the sponsor of a batch that carries one, so its signer pays, and
                 // the error that replaced it must not be masked by an inconsistency here.

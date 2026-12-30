@@ -23,12 +23,18 @@ use dpp::platform_value::{BinaryData, Identifier};
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::document_delete_transition::{
     DocumentDeleteTransition, DocumentDeleteTransitionV0,
+};
+use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
+use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+use dpp::state_transition::batch_transition::share_transfer_transition::{
+    ShareTransferTransition, ShareTransferTransitionV0,
 };
 use dpp::state_transition::batch_transition::TokenClaimToPoolTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
@@ -53,6 +59,7 @@ use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION, CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+    CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
     TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION,
 };
@@ -475,6 +482,36 @@ fn should_gate_only_the_nested_claim_to_pool_version_that_states_an_amount() {
         }));
         assert_decoded_exactly_at("a claim to pool", &batch, start..=LATEST_VERSION);
     }
+}
+
+// A fee share item of a batch (the `share` kind) did not decode in earlier binaries, and no
+// protocol version selects fee shares: a build without `validation` refuses a batch carrying
+// one at every version too, as a network does.
+#[test]
+fn should_refuse_a_batch_carrying_a_fee_share_item_at_every_version() {
+    let transfer =
+        ShareTransition::Transfer(ShareTransferTransition::V0(ShareTransferTransitionV0 {
+            base: ShareBaseTransition::V0(ShareBaseTransitionV0 {
+                identity_contract_nonce: 3,
+                data_contract_id: Identifier::from([2; 32]),
+            }),
+            recipient_id: Identifier::from([4; 32]),
+            shares: 5,
+        }));
+    let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: Identifier::from([8; 32]),
+        transitions: vec![BatchedTransition::Share(transfer)],
+        user_fee_increase: 0,
+        signature_public_key_id: 7,
+        signature: BinaryData::new(vec![0xEE; 65]),
+    }));
+    let active = batch.active_version_range();
+    assert_eq!(
+        *active.start(),
+        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+    );
+    assert!(active.is_empty(), "{active:?} holds a protocol version");
+    assert_decoded_exactly_at("a transfer of fee shares", &batch, active);
 }
 
 // The transitions this build does not hold to their active range decode at every version,

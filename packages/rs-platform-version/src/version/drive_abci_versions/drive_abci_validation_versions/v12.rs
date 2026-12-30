@@ -155,6 +155,15 @@ use super::{
 ///   and the owner pot of a contract without fee shares, are claimed as in generation 0, with
 ///   the same reads billed. No protocol version admits a contract declaring fee shares, so on
 ///   a network generation 1 does what generation 0 does.
+/// * **The transfer of fee shares** (not active): the batch
+///   `share_transfer_transition_structure_validation` and
+///   `share_transfer_transition_state_validation`, `Some(0)` rather than `None`, judge a
+///   `share` item of a batch: its pure-data rules without a fee, and with a fee, while its
+///   action is built, that the contract declares fee shares, that the signer holds the shares,
+///   that the contract's lock has passed, that the release rule of the signer's original
+///   allocation frees them and that the recipient is an identity. A batch carrying a `share`
+///   item is refused as not active when it is decoded on every protocol version, so no network
+///   reaches either.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         process_state_transition: 1,
@@ -310,6 +319,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 document_update_price_transition_state_validation: 1, // permissions decide a price update
                 document_purchase_transition_state_validation: 1, // permissions decide a purchase
                 permission_reservation: Some(0), // check tx reserves the permission reads
+                share_transfer_transition_structure_validation: Some(0), // the pure-data rules of a transfer of fee shares; no protocol version selects fee shares yet
+                share_transfer_transition_state_validation: Some(0), // its state rules and the reads they make; no protocol version selects fee shares yet
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .batch_state_transition

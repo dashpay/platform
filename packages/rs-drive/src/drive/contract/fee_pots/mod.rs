@@ -99,6 +99,9 @@ mod fee_share_claim_tests;
 mod fee_share_query_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]
+mod fee_share_transfer_tests;
+#[cfg(test)]
+#[cfg(feature = "server")]
 mod fee_shares_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]

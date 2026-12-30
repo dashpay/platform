@@ -590,7 +590,9 @@ impl DriveOperation<'_> {
     /// A holding is written as whoever built the operation settled it, from the holding
     /// committed before the batch, and GroveDB keeps only the last write of a key: a second
     /// write would discard what the first one settled. Nothing builds such a batch. A claim
-    /// writes the claimant's holding once.
+    /// writes the claimant's holding once, and a transfer the sender's and the recipient's,
+    /// which are different identities. A batch of several items applies each item as a Drive
+    /// batch of its own, so two transfers by one holder never share one.
     pub fn refuse_repeated_fee_share_holding_writes(operations: &[Self]) -> Result<(), Error> {
         let mut written = BTreeSet::new();
         for operation in operations {
@@ -601,6 +603,10 @@ impl DriveOperation<'_> {
                     ..
                 }
                 | ContractFeePotOperationType::RemoveFeeShareHolding {
+                    contract_id,
+                    identity_id,
+                }
+                | ContractFeePotOperationType::EstimateFeeShareHoldingWrite {
                     contract_id,
                     identity_id,
                 },

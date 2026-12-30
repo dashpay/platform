@@ -1,6 +1,8 @@
 //! Generation two adds one final-state snapshot. A key shared between items
 //! is authenticated once and can have a different commitment comparison per item.
 use crate::drive::balances::balance_path_vec;
+use crate::drive::contract::fee_pots::types::decode_fee_share_holding;
+use crate::drive::contract::paths::contract_fee_share_holdings_path_vec;
 use crate::drive::document::index_only_row_commitment;
 use crate::drive::group::paths::{
     group_action_signers_path_vec,
@@ -47,8 +49,10 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition,
     BatchedTransitionRef,
     DocumentTransition,
+    ShareTransition,
     TokenTransition,
 };
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_create_transition::DocumentFromCreateTransition;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
@@ -209,6 +213,9 @@ impl Drive {
                     BatchedTransitionRef::Token(token) => {
                         snapshot.token_entry(token, terminal, value)?
                     }
+                    BatchedTransitionRef::Share(share) => {
+                        snapshot.share_entry(share, terminal, value)?
+                    }
                 };
                 entries.push(entry);
             }
@@ -320,6 +327,35 @@ impl Snapshot<'_> {
                 stored,
                 matches_item,
             },
+        })
+    }
+
+    /// The entry of a key a fee share item names: an identity's holding of the item's
+    /// contract's fee shares, as the holding stored or as absent.
+    fn share_entry(
+        &self,
+        share: &ShareTransition,
+        (path, key): Terminal,
+        element: Option<&Element>,
+    ) -> Result<StateEntry, Error> {
+        let contract_id = share.data_contract_id();
+        if path != contract_fee_share_holdings_path_vec(contract_id.as_slice()) {
+            return Err(incorrect("unexpected fee share branch"));
+        }
+        let state = match element {
+            None => EntryState::Absent,
+            Some(Element::Item(value, _)) => EntryState::Value(StateValue::FeeShareHolding(
+                decode_fee_share_holding(value)
+                    .map_err(|_| incorrect("malformed fee share holding"))?,
+            )),
+            Some(_) => return Err(incorrect("expected an item for a fee share holding")),
+        };
+        Ok(StateEntry {
+            key: StateKey::FeeShareHolding {
+                contract_id,
+                identity_id: Identifier::from_bytes(&key)?,
+            },
+            state,
         })
     }
 

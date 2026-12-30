@@ -470,8 +470,12 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         Ok(state_transition)
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>) {
+    fn set_transitions(
+        &mut self,
+        transitions: Vec<BatchedTransition>,
+    ) -> Result<(), ProtocolError> {
         self.transitions = transitions;
+        Ok(())
     }
 
     fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {

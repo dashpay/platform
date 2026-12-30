@@ -115,18 +115,25 @@ impl BatchTransitionWasm {
     }
 
     #[wasm_bindgen(js_name=getTransitions)]
-    pub fn get_transitions(&self) -> js_sys::Array {
+    pub fn get_transitions(&self) -> Result<js_sys::Array, JsValue> {
         let array = js_sys::Array::new();
 
         for tr in self.0.transitions_iter() {
-            let js_value = match tr.to_owned_transition() {
+            let js_value: JsValue = match tr.to_owned_transition() {
                 BatchedTransition::Token(doc) => TokenTransitionWasm::from(doc).into(),
                 BatchedTransition::Document(tok) => DocumentTransitionWasm::from(tok).into(),
+                // A fee share transition, which no protocol version admits yet. This legacy
+                // binding has no type for it.
+                BatchedTransition::Share(_) => {
+                    return Err(JsValue::from_str(
+                        "a fee share transition is not supported yet",
+                    ))
+                }
             };
             array.push(&js_value);
         }
 
-        array
+        Ok(array)
     }
 
     #[wasm_bindgen(js_name=setTransitions)]
@@ -140,9 +147,9 @@ impl BatchTransitionWasm {
             transitions.push(transition)
         }
 
-        self.0.set_transitions(transitions);
-
-        Ok(())
+        self.0
+            .set_transitions(transitions)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     #[wasm_bindgen(js_name=setIdentityContractNonce)]

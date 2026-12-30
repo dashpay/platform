@@ -177,6 +177,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V7: DriveAbciValidationVersions =
                 choose_first_reservation: 0,
                 reference_lookup_reservation: 0,
                 permission_reservation: None,
+                share_transfer_transition_structure_validation: None,
+                share_transfer_transition_state_validation: None,
                 token_mint_transition_structure_validation: 0,
                 token_burn_transition_structure_validation: 0,
                 token_transfer_transition_structure_validation: 0,

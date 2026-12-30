@@ -5,6 +5,7 @@ use platform_version::version::PlatformVersion;
 
 use std::collections::BTreeMap;
 
+mod share_transitions;
 mod v0;
 mod v1;
 

@@ -391,6 +391,23 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///
     /// Mempool admission only: a block makes the decision and bills what it reads.
     pub permission_reservation: OptionalFeatureVersion,
+    /// Versions the pure-data rules of a transfer of fee shares, a `share` item of a batch
+    /// (`ShareTransferTransition::validate_structure`): at least one share, at most
+    /// `SystemLimits::max_contract_fee_shares`, and not to the signer.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
+    ///   contract tables' `validate_fee_shares` is `None`, which is every protocol version.
+    pub share_transfer_transition_structure_validation: OptionalFeatureVersion,
+    /// Versions the state rules of a transfer of fee shares, which run while its action is
+    /// built, and the reads they make: the signer's holding, the credits of the owner pot,
+    /// what the shareholders were paid out, the recipient's holding and whether the recipient
+    /// is an identity. Check tx makes none of them and reserves what a block bills for them
+    /// (`share_transfer_reservation`), which follows this generation.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+), reached only where fee shares are selected.
+    pub share_transfer_transition_state_validation: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,
     pub token_transfer_transition_structure_validation: FeatureVersion,

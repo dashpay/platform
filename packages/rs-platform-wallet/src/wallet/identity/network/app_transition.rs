@@ -36,6 +36,7 @@ use dpp::prelude::Identifier;
 use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
@@ -541,7 +542,8 @@ fn level_contract_ids(transition: &StateTransition) -> BTreeSet<Identifier> {
         .transitions_iter()
         .map(|member| match member {
             BatchedTransitionRef::Document(document) => Some(document.data_contract_id()),
-            BatchedTransitionRef::Token(_) => None,
+            // A fee share transition is signed for as a token transition is
+            BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
         })
         .collect::<Option<_>>()
         .unwrap_or_default()
@@ -555,6 +557,7 @@ fn proof_contract_ids(transition: &StateTransition) -> BTreeSet<Identifier> {
             .map(|member| match member {
                 BatchedTransitionRef::Document(document) => document.data_contract_id(),
                 BatchedTransitionRef::Token(token) => token.data_contract_id(),
+                BatchedTransitionRef::Share(share) => share.data_contract_id(),
             })
             .collect(),
         StateTransition::ContractUserModeration(moderation) => {
