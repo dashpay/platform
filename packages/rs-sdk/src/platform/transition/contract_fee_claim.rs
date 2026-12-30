@@ -422,7 +422,7 @@ where
         "the proof of an owner fee pot claim shows fee shares the contract held does not \
          declare; fetching the contract again"
     );
-    if let Err(error) = ensure_provider_resolves_contract(sdk, contract_id, true).await {
+    if let Err(error) = ensure_provider_resolves_contract(sdk, contract_id, true, None).await {
         tracing::debug!(%contract_id, %error, "the contract could not be fetched again");
         return Err(stale);
     }
@@ -619,7 +619,13 @@ impl ClaimContractFeesWithWaitResult for Identity {
         // would refuse or misread a claim that executed and was paid for. So the contract is
         // fetched again, whatever copy the provider holds. An update that lands after this
         // fetch is met when the proof is read ([`verify_owner_pot_claim_wait`]).
-        ensure_provider_resolves_contract(sdk, contract_id, true).await?;
+        ensure_provider_resolves_contract(
+            sdk,
+            contract_id,
+            true,
+            settings.map(|settings| settings.request_settings),
+        )
+        .await?;
 
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
         let signer = &signer;

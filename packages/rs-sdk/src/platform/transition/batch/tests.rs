@@ -705,9 +705,16 @@ impl SplitBatchTransport for Admission {
 /// the network serves it.
 #[tokio::test]
 async fn should_give_no_relay_a_split_batch_with_a_fee_share_item_before_the_network_serves_it() {
-    let sdk = sdk(0).await.with_protocol_gate_enforced();
+    let mut sdk = sdk(0).await.with_protocol_gate_enforced();
     sdk.mock_verified_protocol_version(15).unwrap();
     let version = version();
+    // The contract of the item is resolved before a nonce is reserved: the network holds it.
+    let mut contract = load_system_data_contract(SystemDataContract::Dashpay, &version).unwrap();
+    contract.set_id(CONTRACT);
+    sdk.mock()
+        .expect_fetch(CONTRACT, Some(contract))
+        .await
+        .unwrap();
     let (key, signer) = signer();
     let mut intent = BatchBuilder::new(OWNER, u64::MAX)
         .with_item(BatchItem::Share(ShareTransition::new_transfer(
