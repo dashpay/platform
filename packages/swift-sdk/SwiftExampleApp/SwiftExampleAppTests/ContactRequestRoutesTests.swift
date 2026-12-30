@@ -825,7 +825,16 @@ final class ContactRequestRoutesTests: XCTestCase {
     /// Rust says that this is so for every request, the sheet closes as before.
     func testShouldSayWhyASentRequestCarriesNoShieldedAddressOnlyWhereThatIsNews() {
         let reply = ContactRequestActivity.Submission(kind: .reply, way: .publicly, contactName: "bob")
-        for reason in MissingShieldedAddress.Reason.allCases {
+        let reasons: [(MissingShieldedAddress.Reason, String)] = [
+            (.networkDoesNotCarryIt, "the network does not support it yet"),
+            (.builtWithoutShielded, "this app was built without shielded support"),
+            (.shieldedNotSetUp, "this wallet's shielded balance was not set up when the request was sent"),
+            (.identityNotProved, "this wallet could not confirm that the identity comes from its recovery phrase"),
+            (.identityChanged, "the identity changed while the request was being made"),
+            (.noShieldedAccount, "this identity has no shielded account"),
+        ]
+        XCTAssertEqual(reasons.map(\.0), MissingShieldedAddress.Reason.allCases)
+        for (reason, why) in reasons {
             let expected = MissingShieldedAddress(reason: reason, isExpected: true)
             XCTAssertNil(expected.textForUser)
             XCTAssertNil(ContactRequestClosingNotice.sent(reply, without: expected))
@@ -834,10 +843,10 @@ final class ContactRequestRoutesTests: XCTestCase {
             let notice = ContactRequestClosingNotice.sent(reply, without: news)
             XCTAssertEqual(notice?.title, "Sent")
             XCTAssertNil(notice?.sendsAgain)
-            XCTAssertTrue(
-                notice?.message.hasPrefix(
-                    "Your reply to bob was sent. This contact did not get a shielded address to pay you at, because ")
-                    == true, "\(String(describing: notice))")
+            XCTAssertEqual(
+                notice?.message,
+                "Your reply to bob was sent. This contact did not get a shielded address to pay you at, "
+                    + "because \(why).")
         }
         XCTAssertNil(ContactRequestClosingNotice.sent(reply, without: nil))
     }

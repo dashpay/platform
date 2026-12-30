@@ -7,6 +7,7 @@
  */
 
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
+import type { MissingShieldedAddressReason } from '@dashevo/react-native-sdk';
 import {
   open,
   output,
@@ -98,16 +99,29 @@ test.each(['sendContactRequest', 'sendPrivateContactRequest'])(
   },
 );
 
-const NO_ADDRESS =
-  'This contact did not get a shielded address to pay you at, because this wallet could not ' +
-  'confirm that the identity comes from its recovery phrase.';
+const WHY_NO_ADDRESS: [MissingShieldedAddressReason, string][] = [
+  ['networkDoesNotCarryIt', 'the network does not support it yet'],
+  ['builtWithoutShielded', 'this app was built without shielded support'],
+  [
+    'shieldedNotSetUp',
+    "this wallet's shielded balance was not set up when the request was sent",
+  ],
+  [
+    'identityNotProved',
+    'this wallet could not confirm that the identity comes from its recovery phrase',
+  ],
+  ['identityChanged', 'the identity changed while the request was being made'],
+  ['noShieldedAccount', 'this identity has no shielded account'],
+];
 
 const noteOf = (call: string) => (output(call) as { note?: string }).note;
 
-test('an older send and accept say why there is no shielded address, where that is news', async () => {
+test.each(WHY_NO_ADDRESS)('an older send and accept say %s, where that is news', async (reason, why) => {
   for (const isExpected of [false, true]) {
-    const missingShieldedAddress = { reason: 'identityNotProved', isExpected };
-    const note = isExpected ? undefined : NO_ADDRESS;
+    const missingShieldedAddress = { reason, isExpected };
+    const note = isExpected
+      ? undefined
+      : `This contact did not get a shielded address to pay you at, because ${why}.`;
     nativeModule.sendContactRequest.mockResolvedValueOnce({
       outcome: 'sent',
       missingShieldedAddress,

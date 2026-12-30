@@ -1095,11 +1095,22 @@ class ContactRequestRunsTest {
     @Test
     fun `should tell why a sent request carries no shielded address only where that is news`() = runTest {
         val older = Request(Kind.FIRST, "bob", Way.PUBLIC)
-        for (reason in MissingShieldedAddress.Reason.entries) {
+        val reasons = mapOf(
+            MissingShieldedAddress.Reason.NETWORK_DOES_NOT_CARRY_IT to "the network does not support it yet",
+            MissingShieldedAddress.Reason.BUILT_WITHOUT_SHIELDED to "this app was built without shielded support",
+            MissingShieldedAddress.Reason.SHIELDED_NOT_SET_UP to
+                "this wallet's shielded balance was not set up when the request was sent",
+            MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED to
+                "this wallet could not confirm that the identity comes from its recovery phrase",
+            MissingShieldedAddress.Reason.IDENTITY_CHANGED to "the identity changed while the request was being made",
+            MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT to "this identity has no shielded account",
+        )
+        assertEquals(MissingShieldedAddress.Reason.entries.toSet(), reasons.keys)
+        for ((reason, because) in reasons) {
             assertEquals(ContactRequestEnd.Sent, MissingShieldedAddress(reason, isExpected = true).asSentEnd())
             val end = MissingShieldedAddress(reason, isExpected = false).asSentEnd()
             val why = (end as ContactRequestEnd.SentWithoutAddress).why
-            assertTrue(why, why.startsWith("This contact did not get a shielded address to pay you at, because "))
+            assertEquals("This contact did not get a shielded address to pay you at, because $because.", why)
             assertTrue(end.isDelivered && end.isWithContact)
             assertNull(end.failure)
             assertEquals("Sent. $why", end.closingNotice?.message)
