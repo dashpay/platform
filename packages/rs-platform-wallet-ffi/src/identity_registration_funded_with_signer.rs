@@ -573,7 +573,10 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
 /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
 /// shared in the invitation link) — the invitation reclaim flow passes
 /// `true`; every generic top-up/crash-recovery surface must pass `false`
-/// and is refused invitation locks by the funding resolver.
+/// and is refused invitation locks by the funding resolver. While a
+/// registration that the same invitation lock paid for may still execute, the
+/// top-up is `ErrorPendingOperationInProgress` (101): nothing is sent, and the
+/// lock is named as held.
 ///
 /// `identity_id` must be one of this wallet's own identities; any other is
 /// refused (`ErrorIdentityNotFound` (7) for one the wallet does not hold),

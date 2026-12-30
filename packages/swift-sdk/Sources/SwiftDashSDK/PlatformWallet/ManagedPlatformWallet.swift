@@ -8525,7 +8525,9 @@ extension ManagedPlatformWallet {
     /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
     /// shared in the invitation link). Defaults to `false`: generic top-up
     /// crash-recovery surfaces are refused invitation locks by the Rust
-    /// funding resolver. Only the invitation reclaim flow passes `true`.
+    /// funding resolver. Only the invitation reclaim flow passes `true`. While
+    /// a registration paid by the same invitation may still execute, this
+    /// throws `PlatformWalletError.pendingOperationInProgress` and sends nothing.
     public func resumeTopUpWithAssetLock(
         identityId: Data,
         outPointTxid: Data,

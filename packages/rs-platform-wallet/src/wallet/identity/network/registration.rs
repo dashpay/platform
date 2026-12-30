@@ -441,7 +441,10 @@ impl IdentityWallet {
     ///    lock, refuse while an unfinished lock of this wallet pays the same
     ///    identity ([`PlatformWalletError::UnfinishedAssetLocks`]): resume
     ///    that one, or acknowledge it to pay again.
-    /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof.
+    /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof. An
+    ///    invitation taken back is then refused, with its lock held, while a
+    ///    registration from the same lock may still execute
+    ///    ([`PlatformWalletError::PendingOperationInProgress`]).
     /// 3. Submit via `Identity::top_up_identity_with_signer` inside
     ///    `submit_with_cl_height_retry`, with IS→CL fallback on
     ///    Core-side timeout and Platform-side rejection.
