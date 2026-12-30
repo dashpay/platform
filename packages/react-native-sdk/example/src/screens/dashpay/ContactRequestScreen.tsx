@@ -28,7 +28,9 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { useAcceptQuestion } from './AcceptQuestion';
 import { AcceptRequest } from './AcceptRequest';
+import { olderAcceptNote } from './contactRequestNotices';
 import { contactRequests } from './contactRequests';
+import { useShieldedAddressChoice } from './useShieldedAddressChoice';
 
 export function ContactRequestScreen({ params }: ScreenProps) {
   const { managerId, walletId, identityId } = useSession();
@@ -118,6 +120,7 @@ function IncomingRequestActions({
 }) {
   const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
   const accept = useAcceptQuestion('acceptPrivateContactRequest-question');
+  const address = useShieldedAddressChoice('acceptPrivateContactRequest');
   return (
     <>
       <AcceptRequest pair={pair} />
@@ -125,6 +128,7 @@ function IncomingRequestActions({
         call="acceptPrivateContactRequest"
         pays
         note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account. Asks first."
+        noteOf={olderAcceptNote}
         run={async () => {
           await accept.ask(pair, async () => true);
           return contactRequests.unlessBusy(pair, () =>
@@ -134,6 +138,7 @@ function IncomingRequestActions({
               identityId,
               contactId,
               requiredNumberArg(account),
+              address.arg,
             ),
           );
         }}
@@ -144,6 +149,7 @@ function IncomingRequestActions({
           value={account}
           onChangeText={setAccount}
         />
+        {address.field}
       </Action>
       {accept.question}
 

@@ -240,6 +240,13 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
     case feeShareOfferWithdrawal
     /// The purchase of fee shares another identity offers.
     case feeSharePurchase
+    /// The transfer of credits from Platform addresses to Platform
+    /// addresses.
+    case addressFundsTransfer
+    /// The withdrawal of credits from Platform addresses to a Core address.
+    case addressCreditWithdrawal
+    /// The funding of Platform addresses from an asset lock.
+    case addressFundingFromAssetLock
     /// A step this SDK version does not know, by the name Rust wrote.
     /// ``init(name:)`` never puts a known name here.
     case other(String)
@@ -289,6 +296,9 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         .feeShareOffer,
         .feeShareOfferWithdrawal,
         .feeSharePurchase,
+        .addressFundsTransfer,
+        .addressCreditWithdrawal,
+        .addressFundingFromAssetLock,
     ]
 
     /// The step Rust names `name`: its case when this SDK version knows it,
@@ -343,6 +353,9 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         case .feeShareOffer: return "fee_share_offer"
         case .feeShareOfferWithdrawal: return "fee_share_offer_withdrawal"
         case .feeSharePurchase: return "fee_share_purchase"
+        case .addressFundsTransfer: return "address_funds_transfer"
+        case .addressCreditWithdrawal: return "address_credit_withdrawal"
+        case .addressFundingFromAssetLock: return "address_funding_from_asset_lock"
         case .other(let name): return name
         }
     }

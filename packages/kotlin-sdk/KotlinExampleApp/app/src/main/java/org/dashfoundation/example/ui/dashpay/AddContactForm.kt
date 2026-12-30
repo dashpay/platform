@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -54,6 +55,12 @@ internal class AddContactForm {
      * wallet's shielded balance, so nothing on chain names either side.
      */
     var sendPrivately by mutableStateOf(false)
+
+    /**
+     * The user does not want this contact to pay them at a shielded address. Counts for the two
+     * older kinds only, as [sendPrivately]: a request through a key exchange always gives one.
+     */
+    var noShieldedAddress by mutableStateOf(false)
 
     /**
      * The owner of a scanned code while the user is asked whether to send, and
@@ -135,6 +142,7 @@ internal class AddContactForm {
                     form.idText,
                     form.accountLabel,
                     form.sendPrivately,
+                    form.noShieldedAddress,
                     form.ownerToConfirm?.username,
                     form.ownerToConfirm?.identityIdHex,
                     form.submittedTo,
@@ -142,6 +150,7 @@ internal class AddContactForm {
                     form.collision?.recipient?.toHex(),
                     form.collision?.route?.name,
                     form.collision?.sendPrivately,
+                    form.collision?.let { it.shieldedAddress == ShieldedAddressChoice.LEAVE_OUT },
                     form.collision?.accountLabel,
                     form.collision?.dpnsLabel,
                     form.collision?.repliesPrivately,
@@ -158,6 +167,7 @@ internal class AddContactForm {
                     idText = text()!!
                     accountLabel = text()!!
                     sendPrivately = flag()
+                    noShieldedAddress = flag()
                     ownerToConfirm = both(text(), text()) { username, id ->
                         codes.remove(id)?.let { ScannedOwner(username, id, it) }
                     }
@@ -166,6 +176,7 @@ internal class AddContactForm {
                     val recipient = text()
                     val route = text()
                     val isPrivate = flag()
+                    val collisionShieldedAddress = shieldedAddressChoice(leavesOut = flag())
                     val label = text()
                     val dpnsLabel = text()
                     val repliesPrivately = flag()
@@ -177,6 +188,7 @@ internal class AddContactForm {
                             accountLabel = label,
                             dpnsLabel = dpnsLabel,
                             repliesPrivately = repliesPrivately,
+                            shieldedAddress = collisionShieldedAddress,
                         )
                     }
                 }

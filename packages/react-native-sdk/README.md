@@ -614,12 +614,22 @@ if (route === 'keyExchange') {
 }
 ```
 
-- The older sends take an `intent` too, and resolve with `'sent'` or `'alreadySent'`.
+- The older sends take an `intent` too, and resolve with an `outcome`, `'sent'` or `'alreadySent'`.
   `'first'` finds a request that this identity sent before, from any device, and sends and
   pays nothing then. `'again'` sends another one, which is paid for again: the repair for a
   contact whose payments do not arrive. It also gives `'alreadySent'`, and pays nothing, where
   the wallet only now finds a request that was sent since it last looked. It carries the same Dash addresses as before; only
   the shielded address in it is new.
+- An older request normally carries a shielded address of the sender, for the contact to pay
+  them at privately. Where the wallet could give none, the request goes out without it, and the
+  older sends and accepts say why in `missingShieldedAddress` (`null` otherwise). Tell the user
+  unless its `isExpected` is true: then it is so for every request, on this network or with this
+  library, or your app asked for it. `shieldedNotSetUp` is the one an app can avoid: call `bindShielded` for the wallet
+  before it sends.
+- For a user who does not want a contact to pay them at a shielded address, pass
+  `shieldedAddress: 'leaveOut'` to `sendContactRequest` and `sendPrivateContactRequest`, or
+  `'leaveOut'` as the last argument of `sendContactRequestFromQr` and of the older accepts. It is
+  for that request alone, and an address the contact has from before can still be paid.
 - `classical` names the older calls: `sendContactRequest`,
   `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
   `acceptPrivateContactRequest`. `keyExchangeKeysMissing`

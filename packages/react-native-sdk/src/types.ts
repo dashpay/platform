@@ -586,6 +586,85 @@ export type ContactRequestIntent = 'first' | 'again';
  */
 export type ContactRequestOutcome = 'sent' | 'alreadySent';
 
+/**
+ * Why a contact request of DashPay's older types went out without the sender's
+ * shielded address ({@link MissingShieldedAddress}).
+ *
+ * - `networkDoesNotCarryIt`: the network's contact requests do not carry one yet.
+ * - `builtWithoutShielded`: the native library was built without shielded support.
+ * - `shieldedNotSetUp`: the wallet's shielded side was not set up when the request was
+ *   sent (`bindShielded`). Another request sent once it is can carry the address.
+ * - `identityNotProved`: the wallet could not prove that the identity is its own. Finding
+ *   the identity again helps where the wallet holds it at a wrong index, and then another
+ *   request carries the address.
+ * - `identityChanged`: the identity moved to another index in the wallet while the address was derived.
+ *   Another request carries it.
+ * - `noShieldedAccount`: the identity's index is past the ones that have a shielded account.
+ * - `notWanted`: the user chose not to give one ({@link ShieldedAddressChoice}).
+ *
+ * Swift and Kotlin `MissingShieldedAddress.Reason`.
+ */
+export type MissingShieldedAddressReason =
+  | 'networkDoesNotCarryIt'
+  | 'builtWithoutShielded'
+  | 'shieldedNotSetUp'
+  | 'identityNotProved'
+  | 'identityChanged'
+  | 'noShieldedAccount'
+  | 'notWanted';
+
+/**
+ * Whether a contact request of DashPay's older types, a reply included, gives the contact a
+ * shielded address of the sender to pay them at privately. For that one request: a contact
+ * can still pay an address that an earlier request gave them, or one on the sender's
+ * profile. A request through a key exchange always gives one, so its calls take no choice.
+ *
+ * - `give`: the request carries one wherever the wallet can. The default.
+ * - `leaveOut`: it carries none, and says so with the reason `notWanted`.
+ *
+ * Swift and Kotlin `ShieldedAddressChoice`.
+ */
+export type ShieldedAddressChoice = 'give' | 'leaveOut';
+
+/**
+ * Why a contact request of DashPay's older types, a reply included, went out without the
+ * sender's shielded address, so that the contact has none of theirs to pay them at
+ * privately. The request was sent all the same. One through a key exchange is never sent
+ * without the address. Swift and Kotlin `MissingShieldedAddress`.
+ */
+export interface MissingShieldedAddress {
+  reason: MissingShieldedAddressReason;
+  /**
+   * Whether there is nothing to tell the user: that is so for every request this wallet
+   * sends, on this network and with this library, or the user asked for it. Rust decides:
+   * do not derive it from `reason`.
+   */
+  isExpected: boolean;
+}
+
+/** What a send of one of DashPay's older contact requests came to. Kotlin `ContactRequestResult`. */
+export interface ContactRequestResult {
+  outcome: ContactRequestOutcome;
+  /**
+   * Why the request this call sent carries no shielded address of the sender. `null` where
+   * it carries one, and with `alreadySent`.
+   */
+  missingShieldedAddress: MissingShieldedAddress | null;
+}
+
+/**
+ * What an accept with a reply of DashPay's older types came to. The contact is the pair of
+ * ids the caller passed. Swift and Kotlin `AcceptedContactRequest`.
+ */
+export interface AcceptedContactRequest {
+  /**
+   * Why the reply this call sent carries no shielded address of the accepting identity.
+   * `null` where it carries one, and where the call sent no reply but found the one sent
+   * before.
+   */
+  missingShieldedAddress: MissingShieldedAddress | null;
+}
+
 /** Arguments of {@link sendContactRequest}. */
 export interface SendContactRequestArgs {
   senderId: IdentityId;
@@ -595,6 +674,8 @@ export interface SendContactRequestArgs {
   accountLabel?: string;
   /** From the recipient's auto-accept QR code. */
   autoAcceptProof?: Hex;
+  /** Whether the request gives the recipient a shielded address. Omitted: `give`. */
+  shieldedAddress?: ShieldedAddressChoice;
 }
 
 /** Arguments of {@link sendPrivateContactRequest}. */

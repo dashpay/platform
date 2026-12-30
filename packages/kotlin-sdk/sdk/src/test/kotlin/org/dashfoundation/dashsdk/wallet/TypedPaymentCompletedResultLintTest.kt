@@ -11,7 +11,8 @@ import org.junit.Test
  * key updates, DPNS registration, marketplace and give-up, proposals, contract
  * moderation, masternode votes and withdrawals, fee shares and the Platform address
  * writes) and its
- * `...WithWaitResult` twin, and `Dashpay.sendPayment`, runs its blocking
+ * `...WithWaitResult` twin, every send and accept of a contact request of
+ * DashPay's older types, and `Dashpay.sendPayment`, runs its blocking
  * JNI call through
  * `opReturningCompletedResult`, so a transfer, funding or payment that
  * completed natively after its caller was cancelled still hands its result
@@ -123,7 +124,18 @@ class TypedPaymentCompletedResultLintTest {
 
         /** Source file (under the SDK root) to its fund-moving methods. */
         val TYPED_PAYMENTS = mapOf(
-            "tokens/Dashpay.kt" to listOf("sendPayment"),
+            "tokens/Dashpay.kt" to listOf(
+                "sendPayment",
+                "sendContactRequest",
+                "sendContactRequestFromQr",
+                "acceptContactRequest",
+                "acceptIncomingRequest",
+            ),
+            "wallet/PlatformWalletManager.kt" to listOf(
+                "sendPrivateContactRequest",
+                "acceptPrivateContactRequest",
+                "acceptContactRequestReplyingInKind",
+            ),
             "credits/IdentityCredits.kt" to listOf(
                 "transfer",
                 "transferWithWaitResult",
