@@ -4,6 +4,9 @@ pub(in crate::execution) mod check_tx_schema_depth;
 /// The pattern bound `check_tx` holds a contract to before estimating its fee or parsing it.
 pub(in crate::execution) mod check_tx_schema_patterns;
 
+/// What `check_tx` reserves for the reads a block bills to judge a contract's fee shares.
+pub(in crate::execution::validation::state_transition) mod fee_shares_reservation;
+
 /// Validation of the reference declarations a contract's document types carry.
 pub mod data_contract_reference_validation;
 
@@ -22,6 +25,11 @@ pub(in crate::execution) mod contract_structure_test_harness;
 /// protocol version 16, through `check_tx` and block processing.
 #[cfg(test)]
 mod description_measure_tests;
+
+/// A contract's fee shares declaration at contract create and update, through `check_tx` and
+/// block processing.
+#[cfg(test)]
+mod fee_shares_tests;
 
 /// Contract transitions carrying typed definitions (protocol version 16) through `check_tx` and
 /// block processing.

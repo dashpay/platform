@@ -434,6 +434,8 @@ mod fixtures {
     use dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
     use dpp::data_contract::associated_token::token_pre_programmed_distribution::v0::TokenPreProgrammedDistributionV0;
     use dpp::data_contract::associated_token::token_pre_programmed_distribution::TokenPreProgrammedDistribution;
+    use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
     use dpp::data_contract::config::moderation::{
         ContractDocumentRemoval, ContractModerationConfig, ContractModerationReason,
         ContractModerators, ContractTeamAction, ContractTeamActionEvent, ContractWarning, ElectedModerators,
@@ -1156,6 +1158,42 @@ mod fixtures {
             )
             .expect("expected to count a moderation action");
         conformance_of(&drive, "elected_contract", run);
+    }
+
+    /// A contract that declares fee shares, with one holding per allocation. Applied at the
+    /// Drive level: no protocol version admits such a contract through a state transition yet.
+    fn contract_with_fee_shares(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        setup_contract(
+            &drive,
+            "tests/supporting_files/contract/family/family-contract.json",
+            Some([13; 32]),
+            None,
+            Some(|contract: &mut DataContract| {
+                contract.set_config(contract.config().clone().with_fee_shares(Some(
+                    ContractFeeShares::V0(ContractFeeSharesV0 {
+                        total: 1_000_000,
+                        locked_until: None,
+                        allocations: vec![
+                            ContractFeeShareAllocation {
+                                identity: Identifier::from([0x31; 32]),
+                                shares: 600_000,
+                                release: None,
+                            },
+                            ContractFeeShareAllocation {
+                                identity: Identifier::from([0x32; 32]),
+                                shares: 400_000,
+                                release: None,
+                            },
+                        ],
+                    }),
+                )))
+            }),
+            None,
+            Some(platform_version),
+        );
+        conformance_of(&drive, "contract_with_fee_shares", run);
     }
 
     /// An elected contract whose team deletes settled posts once its leader approves, with one
@@ -2341,6 +2379,7 @@ mod fixtures {
         elected_contract(&mut run);
         contract_with_document_removals(&mut run);
         contract_with_team_actions(&mut run);
+        contract_with_fee_shares(&mut run);
         tokens_and_group_actions(&mut run);
         address_balances(&mut run);
         core_anchored_withdrawal_accounting(&mut run);

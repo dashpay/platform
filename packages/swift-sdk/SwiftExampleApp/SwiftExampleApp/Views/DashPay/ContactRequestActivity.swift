@@ -508,11 +508,13 @@ extension ContactRequestActivity {
     /// The requests of `identityId` were read for all its contacts, by a refresh that
     /// started at `moment`, the private ones to the end (`isComplete`) or not. What the
     /// wallet answered before about any of them is over, as after a check of each
-    /// (`noteCheck`): no page goes on saying that they are not read.
+    /// (`noteCheck`): no page goes on saying that they are not read. One that ends after a
+    /// newer one says nothing of what that one covered.
     func noteRead(of identityId: Data, readAt moment: Int, isComplete: Bool) {
         if isComplete { endRefusals(of: identityId, readAt: moment) }
         self.moment += 1
-        identityReads[identityId] = (noted: self.moment, started: moment)
+        let started = max(moment, identityReads[identityId]?.started ?? moment)
+        identityReads[identityId] = (noted: self.moment, started: started)
     }
 
     /// Changes with each check of `pair`: the wallet has to be asked again then.

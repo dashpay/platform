@@ -30,7 +30,8 @@ use crate::consensus::state::contract_moderation::{
     DocumentTypeNotDeletableOnceSettledError, SettledDeletionNotRestorableError,
     ModerationCharterAddedModeratorLimitReachedError, ModerationReasonNotListedError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
-    ContractFeeClaimNotAllowedError, ContractFeesAlreadyClaimedThisEpochError,
+    ContractFeeClaimNotAllowedError, ContractFeeShareIdentityNotFoundError,
+    ContractFeesAlreadyClaimedThisEpochError,
     ContractFeesNothingToClaimError, ContractModerationCounterpartyBarredError,
     ContractModerationTargetNotFoundError,
     ContractModeratorIdentityNotFoundError,
@@ -855,6 +856,11 @@ pub enum StateError {
     // (protocol version 16).
     #[error(transparent)]
     DocumentReferencesTooManyContractsError(DocumentReferencesTooManyContractsError),
+
+    // A contract's fee shares declaration (`config.feeShares`) allocating shares to an
+    // identity that does not exist. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    ContractFeeShareIdentityNotFoundError(ContractFeeShareIdentityNotFoundError),
 
     // Smart contracts (protocol version 17).
     #[error(transparent)]
@@ -1986,12 +1992,19 @@ mod tests {
             )),
             195
         );
+        // A fee shares declaration allocating shares to an identity that does not exist.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeShareIdentityNotFoundError(
+                ContractFeeShareIdentityNotFoundError::new(group_id, identity_id)
+            )),
+            196
+        );
         // Smart contracts (protocol version 17): the first and the last of them.
         assert_eq!(
             discriminant_of(StateError::ContractHasNoCodeError(
                 ContractHasNoCodeError::new(identity_id)
             )),
-            196
+            197
         );
         assert_eq!(
             discriminant_of(StateError::ContractBucketBalanceTooLowError(
@@ -2003,7 +2016,7 @@ mod tests {
                     2
                 )
             )),
-            214
+            215
         );
     }
 }

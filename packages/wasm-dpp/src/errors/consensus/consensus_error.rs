@@ -135,7 +135,7 @@ use dpp::consensus::state::contract_moderation::{
     SettledDeletionNotRestorableError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
     ContractModerationCounterpartyBarredError, ContractModerationTargetNotFoundError,
-    ContractModeratorIdentityNotFoundError,
+    ContractModeratorIdentityNotFoundError, ContractFeeShareIdentityNotFoundError,
     ContractSuspensionNotInFutureError,
     ContractUserAlreadyBannedError, ContractUserBannedError, ContractUserNotBannedError,
     ContractUserNotSuspendedError, ContractUserNotWarnedError, ContractUserSuspendedError,
@@ -719,6 +719,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::ContractModeratorIdentityNotFoundError(e) => {
             generic_consensus_error!(ContractModeratorIdentityNotFoundError, e).into()
+        }
+        StateError::ContractFeeShareIdentityNotFoundError(e) => {
+            generic_consensus_error!(ContractFeeShareIdentityNotFoundError, e).into()
         }
         StateError::ContractModerationCounterpartyBarredError(e) => {
             generic_consensus_error!(ContractModerationCounterpartyBarredError, e).into()

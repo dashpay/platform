@@ -155,6 +155,25 @@ impl DataContractConfig {
         DataContractConfig::V2(v2)
     }
 
+    /// The same config declaring `fee_shares`, raised to V3 when it is lower and declares
+    /// some, since only V3 holds them. A V0 config keeps V0's defaults for the V1 fields, and a
+    /// config below V3 given no fee shares stays as it is.
+    pub fn with_fee_shares(self, fee_shares: Option<ContractFeeShares>) -> Self {
+        let v2: DataContractConfigV2 = match self {
+            DataContractConfig::V3(mut v3) => {
+                v3.fee_shares = fee_shares;
+                return DataContractConfig::V3(v3);
+            }
+            lower if fee_shares.is_none() => return lower,
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0).into(),
+            DataContractConfig::V1(v1) => v1.into(),
+            DataContractConfig::V2(v2) => v2,
+        };
+        let mut v3: DataContractConfigV3 = v2.into();
+        v3.fee_shares = fee_shares;
+        DataContractConfig::V3(v3)
+    }
+
     /// Refuses a config that declares moderation where the platform version cannot carry the
     /// declaration (before protocol version 14). Lowering it would quietly store an unmoderated
     /// contract, and moderation can never be turned on by an update.

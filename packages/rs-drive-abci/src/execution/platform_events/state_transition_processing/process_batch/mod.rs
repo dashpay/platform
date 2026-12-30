@@ -8,20 +8,11 @@ use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::identifier::Identifier;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::Transaction;
-use std::collections::BTreeSet;
-
-#[derive(Default)]
-pub(super) struct BatchRewinds {
-    paid: u16,
-    local: u16,
-    owners: BTreeSet<Identifier>,
-}
 
 pub(crate) fn enabled(platform_version: &PlatformVersion) -> bool {
     platform_version
@@ -55,8 +46,8 @@ impl<C: CoreRPCLike> Platform<C> {
     /// Execute one atomic batch trial.
     ///
     /// # Parameters
-    /// The decoded transaction, its wire length, optional split envelope, block phase, rewind and
-    /// contract unit counters and transaction.
+    /// The decoded transaction, its wire length, optional split envelope, block phase, witness
+    /// budget status, contract unit counters and transaction.
     ///
     /// # Returns
     /// One execution result, or a fatal error if the candidate transaction cannot be reused.
@@ -69,7 +60,6 @@ impl<C: CoreRPCLike> Platform<C> {
         split: Option<&SplitStateTransitionV0>,
         phase: BatchPhase<'_>,
         witness_budget_exceeded: bool,
-        rewinds: &mut BatchRewinds,
         contract_work: &ContractWork,
         block_info: &BlockInfo,
         tx: &Transaction,
@@ -88,7 +78,6 @@ impl<C: CoreRPCLike> Platform<C> {
                 split,
                 phase,
                 witness_budget_exceeded,
-                rewinds,
                 contract_work,
                 block_info,
                 tx,

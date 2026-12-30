@@ -34,6 +34,12 @@ extension PlatformWalletManager {
         shieldedBalances[walletId]?.accountReservedCredits(account) ?? 0
     }
 
+    /// Whether the wallet has a shielded side by now, whatever is known of it.
+    func isShieldedBound(walletId: Data?) -> Bool {
+        guard let state = walletId.flatMap({ shieldedBalances[$0]?.state }) else { return false }
+        return state != .unbound
+    }
+
     /// The total of the wallets' shielded balances.
     func networkShieldedTotal(walletIds: some Sequence<Data>) -> NetworkShieldedTotal {
         NetworkShieldedTotal(walletIds.map { ordinaryShieldedBalance(walletId: $0) })

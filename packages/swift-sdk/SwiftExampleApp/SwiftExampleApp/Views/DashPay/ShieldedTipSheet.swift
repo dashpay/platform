@@ -384,6 +384,11 @@ private struct ShieldedTipSheetContent: View {
 struct ShieldedTipBalanceRow: View {
     let identity: PersistentIdentity
     var reloadToken: Int = 0
+    var title = "Shielded balance"
+    /// By which a test finds the balance, and the start of what stands with it.
+    var identifier = "dashpay.tip.balance"
+    /// Called with the balance the row shows, nil while it shows none.
+    var onShown: (ShieldedIdentityBalance?) -> Void = { _ in }
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
@@ -401,18 +406,18 @@ struct ShieldedTipBalanceRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Shielded balance")
+            Text(title)
                 .font(.caption2)
                 .foregroundColor(.secondary)
             Text(state.text)
                 .font(.caption)
                 .foregroundColor(state.isFailure ? .red : .primary)
-                .accessibilityIdentifier("dashpay.tip.balance")
+                .accessibilityIdentifier(identifier)
             if let busyText = state.busyText {
                 Text(busyText)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .accessibilityIdentifier("dashpay.tip.balance.busy")
+                    .accessibilityIdentifier("\(identifier).busy")
             }
             if state.offersPrepare {
                 Button {
@@ -425,17 +430,20 @@ struct ShieldedTipBalanceRow: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(preparing)
-                .accessibilityIdentifier("dashpay.tip.balance.prepare")
+                .accessibilityIdentifier("\(identifier).prepare")
             }
             if let prepareError {
                 Text(prepareError)
                     .font(.caption)
                     .foregroundColor(.red)
-                    .accessibilityIdentifier("dashpay.tip.balance.prepareError")
+                    .accessibilityIdentifier("\(identifier).prepareError")
             }
         }
         .task(id: ReadInputs(reload: reloadToken, syncs: syncs, prepares: prepares)) {
             await readUntilSettled()
+        }
+        .onChange(of: state.shown) { _, shown in
+            if case .balance(let balance) = shown { onShown(balance) } else { onShown(nil) }
         }
         .onReceive(walletManager.$lastShieldedSyncEvent) { event in
             guard let walletId = identity.wallet?.walletId,

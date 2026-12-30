@@ -1,5 +1,5 @@
 use super::super::pair_decode_error::pair_decode_error;
-use super::super::process_batch::{eligible, BatchRewinds};
+use super::super::process_batch::eligible;
 use super::super::StateTransitionAwareError;
 #[cfg(test)]
 use super::test_fault_injection;
@@ -58,7 +58,6 @@ impl<C: CoreRPCLike> Platform<C> {
         // At later heights each round starts a fresh transaction and can keep savepoints.
         let rollback = proposing && block_info.height != self.config.abci.genesis_height;
         let mut results = StateTransitionsProcessingResult::default();
-        let mut rewinds = BatchRewinds::default();
         let phase = BatchPhase::from_block(block, proposing);
         let mut mints = 0;
         let contract_work = ContractWork::default();
@@ -124,7 +123,6 @@ impl<C: CoreRPCLike> Platform<C> {
                     split,
                     phase,
                     witness_budget_exceeded,
-                    &mut rewinds,
                     &contract_work,
                     block_info,
                     transaction,

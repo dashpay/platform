@@ -1,5 +1,7 @@
 use crate::drive::contract::paths::{
-    CONTRACT_BANLIST_KEY, CONTRACT_DOCUMENT_REMOVALS_KEY, CONTRACT_LAST_MODERATORS_FEE_CLAIM_KEY,
+    CONTRACT_BANLIST_KEY, CONTRACT_DOCUMENT_REMOVALS_KEY, CONTRACT_FEE_SHARES_KEY,
+    CONTRACT_FEE_SHARES_PAID_OUT_KEY, CONTRACT_FEE_SHARE_HOLDINGS_KEY,
+    CONTRACT_FEE_SHARE_OFFERS_KEY, CONTRACT_LAST_MODERATORS_FEE_CLAIM_KEY,
     CONTRACT_LAST_OWNER_FEE_CLAIM_KEY, CONTRACT_MODERATION_ACTION_COUNTS_KEY, CONTRACT_OTHER_KEY,
     CONTRACT_SUSPENSIONS_KEY, CONTRACT_TEAM_ACTIONS_KEY, CONTRACT_TEAM_ACTION_INFO_KEY,
     CONTRACT_TEAM_ACTION_SIGNERS_KEY, CONTRACT_TEAM_ACTIVE_ACTIONS_KEY,
@@ -319,6 +321,99 @@ pub(crate) fn structure() -> StructureNode {
                              claim and replaced by every later one; a pot is \
                              claimed at most once per epoch.",
                     ),
+                    StructureNode::fixed(
+                        "fee_shares",
+                        &[CONTRACT_FEE_SHARES_KEY],
+                        "FeeShares",
+                        "CONTRACT_FEE_SHARES_KEY",
+                    )
+                    .kind(ElementKind::Tree)
+                    .lazy()
+                    .since(16)
+                    .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
+                    .describe(
+                        "The shares of the contract's owner fee pot: who holds how many, \
+                             what is offered for sale and what the shareholders were paid \
+                             out. Only for a contract whose config declares fee shares \
+                             (`config.feeShares`), created with the contract or by the \
+                             update that adds the declaration. No protocol version admits \
+                             such a contract yet. The pot itself stays where it is, in the \
+                             prefunded specialized balances. Never read by a document \
+                             transition, so it sorts below the banlist.",
+                    )
+                    .children(vec![
+                        StructureNode::fixed(
+                            "holdings",
+                            CONTRACT_FEE_SHARE_HOLDINGS_KEY,
+                            "FeeShareHoldings",
+                            "CONTRACT_FEE_SHARE_HOLDINGS_KEY",
+                        )
+                        .ascii()
+                        .kind(ElementKind::Tree)
+                        .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
+                        .describe(
+                            "Who holds the contract's shares. Starts as one holding per \
+                                 allocation of the declaration.",
+                        )
+                        .child(
+                            StructureNode::identifier(
+                                "holder",
+                                "identity_id",
+                                "The identity holding the shares",
+                            )
+                            .kind(ElementKind::Item)
+                            .flags(
+                                &[FlagsKind::None],
+                                "None: every holding has the same size, so a \
+                                     replacement adds no bytes for anyone to own.",
+                            )
+                            .value(
+                                "20 bytes: the shares, u32 big endian; the settled \
+                                     index, u64 big endian; the unclaimed credits, u64 \
+                                     big endian",
+                            )
+                            .describe(
+                                "One holding: how many shares the identity holds, the \
+                                     credits one share had earned when the holding was \
+                                     last settled, and what it earned up to then and has \
+                                     not claimed. It stores no dates: what a release rule \
+                                     still locks is read from the contract.",
+                            ),
+                        ),
+                        StructureNode::fixed(
+                            "offers",
+                            CONTRACT_FEE_SHARE_OFFERS_KEY,
+                            "FeeShareOffers",
+                            "CONTRACT_FEE_SHARE_OFFERS_KEY",
+                        )
+                        .ascii()
+                        .kind(ElementKind::Tree)
+                        .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
+                        .describe(
+                            "The shares offered for sale. Empty: nothing writes an offer \
+                                 yet.",
+                        ),
+                        StructureNode::fixed(
+                            "paid_out",
+                            CONTRACT_FEE_SHARES_PAID_OUT_KEY,
+                            "FeeSharesPaidOut",
+                            "CONTRACT_FEE_SHARES_PAID_OUT_KEY",
+                        )
+                        .ascii()
+                        .kind(ElementKind::Item)
+                        .flags(
+                            &[FlagsKind::None],
+                            "None: the item has one size for good, so a replacement \
+                                 adds no bytes for anyone to own.",
+                        )
+                        .value("credits, u64 big endian")
+                        .describe(
+                            "What the shareholders were ever paid out of the contract's \
+                                 owner fee pot. Written as 0 with the tree; with what the \
+                                 pot holds it says what the pot ever took in for the \
+                                 shares.",
+                        ),
+                    ]),
                     StructureNode::fixed(
                         "banlist",
                         &[CONTRACT_BANLIST_KEY],

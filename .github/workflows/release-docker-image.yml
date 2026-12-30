@@ -70,8 +70,6 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
 
       # Without the ID the build would run to its end and fail at the push.
       - name: Check the Docker Hub connection is configured
