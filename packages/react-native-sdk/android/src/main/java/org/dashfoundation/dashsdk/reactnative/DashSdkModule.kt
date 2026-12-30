@@ -329,6 +329,20 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         map(Results.identityBalance(balance))
     }
 
+    /** `PlatformWalletManager.receivedShieldedPayments(walletId, identityId)`. */
+    override fun receivedShieldedPayments(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        promise: Promise,
+    ) = call(promise) {
+        val received = manager(managerId).receivedShieldedPayments(
+            walletIdBytes(walletId),
+            identityIdBytes(identityId, "identityId"),
+        )
+        map(Results.receivedPayments(received))
+    }
+
     /** `PlatformWalletManager.parseShieldedTipAmount(text)`. */
     override fun parseShieldedTipAmount(managerId: String?, text: String?, promise: Promise) = call(promise) {
         Marshal.decimal(manager(managerId).parseShieldedTipAmount(Marshal.present(text, "text")))

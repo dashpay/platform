@@ -552,6 +552,35 @@ pub enum TokenClaimToPoolErrorCodeWasm {
     AmountMismatch = 40727,
 }
 
+/// Consensus error codes of a contract's fee shares declaration
+/// (`config.feeShares`), which no protocol version selects yet.
+///
+/// Branch on an error's `code` against this instead of matching its message.
+#[wasm_bindgen(js_name = "ContractFeeSharesErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ContractFeeSharesErrorCodeWasm {
+    /// The declaration breaks one of its rules: its total, the number of its
+    /// allocations, an identity named twice, an allocation without a share,
+    /// allocations that do not add up to the total, or a release rule whose
+    /// times are out of order. The message says which.
+    InvalidFeeShares = 10906,
+    /// The declaration allocates shares to an identity that does not exist.
+    /// Refused in a block, with a fee, when the contract is created or when
+    /// the update that adds the declaration is applied.
+    FeeShareIdentityNotFound = 41125,
+}
+
+impl ContractFeeSharesErrorCodeWasm {
+    /// The fee shares error a code names, or `None` for any other code.
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            10906 => Some(Self::InvalidFeeShares),
+            41125 => Some(Self::FeeShareIdentityNotFound),
+            _ => None,
+        }
+    }
+}
+
 #[wasm_bindgen(js_name = "ConsensusError")]
 pub struct ConsensusErrorWasm(ConsensusError);
 
@@ -662,6 +691,13 @@ impl ConsensusErrorWasm {
     pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
         let mismatch = TokenClaimToPoolErrorCodeWasm::AmountMismatch;
         (self.0.code() == mismatch as u32).then_some(mismatch)
+    }
+
+    /// The fee shares error this is, or `undefined` when it is neither code
+    /// 10906 nor code 41125.
+    #[wasm_bindgen(getter = "contractFeeSharesErrorCode")]
+    pub fn contract_fee_shares_error_code(&self) -> Option<ContractFeeSharesErrorCodeWasm> {
+        ContractFeeSharesErrorCodeWasm::from_code(self.0.code())
     }
 
     /// The permissions error this is, or `undefined` when it is not code
@@ -840,6 +876,38 @@ mod tests {
             ConsensusErrorWasm(error.into()).token_claim_to_pool_error_code(),
             Some(TokenClaimToPoolErrorCodeWasm::AmountMismatch)
         );
+    }
+
+    /// Both fee shares codes, built from the real DPP errors, and no neighbouring code.
+    #[test]
+    fn should_mirror_the_fee_shares_error_codes() {
+        use dpp::consensus::basic::contract_moderation::InvalidContractFeeSharesError;
+        use dpp::consensus::state::contract_moderation::ContractFeeShareIdentityNotFoundError;
+
+        let invalid: ConsensusError =
+            InvalidContractFeeSharesError::new("reason".to_string()).into();
+        assert_eq!(
+            ContractFeeSharesErrorCodeWasm::InvalidFeeShares as u32,
+            invalid.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(invalid).contract_fee_shares_error_code(),
+            Some(ContractFeeSharesErrorCodeWasm::InvalidFeeShares)
+        );
+
+        let not_found: ConsensusError =
+            ContractFeeShareIdentityNotFoundError::new(id(), Identifier::from([2u8; 32])).into();
+        assert_eq!(
+            ContractFeeSharesErrorCodeWasm::FeeShareIdentityNotFound as u32,
+            not_found.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(not_found).contract_fee_shares_error_code(),
+            Some(ContractFeeSharesErrorCodeWasm::FeeShareIdentityNotFound)
+        );
+
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10905), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41124), None);
     }
 
     /// Built from the real DPP error, for the same reason as the test above.

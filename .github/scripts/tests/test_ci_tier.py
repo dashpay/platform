@@ -243,6 +243,30 @@ class FullCiWorkflowTest(unittest.TestCase):
         self.kotlin = (ROOT / ".github/workflows/kotlin-sdk-build.yml").read_text()
         self.rust = (ROOT / ".github/workflows/tests-rs-workspace.yml").read_text()
 
+    def test_should_fetch_the_merge_parents_and_the_files_read_during_planning(self):
+        changes = block(WORKFLOW, "changes")
+        kotlin = block(self.kotlin, "changes")
+        self.assertIn("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}", changes)
+        self.assertIn("fetch-depth: 2", kotlin)
+        for job in (changes, kotlin):
+            self.assertIn("sparse-checkout-cone-mode: false", job)
+            self.assertIn("/Cargo.toml", job)
+        self.assertIn("/.github/scripts/ci-tier.py", kotlin)
+        for path in ("/.github/", "/packages/*/package.json", "/packages/*/README.md", "/packages/*/src/lib.rs"):
+            self.assertIn(path, changes)
+
+    def test_should_check_sdk_parity_in_the_full_checkout_on_the_same_events(self):
+        changes, scripts = (block(WORKFLOW, name) for name in ("changes", "ci-script-tests"))
+
+        def trigger(job):
+            return re.search(r"^    if: >-\n(?:      .*\n)+", job, re.MULTILINE).group()
+
+        self.assertEqual(trigger(changes), trigger(scripts))
+        self.assertNotIn("sparse-checkout", scripts)
+        self.assertIn("python3 scripts/check_sdk_parity_manifest.py --print-summary", scripts)
+        self.assertIn("python3 -m unittest discover -s scripts/tests", scripts)
+        self.assertIn("ci-script-tests", needed(WORKFLOW, "record-full-ci"))
+
     def test_should_start_only_when_the_full_ci_label_is_added(self):
         self.assertIn("types: [labeled]", self.label)
         jobs = job_names(self.label)
@@ -284,6 +308,16 @@ class FullCiWorkflowTest(unittest.TestCase):
         """A branch name is shared by forks and by pull requests into other bases."""
         self.assertIn("group: kotlin-sdk-build-${{ github.ref }}\n", self.kotlin)
 
+    def test_should_fetch_the_runner_manifest_and_record_script_without_changing_the_build(self):
+        selector = block(self.kotlin, "select-runner")
+        self.assertIn("/.github/scripts/runner-image.py", selector)
+        self.assertIn("/.github/runner-requirements.json", selector)
+        self.assertNotIn("sparse-checkout", block(self.kotlin, "kotlin-sdk-build"))
+        for workflow in (WORKFLOW, self.kotlin):
+            record = block(workflow, "record-full-ci")
+            self.assertIn("sparse-checkout: /.github/scripts/check-release-full-ci.py", record)
+            self.assertNotIn("ref:", record)
+
     def test_should_record_a_full_pass_only_after_every_job(self):
         jobs = set(job_names(WORKFLOW))
         # The single-node tests are not yet reliable enough to hold back a release.
@@ -312,6 +346,17 @@ class FullCiWorkflowTest(unittest.TestCase):
 
 
 class WiringTest(unittest.TestCase):
+    def test_should_check_out_every_source_mounted_for_the_debian_installer(self):
+        job = WORKFLOW.split("\n  dashmate-debian-installer:\n", 1)[1].split("\n  ci-script-tests:", 1)[0]
+        checkout = job.split("sparse-checkout: |\n", 1)[1].split("\n      - uses:", 1)[0]
+        directories = [Path(line.strip()) for line in checkout.splitlines()]
+        script = ROOT / "scripts/release/test_dashmate_deb.sh"
+        sources = re.findall(r"/source/([\w./-]+)", script.read_text())
+        self.assertTrue(sources)
+        for source in [script.relative_to(ROOT), *map(Path, sources)]:
+            with self.subTest(source=source):
+                self.assertTrue(any(source.is_relative_to(directory) for directory in directories))
+
     def test_should_define_every_filter_the_plan_reads(self):
         source = (ROOT / ".github/scripts/ci-tier.py").read_text()
         read = {name for call in re.findall(r"(?:when|off_push)\(([^)]*)\)", source) for name in re.findall(r'"([^"]+)"', call)}

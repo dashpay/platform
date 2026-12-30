@@ -28,7 +28,7 @@ module.exports = function craftedGenerousMinerStrategy(utxosList, outputsList, d
   // TODO : handle case when we do not match it.
   txEstimator.addInputs(simplyAccumulatedUtxos);
 
-  const estimatedFee = txEstimator.getFeeEstimate() + 10;
+  const estimatedFee = txEstimator.getFeeEstimate() + 10000;
   if (deductFee === true) {
     // Then we check that we will be able to do it
     const inValue = txEstimator.getInValue();

@@ -4606,7 +4606,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "tested",
-          "reason": "Swift exposes preview, execution, and status with durable operation UUIDs. Restart recovery resumes the exact asset-lock outpoint: a fresh Type18 that Platform executes, or that Platform rejects because the outpoint was already consumed by an earlier attempt, durably completes the operation. Unit tests cover store reopen, failed persistence and the terminal DrainCompleted rule. An iOS wallet testnet process-death test confirmed recovery after dispatch and enabled a subsequent Max transfer. SwiftExampleApp exposes the flow (TEST_PLAN SH-18 to SH-20): a Max toggle on the Core to shielded screen shows the preview and runs the drain, the operation UUID is written to a file before the call, the status is read at launch, and an unfinished transfer is listed on the wallet screen and resumed from the exact asset-lock outpoint its status names. Max in the app is shield-to-self only. The app is partial because only its unit tests have run (marker store reopen, the rule for forgetting a marker, the resume-list filter): the funded testnet run and the process-death run of SH-19 have not been executed in SwiftExampleApp, and the CoinJoin drain is not exposed there."
+          "reason": "Swift exposes preview, execution, and status with durable operation UUIDs. Restart recovery resumes the exact asset-lock outpoint: the operation durably completes only when Platform proves the outpoint used up in full, by the result of a fresh Type18 or by a proved read of the outpoint, made before a resume sends anything and again after a node reports it already consumed. An unproved report leaves the operation pending and resumable. Unit tests cover store reopen, failed persistence and the terminal DrainCompleted rule. An iOS wallet testnet process-death test confirmed recovery after dispatch and enabled a subsequent Max transfer. SwiftExampleApp exposes the flow (TEST_PLAN SH-18 to SH-20): a Max toggle on the Core to shielded screen shows the preview and runs the drain, the operation UUID is written to a file before the call, the status is read at launch, and an unfinished transfer is listed on the wallet screen and resumed from the exact asset-lock outpoint its status names. Max in the app is shield-to-self only. The app is partial because only its unit tests have run (marker store reopen, the rule for forgetting a marker, the resume-list filter): the funded testnet run and the process-death run of SH-19 have not been executed in SwiftExampleApp, and the CoinJoin drain is not exposed there."
         },
         "kotlin": {
           "sdk": "supported",
@@ -4652,8 +4652,8 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/wallet/shielded/fund_from_asset_lock/tests.rs",
-          "id": "settle_completes_drain_on_exact_outpoint_already_consumed_report",
-          "command": "cargo test -p platform-wallet --features shielded --lib settle_completes_drain_on_exact_outpoint_already_consumed_report",
+          "id": "should_complete_a_drain_on_an_already_consumed_report_only_when_platform_proves_it",
+          "command": "cargo test -p platform-wallet --features shielded --lib should_complete_a_drain_on_an_already_consumed_report_only_when_platform_proves_it",
           "covers_restart": true
         },
         {
@@ -9465,9 +9465,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.receivedShieldedPayments wraps the call. No screen of SwiftExampleApp shows the payments yet."
+          "reason": null
         },
         "kotlin": {
           "sdk": "supported",
@@ -9507,6 +9507,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ReceivedShieldedPaymentsTests.swift",
           "id": "testShouldReadEachPaymentWithWhomItsAddressWasGivenTo",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ReceivedShieldedPaymentsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ReceivedPrivatePaymentsTests.swift",
+          "id": "testShouldListThePrivatePaymentsOfTheContactAloneAmongItsCorePaymentsNewestFirst",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ReceivedPrivatePaymentsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ReceivedPrivatePaymentsTests.swift",
+          "id": "testShouldSendExactlyWhatWasConfirmedAndOnlyOnce",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ReceivedPrivatePaymentsTests",
           "covers_restart": false
         },
         {
@@ -9673,7 +9689,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "The wallet opens a contact request's encryptedShieldedAddress when it builds the contact's account and keeps the address on the established contact. PersistentDashpayContactRequest stores the request's ciphertext and the address the wallet read (incoming row), the restore hands both back, EstablishedContact.getShieldedAddress reads the address and ContactDetailView shows it as \"Their shielded address\". DashPayContactPersistenceTests cover the store and the callback marshalling; no test restarts a wallet, and DP-39 has not been run against a protocol version 15 network. Nothing pays to the address yet."
+          "reason": "The wallet opens a contact request's encryptedShieldedAddress when it builds the contact's account and keeps the address on the established contact. PersistentDashpayContactRequest stores the request's ciphertext and the address the wallet read (incoming row), the restore hands both back, EstablishedContact.getShieldedAddress reads the address and ContactDetailView shows it as \"Their shielded address\". DashPayContactPersistenceTests cover the store and the callback marshalling; no test restarts a wallet, and DP-39 has not been run against a protocol version 15 network. ContactDetailView pays the contact there (Pay privately), at the address the wallet itself gives at that moment and only once the requests were read to the end since the app started, through the Send form, which asks for both again at the tap (PrivatePaymentTests, test plan row DP-66)."
         },
         "kotlin": {
           "sdk": "unsupported",

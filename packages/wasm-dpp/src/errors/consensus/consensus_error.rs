@@ -118,7 +118,7 @@ use dpp::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, InvalidContractModerationDocumentFieldsError,
     InvalidContractModerationReasonDocumentsError, ContractModerationSelfTargetError,
     DocumentActionFeesWithoutModerationError,
-    InvalidContractModerationConfigError,
+    InvalidContractFeeSharesError, InvalidContractModerationConfigError,
 };
 use dpp::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
@@ -135,7 +135,7 @@ use dpp::consensus::state::contract_moderation::{
     SettledDeletionNotRestorableError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
     ContractModerationCounterpartyBarredError, ContractModerationTargetNotFoundError,
-    ContractModeratorIdentityNotFoundError,
+    ContractModeratorIdentityNotFoundError, ContractFeeShareIdentityNotFoundError,
     ContractSuspensionNotInFutureError,
     ContractUserAlreadyBannedError, ContractUserBannedError, ContractUserNotBannedError,
     ContractUserNotSuspendedError, ContractUserNotWarnedError, ContractUserSuspendedError,
@@ -717,6 +717,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::ContractModeratorIdentityNotFoundError(e) => {
             generic_consensus_error!(ContractModeratorIdentityNotFoundError, e).into()
+        }
+        StateError::ContractFeeShareIdentityNotFoundError(e) => {
+            generic_consensus_error!(ContractFeeShareIdentityNotFoundError, e).into()
         }
         StateError::ContractModerationCounterpartyBarredError(e) => {
             generic_consensus_error!(ContractModerationCounterpartyBarredError, e).into()
@@ -1504,6 +1507,9 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::InvalidContractModerationDocumentFieldsError(e) => {
             generic_consensus_error!(InvalidContractModerationDocumentFieldsError, e).into()
+        }
+        BasicError::InvalidContractFeeSharesError(e) => {
+            generic_consensus_error!(InvalidContractFeeSharesError, e).into()
         }
         BasicError::DocumentReferencePreimageInvalidError(e) => {
             generic_consensus_error!(DocumentReferencePreimageInvalidError, e).into()

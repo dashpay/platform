@@ -124,6 +124,7 @@ export const cases: ForwardCase[] = [
       counterparty: ADDR,
       memo: null,
       memoText: null,
+      noteCommitments: ['0a'.repeat(32), '0b'.repeat(32)],
     },
     {
       account: 0,
@@ -140,6 +141,7 @@ export const cases: ForwardCase[] = [
       // A text memo "rent": kind 1 (little-endian), then the zero-padded text.
       memo: `0100000072656e74${'00'.repeat(28)}`,
       memoText: 'rent',
+      noteCommitments: ['0c'.repeat(32)],
     },
   ]),
   forward('shieldedDefaultAddress', [M, W, 0], 'shieldedDefaultAddress', [M, W, 0], ADDR),
@@ -148,6 +150,25 @@ export const cases: ForwardCase[] = [
     kind: 'available',
     account: 3,
     credits: '5000',
+  }),
+  forward('receivedShieldedPayments', [M, W, I], 'receivedShieldedPayments', [M, W, I], {
+    isEstablished: true,
+    isAccountProved: true,
+    isEveryContactKnown: false,
+    loneTransferFee: '150000000',
+    movableCredits: '0',
+    unspentFromContacts: '123000000',
+    payments: [
+      {
+        noteCommitment: '0c'.repeat(32),
+        paidTo: { kind: 'contact', contactId: C },
+        credits: '123000000',
+        seenAtHeight: '777',
+        firstSeenMs: null,
+        isSpent: false,
+        needsOthersToSpend: true,
+      },
+    ],
   }),
   forward('parseShieldedTipAmount', [M, '1.5'], 'parseShieldedTipAmount', [M, '1.5'], '150000000000'),
   forward('reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], 'reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], {

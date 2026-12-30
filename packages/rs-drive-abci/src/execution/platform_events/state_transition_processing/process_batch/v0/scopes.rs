@@ -1,7 +1,5 @@
-use super::super::BatchRewinds;
 use crate::error::{execution::ExecutionError, Error};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult as Outcome;
-use dpp::identifier::Identifier;
 use drive::drive::Drive;
 use drive::grovedb::Transaction;
 
@@ -11,9 +9,6 @@ pub(super) struct Trial<'a> {
     pub drive: &'a Drive,
     pub proposer: bool,
     pub witness_budget_exceeded: bool,
-    pub owner: Identifier,
-    pub paid_limit: u16,
-    pub rewinds: &'a mut BatchRewinds,
     pub inner: bool,
     pub clean: bool,
 }
@@ -87,10 +82,6 @@ impl Trial<'_> {
             .data_contracts
             .drop_block_modified_entries();
         self.check()?;
-        if self.proposer {
-            self.rewinds.local = self.rewinds.local.checked_add(1).ok_or_else(fatal)?;
-            self.rewinds.owners.insert(self.owner);
-        }
         self.inner = false;
         self.clean = true;
         Ok(())

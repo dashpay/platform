@@ -38,40 +38,44 @@ fn created_tree(operation: &QualifiedGroveDbOp) -> Option<&Element> {
     }
 }
 
-/// Whether the tree at `path`, below the grid's level at depth `grid_depth` of it, is a
-/// ranked one: the tree of an indexed property whose level ranks its groups.
+/// How many rankings the removal of a tree created in the tree at `path` rewrites: every
+/// ranking kept by a ranked tree on `path`, that tree included. `path` lies below the grid's
+/// level, which is at depth `grid_depth` of it.
+///
+/// A ranked tree is the tree of an indexed property whose level ranks its groups, by one
+/// aggregate or by several, each with an ordering of its own. Removing a group, or any tree
+/// under one, moves the group's row in every one of them or takes it out.
 ///
 /// Below the level of a grid a path alternates: a window, then the name of a property, a
-/// value of it, the name of the next property, and so on. So a tree an even number of
-/// segments below the window, at least two, is the tree of a property, and the names on the
-/// way down lead to its level. A path that names no level of the grid is not ranked.
-fn is_ranked_tree(
+/// value of it, the name of the next property, and so on. The names on the way down lead to
+/// the level of each property's tree. A name that leads to no level ends the walk: no ranked
+/// tree is below it.
+fn rankings_above(
     path: &KeyInfoPath,
     grid_depth: usize,
     grid_level: &IndexLevel,
-) -> Result<bool, Error> {
-    // Names and values below the window, in turn. The path ends at the tree of a property
-    // when it ends right after a name; nothing below the window, or a path ending on a
-    // value, is the tree of a window or of a value.
+) -> Result<u64, Error> {
+    // Names and values below the window, in turn.
     let mut segments = path.iterator().skip(grid_depth + 1);
     let mut level = grid_level;
-    loop {
-        let Some(KeyInfo::KnownKey(name)) = segments.next() else {
-            return Ok(false);
-        };
+    let mut rankings = 0u64;
+    while let Some(KeyInfo::KnownKey(name)) = segments.next() {
         let Some(sub_level) = std::str::from_utf8(name)
             .ok()
             .and_then(|name| level.sub_levels().get(name))
         else {
-            return Ok(false);
+            break;
         };
         level = sub_level;
+        rankings += index_level_tree_types_with_continuation_demotion(level)?
+            .ranked_axes
+            .len() as u64;
+        // The value, below which the next name is.
         if segments.next().is_none() {
-            return Ok(!index_level_tree_types_with_continuation_demotion(level)?
-                .ranked_axes
-                .is_empty());
+            break;
         }
     }
+    Ok(rankings)
 }
 
 impl Drive {
@@ -149,11 +153,10 @@ impl Drive {
             cleanup_fee = cleanup_fee
                 .checked_add(removal_cost(levels)?)
                 .ok_or_else(overflow)?;
-            if is_ranked_tree(&operation.path, grid_depth, grid_level)? {
-                cleanup_fee = cleanup_fee
-                    .checked_add(schedule.cleanup_processing_cost_per_ranked_tree)
-                    .ok_or_else(overflow)?;
-            }
+            cleanup_fee = rankings_above(&operation.path, grid_depth, grid_level)?
+                .checked_mul(schedule.cleanup_processing_cost_per_ranking)
+                .and_then(|cost| cleanup_fee.checked_add(cost))
+                .ok_or_else(overflow)?;
             if !estimating {
                 if let Some(start) = window_start {
                     windows_written.insert(start);
