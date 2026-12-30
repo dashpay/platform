@@ -5,6 +5,7 @@ use super::{BatchBundleSigner, BatchError, BatchItem};
 use crate::internal_cache::IdentityContractPair;
 use crate::platform::transition::broadcast::WaitPolicy;
 use crate::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
+use crate::platform::transition::contract_user_moderation::ensure_provider_resolves_contract;
 use crate::platform::transition::fee_shares::fee_shares_requirement;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
@@ -15,6 +16,7 @@ use dpp::fee::Credits;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::split_form::{
     split_transaction_len, DecodedStateTransition, RawStateTransition, SlotDeclaration,
@@ -22,7 +24,7 @@ use dpp::state_transition::split_form::{
 };
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Builds one atomic transition. The caller supplies the owner's known balance
 /// and, if available, the verified witness limit for the intended height.
@@ -71,16 +73,27 @@ impl<'a> BatchBuilder<'a> {
         // A fee share item is judged with the tables of protocol version 16, which an SDK
         // that has not heard from the network yet does not hold: the network is asked first,
         // before the version to build at is read, and before a nonce is reserved.
-        if self
+        let share_contracts: BTreeSet<Identifier> = self
             .items
             .iter()
-            .any(|item| matches!(item, BatchItem::Share(_)))
-        {
+            .filter_map(|item| match item {
+                BatchItem::Share(share) => Some(share.data_contract_id()),
+                _ => None,
+            })
+            .collect();
+        if !share_contracts.is_empty() {
             sdk.establish_protocol_requirement(
                 fee_shares_requirement(),
                 Some(self.settings.request_settings),
             )
             .await?;
+        }
+        // The proof of a fee share item is checked through the contract the context provider
+        // resolves, and the item is built without the contract. So a contract the provider
+        // does not hold is fetched before a nonce is reserved, and one that does not exist is
+        // refused here, where Platform would refuse the batch with a fee.
+        for contract_id in share_contracts {
+            ensure_provider_resolves_contract(sdk, contract_id, false).await?;
         }
         let mut intent = self
             .build_at(sdk, key, signer, bundle, sdk.version())
