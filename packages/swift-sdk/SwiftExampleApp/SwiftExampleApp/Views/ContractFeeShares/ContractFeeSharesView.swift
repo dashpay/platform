@@ -89,6 +89,10 @@ struct ContractFeeSharesView: View {
         }
         .navigationTitle("Fee Shares")
         .navigationBarTitleDisplayMode(.inline)
+        // A request in flight keeps the screen open: what became of it is shown
+        // here and nowhere else, and the screen opened again would offer a second
+        // purchase without a word about the first.
+        .navigationBarBackButtonHidden(sending != nil)
         .refreshable { await reloadAll() }
         .task(id: actor?.id) { await reloadAll() }
         .sheet(item: $form) { form in
