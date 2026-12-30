@@ -29,7 +29,8 @@ use zeroize::Zeroizing;
 /// signer is `simple_signer::PlatformAddressKeySigner`.
 ///
 /// It cannot sign for a `P2PQSH` address (a key set with a threshold), and no other signer of
-/// this SDK can: the SDK's calls can send credits to one and cannot move them out again.
+/// this SDK can. The SDK can send credits to one, and can broadcast a spend from one only when it
+/// was signed elsewhere (`broadcastRawStateTransition`).
 #[wasm_bindgen(js_name = "PlatformAddressSigner")]
 #[derive(Clone, Default)]
 pub struct PlatformAddressSignerWasm {
