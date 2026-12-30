@@ -6,6 +6,7 @@ use std::time::Duration;
 use dashcore::{OutPoint, Transaction, Txid};
 use key_wallet::managed_account::managed_account_ref::ManagedAccountRefMut;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::Utxo;
 
 use super::stored_coin::StoredParentState;
 use crate::changeset::ClientWalletStartState;
@@ -118,6 +119,11 @@ fn is_too_old(send: Txid, first_seen: Option<u64>, now: u64, coins: &[StoredInpu
         .any(|coin| coin.spender == send && coin.spender_state == StoredParentState::Unconfirmed)
 }
 
+/// Whether the network accepted the transaction that created `coin`, as the coin's own row says.
+fn is_accepted(coin: &Utxo) -> bool {
+    coin.is_confirmed || coin.is_instantlocked
+}
+
 /// What [`leave_out_transactions_that_cannot_confirm`] found and left out.
 #[derive(Debug)]
 pub struct LeftOut {
@@ -143,7 +149,8 @@ pub struct LeftOut {
 /// current time, both in Unix seconds. Its own coins stay in the wallet and can be spent.
 ///
 /// A coin that the store has as confirmed or InstantSend-locked stays. Its row is ahead of the row
-/// of its transaction then, and that transaction is not unconfirmed.
+/// of its transaction then, and that transaction is not unconfirmed, so its age is no reason to
+/// free the coins it spent.
 pub fn leave_out_transactions_that_cannot_confirm(
     state: &mut ClientWalletStartState,
     related: &[Transaction],
@@ -151,10 +158,18 @@ pub fn leave_out_transactions_that_cannot_confirm(
     first_seen: &BTreeMap<Txid, u64>,
     now: u64,
 ) -> LeftOut {
+    let accepted: BTreeSet<Txid> = state
+        .wallet_info
+        .utxos()
+        .into_iter()
+        .filter(|coin| is_accepted(coin))
+        .map(|coin| coin.outpoint.txid)
+        .collect();
     let sends = &mut state.unconfirmed_outgoing_txs;
     let too_old = sends
         .iter()
         .map(Transaction::txid)
+        .filter(|send| !accepted.contains(send))
         .filter(|send| is_too_old(*send, first_seen.get(send).copied(), now, coins));
     let cannot_confirm = transactions_that_cannot_confirm(
         sends.iter().chain(related),
@@ -178,9 +193,7 @@ pub fn leave_out_transactions_that_cannot_confirm(
         if let ManagedAccountRefMut::Funds(account) = account {
             let held = account.utxos.len();
             account.utxos.retain(|outpoint, coin| {
-                coin.is_confirmed
-                    || coin.is_instantlocked
-                    || !left_out.cannot_confirm.contains_key(&outpoint.txid)
+                is_accepted(coin) || !left_out.cannot_confirm.contains_key(&outpoint.txid)
             });
             left_out.coins += held - account.utxos.len();
         }

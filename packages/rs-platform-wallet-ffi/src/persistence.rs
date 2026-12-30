@@ -17147,16 +17147,20 @@ mod tests {
         let child = spending(&[OutPoint::new(related.txid(), 0), funding(6)]);
         // Its coin is its own, but no node keeps it any more.
         let forgotten = spending(&[funding(8)]);
+        // As old, but its change is confirmed, so only its own row is behind.
+        let settled = spending(&[funding(10)]);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("a clock after 1970")
             .as_secs();
-        let transactions = [&newer, &older, &lost, &child, &forgotten, &related];
+        let transactions = [
+            &newer, &older, &lost, &child, &forgotten, &settled, &related,
+        ];
         let mut bodies = transactions.map(serialize);
         let records: Vec<_> = transactions
             .iter()
             .zip(&mut bodies)
-            .zip([now, 1, 2, 3, 4, 0])
+            .zip([now, 1, 2, 3, 4, 5, 0])
             .map(|((tx, body), first_seen)| UnconfirmedOutgoingTxRecordFFI {
                 txid: *tx.txid().as_byte_array(),
                 tx_bytes: body.as_mut_ptr(),
@@ -17164,7 +17168,7 @@ mod tests {
                 first_seen,
             })
             .collect();
-        let (offered, related_records) = records.split_at(5);
+        let (offered, related_records) = records.split_at(6);
         let claim = |coin, spending_txid, spender_context| UnconfirmedInputCoinFFI {
             outpoint: outpoint_to_bytes(&coin),
             spending_txid,
@@ -17177,6 +17181,7 @@ mod tests {
             claim(funding(4), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
             claim(funding(5), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
             claim(funding(8), *forgotten.txid().as_byte_array(), 0),
+            claim(funding(10), *settled.txid().as_byte_array(), 0),
         ];
 
         let coin = |(txid, vout): (Txid, u32), value_duffs, is_confirmed| UtxoRestoreEntryFFI {
@@ -17209,6 +17214,7 @@ mod tests {
             // Confirmed by its own row, so its transaction is not dead after all.
             coin((lost.txid(), 1), 100_000, true),
             coin((forgotten.txid(), 0), 1_000_000, false),
+            coin((settled.txid(), 0), 10_000_000, true),
         ];
         let mut entry = WalletRestoreEntryFFI {
             wallet_id: wallet.wallet_id,
@@ -17234,8 +17240,15 @@ mod tests {
         assert_eq!(
             restored(&entry),
             (
-                vec![older.clone(), lost, child, forgotten, newer.clone()],
-                (100_001, 1_011_110)
+                vec![
+                    older.clone(),
+                    lost,
+                    child,
+                    forgotten,
+                    settled.clone(),
+                    newer.clone()
+                ],
+                (10_100_001, 1_011_110)
             )
         );
 
@@ -17243,7 +17256,10 @@ mod tests {
         entry.unconfirmed_related_tx_records_count = related_records.len();
         entry.unconfirmed_input_coins = claims.as_ptr();
         entry.unconfirmed_input_coins_count = claims.len();
-        assert_eq!(restored(&entry), (vec![older, newer], (100_001, 10)));
+        assert_eq!(
+            restored(&entry),
+            (vec![older, settled, newer], (10_100_001, 10))
+        );
     }
 
     /// The BLS xpub decoder is the only account-xpub graph with a
