@@ -41,16 +41,6 @@ class FeeShareAmountsTest {
         }
     }
 
-    /** The hint beside a purchase's total: the cost at the price shown, and nothing when 64 bits do not hold it. */
-    @Test
-    fun shouldShowTheCostAtThePriceShownOrNothingWhenItOverflows() {
-        assertEquals(50_000_000uL, FeeShareAmounts.cost(50_000u, 1_000uL))
-        assertEquals(0uL, FeeShareAmounts.cost(0u, ULong.MAX_VALUE))
-        assertEquals(ULong.MAX_VALUE, FeeShareAmounts.cost(1u, ULong.MAX_VALUE))
-        assertNull(FeeShareAmounts.cost(2u, ULong.MAX_VALUE))
-        assertNull(FeeShareAmounts.cost(UInt.MAX_VALUE, ULong.MAX_VALUE))
-    }
-
     @Test
     fun shouldNameEachRequest() {
         val id = ByteArray(32) { 7 }

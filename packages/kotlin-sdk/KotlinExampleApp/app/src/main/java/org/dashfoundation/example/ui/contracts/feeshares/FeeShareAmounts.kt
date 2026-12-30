@@ -19,17 +19,6 @@ object FeeShareAmounts {
      */
     fun credits(text: String): ULong? = digits(text).toULongOrNull()
 
-    /**
-     * What [shares] cost at [pricePerShare], for the hint a purchase form shows beside the
-     * total the user types; null when 64 bits do not hold it. The total a purchase agrees to
-     * is always the user's own number.
-     */
-    fun cost(shares: UInt, pricePerShare: ULong): ULong? {
-        if (shares == 0u || pricePerShare == 0uL) return 0uL
-        val cost = shares.toULong() * pricePerShare
-        return cost.takeIf { it / pricePerShare == shares.toULong() }
-    }
-
     private fun digits(text: String): String =
         text.filterNot { it.isWhitespace() || it == ',' || it == '_' }
 }
