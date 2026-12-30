@@ -20,8 +20,13 @@ use serde::{Deserialize, Serialize};
 /// share has earned, and the same holding is owed something again. So an amount above 0 does
 /// not show that the claim did not execute, and 0 does not show that it did: a holding that
 /// earned nothing since an earlier claim is owed 0 as well. Whether the claim executed is
-/// what the receipt of its transaction says, and what the block paid is the difference
-/// between this state and the state before the block.
+/// what the receipt of its transaction says.
+///
+/// No proof says how many credits one claim paid. The state before the block and this one
+/// are the two ends of a block, and they are the same for a holding the block left alone
+/// between its claims and for one whose shares left and came back with a fee reaching the pot
+/// in between, which earned a different amount. What a holding is owed before a claim is
+/// what the holding query reads.
 #[cfg_attr(feature = "json-conversion", json_safe_fields)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1162,8 +1162,7 @@ mod fixtures {
     }
 
     /// A contract that declares fee shares, with one holding per allocation and one holder's
-    /// offer of shares for sale. Applied at the Drive level: no protocol version admits such a
-    /// contract, or an offer, through a state transition yet.
+    /// offer of shares for sale, applied at the Drive level.
     fn contract_with_fee_shares(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));

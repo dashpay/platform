@@ -1,5 +1,6 @@
 //! The main PlatformWallet struct combining core, identity (+DashPay), and platform sub-wallets.
 
+use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 mod account_address_registration;
 mod account_address_top_up;
@@ -1010,7 +1011,7 @@ impl PlatformWallet {
         inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -1054,8 +1055,9 @@ impl PlatformWallet {
     /// made (too little on the account, no input able to keep the fee, a top-up too large) is
     /// refused before anything is signed.
     ///
-    /// Returns the identity's new credit balance: for a managed identity the one the identity
-    /// manager keeps.
+    /// Returns the identity's new credit balance, for a managed identity the one the identity
+    /// manager keeps, with what the wait for the top-up established
+    /// ([`WriteStep::IdentityTopUpFromAddresses`]).
     pub async fn top_up_identity_from_account_addresses<S>(
         &self,
         identity_id: &Identifier,
@@ -1064,7 +1066,7 @@ impl PlatformWallet {
         fee_reserve: Option<Credits>,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
     {
@@ -1167,7 +1169,7 @@ impl PlatformWallet {
         inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -1197,7 +1199,7 @@ impl PlatformWallet {
         inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -1213,7 +1215,7 @@ impl PlatformWallet {
         address_signer: &S,
         settings: Option<PutSettings>,
         scope: TopUpScope,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -1266,7 +1268,7 @@ impl PlatformWallet {
         identity_id: &Identifier,
         sign: impl Future<Output = WalletResult<T>>,
         send: impl AsyncFnOnce(T) -> WalletResult<ConfirmedTopUp>,
-    ) -> WalletResult<Credits> {
+    ) -> WalletResult<Written<Credits>> {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
         if !self.core().is_current_generation().await {
@@ -1284,15 +1286,20 @@ impl PlatformWallet {
         let ConfirmedTopUp {
             address_infos,
             new_balance,
-            metadata,
+            wait,
             operation,
         } = send(signed).await?;
+        let metadata = wait.metadata.clone();
+        let evidence = WriteEvidence::waited(WriteStep::IdentityTopUpFromAddresses, wait);
         self.outbox().reached(Stage::OutcomeKnown);
         let lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             // Removed while the result was awaited: its state and the top-up's record went with
             // it. The top-up is confirmed all the same, and an error would invite a second one.
-            return Ok(new_balance);
+            return Ok(Written {
+                value: new_balance,
+                evidence,
+            });
         }
         let proof_height = metadata.height;
         let (new_balance, applied) = self
@@ -1306,7 +1313,10 @@ impl PlatformWallet {
             )
             .await;
         self.close_confirmed_operation(operation, proof_height, applied);
-        Ok(new_balance)
+        Ok(Written {
+            value: new_balance,
+            evidence,
+        })
     }
 
     /// Register a new identity funded by platform-address balances, then
@@ -1316,6 +1326,9 @@ impl PlatformWallet {
     /// A failure with nothing sent, the automatic input selection's
     /// included, ends the hold a provisioning keeps on `identity_index`
     /// ([`IdentityWallet::provision_new_identity_keys`]).
+    ///
+    /// Returns the identity with what the wait for the identity create established
+    /// ([`WriteStep::IdentityCreateFromAddresses`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<IS, AS>(
         &self,
@@ -1326,7 +1339,7 @@ impl PlatformWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
@@ -1357,12 +1370,15 @@ impl PlatformWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
     {
-        let (registered_identity, address_infos, proof_height) = match inputs {
+        let Written {
+            value: (registered_identity, address_infos, proof_height),
+            evidence,
+        } = match inputs {
             IdentityFundingInputs::Explicit(inputs) => {
                 self.identity()
                     .register_from_addresses(
@@ -1453,23 +1469,30 @@ impl PlatformWallet {
         self.platform()
             .reconcile_address_infos(&address_infos, proof_height, "identity registration")
             .await;
-        Ok(registered_identity)
+        Ok(Written {
+            value: registered_identity,
+            evidence,
+        })
     }
 
     /// Transfer credits from an identity to platform addresses, then reconcile any wallet-owned
     /// recipient addresses' local balances from the proof-attested `AddressInfos` (recipients
-    /// belonging to third parties are skipped by the seam).
+    /// belonging to third parties are skipped by the seam). Returns the identity's new balance
+    /// with what the wait for the transfer established.
     pub async fn transfer_credits_to_addresses_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
         recipient_addresses: BTreeMap<PlatformAddress, Credits>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let (address_infos, new_balance, proof_height) = self
+        let Written {
+            value: (address_infos, new_balance, proof_height),
+            evidence,
+        } = self
             .identity()
             .transfer_credits_to_addresses_with_external_signer(
                 identity_id,
@@ -1481,7 +1504,10 @@ impl PlatformWallet {
         self.platform()
             .reconcile_address_infos(&address_infos, proof_height, "credit transfer to addresses")
             .await;
-        Ok(new_balance)
+        Ok(Written {
+            value: new_balance,
+            evidence,
+        })
     }
 
     /// Non-blocking read-lock. Returns `None` if the lock is currently held by a writer, or cannot

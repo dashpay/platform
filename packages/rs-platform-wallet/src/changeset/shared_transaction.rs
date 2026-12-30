@@ -53,6 +53,13 @@ impl SharedTransaction {
             _ => StoredContext::Mempool,
         }
     }
+
+    /// Whether a claim on a coin, made by this transaction, counts for the wallet when the coin
+    /// arrives. A claim of the wallet's own always does. Another wallet's does unless it stands on
+    /// a block that says nothing to this one.
+    pub fn claim_counts(self, own_claim: bool) -> bool {
+        own_claim || !self.context.is_in_block() || self.context_for_wallet().is_settled()
+    }
 }
 
 /// Whether a row keeps its block once a fork at `fork_height` took one wallet's part out of it and
@@ -121,6 +128,29 @@ mod tests {
                     "{stored:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn should_not_count_another_wallets_claim_on_a_block_only_that_one_knows() {
+        for (context, has_part, recorded, counts) in [
+            (Mempool, false, false, true),
+            (InstantSend, false, false, true),
+            (InBlock, false, false, false),
+            (InBlock, false, true, true),
+            (InBlock, true, false, true),
+            (InChainLockedBlock, false, false, true),
+        ] {
+            let spender = SharedTransaction {
+                context,
+                has_part,
+                lock: StoredLock {
+                    recorded,
+                    by_asset_lock: false,
+                },
+            };
+            assert_eq!(spender.claim_counts(false), counts, "{spender:?}");
+            assert!(spender.claim_counts(true), "{spender:?}");
         }
     }
 

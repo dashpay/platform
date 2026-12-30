@@ -35,7 +35,9 @@ use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Set
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
 use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
-use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
+use dpp::data_contract::config::fee_shares::{
+    ContractFeeShareAllocation, ContractFeeShareOffer, ContractFeeShares,
+};
 use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
 use dpp::data_contract::config::v0::DataContractConfigSettersV0;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
@@ -590,8 +592,8 @@ impl SeedState {
         team.set_id([0x53; 32].into());
         // The fixture's owner is random
         team.set_owner_id(target_1);
-        // No protocol version lets a contract declare fee shares yet, but the latest one stores,
-        // proves and verifies them
+        // A contract that declares fee shares, which the latest protocol version stores, proves
+        // and verifies
         team.set_config(
             team.config()
                 .clone()
@@ -637,6 +639,19 @@ impl SeedState {
                 amount: 700,
             }),
         ]);
+        // Two of the three holders offer shares for sale. One Drive batch writes one offer.
+        for (seller_id, shares, price_per_share) in [(target_1, 10, 5_000), (target_3, 20, 4_000)] {
+            self.apply(vec![DriveOperation::ContractFeePotOperation(
+                ContractFeePotOperationType::SetFeeShareOffer {
+                    contract_id,
+                    seller_id,
+                    offer: ContractFeeShareOffer {
+                        shares,
+                        price_per_share,
+                    },
+                },
+            )]);
+        }
 
         register_group(
             &self.platform,
@@ -1020,6 +1035,7 @@ impl SeedState {
             "GetContractFeePotsRequest" => query_contract_fee_pots,
             "GetContractFeeShareHoldingRequest" => query_contract_fee_share_holding,
             "GetContractFeeShareHoldersRequest" => query_contract_fee_share_holders,
+            "GetContractFeeShareOffersRequest" => query_contract_fee_share_offers,
             "GetIdentityTokenBalancesRequest" => query_identity_token_balances,
             "GetIdentitiesTokenBalancesRequest" => query_identities_token_balances,
             "GetIdentityTokenInfosRequest" => query_identity_token_infos,

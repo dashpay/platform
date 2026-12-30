@@ -40,6 +40,7 @@ pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
 mod contract_save;
+mod fee_shares;
 pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;
@@ -58,9 +59,9 @@ pub use document_erase::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
 mod credit_spend;
-#[cfg(test)]
-pub(crate) use credit_spend::WaitedResult;
-pub(crate) use credit_spend::{unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer};
+pub(crate) use credit_spend::{
+    result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer, WaitedResult,
+};
 mod dpns;
 mod dpns_marketplace;
 mod gated_signer;

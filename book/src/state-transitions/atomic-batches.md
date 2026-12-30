@@ -1,6 +1,6 @@
 # Atomic Multi-Item Batches (PV16)
 
-A batch puts a list of document and token operations in one signed state
+A batch puts a list of document, token and fee share operations in one signed state
 transition. Platform executes the items in wire order. Each item reads the
 state left by the earlier items, so a later item sees their balance and
 document changes. A batch may carry at most one shielded bundle.
@@ -18,6 +18,13 @@ writes. The signer pays for metered processing through the refused item,
 the archive fee and storage for the first item's nonce. Only that nonce
 is consumed, even when the batch spans several contracts. An unpaid
 rejection before the first write leaves state unchanged.
+
+Fee share items ([`share`](../data-model/fee-shares.md)) depend on this order more
+than the other kinds. A transfer or a purchase writes the holdings as it read and
+settled them, so each item has to see what the items before it left. A holder can
+transfer and then offer what is left, a buyer can resell what it just bought, and two
+purchases can take from one offer, all in one batch. A V0 batch holds document items
+only.
 
 PV16 raises `SystemLimits::max_transitions_in_documents_batch` from one
 item in PV1–15 to ten items for V1 batches. V0 batches still take one item.

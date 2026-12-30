@@ -1,0 +1,245 @@
+import DashSDKFFI
+import Foundation
+
+/// The evidence of a wallet write's waits, as a
+/// `platform_wallet_*_with_wait_result` call writes it to
+/// `wait_result_json_out` (Rust's `platform_wallet::WriteEvidence`).
+///
+/// One entry per state transition the write is made of, in the order they
+/// were sent. Each entry is named by its step and holds what this call's wait
+/// for that transition established, in the shape of the SDK's own writes
+/// (``WaitEvidence``), or the reason this call has none. Rust verifies the
+/// proofs and the receipts and gives every reason; nothing was read from the
+/// network a second time to fill it in. This type only carries it.
+public struct WalletWriteEvidence: Sendable, Equatable {
+    /// The write's steps, in the order their transitions were sent.
+    public let steps: [WalletWriteStepEvidence]
+
+    public init(steps: [WalletWriteStepEvidence]) {
+        self.steps = steps
+    }
+
+    /// What this call's wait for `step` established (the first step of that
+    /// name), or `nil` when the write has no such step or this call holds no
+    /// result of a wait for it. Rust's `WriteEvidence::wait_of`.
+    public func waitEvidence(for step: WalletWriteStep) -> WaitEvidence? {
+        guard case .waited(let evidence)? = steps.first(where: { $0.step == step })?.wait else {
+            return nil
+        }
+        return evidence
+    }
+
+    init(_ o: BatchJSONObject) throws {
+        self.init(steps: try o.objects("steps").map(WalletWriteStepEvidence.init))
+    }
+
+    /// The evidence in the JSON a `platform_wallet_*_with_wait_result` call
+    /// writes. A step name or an absent reason this SDK version does not know
+    /// is kept as it came (``WalletWriteStep/other(_:)``,
+    /// ``WalletWriteAbsentWait/other(_:)``); text that is not the object the
+    /// contract describes throws.
+    public static func decode(json: String) throws -> WalletWriteEvidence {
+        try WalletWriteEvidence(BatchJSONObject(BatchJSONValue(json: json), path: "evidence"))
+    }
+
+    /// The evidence a successful `platform_wallet_*_with_wait_result` call
+    /// wrote to its output, or why there is none to read. Never throws: the
+    /// call's result code alone says that the write succeeded, so nothing in
+    /// the output turns it into a failure. The caller still owns `pointer` and
+    /// frees it with `platform_wallet_string_free`.
+    static func read(
+        _ pointer: UnsafeMutablePointer<CChar>?
+    ) -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        guard let pointer else { return .failure(.notWritten) }
+        do {
+            return .success(try decode(json: String(cString: pointer)))
+        } catch {
+            return .failure(.unreadable(String(describing: error)))
+        }
+    }
+}
+
+/// Why a wallet write that succeeded hands out no ``WalletWriteEvidence``. The
+/// write's value stands either way: Rust reported success, and that is never
+/// taken back for its evidence.
+public enum WalletWriteEvidenceError: Error, Sendable, Equatable {
+    /// The call succeeded and wrote no evidence. Rust writes it for every
+    /// successful write, so this is a bug on the Rust side, which logs it.
+    case notWritten
+    /// The call succeeded and wrote evidence this SDK version cannot read: not
+    /// the object the contract describes. What did not read, and where.
+    case unreadable(String)
+}
+
+/// The evidence of one state transition of a wallet write (Rust's
+/// `platform_wallet::StepEvidence`).
+public struct WalletWriteStepEvidence: Sendable, Equatable {
+    /// Which of the write's transitions this is.
+    public let step: WalletWriteStep
+    /// What this call's wait for it established, or why there is none.
+    public let wait: WalletWriteStepWait
+
+    public init(step: WalletWriteStep, wait: WalletWriteStepWait) {
+        self.step = step
+        self.wait = wait
+    }
+
+    /// Both `wait_result` and `absent` are written, and exactly one of them is
+    /// set: the other is null. A step that leaves either key out is not the
+    /// object Rust writes.
+    init(_ o: BatchJSONObject) throws {
+        let step = WalletWriteStep(name: try o.string("step"))
+        try o.requirePresent("wait_result", "absent")
+        switch (o.isNull("wait_result"), o.isNull("absent")) {
+        case (false, true):
+            self.init(step: step, wait: .waited(try WaitEvidence(o.object("wait_result"))))
+        case (true, false):
+            self.init(step: step, wait: .absent(try WalletWriteAbsentWait(
+                json: o.value("absent"), path: "\(o.path).absent")))
+        default:
+            throw BatchJSONShapeError(
+                description: "\(o.path): expected exactly one of wait_result and absent")
+        }
+    }
+}
+
+/// What a wallet write knows of the wait for one of its state transitions
+/// (Rust's `platform_wallet::StepWait`).
+public enum WalletWriteStepWait: Sendable, Equatable {
+    /// This call waited for the transition's result, and the wait established
+    /// this.
+    case waited(WaitEvidence)
+    /// The step succeeded and this call holds no result of a wait for it.
+    case absent(WalletWriteAbsentWait)
+}
+
+/// Why a successful step of a wallet write carries no evidence of a wait, as
+/// Rust gives it (`platform_wallet::AbsentWait`, by its name and its tag).
+public enum WalletWriteAbsentWait: Sendable, Equatable {
+    /// An earlier call sent the step's transition. This call found its result
+    /// with a proved read and took it over: it sent nothing and waited for
+    /// nothing.
+    case earlierResultAdopted
+    /// This call sent the transition, and its wait returned no verified result
+    /// (it failed, or the node that refused the transition was not waited on).
+    /// Proved reads made afterwards showed that the transition executed.
+    case provedByLaterRead
+    /// A reason this SDK version does not know, with the name, the tag and the
+    /// other fields it came with.
+    case other(BatchOtherValue)
+
+    private static let names: [UInt16: String] = [0: "earlier_result_adopted", 1: "proved_by_later_read"]
+
+    init(json value: BatchJSONValue, path: String) throws {
+        self = try readTagged(value, path: path, known: Self.names, typed: { tag, _ in
+            tag == 0 ? .earlierResultAdopted : .provedByLaterRead
+        }, other: { .other($0) })
+    }
+}
+
+/// The state transition a step of a wallet write is, named for what it does in
+/// the write (Rust's `platform_wallet::WriteStep`, written by its name). Two
+/// transitions of one kind in the same write have different names.
+public enum WalletWriteStep: Sendable, Equatable, Hashable {
+    /// The identity create paid by an asset lock.
+    case identityCreate
+    /// The identity create paid from Platform addresses.
+    case identityCreateFromAddresses
+    /// The identity top-up paid by an asset lock.
+    case identityTopUp
+    /// The identity top-up paid from Platform addresses.
+    case identityTopUpFromAddresses
+    /// The credit transfer from an identity to another identity.
+    case identityCreditTransfer
+    /// The credit transfer from an identity to Platform addresses.
+    case identityCreditTransferToAddresses
+    /// The credit withdrawal from an identity to a Core address.
+    case identityCreditWithdrawal
+    /// A step this SDK version does not know, by the name Rust wrote.
+    /// ``init(name:)`` never puts a known name here.
+    case other(String)
+
+    private static let known: [WalletWriteStep] = [
+        .identityCreate, .identityCreateFromAddresses, .identityTopUp, .identityTopUpFromAddresses,
+        .identityCreditTransfer, .identityCreditTransferToAddresses, .identityCreditWithdrawal,
+    ]
+
+    /// The step Rust names `name`: its case when this SDK version knows it,
+    /// otherwise ``other(_:)`` with the name as it came.
+    public init(name: String) {
+        self = Self.known.first { $0.name == name } ?? .other(name)
+    }
+
+    /// The name Rust writes the step with (stable, in snake case).
+    public var name: String {
+        switch self {
+        case .identityCreate: return "identity_create"
+        case .identityCreateFromAddresses: return "identity_create_from_addresses"
+        case .identityTopUp: return "identity_top_up"
+        case .identityTopUpFromAddresses: return "identity_top_up_from_addresses"
+        case .identityCreditTransfer: return "identity_credit_transfer"
+        case .identityCreditTransferToAddresses: return "identity_credit_transfer_to_addresses"
+        case .identityCreditWithdrawal: return "identity_credit_withdrawal"
+        case .other(let name): return name
+        }
+    }
+}
+
+/// A wallet write's value with the evidence of its waits (Rust's
+/// `platform_wallet::Written`). Each wallet `...WithWaitResult` write whose
+/// plain form returns a value returns one; one whose plain form returns
+/// nothing returns its `evidence` alone.
+///
+/// A returned result means the write succeeded. Its evidence is read apart
+/// from it: `.failure` says why there is none to read
+/// (``WalletWriteEvidenceError``), and the value stands all the same. A thrown
+/// error is the plain call's: it does not by itself mean that nothing was
+/// sent, so read its payment class (`PlatformWalletError.payment`) before
+/// running the write again.
+public struct WalletWriteResult<Value> {
+    /// What the write's plain form returns.
+    public let value: Value
+    /// What the write's waits established, or why the call handed out none.
+    public let evidence: Result<WalletWriteEvidence, WalletWriteEvidenceError>
+
+    public init(value: Value, evidence: Result<WalletWriteEvidence, WalletWriteEvidenceError>) {
+        self.value = value
+        self.evidence = evidence
+    }
+}
+
+extension WalletWriteResult: Sendable where Value: Sendable {}
+extension WalletWriteResult: Equatable where Value: Equatable {}
+
+extension WaitEvidenceRequest where Evidence == Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+    /// For a wallet `...WithWaitResult` method: the evidence the call wrote is
+    /// read (``WalletWriteEvidence/read(_:)``), and reading it never fails the
+    /// write.
+    static var keepWalletWrite: WaitEvidenceRequest<Result<WalletWriteEvidence, WalletWriteEvidenceError>> {
+        WaitEvidenceRequest(wanted: true) { WalletWriteEvidence.read($0) }
+    }
+}
+
+extension WaitEvidenceRequest {
+    /// The body of one wallet write's C call, shared by its plain and its
+    /// `...WithWaitResult` method.
+    ///
+    /// Runs `call` with the `wait_result_json_out` this request passes (null
+    /// for ``discard``), throws the call's error, then builds the write's value
+    /// from the call's outputs with `value` and only then reads the evidence,
+    /// which for a wallet write never throws. The string the call wrote is
+    /// freed with `freeString` exactly once on every path, throws included;
+    /// Rust leaves it null on failure.
+    func walletCall<Value>(
+        _ call: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) throws -> PlatformWalletFFIResult,
+        value: () throws -> Value,
+        freeString: (UnsafeMutablePointer<CChar>?) -> Void = { platform_wallet_string_free($0) }
+    ) throws -> (value: Value, evidence: Evidence) {
+        var json: UnsafeMutablePointer<CChar>?
+        defer { freeString(json) }
+        let result = try passing(&json, call)
+        try result.check()
+        let value = try value()
+        return (value, try read(json))
+    }
+}

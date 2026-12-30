@@ -1930,7 +1930,6 @@ mod tests {
     use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use crate::tests::fixtures::get_data_contract_fixture;
     use platform_value::Identifier;
-    use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
     use std::collections::BTreeMap;
 
     /// The transition form of the fixture contract declaring `fee_shares`, as `platform_version`
@@ -1981,17 +1980,66 @@ mod tests {
                 result.errors
             );
         }
-        let result = carrying_fee_shares(None, &TEST_PLATFORM_V10)
-            .validate_fee_shares_declaration(&TEST_PLATFORM_V10)
-            .expect("the check has an answer");
-        assert!(result.is_valid(), "{:?}", result.errors);
     }
 
-    /// A declaration is held to its rules where a version selects fee shares, and refused as
-    /// not active where none does.
+    /// A contract declaring fee shares is stored at protocol version 16 with its version 3
+    /// config, the declaration written as the config writes it, and reads back from those
+    /// bytes, as Drive reads its own state, with the declaration it was stored with. Protocol
+    /// version 15, which holds no version 3 config, stores no such contract.
+    #[test]
+    fn should_store_a_contract_declaring_fee_shares_and_read_it_back() {
+        use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
+        use platform_serialization::PLATFORM_BINCODE_CONFIG;
+
+        let latest = PlatformVersion::latest();
+        let fee_shares = fee_shares_of(&[600_000, 400_000], 1_000_000);
+        let mut contract =
+            get_data_contract_fixture(None, 0, latest.protocol_version).data_contract_owned();
+        let without = contract
+            .serialize_to_storage_bytes(latest)
+            .expect("expected to store the contract without fee shares");
+        contract.set_config(
+            contract
+                .config()
+                .clone()
+                .with_fee_shares(Some(fee_shares.clone())),
+        );
+        assert!(matches!(contract.config(), DataContractConfig::V3(_)));
+
+        let stored = contract
+            .serialize_to_storage_bytes(latest)
+            .expect("expected to store the contract");
+        let declaration =
+            bincode::encode_to_vec(&fee_shares, PLATFORM_BINCODE_CONFIG).expect("encodes");
+        let holds = |bytes: &[u8]| {
+            bytes
+                .windows(declaration.len())
+                .any(|window| window == declaration.as_slice())
+        };
+        assert!(holds(&stored));
+        assert!(!holds(&without));
+
+        let read_back = DataContract::versioned_deserialize_trusted(&stored, false, latest)
+            .expect("expected to read the stored contract");
+        assert!(matches!(read_back.config(), DataContractConfig::V3(_)));
+        assert_eq!(read_back.config().fee_shares(), Some(&fee_shares));
+        assert_eq!(read_back.config(), contract.config());
+        assert_eq!(
+            read_back
+                .serialize_to_storage_bytes(latest)
+                .expect("expected to store the contract again"),
+            stored
+        );
+
+        let version_15 = PlatformVersion::get(15).expect("a known protocol version");
+        assert!(contract.serialize_to_storage_bytes(version_15).is_err());
+    }
+
+    /// A declaration is held to its rules from protocol version 16, which selects fee shares,
+    /// and refused as not active by protocol version 15, which does not.
     #[test]
     fn should_hold_a_fee_shares_declaration_to_its_rules_where_fee_shares_are_selected() {
-        let selected = &TEST_PLATFORM_V10;
+        let selected = PlatformVersion::latest();
         let valid = carrying_fee_shares(Some(fee_shares_of(&[60, 40], 100)), selected);
         let result = valid
             .validate_fee_shares_declaration(selected)
@@ -2013,9 +2061,9 @@ mod tests {
             result.errors
         );
 
-        let latest = PlatformVersion::latest();
+        let not_selecting = PlatformVersion::get(15).expect("a known protocol version");
         let result = valid
-            .validate_fee_shares_declaration(latest)
+            .validate_fee_shares_declaration(not_selecting)
             .expect("the check has an answer");
         assert!(
             matches!(

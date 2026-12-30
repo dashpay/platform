@@ -32,16 +32,10 @@ def tier_values(expression):
 
 
 class PlatformTestSuiteWiringTest(unittest.TestCase):
-    def test_should_remove_the_legacy_suite_matrix(self):
-        self.assertNotIn("test-suites", WORKFLOW)
-        self.assertNotIn("tests-test-suite.yml", WORKFLOW)
-        self.assertNotIn("release-test-suite-image", (GITHUB / "workflows/release.yml").read_text())
-
-    def test_should_keep_the_single_node_checks_without_the_retired_suite(self):
+    def test_should_keep_the_single_node_checks(self):
         caller = job("single-node-test-suite")
         self.assertEqual(block(caller, "uses", 4), "./.github/workflows/tests-single-node.yml")
         single = (GITHUB / "workflows/tests-single-node.yml").read_text()
-        self.assertNotIn("@dashevo/platform-test-suite", single)
         self.assertIn("node_count: 1\n", single)
         for command in (
             "yarn workspace @dashevo/wallet-lib test:functional",

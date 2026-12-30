@@ -1,0 +1,177 @@
+context 0 false false false 0
+claim true 0 false false false true
+claim false 0 false false false true
+context 0 false false true 513
+claim true 0 false false true true
+claim false 0 false false true true
+context 0 false true false 513
+claim true 0 false true false true
+claim false 0 false true false true
+context 0 false true true 513
+claim true 0 false true true true
+claim false 0 false true true true
+context 0 true false false 0
+claim true 0 true false false true
+claim false 0 true false false true
+context 0 true false true 513
+claim true 0 true false true true
+claim false 0 true false true true
+context 0 true true false 513
+claim true 0 true true false true
+claim false 0 true true false true
+context 0 true true true 513
+claim true 0 true true true true
+claim false 0 true true true true
+keeps 0 -1 -1 true
+keeps 0 -1 0 true
+keeps 0 -1 1 true
+keeps 0 0 -1 true
+keeps 0 0 0 true
+keeps 0 0 1 true
+keeps 0 1 -1 false
+keeps 0 1 0 false
+keeps 0 1 1 true
+context 1 false false false 513
+claim true 1 false false false true
+claim false 1 false false false true
+context 1 false false true 513
+claim true 1 false false true true
+claim false 1 false false true true
+context 1 false true false 513
+claim true 1 false true false true
+claim false 1 false true false true
+context 1 false true true 513
+claim true 1 false true true true
+claim false 1 false true true true
+context 1 true false false 513
+claim true 1 true false false true
+claim false 1 true false false true
+context 1 true false true 513
+claim true 1 true false true true
+claim false 1 true false true true
+context 1 true true false 513
+claim true 1 true true false true
+claim false 1 true true false true
+context 1 true true true 513
+claim true 1 true true true true
+claim false 1 true true true true
+keeps 1 -1 -1 true
+keeps 1 -1 0 true
+keeps 1 -1 1 true
+keeps 1 0 -1 true
+keeps 1 0 0 true
+keeps 1 0 1 true
+keeps 1 1 -1 false
+keeps 1 1 0 false
+keeps 1 1 1 true
+context 2 false false false 0
+claim true 2 false false false true
+claim false 2 false false false false
+context 2 false false true 513
+claim true 2 false false true true
+claim false 2 false false true true
+context 2 false true false 513
+claim true 2 false true false true
+claim false 2 false true false true
+context 2 false true true 513
+claim true 2 false true true true
+claim false 2 false true true true
+context 2 true false false 770
+claim true 2 true false false true
+claim false 2 true false false true
+context 2 true false true 770
+claim true 2 true false true true
+claim false 2 true false true true
+context 2 true true false 770
+claim true 2 true true false true
+claim false 2 true true false true
+context 2 true true true 770
+claim true 2 true true true true
+claim false 2 true true true true
+keeps 2 -1 -1 true
+keeps 2 -1 0 true
+keeps 2 -1 1 true
+keeps 2 0 -1 true
+keeps 2 0 0 true
+keeps 2 0 1 true
+keeps 2 1 -1 false
+keeps 2 1 0 false
+keeps 2 1 1 true
+context 3 false false false 771
+claim true 3 false false false true
+claim false 3 false false false true
+context 3 false false true 771
+claim true 3 false false true true
+claim false 3 false false true true
+context 3 false true false 771
+claim true 3 false true false true
+claim false 3 false true false true
+context 3 false true true 771
+claim true 3 false true true true
+claim false 3 false true true true
+context 3 true false false 771
+claim true 3 true false false true
+claim false 3 true false false true
+context 3 true false true 771
+claim true 3 true false true true
+claim false 3 true false true true
+context 3 true true false 771
+claim true 3 true true false true
+claim false 3 true true false true
+context 3 true true true 771
+claim true 3 true true true true
+claim false 3 true true true true
+keeps 3 -1 -1 true
+keeps 3 -1 0 true
+keeps 3 -1 1 true
+keeps 3 0 -1 true
+keeps 3 0 0 true
+keeps 3 0 1 true
+keeps 3 1 -1 true
+keeps 3 1 0 true
+keeps 3 1 1 true
+context 9 false false false 513
+claim true 9 false false false true
+claim false 9 false false false true
+context 9 false false true 513
+claim true 9 false false true true
+claim false 9 false false true true
+context 9 false true false 513
+claim true 9 false true false true
+claim false 9 false true false true
+context 9 false true true 513
+claim true 9 false true true true
+claim false 9 false true true true
+context 9 true false false 513
+claim true 9 true false false true
+claim false 9 true false false true
+context 9 true false true 513
+claim true 9 true false true true
+claim false 9 true false true true
+context 9 true true false 513
+claim true 9 true true false true
+claim false 9 true true false true
+context 9 true true true 513
+claim true 9 true true true true
+claim false 9 true true true true
+keeps 9 -1 -1 true
+keeps 9 -1 0 true
+keeps 9 -1 1 true
+keeps 9 0 -1 true
+keeps 9 0 0 true
+keeps 9 0 1 true
+keeps 9 1 -1 false
+keeps 9 1 0 false
+keeps 9 1 1 true
+payment 0 0 0
+payment 0 1 0
+payment 0 2 2
+payment 0 9 9
+payment 1 0 0
+payment 1 1 1
+payment 1 2 2
+payment 1 9 9
+payment 9 0 0
+payment 9 1 1
+payment 9 2 2
+payment 9 9 9

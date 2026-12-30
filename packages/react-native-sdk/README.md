@@ -52,6 +52,11 @@ so far:
   example's screens have Jest tests, and the iOS module builds in the
   example's Debug build for the iOS Simulator. The Android module compiles
   against the Kotlin SDK and its JVM tests pass.
+- **The search for post-quantum addresses** (`discoverPostQuantumAddresses`):
+  not run yet on either platform. The TypeScript layer and the example's
+  screen have Jest tests, and the iOS module builds in the example's Debug
+  build for the iOS Simulator. The Android module compiles against the Kotlin
+  SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
   ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
@@ -668,6 +673,9 @@ stuck: it reads the chain again and deletes nothing.
 `resetPlatformAddressSyncState` resets what the SDK holds in memory and leaves
 the SDK's stored rows as they are: both SDKs leave those to the host, and this
 package never writes the SDKs' stores.
+It ends every `discoverPostQuantumAddresses` of the manager first. When one does
+not end within half a minute it rejects, and earlier wallets may already have
+been reset: call it again until it succeeds before clearing rows of your own.
 The Platform address sync events and `syncPlatformAddressNow`'s result
 carry a pass id: after a reset, drop every event whose id is below the one
 `syncPlatformAddressNow` resolved, which came from a pass that began before
@@ -686,6 +694,43 @@ The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
 stores such addresses. From protocol version 16 they are the only addresses
 of the wallet that can receive credits.
+
+These addresses derive from the mnemonic, which the wallet does not keep, so a
+balance sync can find one used but cannot derive the ones after it. Call
+`discoverPostQuantumAddresses` once when a wallet is restored and once each
+time it is unlocked (after `loadWallets` at an app start, or after
+`unlockWalletWithMnemonic` for a `hostHeld` wallet). Rust then derives what is
+missing and syncs until no further address is used, in that one call. Do not
+loop over `derivePostQuantumAddresses` and a sync instead:
+
+```typescript
+const stop = new PostQuantumDiscoveryStop(); // stop.stop() ends the search early
+const found = await discoverPostQuantumAddresses(manager, walletId, { stop });
+if (!found.showsEveryCredit) {
+  // The post-quantum balance may be missing credits: say so, and search again later.
+}
+```
+
+Only `isComplete` (`end` is `complete`) says that every address was found.
+Decide the warning from `showsEveryCredit`, never from a list of ends, and show
+it after a rejection too. Both speak only for the key type searched and those the
+wallet already holds addresses of, and a restored wallet holds only the default
+one: a host that hands out addresses of another key type calls the search for
+that one too. Make a new stop for each search. On iOS
+`deleteWallet` and `removeIdentityFromDevice` are refused while a search runs:
+stop it and wait for it first. On Android `deleteWallet` stops the wallet's
+search itself and waits for it, 30 seconds at most.
+
+`lockWallet` stops the wallet's searches and does not wait for them. The step
+under way, such as a balance pass, is finished first and can still end or fail
+a search in its own way. The seed is gone once the search settled.
+
+A search may hold the wallet's seed until it ends, so stop it when the app goes
+to the background and call it again when the app returns, also when it failed
+meanwhile. With SPV as the only quorum source (`setQuorumMode` `spv`) a search
+fails until SPV can serve the quorum keys. A `platformAddressSyncWalletResult`
+event with `success` says that proofs were just verified for its wallet: call a
+search that failed again then, once. The example app does both (`example/src/screens/addresses/postQuantumSearches.ts`).
 
 `transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
 `withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the

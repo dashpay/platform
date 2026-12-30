@@ -11,6 +11,7 @@ use crate::drive::contract::paths::{
     contract_last_fee_claim_key, contract_other_path_vec, CONTRACT_FEE_SHARES_PAID_OUT_KEY,
 };
 use crate::drive::Drive;
+use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
@@ -151,6 +152,72 @@ impl Drive {
             ));
         }
         Ok((root_hash, state))
+    }
+
+    /// Whether the state `proof`, the proof of a claim of the owner pot of `contract_id` by
+    /// `claimant_id`, is of holds fee shares of the contract: what the shareholders were paid
+    /// out is there, which the fee shares tree is created with and never loses.
+    ///
+    /// A client asks this of a proof before it reads it with a contract that declares no fee
+    /// shares. When the state holds them, that contract is from before the declaration and
+    /// cannot say what the claim paid: the client fetches the contract again and reads the
+    /// same proof with it. The keys of the proof follow from the claim alone, so this needs
+    /// no contract.
+    ///
+    /// # Parameters
+    ///
+    /// * `proof`: The proof of the claim.
+    /// * `contract_id`: The contract whose owner pot is claimed.
+    /// * `claimant_id`: The identity that signed the claim.
+    /// * `query_platform_version`: The version of the node that made the proof.
+    /// * `platform_version`: The caller's version, which selects the generation.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(None)` when the producer proves the claim of an owner pot as the pot and the
+    ///   balances of its recipients, as every producer before protocol version 16 does: such a
+    ///   state holds no fee shares, and its proof is not of these keys.
+    /// * `Ok(Some((RootHash, bool)))` with the root hash of the proof and whether its state
+    ///   holds fee shares. The root hash is not checked against a signature here: the answer
+    ///   says which contract to read the proof with, and the reading authenticates it.
+    /// * `Err(Error)` when the version is unknown or not active, or the proof is not one of
+    ///   exactly the keys of this claim.
+    pub fn verify_owner_pot_claim_shows_fee_shares(
+        proof: &[u8],
+        contract_id: Identifier,
+        claimant_id: Identifier,
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<(RootHash, bool)>, Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_owner_pot_claim_shows_fee_shares
+        {
+            Some(0) => {
+                if !Self::proof_of_owner_pot_claim_covers_fee_shares(query_platform_version)? {
+                    return Ok(None);
+                }
+                let (root_hash, state) = Self::verify_owner_pot_claim_state(
+                    proof,
+                    contract_id,
+                    claimant_id,
+                    platform_version,
+                )?;
+                Ok(Some((root_hash, state.paid_out.is_some())))
+            }
+            Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_owner_pot_claim_shows_fee_shares".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })),
+            None => Err(Error::Drive(DriveError::VersionNotActive {
+                method: "verify_owner_pot_claim_shows_fee_shares".to_string(),
+                known_versions: vec![0],
+            })),
+        }
     }
 
     /// Verifies the proof of a claim of the owner pot of `contract` by `claimant_id`, from a

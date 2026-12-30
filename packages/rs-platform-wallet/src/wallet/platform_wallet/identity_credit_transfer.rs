@@ -5,6 +5,7 @@ use super::*;
 use crate::outbox::kind::{Attribution, Evidence, IdentityCreditTransfer};
 use crate::outbox::record::PendingOperation;
 use crate::wallet::identity::network::{signed_identity_nonce, CreditSpend};
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 impl PlatformWallet {
@@ -39,6 +40,15 @@ impl PlatformWallet {
     ///   identity's next transition signs over the refused transfer's nonce
     ///   ([`IdentityWallet::unadmitted_nonce`]).
     ///
+    /// # The evidence
+    ///
+    /// A transfer succeeds once it is proved executed, by the receipt of its result wait or by
+    /// proved reads; the proof of that wait decides nothing. The evidence
+    /// ([`WriteStep::IdentityCreditTransfer`](crate::WriteStep::IdentityCreditTransfer)) is what
+    /// that wait established when it returned a verified result, and
+    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) when it
+    /// returned none.
+    ///
     /// [`IdentityWallet::unadmitted_nonce`]: crate::IdentityWallet::unadmitted_nonce
     pub async fn transfer_identity_credits<S>(
         &self,
@@ -47,7 +57,7 @@ impl PlatformWallet {
         amount: u64,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

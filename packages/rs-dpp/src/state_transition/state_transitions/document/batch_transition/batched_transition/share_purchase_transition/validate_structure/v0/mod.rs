@@ -73,7 +73,6 @@ mod tests {
     use crate::state_transition::batch_transition::share_purchase_transition::validate_structure::SharePurchaseTransitionStructureValidation;
     use crate::state_transition::batch_transition::share_purchase_transition::SharePurchaseTransitionV0;
     use assert_matches::assert_matches;
-    use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
 
     const OWNER: [u8; 32] = [1; 32];
     const SELLER: [u8; 32] = [2; 32];
@@ -93,13 +92,15 @@ mod tests {
 
     fn validate(transition: &SharePurchaseTransition) -> SimpleConsensusValidationResult {
         transition
-            .validate_structure(Identifier::from(OWNER), &TEST_PLATFORM_V10)
+            .validate_structure(Identifier::from(OWNER), PlatformVersion::latest())
             .expect("expected the structure to be judged")
     }
 
     #[test]
     fn should_accept_the_smallest_and_the_largest_purchase() {
-        let max_shares = TEST_PLATFORM_V10.system_limits.max_contract_fee_shares;
+        let max_shares = PlatformVersion::latest()
+            .system_limits
+            .max_contract_fee_shares;
         assert!(validate(&purchase(SELLER, 1, 1)).is_valid());
         assert!(validate(&purchase(SELLER, 1, MAX_CREDITS)).is_valid());
         assert!(validate(&purchase(SELLER, max_shares, u64::from(max_shares))).is_valid());
@@ -108,7 +109,9 @@ mod tests {
 
     #[test]
     fn should_refuse_a_purchase_of_no_shares_or_of_more_than_a_contract_can_have() {
-        let max_shares = TEST_PLATFORM_V10.system_limits.max_contract_fee_shares;
+        let max_shares = PlatformVersion::latest()
+            .system_limits
+            .max_contract_fee_shares;
         for shares in [0, max_shares + 1, u32::MAX] {
             let result = validate(&purchase(SELLER, shares, MAX_CREDITS));
             assert_matches!(
@@ -159,7 +162,8 @@ mod tests {
 
     #[test]
     fn should_refuse_a_purchase_as_not_active_where_fee_shares_are_not_selected() {
-        for protocol_version in [15, 16] {
+        // Every protocol version before 16, where fee shares start
+        for protocol_version in 1..16 {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("expected the protocol version");
             let result = purchase(SELLER, 1, 1)

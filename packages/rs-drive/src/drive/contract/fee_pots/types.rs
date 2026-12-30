@@ -184,6 +184,75 @@ impl ContractFeeShareHolder {
     }
 }
 
+/// One page of the open offers of a contract's fee shares for sale: at most `limit` sellers in
+/// id order, continuing after `start_after`. A page shorter than the limit is the last one.
+///
+/// The offers are stored under their sellers' ids and nowhere else, so that is the one order a
+/// page can come in: there is no order by price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContractFeeShareOffersQuery {
+    /// Continue after this seller id.
+    pub start_after: Option<Identifier>,
+    /// At most this many offers.
+    pub limit: u16,
+}
+
+impl ContractFeeShareOffersQuery {
+    /// The query that reads the offer of `seller_id` alone: the first offer at or after it,
+    /// which is the seller's when the seller has one. Its proof shows that offer, or that the
+    /// seller has none: a page that starts with a later seller, or is empty, shows there is
+    /// nothing at the seller's id.
+    pub fn of_seller(seller_id: Identifier) -> Self {
+        Self {
+            start_after: identifier_before(seller_id),
+            limit: 1,
+        }
+    }
+}
+
+/// The identifier right before `id` in the order the trees keep their keys in, `None` for the
+/// first identifier there is.
+fn identifier_before(id: Identifier) -> Option<Identifier> {
+    let mut bytes = id.to_buffer();
+    for byte in bytes.iter_mut().rev() {
+        if *byte == 0 {
+            *byte = u8::MAX;
+        } else {
+            *byte -= 1;
+            return Some(Identifier::from(bytes));
+        }
+    }
+    None
+}
+
+/// One open offer of a contract's fee shares for sale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContractFeeShareSellerOffer {
+    /// The identity that offers the shares.
+    pub seller_id: Identifier,
+    /// How many of its shares it offers, and the price of each.
+    pub offer: ContractFeeShareOffer,
+}
+
+impl ContractFeeShareSellerOffer {
+    /// Reads an offer from its key and element under the contract's offers.
+    pub(crate) fn from_key_element(key: &[u8], element: &Element) -> Result<Self, String> {
+        let seller_id = Identifier::from_bytes(key).map_err(|_| {
+            format!(
+                "an offer is keyed by {} bytes, not an identity id",
+                key.len()
+            )
+        })?;
+        let Element::Item(value, _) = element else {
+            return Err(format!("the offer of identity {seller_id} is not an item"));
+        };
+        Ok(Self {
+            seller_id,
+            offer: decode_fee_share_offer(value)?,
+        })
+    }
+}
+
 /// The stored size of a last claim: the epoch index (2 bytes), the block time (8 bytes) and the
 /// claimant's id (32 bytes). Every last claim has this size, so a claim that replaces the one
 /// before it never changes the size of the item.
@@ -328,6 +397,42 @@ pub fn decode_fee_share_offer(value: &[u8]) -> Result<ContractFeeShareOffer, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_name_the_identifier_right_before_a_seller() {
+        let id = |bytes: [u8; 32]| Identifier::from(bytes);
+        assert_eq!(identifier_before(id([0; 32])), None);
+        let mut one = [0; 32];
+        one[31] = 1;
+        assert_eq!(identifier_before(id(one)), Some(id([0; 32])));
+        // A borrow runs through every trailing zero byte.
+        let mut borrowed = [7; 32];
+        borrowed[30] = 0;
+        borrowed[31] = 0;
+        let mut expected = [7; 32];
+        expected[29] = 6;
+        expected[30] = 0xff;
+        expected[31] = 0xff;
+        assert_eq!(identifier_before(id(borrowed)), Some(id(expected)));
+        let mut last_but_one = [0xff; 32];
+        last_but_one[31] = 0xfe;
+        assert_eq!(identifier_before(id([0xff; 32])), Some(id(last_but_one)));
+
+        assert_eq!(
+            ContractFeeShareOffersQuery::of_seller(id(one)),
+            ContractFeeShareOffersQuery {
+                start_after: Some(id([0; 32])),
+                limit: 1,
+            }
+        );
+        assert_eq!(
+            ContractFeeShareOffersQuery::of_seller(id([0; 32])),
+            ContractFeeShareOffersQuery {
+                start_after: None,
+                limit: 1,
+            }
+        );
+    }
 
     #[test]
     fn should_round_trip_a_fee_share_offer_through_its_stored_form() {

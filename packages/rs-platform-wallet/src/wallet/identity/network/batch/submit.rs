@@ -18,6 +18,7 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::StateTransition;
@@ -182,6 +183,13 @@ impl<'d> BatchKeyRequirement<'d> {
                     scopes.push(SigningScope::Token {
                         contract_id: token.base().data_contract_id(),
                         position: token.base().token_contract_position(),
+                    });
+                }
+                // A batch carrying a fee share item takes a CRITICAL key, as dpp has it.
+                BatchItem::Share(share) => {
+                    levels.retain(|level| *level == SecurityLevel::CRITICAL);
+                    scopes.push(SigningScope::FeeShares {
+                        contract_id: share.data_contract_id(),
                     });
                 }
             }

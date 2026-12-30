@@ -39,7 +39,8 @@ use dpp::voting::emergency_switch::{
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dpp::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStoredInfo;
 use drive_proof_verifier::types::contract_fee_shares::{
-    ContractFeeShareHolding, ContractFeeShareHoldingState, FeeSharesIndex, FeeSharesPaidOut,
+    ContractFeeShareHolding, ContractFeeShareHoldingState, ContractFeeShareOffer, FeeSharesIndex,
+    FeeSharesPaidOut,
 };
 use drive_proof_verifier::types::contract_moderation::{
     ContractDocumentRemoval, ContractDocumentRemovalEntry, ContractDocumentRemovals,
@@ -804,6 +805,25 @@ impl MockResponse for ContractFeeShareHolding {
         let (holding, _) = bincode::decode_from_slice(buf, BINCODE_CONFIG)
             .expect("decode ContractFeeShareHolding");
         decoded_fee_share_holding(holding)
+    }
+}
+
+impl MockResponse for ContractFeeShareOffer {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec((self.shares, self.price_per_share), BINCODE_CONFIG)
+            .expect("encode ContractFeeShareOffer")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let ((shares, price_per_share), _): ((u32, u64), usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode ContractFeeShareOffer");
+        ContractFeeShareOffer {
+            shares,
+            price_per_share,
+        }
     }
 }
 

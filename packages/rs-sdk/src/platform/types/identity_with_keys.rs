@@ -38,10 +38,13 @@ use dapi_grpc::platform::v0::{
     GetIdentityKeysRequest, GetIdentityRequest, IdentityKeySelection as RequestedKeySelection,
     KeyRequestType, Proof, ResponseMetadata,
 };
+use dapi_grpc::tonic::{Code, Status};
+use dapi_grpc::WHOLE_IDENTITY_TOO_LARGE;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{Identity, IdentityV0, KeyID, Purpose, IDENTITY_MAX_KEYS};
 use dpp::prelude::Identifier;
 use dpp::system_data_contracts::SystemDataContract;
+use dpp::version::drive_abci_versions::drive_abci_query_versions::v4::DRIVE_ABCI_QUERY_VERSIONS_V4;
 use drive_proof_verifier::key_selection_to_request;
 use drive_proof_verifier::types::{
     ContractBoundKeyKind, IdentityKeyKind, IdentityKeySelection, IdentityKeysPage, IdentityLookup,
@@ -58,17 +61,23 @@ const DASHPAY_CONTACT_REQUEST: &str = "contactRequest";
 const WHOLE_IDENTITY_ATTEMPTS: usize = 3;
 
 /// The most keys [`Identity::fetch`](crate::platform::Fetch::fetch) returns a whole identity
-/// with: as many as a node reads for a whole identity it answers without a proof. An identity
-/// that holds more is refused, not cut: read the keys that are needed with an
-/// [`IdentityWithKeysQuery`], read it page by page, or raise the budget with
-/// [`fetch_whole_identity_within`].
+/// with: as many as one answer of a node holds from protocol version 16
+/// (`max_whole_identity_keys`). An identity that holds more is refused, not cut: read the keys
+/// that are needed with an [`IdentityWithKeysQuery`], read it page by page, or raise the budget
+/// with [`fetch_whole_identity_within`].
 ///
-/// This is a limit of the SDK on what it returns, on every network and however the identity
-/// is read. It is not a limit of the node, whose proved answer to the earlier request holds
-/// every key, nor of the work of verifying that answer, which is done before its keys are
-/// counted. Before this limit, a proved read returned an identity of more keys when the
-/// answer fit the transport's receive limit.
-pub const WHOLE_IDENTITY_MAX_KEYS: usize = IDENTITY_MAX_KEYS as usize;
+/// This is a limit of the SDK on what it returns, on every network and however the identity is
+/// read. It does not limit the work of verifying one answer, which is done before its keys are
+/// counted, and a fetch that returns the proof is not held to it: what bounds that one is the
+/// answer of the node.
+pub const WHOLE_IDENTITY_MAX_KEYS: usize =
+    match DRIVE_ABCI_QUERY_VERSIONS_V4.max_whole_identity_keys {
+        Some(max_keys) => max_keys as usize,
+        None => panic!("protocol version 16 sets how many keys one answer holds"),
+    };
+
+/// The most keys [`fetch_large_identity`] returns an identity with: fifteen answers' worth.
+pub const LARGE_IDENTITY_MAX_KEYS: usize = IDENTITY_MAX_KEYS as usize;
 
 /// A request for an identity's balance and revision with some of its keys.
 ///
@@ -390,14 +399,21 @@ fn proven_to_serve(sdk: &Sdk, requirement: ProtocolRequirement) -> bool {
     sdk.query_settings().network_protocol_basis() >= requirement.protocol_version
 }
 
-/// Whether a read failed on a message size limit: its answer was larger than this client
-/// receives, or than an endpoint on the way does. Either way a smaller answer can pass.
-fn answer_exceeds_size_limit(error: &Error) -> bool {
+/// Whether an identity is too large to be read in one answer: the answer was larger than this
+/// client or an endpoint on the way receives, or the node refused the request because the
+/// identity holds more keys than one answer does. Either way a smaller answer can pass.
+fn too_large_for_one_answer(error: &Error) -> bool {
     matches!(
         error,
         Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status)))
-            if exceeds_message_size_limit(status)
+            if exceeds_message_size_limit(status) || refuses_whole_identity(status)
     )
+}
+
+/// Whether `status` is a node's refusal to answer with every key of an identity that holds more
+/// keys than one answer does ([`WHOLE_IDENTITY_TOO_LARGE`]).
+fn refuses_whole_identity(status: &Status) -> bool {
+    status.code() == Code::InvalidArgument && status.message().starts_with(WHOLE_IDENTITY_TOO_LARGE)
 }
 
 /// Decides how a whole identity is read.
@@ -411,7 +427,7 @@ fn answer_exceeds_size_limit(error: &Error) -> bool {
 ///
 /// An SDK that has verified an earlier version does not ask first: the answer to the read
 /// itself shows the network's version, so the next read is in pages once the network serves
-/// them. When that answer is refused for its size it shows nothing, so the
+/// them. When the identity is too large for one answer the read shows nothing, so the
 /// caller asks then ([`fetch_whole_identity_within`]).
 async fn whole_identity_read<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
@@ -491,11 +507,12 @@ async fn fetch_whole_identity_in_one_answer(
 /// refused, with the failure of the read in one answer, as on a network that serves no pages.
 ///
 /// An SDK that has verified a version below the one that serves pages reads the identity in
-/// one answer without asking the network first. When that answer is refused for its size,
-/// by this client's receive limit or by an endpoint on the way, the SDK learns nothing from
-/// it, though the network may serve pages by now (an SDK kept running across the upgrade).
-/// So it asks the network for its version then, and
-/// reads the identity in pages when the network serves them. When it does not, the failure
+/// one answer without asking the network first. When the identity is too large for one answer,
+/// because the node refuses to give one with that many keys, or because the answer is larger
+/// than this client or an endpoint on the way receives, the SDK learns nothing from it, though
+/// the network may serve pages by now (an SDK kept running across the upgrade). So it asks the
+/// network for its version then, and reads the identity in pages when the network serves them.
+/// When it does not, the failure
 /// of the read in one answer is returned as it is. An SDK that had seen no version passes
 /// the gate a second time here, in the same read.
 pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
@@ -511,7 +528,7 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
                 match fetch_whole_identity_in_one_answer(sdk, request, max_keys, request_settings)
                     .await
                 {
-                    Err(error) if answer_exceeds_size_limit(&error) => error,
+                    Err(error) if too_large_for_one_answer(&error) => error,
                     read => return read,
                 };
             match in_pages {
@@ -530,12 +547,12 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
         return Ok(read);
     }
     if let Some(too_large) = too_large {
-        // One answer was already too large to receive: it is not asked for again.
+        // One answer was already refused for its size: it is not asked for again.
         tracing::warn!(
             error = %too_large,
             attempts = WHOLE_IDENTITY_ATTEMPTS,
             "the pages of an identity's keys were not all of one block, and the identity is \
-             larger than one answer that can be received: read the keys that are needed \
+             too large for one answer: read the keys that are needed \
              (IdentityWithKeys), or read it page by page (IdentityKeysPage)"
         );
         return Err(too_large);
@@ -564,13 +581,42 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
     Ok((identity, metadata))
 }
 
+/// Fetches a whole identity of up to [`LARGE_IDENTITY_MAX_KEYS`] keys. On a network that serves
+/// pages an identity of more keys than one answer holds is read page by page.
+///
+/// The SDK and the wallet read identities with it for their own work, which must not stop because
+/// an identity holds many keys: a page of a sync, a payment already funded, a withdrawal, the
+/// other identities a seed or a key hash finds. [`Identity::fetch`](crate::platform::Fetch::fetch)
+/// is for an app that asks for an identity, and is held to [`WHOLE_IDENTITY_MAX_KEYS`].
+///
+/// A read that needs a few keys should name them in an [`IdentityWithKeysQuery`] instead, which
+/// is answered however many keys the identity holds.
+pub async fn fetch_large_identity<Q: Query<IdentityRequest>>(
+    sdk: &Sdk,
+    query: Q,
+    request_settings: Option<RequestSettings>,
+) -> Result<(Option<Identity>, ResponseMetadata), Error> {
+    // Boxed, as `Identity::fetch` is: the future is large, and its callers' are too
+    Box::pin(fetch_whole_identity_within(
+        sdk,
+        query,
+        LARGE_IDENTITY_MAX_KEYS,
+        request_settings,
+    ))
+    .await
+}
+
 /// Fetches a whole identity with the proof of it.
 ///
 /// One proof holds a whole identity only when one answer holds every key, so this sends the
 /// request that is answered with every key, on every network, as it always did. An identity
-/// whose keys do not fit one answer cannot be fetched with one proof: the transport refuses
-/// the answer. Fetch such an identity without its proof, or fetch its pages with theirs (the
-/// first as an [`IdentityWithKeys`], the ones after it as [`IdentityKeysPage`]).
+/// whose keys do not fit one answer cannot be fetched with one proof: the node refuses the
+/// request, or the transport the answer. Fetch such an identity without its proof, or fetch its
+/// pages with theirs (the first as an [`IdentityWithKeys`], the ones after it as
+/// [`IdentityKeysPage`]).
+///
+/// [`WHOLE_IDENTITY_MAX_KEYS`] is not applied: a node before protocol version 16 can prove an
+/// identity of more keys in one answer, and no other call gives that proof.
 pub(crate) async fn fetch_whole_identity_with_proof<Q: Query<IdentityRequest>>(
     sdk: &Sdk,
     query: Q,

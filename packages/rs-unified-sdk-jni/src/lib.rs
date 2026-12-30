@@ -19,6 +19,10 @@ mod address_private_key;
 mod address_public_keys;
 mod app_transition;
 mod batch;
+mod chain_fork;
+#[cfg(feature = "test-hooks")]
+mod chain_fork_test_hook;
+mod contract_fee_shares;
 mod contract_moderation;
 mod contract_moderation_wallet;
 mod contract_queries;
@@ -27,6 +31,7 @@ mod contract_update;
 mod credits;
 mod dashpay;
 mod dashpay_payment_address;
+mod dashpay_payments;
 mod decision_proposals;
 mod destinations;
 mod dpns_contests;

@@ -19,6 +19,7 @@
 import NativeDashSdk from './NativeDashSdk';
 import { call } from './internal/call';
 import { registerEmitter, subscribeAll } from './internal/events';
+import { stopSearches } from './internal/post-quantum-discovery';
 import type {
   ContactLists,
   ContactRequestOutcome,
@@ -228,10 +229,18 @@ export function unlockWalletWithMnemonic(
  * is already reading the phrase finishes with it. Succeeds when nothing is
  * held. A stored mnemonic is untouched, so a `stored` wallet keeps signing.
  *
+ * It also stops the wallet's `discoverPostQuantumAddresses` calls made before
+ * it. This call does not wait for them: a step under way, such as a balance
+ * pass, is finished first and can still end or fail the search in its own
+ * way. Such a search may hold the seed until it settled.
+ *
  * iOS: `lockWallet(walletId:)`. Android: `lockWallet(walletId)`.
  */
 export function lockWallet(managerId: ManagerId, walletId: WalletId): Promise<void> {
-  return call(() => NativeDashSdk.lockWallet(managerId, walletId));
+  return call(() => {
+    stopSearches(managerId, walletId);
+    return NativeDashSdk.lockWallet(managerId, walletId);
+  });
 }
 
 /**

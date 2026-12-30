@@ -79,6 +79,49 @@ for try await event in subscription {
 Delivery is at least once. Save `resumeHeight` and pass it back after a
 restart. While interrupted, read what you watch another way.
 
+## The evidence of a write
+
+The writes below have a twin ending in `WithWaitResult`, with the same
+parameters. Besides what the plain call returns, it returns what Rust verified
+about the wait: the proof's guarantee, the owner's balance, the block, the
+receipt and, from protocol version 16, the state before the block.
+
+- The `SDK` writes that wait: the twin returns `TypedWaitResult` (the value and
+  its one wait, `WaitEvidence`), or the `WaitEvidence` alone when the plain
+  call returns nothing.
+- The wallet's identity credit writes (registration, top-up, credit transfer,
+  withdrawal) on `ManagedPlatformWallet`: the twin returns `WalletWriteResult`
+  (the value and its `evidence`), or the evidence alone for
+  `transferCreditsWithWaitResult` and `withdrawCreditsWithWaitResult`, whose
+  plain calls return nothing. The two deprecated address top-ups have no twin,
+  and the wallet's other writes have none yet.
+
+A wallet write's evidence has one step per state transition, in the order they
+were sent, each with its `WaitEvidence` or the reason this call has none:
+
+```swift
+let topUp = try await wallet.topUpIdentityWithFundingWithWaitResult(
+    identityId: identityId, amountDuffs: 500_000, accountIndex: 0)
+print(topUp.value)  // the new balance, as the plain call returns it
+switch topUp.evidence {
+case .success(let evidence):
+    for step in evidence.steps { print(step.step.name, step.wait) }
+case .failure(let reason):
+    print("succeeded, no readable evidence:", reason)
+}
+```
+
+A returned result means the write succeeded, whether or not its evidence
+could be read. A thrown error does not by itself mean that nothing was sent,
+for a twin as for the plain call: read the error's payment class
+(`PlatformWalletError.payment`). Run the write again only when its `delivery`
+is `.notSent` and `isRetryable` is true. Under `.maybeSent` the payment may
+execute or already has; under `.lockHeld` it goes on only by resuming that
+asset lock; an unclassified error (`payment == nil`) is not proven safe to
+retry. A credit transfer or withdrawal whose outcome is not known stays a
+pending operation (`PlatformWalletManager.pendingOperations(walletId:)`):
+resolve it before sending another.
+
 ## Schema changes
 
 Changing a SwiftData model needs a new schema version. Read
