@@ -70,7 +70,7 @@ fn read_optional_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option
 
 /// The signer handle as the C functions take it; throws and returns `None`
 /// for 0, which is no signer.
-fn read_signer(env: &mut JNIEnv, signer_handle: jlong) -> Option<*mut SignerHandle> {
+pub(crate) fn read_signer(env: &mut JNIEnv, signer_handle: jlong) -> Option<*mut SignerHandle> {
     if signer_handle == 0 {
         throw_sdk_exception(env, 1, "signerHandle must not be 0");
         return None;
@@ -111,7 +111,7 @@ unsafe fn unpaid_output(
 ///
 /// # Safety
 /// `json` must be what the C function `call` wrote into its out pointer.
-unsafe fn paid_output(
+pub(crate) unsafe fn paid_output(
     env: &mut JNIEnv,
     result: PlatformWalletFFIResult,
     json: *mut c_char,
@@ -128,7 +128,9 @@ unsafe fn paid_output(
 
 /// Which of the wallet's identities may claim which fee pot of `contractId`
 /// (`platform_wallet_contract_fee_claim_eligibility`):
-/// `{"contractId", "ownerPotClaimants", "moderatorsPotClaimants", "moderatorsPotTeam"}`.
+/// `{"contractId", "ownerPotClaimants", "feeShareOwed", "moderatorsPotClaimants",
+/// "moderatorsPotTeam"}`. `feeShareOwed` names what a claim would pay each owner pot
+/// claimant of a contract with fee shares, and is empty for any other.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_feeClaimEligibility(
     mut env: JNIEnv,
@@ -159,7 +161,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 
 /// Pay out fee pot `pot` (0 owner, 1 moderators) of `contractId`, signed by
 /// `claimantIdentityId` (`platform_wallet_contract_fee_claim`):
-/// `{"contractId", "pot", "potAfterClaim", "balances"}`.
+/// `{"contractId", "pot", "potAfterClaim", "balances"}`, and `"sharedOwnerPot"` beside
+/// them for the owner pot of a contract that shares it among the holders of its fee shares.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_feeClaim(
     mut env: JNIEnv,
