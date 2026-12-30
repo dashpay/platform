@@ -236,9 +236,16 @@ extension ManagedPlatformWallet {
     /// is known to be the first submission of these bytes.
     ///
     /// Throwing means nothing was sent, for example because the wallet was
-    /// removed. After an identity update is
-    /// confirmed, call `refreshIdentity(identityId:)` so the wallet's own
-    /// copy follows.
+    /// removed, with one exception: a ``PlatformWalletError`` whose `payment`
+    /// class is `.maybeSent` reports a panic in the wallet, and the bytes may
+    /// have reached a node. Treat it as ``AppTransitionOutcome/pending``:
+    /// submit the same signed bytes again with `mayHaveBeenSent: true`, and
+    /// sign no new transition for the same change before that. It is thrown
+    /// only where a Rust panic unwinds (a host build, for one); an iOS build
+    /// still ends the process on a panic.
+    ///
+    /// After an identity update is confirmed, call
+    /// `refreshIdentity(identityId:)` so the wallet's own copy follows.
     public func submitAppTransition(
         _ signedBytes: Data,
         mayHaveBeenSent: Bool

@@ -358,10 +358,89 @@ fn should_read_the_same_bodies_whatever_ends_the_lines_of_a_source() {
     }
 }
 
+/// `body` with nothing between its tokens, so that two bodies laid out differently compare as
+/// the same code.
+fn without_whitespace(body: &str) -> String {
+    body.split_whitespace().collect()
+}
+
+/// Whether the two forms of a pair on the helper are one call but for the evidence pointer:
+/// the plain form's body, with its null pointer replaced by `wait_result_json_out`, is the
+/// other form's body. So they name the same operation and report of a panic, call the same
+/// inner function and hand it the same arguments in the same order.
+fn differ_in_the_evidence_pointer_alone(plain_body: &str, with_evidence_body: &str) -> bool {
+    without_whitespace(plain_body).replacen("ptr::null_mut(),", "wait_result_json_out,", 1)
+        == without_whitespace(with_evidence_body)
+}
+
+/// The body of one form of a pair on the helper, as an export writes it.
+fn a_form(guidance: &str, out: &str, inner: &str, arguments: &str) -> String {
+    format!(
+        "
+    guarded_write(
+        \"platform_wallet_x\",
+        WritePanic::maybe_sent({guidance}),
+        {out},
+        |evidence| unsafe {{ {inner}({arguments}, evidence) }},
+    )"
+    )
+}
+
+/// A `_with_wait_result` form that is not its plain form with the evidence pointer is told
+/// apart, although each of the two runs through the guard under the right name: one that hands
+/// its inner function two arguments the other way round, one that calls another inner function,
+/// and one that reports a panic with another text. A form that is only laid out differently is
+/// the same.
+#[test]
+fn should_tell_a_pair_whose_forms_differ_in_more_than_the_evidence_pointer() {
+    let plain = a_form("WRITE_PANIC_GUIDANCE", "ptr::null_mut()", "x", "from, to");
+    let twin =
+        |guidance, inner, arguments| a_form(guidance, "wait_result_json_out", inner, arguments);
+
+    assert!(differ_in_the_evidence_pointer_alone(
+        &plain,
+        &twin("WRITE_PANIC_GUIDANCE", "x", "from, to")
+    ));
+    assert!(differ_in_the_evidence_pointer_alone(
+        &plain,
+        &twin("WRITE_PANIC_GUIDANCE", "x", "from,\n                to")
+    ));
+
+    for (case, with_evidence) in [
+        (
+            "two arguments swapped",
+            twin("WRITE_PANIC_GUIDANCE", "x", "to, from"),
+        ),
+        (
+            "another inner function",
+            twin("WRITE_PANIC_GUIDANCE", "y", "from, to"),
+        ),
+        (
+            "another report of a panic",
+            twin("PENDING_OPERATION_PANIC_GUIDANCE", "x", "from, to"),
+        ),
+        (
+            "no evidence pointer",
+            a_form("WRITE_PANIC_GUIDANCE", "ptr::null_mut()", "x", "from, to"),
+        ),
+    ] {
+        // Each of them passes what is asked of one form by itself.
+        assert!(with_evidence
+            .trim_start()
+            .starts_with("guarded_write(\n        \"platform_wallet_x\","));
+        assert_eq!(with_evidence.matches("evidence").count(), 2, "{case}");
+        assert!(
+            !differ_in_the_evidence_pointer_alone(&plain, &with_evidence),
+            "{case}: taken for the plain form with the evidence pointer"
+        );
+    }
+}
+
 /// Every exported write with a `_with_wait_result` form runs both its forms through
 /// [`guarded_write`] under the plain form's name, and reaches its inner function nowhere
-/// else, so the two forms differ in the out-pointer alone. The pairs that keep a guard of
-/// their own are named above; any other pair that is not on the helper fails here.
+/// else, and the two forms are the same code but for the out-pointer
+/// ([`differ_in_the_evidence_pointer_alone`]). The pairs that keep a guard of their own are
+/// named above; any other pair that is not on the helper fails here.
 #[test]
 fn should_run_both_forms_of_every_write_through_the_panic_guard() {
     let mut sources = Vec::new();
@@ -408,6 +487,10 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
                     "{form} makes its own evidence"
                 );
             }
+            assert!(
+                differ_in_the_evidence_pointer_alone(plain_body, body),
+                "{plain} and {with_evidence} differ in more than the evidence pointer"
+            );
             through_the_helper.push(plain.to_string());
         }
     }
