@@ -222,6 +222,7 @@ impl PlatformWallet {
             seed_verified: create.seed_verified.clone(),
         };
         let mut holds_a_signed_key = false;
+        let mut without_breadcrumb = Vec::new();
         let manager = &mut info.identity_manager;
         let keys =
             manager
@@ -232,6 +233,9 @@ impl PlatformWallet {
                     holds_a_signed_key |= is_signed;
                     let breadcrumb = (is_signed && key_origin.takes_a_breadcrumb(&key))
                         .then_some((self.wallet_id(), slot, key.id()));
+                    if is_signed && breadcrumb.is_none() {
+                        without_breadcrumb.push(key.id());
+                    }
                     KeyWithBreadcrumb { key, breadcrumb }
                 })
                 .collect();
@@ -247,6 +251,12 @@ impl PlatformWallet {
             ApplyError::Handler(Box::new(PlatformWalletError::IdentityNotFound(identity_id)))
         })?;
         managed.status = IdentityStatus::Active;
+        if !without_breadcrumb.is_empty() {
+            tracing::warn!(outpoint = %create.out_point, %identity_id, slot,
+                key_ids = ?without_breadcrumb,
+                "keys of a registered identity were not checked against the wallet's seed when it \
+                 was signed; they are stored without a derivation breadcrumb");
+        }
         Ok(Some(
             managed.fold_fetched_identity_keys(identity, keys, block_time),
         ))

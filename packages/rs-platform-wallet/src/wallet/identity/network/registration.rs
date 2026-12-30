@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dashcore::OutPoint;
 use dpp::balances::credits::CREDITS_PER_DUFF;
+use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::Identity;
@@ -27,6 +28,7 @@ use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::changeset::AssetLockRecipient;
 use crate::error::PlatformWalletError;
+use crate::outbox::kind::IdentityCreateOrigin;
 use crate::wallet::asset_lock::orchestration::{
     hold_resumable_lock, out_point_from_proof, FundingResolution, ResolvedFunding,
 };
@@ -37,7 +39,6 @@ use crate::wallet::identity::network::key_admission::refuse_keys_the_network_ref
 use crate::wallet::identity::network::new_identity_keys::{
     identity_funding_minimum, IdentityKeySeedResolver,
 };
-use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 use crate::BlockTime;
 
@@ -58,15 +59,16 @@ pub(crate) enum RegistrationFunding {
     Registered(RegisteredAtSlot),
 }
 
-/// A proved asset lock, ready to pay for a registration.
+/// A proved asset lock, and what a registration it pays for records of it.
 pub(crate) struct FundedRegistration {
     pub(crate) out_point: OutPoint,
     pub(crate) proof: AssetLockProof,
     /// The path of the key that signs for the lock.
     pub(crate) path: DerivationPath,
-    /// The keys checked against the wallet's seed. `None` for a new lock, whose registration reads
-    /// the seed only once Platform accepted it.
-    pub(crate) seed_verified: Option<BTreeSet<KeyID>>,
+    /// What the lock was made for.
+    pub(crate) origin: IdentityCreateOrigin,
+    /// The keys checked against the wallet's seed.
+    pub(crate) seed_verified: BTreeSet<KeyID>,
 }
 
 /// Refuses `keys` unless key 0 is the MASTER authentication key that signs an identity create.
@@ -81,11 +83,11 @@ pub(crate) fn refuse_keys_without_a_master(
             return Ok(())
         }
         Some(_) => {
-            "keys_map[0] must be a MASTER-level AUTHENTICATION key (required to sign the \
+            "keys[0] must be a MASTER-level AUTHENTICATION key (required to sign the \
              IdentityCreate transition)"
         }
-        None if keys.is_empty() => "keys_map must contain at least one identity public key",
-        None => "keys_map must include key id=0 with MASTER security level",
+        None if keys.is_empty() => "keys must contain at least one identity public key",
+        None => "keys must include key id=0 with MASTER security level",
     };
     Err(PlatformWalletError::InvalidIdentityData(
         refusal.to_string(),
@@ -112,7 +114,7 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let mut admission = None;
-        let (funding, seed_verified) = match funding {
+        let (funding, origin, seed_verified) = match funding {
             AssetLockFunding::FromExistingAssetLock {
                 out_point,
                 consume_invitation_voucher,
@@ -120,7 +122,8 @@ impl IdentityWallet {
                 // The lock pays the registration of the slot it was built for, and the keys
                 // must be the wallet's at that slot: both refused before anything is relayed
                 // or signed, so a funded lock never registers the keys of another slot.
-                self.asset_locks
+                let origin = self
+                    .asset_locks
                     .refuse_a_lock_another_registration_holds(
                         &out_point,
                         identity_index,
@@ -137,7 +140,7 @@ impl IdentityWallet {
                     )
                     .await
                 {
-                    Ok(ResumedLock::Unused { seed_verified }) => (funding, Some(seed_verified)),
+                    Ok(ResumedLock::Unused { seed_verified }) => (funding, origin, seed_verified),
                     Ok(ResumedLock::Registered(registered)) => {
                         return Ok(RegistrationFunding::Registered(registered))
                     }
@@ -175,7 +178,17 @@ impl IdentityWallet {
                         .await
                         .map_err(PlatformWalletError::before_dispatch)?,
                     );
-                (funding, None)
+                // The record of the registration names the keys that were checked, and it is
+                // written before the keys are signed for.
+                let seed_verified = self
+                    .seed_verified_key_ids_from(
+                        key_seed,
+                        identity_index,
+                        keys.values(),
+                        "register_identity_with_funding",
+                    )
+                    .await;
+                (funding, IdentityCreateOrigin::Registration, seed_verified)
             }
         };
 
@@ -208,6 +221,7 @@ impl IdentityWallet {
             out_point: out_point_from_proof(&proof),
             proof,
             path,
+            origin,
             seed_verified,
         }))
     }
@@ -273,9 +287,13 @@ impl IdentityWallet {
         Ok(ResumedLock::Unused { seed_verified })
     }
 
+    /// `proof`, or a ChainLock proof of the same lock when `proof` costs more to archive than the
+    /// lock can pay for and a ChainLock proof does not. `rest` is what Platform proved is left of
+    /// a lock that a failed attempt has charged; without it the lock holds its whole value.
     pub(crate) async fn registration_proof<'a>(
         &self,
         proof: AssetLockProof,
+        rest: Option<Credits>,
         keys: impl Iterator<Item = &'a IdentityPublicKey> + Clone,
         user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
@@ -286,14 +304,21 @@ impl IdentityWallet {
         if platform_version.dpp.methods.archive_fee.is_none() {
             return Ok(proof);
         }
-        let output = instant.output().ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction("missing registration credit output".into())
-        })?;
-        let credits = output.value.checked_mul(CREDITS_PER_DUFF).ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction(
-                "registration lock value overflows credits".into(),
-            )
-        })?;
+        let credits = match rest {
+            Some(rest) => rest,
+            None => {
+                let output = instant.output().ok_or_else(|| {
+                    PlatformWalletError::AssetLockTransaction(
+                        "missing registration credit output".into(),
+                    )
+                })?;
+                output.value.checked_mul(CREDITS_PER_DUFF).ok_or_else(|| {
+                    PlatformWalletError::AssetLockTransaction(
+                        "registration lock value overflows credits".into(),
+                    )
+                })?
+            }
+        };
         let proof_bytes = proof
             .serialized_len_in_state_transition()
             .map_err(dash_sdk::Error::Protocol)? as u64;
@@ -321,102 +346,6 @@ impl IdentityWallet {
                 .await;
         }
         Ok(proof)
-    }
-
-    /// Takes the identity a registration's wait returned into the wallet
-    /// ([`Self::finish_accepted_registration`]) and hands it back at its slot, with what that
-    /// wait established.
-    pub(crate) async fn settle_accepted_registration(
-        &self,
-        waited: TypedWaitResult<Identity>,
-        identity_index: u32,
-        tracked_out_point: Option<OutPoint>,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
-        key_ids_checked_against_the_seed: Option<BTreeSet<KeyID>>,
-    ) -> Written<RegisteredAtSlot> {
-        let (identity, wait) = split_typed_wait(waited);
-        self.finish_accepted_registration(
-            &identity,
-            identity_index,
-            tracked_out_point,
-            key_seed,
-            key_ids_checked_against_the_seed,
-        )
-        .await;
-        Written {
-            value: RegisteredAtSlot {
-                identity,
-                identity_index,
-            },
-            evidence: WriteEvidence::waited(WriteStep::IdentityCreate, wait),
-        }
-    }
-
-    pub(crate) async fn finish_accepted_registration(
-        &self,
-        identity: &Identity,
-        identity_index: u32,
-        tracked_out_point: Option<OutPoint>,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
-        key_ids_checked_against_the_seed: Option<BTreeSet<KeyID>>,
-    ) {
-        // A resume checked every key against the seed before submitting; only a new lock's
-        // registration reads the seed here.
-        let seed_verified = match key_ids_checked_against_the_seed {
-            Some(checked) => checked,
-            None => {
-                self.seed_verified_key_ids_from(
-                    key_seed,
-                    identity_index,
-                    identity.public_keys().values(),
-                    "register_identity_with_funding",
-                )
-                .await
-            }
-        };
-
-        // Step 4 (best-effort): bookkeeping — add to local
-        // IdentityManager + record key derivation breadcrumbs.
-        //
-        // Platform has ALREADY accepted the registration, so a local
-        // bookkeeping failure must NOT propagate as `Err` — the caller
-        // would report failure for an identity that exists on chain,
-        // and the early return would skip Step 5's `consume_asset_lock`,
-        // leaving the spent lock in the Resumable Funding list where a
-        // Resume gets Platform's deterministic "lock already consumed"
-        // rejection. A missed local add is not restored by a routine
-        // re-sync; see `IdentityManager::record_new_identity`. This mirrors
-        // `register_from_addresses` Step 3.
-        {
-            match self.core.ledger().write().await {
-                Ok(mut info) => info.identity_manager.record_new_identity(
-                    identity.clone(),
-                    identity_index,
-                    self.core.wallet_id,
-                    NewIdentityKeyOrigin::DerivedAtKeyId { seed_verified },
-                    "register_identity_with_funding",
-                    &self.persister,
-                ),
-                Err(_) => {
-                    tracing::warn!(
-                        identity_id = %identity.id(),
-                        "register_identity_with_funding: identity registered on \
-                         Platform but wallet info was not found locally; skipping \
-                         local persistence"
-                    );
-                }
-            }
-        }
-
-        if let Some(out_point) = tracked_out_point {
-            if let Err(e) = self.asset_locks.consume_asset_lock(&out_point).await {
-                tracing::warn!(
-                    outpoint = %out_point,
-                    error = %e,
-                    "consume_asset_lock failed after successful Platform submit"
-                );
-            }
-        }
     }
 }
 

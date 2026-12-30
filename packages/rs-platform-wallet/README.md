@@ -26,9 +26,16 @@ The contracts are on the types they bind. These rules span more than one type:
   A refused registration has given its slot back, so the new one provisions a
   slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
   not refused.
+- **A registration from an asset lock settles itself.** Once its lock is proved,
+  `PlatformWallet::register_identity_with_funding` records the signed bytes
+  before it sends them. Until proved reads show the outcome, after a restart
+  too, the record stays open, and the wallet sends no other registration from an
+  asset lock (`PendingOperationInProgress`). The identity is then taken in with
+  no call from the host; resuming the lock returns it.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
-  holds the lowest slot no stored identity, unconsumed registration lock or
-  other hold takes and Platform has no identity at, and derives the keys there.
+  holds the lowest slot no stored identity, unconsumed registration lock,
+  registration whose outcome is not known or other hold takes and Platform has
+  no identity at, and derives the keys there.
   The hold is in memory; the registration, claim or shielded-pool create at
   that slot ends it only when nothing was sent, and a host that registers
   nothing calls `release_provisioned_identity_slot`, so the next provisioning

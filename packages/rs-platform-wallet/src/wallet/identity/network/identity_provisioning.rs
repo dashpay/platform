@@ -34,6 +34,7 @@ use crate::wallet::asset_lock::registration_slot::{
     is_open_registration, refuse_a_used_slot, registration_slot, used_identity_slots,
 };
 use crate::wallet::core::WalletGeneration;
+use crate::wallet::pending_operations::store_error;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::{PaymentDelivery, WalletResult};
 
@@ -367,12 +368,26 @@ impl IdentityWallet {
 
     /// Reserves the lowest free identity slot of this wallet (see
     /// [`Self::provision_new_identity_keys`]) without asking Platform: the slots the wallet's
-    /// stored identities and unconsumed registration locks take are read first, then the slot is
-    /// picked and held under the holds' lock, so no concurrent call picks it too. A slot a
-    /// provisioning holds stays held until it is released, so a stored identity or a tracked lock
-    /// that appears between the two steps is at a slot already held.
+    /// stored identities, unconsumed registration locks and open registrations take are read
+    /// first, then the slot is picked and held under the holds' lock, so no concurrent call picks
+    /// it too. A slot a provisioning holds stays held until it is released, so a stored identity
+    /// or a tracked lock that appears between the two steps is at a slot already held.
+    ///
+    /// The open registrations are asked for because a lock's row does not always give the slot: an
+    /// invitation taken back registers at a slot its lock was not made for, and after a restart no
+    /// hold is left to keep it.
     pub(crate) async fn reserve_next_identity_slot(&self) -> WalletResult<SlotReservation> {
-        let used = {
+        let operations = self
+            .core
+            .outbox
+            .summaries(self.core.wallet_id)
+            .map_err(store_error)?;
+        let registering = operations
+            .iter()
+            .filter(|operation| operation.open)
+            .filter_map(|operation| operation.kind.as_ref()?.asset_lock_identity_create())
+            .map(|create| create.identity_index);
+        let mut used = {
             let info = self
                 .core
                 .ledger()
@@ -381,6 +396,7 @@ impl IdentityWallet {
                 .map_err(PlatformWalletError::before_dispatch)?;
             used_identity_slots(&info, &self.core.wallet_id)
         };
+        used.extend(registering);
         self.operations.identity_slots.reserve(&used)
     }
 

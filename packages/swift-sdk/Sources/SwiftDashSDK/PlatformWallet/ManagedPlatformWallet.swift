@@ -7677,6 +7677,12 @@ extension ManagedPlatformWallet {
     /// and call with those: a new payment. Of two registrations started at
     /// once, one is refused this way.
     ///
+    /// A registration that was sent is a pending operation until its outcome is
+    /// proved, after a restart too. Until then this throws
+    /// `PlatformWalletError.pendingOperationInProgress` with nothing built or
+    /// signed; `.earlierOperationExecuted` says once that an earlier one, paid by
+    /// another lock, turns out to have registered its identity.
+    ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
     public func registerIdentityWithFunding(
@@ -7830,7 +7836,10 @@ extension ManagedPlatformWallet {
     /// takes `provisionNewIdentity(withClassicalDashPayKeys: false)`.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
-    /// registered identity.
+    /// registered identity. When an earlier registration paid by this lock was
+    /// sent and executed, that is the identity it registered, and nothing is
+    /// signed. While its outcome is not known, this throws
+    /// `PlatformWalletError.pendingOperationInProgress`.
     ///
     /// `consumeInvitationVoucher` is the explicit authorization to consume an
     /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
@@ -7857,8 +7866,7 @@ extension ManagedPlatformWallet {
     ///
     /// Neither is retryable as it is. The rule lives in Rust; this wrapper
     /// checks neither. For the key check Rust asks the mnemonic resolver for
-    /// the seed once, before submitting (not only after Platform accepted, as
-    /// `registerIdentityWithFunding` does).
+    /// the seed once, before anything is relayed or signed.
     public func resumeIdentityWithAssetLock(
         outPointTxid: Data,
         outPointVout: UInt32,

@@ -10,9 +10,10 @@ use dash_sdk::error::StaleNodeError;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{Fetch, FetchMany};
 use dash_sdk::query_types::{AddressInfo, AddressInfos, IdentityBalance};
+use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
-use dpp::prelude::Identifier;
+use dpp::prelude::{Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::split_form::RawStateTransition;
@@ -27,11 +28,14 @@ use super::identity::network::{
 use super::platform_wallet::PlatformWallet;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PlatformWalletError;
-use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
+use crate::outbox::kind::{
+    AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence, OperationKind,
+};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
-    Gate, IntentKey, LandedBy, OperationId, OperationState, PendingOperation,
+    Attempt, Gate, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
+    PendingOperation,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
@@ -47,6 +51,15 @@ enum Settled {
     Open,
     /// The store no longer holds it.
     Gone,
+}
+
+/// An operation that executed.
+#[derive(Debug)]
+pub(crate) struct LandedOperation {
+    /// Its kind, with what it was signed over.
+    pub(crate) kind: OperationKind,
+    /// The height it is shown at.
+    pub(crate) height: u64,
 }
 
 impl PlatformWallet {
@@ -136,6 +149,105 @@ impl PlatformWallet {
             }
         }
         Ok(self.outbox().ensure_gates_free(self.wallet_id(), gates)?)
+    }
+
+    /// Settle, before the asset lock at `out_point` is resumed, the operations of this wallet
+    /// that it paid for, and return the one that executed: the resume then has nothing left to
+    /// sign, whatever the lock's row says. `None` when none executed and none may still.
+    ///
+    /// Asked before anything else is asked of the lock. The outcome of an operation that executed
+    /// marks the row used, and a resume that read the row first would refuse a lock whose payment
+    /// went through. A closed operation is found too, for as long as the store keeps it, by the
+    /// lock its kind names.
+    ///
+    /// An operation still open refuses the resume
+    /// ([`PlatformWalletError::PendingOperationInProgress`]), and so does, once, one that this
+    /// call closes with nothing to show whether it executed
+    /// ([`PlatformWalletError::EarlierOperationUnattributed`]). One closed without having executed
+    /// does not. An open record this build cannot read is left to
+    /// [`Self::settle_earlier_operations`], which refuses by the lock's gate.
+    pub(crate) async fn settle_operations_of_lock(
+        &self,
+        source: &impl OutcomeSource,
+        out_point: &OutPoint,
+    ) -> Result<Option<LandedOperation>, PlatformWalletError> {
+        let mut refusal = None;
+        for (kind, summary) in self.operations_of_lock(out_point)? {
+            let state = if !summary.open {
+                summary.state
+            } else if !summary.readable {
+                None
+            } else {
+                let settled = self
+                    .settle(source, summary.id, &ResumePolicy::DEFAULT, now())
+                    .await?;
+                match settled {
+                    Settled::Closed(state) => {
+                        if matches!(state, OperationState::Unattributed { .. }) {
+                            refusal = Some(PlatformWalletError::EarlierOperationUnattributed {
+                                operation: summary.id.to_string(),
+                            });
+                        }
+                        Some(state)
+                    }
+                    Settled::Gone => None,
+                    // Open with its outcome known when that is not in the wallet's state yet.
+                    Settled::Open => {
+                        refusal = Some(PlatformWalletError::PendingOperationInProgress {
+                            operation: summary.id.to_string(),
+                        });
+                        let record = self.outbox().store().get(summary.id).map_err(store_error)?;
+                        record.map(|record| record.state)
+                    }
+                }
+            };
+            if let Some(OperationState::Landed { height, .. }) = state {
+                return Ok(Some(LandedOperation { kind, height }));
+            }
+        }
+        refusal.map_or(Ok(None), Err)
+    }
+
+    /// The operations of this wallet that the asset lock at `out_point` pays for, open or closed,
+    /// oldest first, each with its kind.
+    fn operations_of_lock(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<Vec<(OperationKind, OperationSummary)>, PlatformWalletError> {
+        let listed = self
+            .outbox()
+            .summaries(self.wallet_id())
+            .map_err(store_error)?;
+        Ok(listed
+            .into_iter()
+            .filter_map(|summary| {
+                let kind = summary.kind.clone()?;
+                (kind.asset_lock_out_point() == Some(*out_point)).then_some((kind, summary))
+            })
+            .collect())
+    }
+
+    /// The highest user fee increase this wallet signed a transition over the asset lock at
+    /// `out_point` with, in an operation the store still holds, closed ones included. `None` when
+    /// it holds none.
+    pub(crate) fn highest_fee_increase_signed_over(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<Option<UserFeeIncrease>, PlatformWalletError> {
+        let mut highest = None;
+        for (_, summary) in self.operations_of_lock(out_point)? {
+            let Some(record) = self.outbox().store().get(summary.id).map_err(store_error)? else {
+                continue;
+            };
+            let signed = record
+                .attempts
+                .iter()
+                .filter_map(Attempt::transition)
+                .map(|transition| transition.user_fee_increase())
+                .max();
+            highest = highest.max(signed);
+        }
+        Ok(highest)
     }
 
     /// Send the signed transition `raw` of a recorded operation
@@ -665,6 +777,6 @@ pub(crate) fn signed_top_up_credits(
     credits.all(|other| other == Some(first)).then_some(first)
 }
 
-fn store_error(error: OutboxStoreError) -> PlatformWalletError {
+pub(crate) fn store_error(error: OutboxStoreError) -> PlatformWalletError {
     PlatformWalletError::PendingOperationStore(error.to_string())
 }

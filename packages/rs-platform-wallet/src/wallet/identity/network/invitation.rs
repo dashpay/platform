@@ -653,9 +653,8 @@ impl IdentityWallet {
         };
 
         // Best-effort local bookkeeping — Platform has already accepted the
-        // registration, so a local failure must NOT propagate (mirrors
-        // `register_identity_with_funding` Step 4). An identity this step
-        // misses is not restored by a routine re-sync; see
+        // registration, so a local failure must NOT propagate. An identity
+        // this step misses is not restored by a routine re-sync; see
         // `IdentityManager::record_new_identity`. This flow has no seed to
         // check the keys against, so a key of a type not stamped by type alone
         // (`ML_DSA_65` among them) takes no derivation breadcrumb here: a
