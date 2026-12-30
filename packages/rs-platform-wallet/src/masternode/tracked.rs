@@ -37,6 +37,7 @@ use crate::wallet::outpoint_locks::{
     untrack_masternode_collateral_blocking,
 };
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::write_evidence::Written;
 
 /// What the ProRegTx said at registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1008,7 +1009,8 @@ impl TrackedMasternodes {
     /// (`role == Owner`; pays the registered payout address, no destination allowed) or the
     /// payout-address key (`role == OwnerPayout`; destination optional, defaults to the payout
     /// address itself). The key is used for this call only — nothing is retained. Returns the
-    /// identity's new balance in credits. Owner withdrawals require a single registered
+    /// identity's new balance in credits, with what the wait for the withdrawal established
+    /// (`WriteStep::IdentityCreditWithdrawal`). Owner withdrawals require a single registered
     /// payout script. A later payout change can cause a refusal until it can be verified.
     pub async fn withdraw(
         &self,
@@ -1017,7 +1019,7 @@ impl TrackedMasternodes {
         role: MasternodeKeyRole,
         secret: &[u8; 32],
         destination: Option<String>,
-    ) -> WalletResult<u64> {
+    ) -> WalletResult<Written<u64>> {
         self.ensure_read().await?;
         let tracked = self
             .get(pro_tx_hash)

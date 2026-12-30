@@ -30,15 +30,16 @@ use crate::decision_proposals::{
     read_cstring, read_fixed_bytes, take_unpaid_wallet_json, take_wallet_json,
 };
 use crate::support::{guard, paid_jstring, take_pwffi_error, throw_sdk_exception};
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     platform_wallet_contract_document_change_fields, platform_wallet_contract_document_delete,
     platform_wallet_contract_document_propose_settled_deletion,
-    platform_wallet_contract_document_restore, platform_wallet_contract_fee_claim,
-    platform_wallet_contract_fee_claim_eligibility, platform_wallet_contract_moderation_offer,
+    platform_wallet_contract_document_restore, platform_wallet_contract_fee_claim_eligibility,
+    platform_wallet_contract_fee_claim_with_wait_result, platform_wallet_contract_moderation_offer,
     platform_wallet_contract_team_action_approve, platform_wallet_contract_user_moderate,
     PlatformWalletFFIResult,
 };
@@ -172,6 +173,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     contract_id: JByteArray,
     pot: jint,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(claimant) =
@@ -188,17 +190,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let mut json: *mut c_char = ptr::null_mut();
+        let mut evidence = WaitResultOut::wallet();
         unsafe {
-            let result = platform_wallet_contract_fee_claim(
+            let result = platform_wallet_contract_fee_claim_with_wait_result(
                 wallet_handle as Handle,
                 claimant.as_ptr(),
                 contract.as_ptr(),
                 pot,
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(env, result, json, "platform_wallet_contract_fee_claim")
+            // A failure, or a claim whose output cannot be handed back, leaves
+            // its exception pending, and `deliver` then hands back nothing.
+            let claimed = paid_output(env, result, json, "platform_wallet_contract_fee_claim");
+            evidence.deliver(env, &wait_result_out);
+            claimed
         }
     })
 }
@@ -655,7 +666,14 @@ mod tests {
     fn should_declare_the_writes_as_the_exports_take_them() {
         assert_declared(
             "feeClaim",
-            &["Long", "ByteArray", "ByteArray", "Int", "Long"],
+            &[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Array<String?>?", // wait_result_out
+            ],
         );
         assert_declared(
             "userModerate",

@@ -47,6 +47,8 @@ Stop the group before `dashmate wallet mint 50 --config=local_1`. Mint runs a te
 
 See [Core configuration](../config/core.md#single-node-local-networks) for image compatibility and SPV limits. Use at least three nodes for peer sync, validator rotation, PoSe or rolling upgrades.
 
+Use `--node-count=4` or more when an SPV wallet has to sync with the network, for example to test anything that needs Core funds in the Swift or Kotlin example app. With three nodes such a wallet connects but never finishes its masternode sync. See [the InstantSend quorum of local networks](../config/core.md#instantsend-quorum-of-local-networks).
+
 The command prevents you from overwriting an existing configuration.
 If a configuration for the specified preset already exists, the command will suggest using `dashmate reset` or `dashmate group reset` to start from scratch. When the preset's Platform part is not set up, it also suggests `dashmate setup --platform`, for a node whose Platform part was reset with `dashmate reset --platform --hard`.
 
@@ -96,6 +98,9 @@ dashmate setup testnet --debug-logs
 
 # Set up a local development environment with 3 nodes
 dashmate setup local --node-count=3
+
+# Set up a local network that SPV wallets can sync with
+dashmate setup local --node-count=4
 
 # Set up a local environment with custom block mining interval
 dashmate setup local --miner-interval=1m

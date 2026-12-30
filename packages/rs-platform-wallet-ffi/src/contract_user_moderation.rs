@@ -66,9 +66,9 @@ use dpp::group::group_action_status::GroupActionStatus;
 use dpp::platform_value::string_encoding::{encode, Encoding};
 use dpp::prelude::Identifier;
 use platform_wallet::{
-    panicked_payment_class, ContractDocumentDeletion, ContractDocumentRestore,
-    ContractModerationOffer, ContractModeratorRole, ContractUserModerationKind,
-    DocumentTypeModerationOffer, PlatformWalletError,
+    ContractDocumentDeletion, ContractDocumentRestore, ContractModerationOffer,
+    ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
+    PlatformWalletError,
 };
 use rs_sdk_ffi::{
     contract_document_removal_json, contract_moderation_status_json, SignerHandle, VTableSigner,
@@ -82,7 +82,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// The `action` byte of a ban.
 pub const CONTRACT_USER_MODERATION_BAN: u8 = 0;
@@ -522,15 +524,11 @@ pub unsafe extern "C" fn platform_wallet_contract_user_moderate(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_user_moderate",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_user_moderate_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -542,6 +540,53 @@ pub unsafe extern "C" fn platform_wallet_contract_user_moderate(
                 reason_document_id,
                 signer_handle,
                 out_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_contract_user_moderate`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_user_moderate_with_wait_result(
+    wallet_handle: Handle,
+    moderator_identity_id: *const u8,
+    contract_id: *const u8,
+    target_identity_id: *const u8,
+    action: u8,
+    suspend_until_ms: *const u64,
+    reason_text: *const c_char,
+    reason_document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_contract_user_moderate",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_user_moderate_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                target_identity_id,
+                action,
+                suspend_until_ms,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
             )
         },
     )
@@ -564,6 +609,7 @@ unsafe fn contract_user_moderate_inner(
     reason_document_id: *const u8,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can
     // return, so every error leaves it null.
@@ -590,7 +636,7 @@ unsafe fn contract_user_moderate_inner(
         let identity_wallet = wallet.identity().clone();
         block_on_worker(async move {
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let status = identity_wallet
+            let moderated = identity_wallet
                 .moderate_contract_user_with_signer(
                     &moderator_id,
                     &contract_id,
@@ -601,11 +647,13 @@ unsafe fn contract_user_moderate_inner(
                     signer,
                 )
                 .await?;
-            Ok::<_, PlatformWalletError>(moderated_user_status_json(&status))
+            Ok::<_, PlatformWalletError>(
+                moderated.map(|status| moderated_user_status_json(&status)),
+            )
         })
     });
     let result = unwrap_option_or_return!(option);
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
@@ -662,15 +710,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_delete(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_delete",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_delete_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -681,6 +725,51 @@ pub unsafe extern "C" fn platform_wallet_contract_document_delete(
                 reason_document_id,
                 signer_handle,
                 out_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_contract_document_delete`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_document_delete_with_wait_result(
+    wallet_handle: Handle,
+    moderator_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    reason_text: *const c_char,
+    reason_document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_contract_document_delete",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_delete_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
             )
         },
     )
@@ -702,6 +791,7 @@ unsafe fn contract_document_delete_inner(
     reason_document_id: *const u8,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can
     // return, so every error leaves it null.
@@ -738,7 +828,7 @@ unsafe fn contract_document_delete_inner(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let deletion = unwrap_result_or_return!(result);
+    let deletion = keep(evidence, unwrap_result_or_return!(result));
     let json = unwrap_result_or_return!(document_deletion_json(
         &contract_id,
         &document_type_name,
@@ -790,15 +880,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_restore(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_restore",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_restore_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -808,6 +894,49 @@ pub unsafe extern "C" fn platform_wallet_contract_document_restore(
                 document_bytes_len,
                 signer_handle,
                 out_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_contract_document_restore`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_document_restore_with_wait_result(
+    wallet_handle: Handle,
+    moderator_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_bytes: *const u8,
+    document_bytes_len: usize,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_contract_document_restore",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_restore_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_bytes,
+                document_bytes_len,
+                signer_handle,
+                out_json,
+                evidence,
             )
         },
     )
@@ -828,6 +957,7 @@ unsafe fn contract_document_restore_inner(
     document_bytes_len: usize,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can
     // return, so every error leaves it null.
@@ -868,7 +998,7 @@ unsafe fn contract_document_restore_inner(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let restore = unwrap_result_or_return!(result);
+    let restore = keep(evidence, unwrap_result_or_return!(result));
     let json = unwrap_result_or_return!(document_restore_json(
         &contract_id,
         &document_type_name,
@@ -930,15 +1060,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_change_fields(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_change_fields",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_change_fields_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -950,6 +1076,53 @@ pub unsafe extern "C" fn platform_wallet_contract_document_change_fields(
                 reason_document_id,
                 signer_handle,
                 out_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_contract_document_change_fields`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_document_change_fields_with_wait_result(
+    wallet_handle: Handle,
+    moderator_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    fields_json: *const c_char,
+    reason_text: *const c_char,
+    reason_document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_contract_document_change_fields",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_change_fields_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                fields_json,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
             )
         },
     )
@@ -972,6 +1145,7 @@ unsafe fn contract_document_change_fields_inner(
     reason_document_id: *const u8,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can
     // return, so every error leaves it null.
@@ -1011,7 +1185,7 @@ unsafe fn contract_document_change_fields_inner(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let document = unwrap_result_or_return!(result);
+    let document = keep(evidence, unwrap_result_or_return!(result));
     let json = unwrap_result_or_return!(document_fields_change_json(
         &contract_id,
         &document_type_name,
@@ -1064,15 +1238,11 @@ pub unsafe extern "C" fn platform_wallet_contract_document_propose_settled_delet
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_document_propose_settled_deletion",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_document_propose_settled_deletion_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -1083,6 +1253,51 @@ pub unsafe extern "C" fn platform_wallet_contract_document_propose_settled_delet
                 reason_document_id,
                 signer_handle,
                 out_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_contract_document_propose_settled_deletion`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_document_propose_settled_deletion_with_wait_result(
+    wallet_handle: Handle,
+    moderator_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    reason_text: *const c_char,
+    reason_document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_contract_document_propose_settled_deletion",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_document_propose_settled_deletion_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                reason_text,
+                reason_document_id,
+                signer_handle,
+                out_json,
+                evidence,
             )
         },
     )
@@ -1104,6 +1319,7 @@ unsafe fn contract_document_propose_settled_deletion_inner(
     reason_document_id: *const u8,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can
     // return, so every error leaves it null.
@@ -1126,7 +1342,7 @@ unsafe fn contract_document_propose_settled_deletion_inner(
         let identity_wallet = wallet.identity().clone();
         block_on_worker(async move {
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let (action_id, status) = identity_wallet
+            let proposed = identity_wallet
                 .propose_settled_contract_document_deletion_with_signer(
                     &moderator_id,
                     &contract_id,
@@ -1136,15 +1352,13 @@ unsafe fn contract_document_propose_settled_deletion_inner(
                     signer,
                 )
                 .await?;
-            Ok::<_, PlatformWalletError>(team_action_signature_json(
-                &contract_id,
-                &action_id,
-                status,
-            ))
+            Ok::<_, PlatformWalletError>(proposed.map(|(action_id, status)| {
+                team_action_signature_json(&contract_id, &action_id, status)
+            }))
         })
     });
     let result = unwrap_option_or_return!(option);
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
@@ -1181,15 +1395,11 @@ pub unsafe extern "C" fn platform_wallet_contract_team_action_approve(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_team_action_approve",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_team_action_approve_inner(
                 wallet_handle,
                 moderator_identity_id,
@@ -1197,6 +1407,44 @@ pub unsafe extern "C" fn platform_wallet_contract_team_action_approve(
                 action_id,
                 signer_handle,
                 out_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_contract_team_action_approve`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_contract_team_action_approve_with_wait_result(
+    wallet_handle: Handle,
+    moderator_identity_id: *const u8,
+    contract_id: *const u8,
+    action_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_contract_team_action_approve",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_team_action_approve_inner(
+                wallet_handle,
+                moderator_identity_id,
+                contract_id,
+                action_id,
+                signer_handle,
+                out_json,
+                evidence,
             )
         },
     )
@@ -1214,6 +1462,7 @@ unsafe fn contract_team_action_approve_inner(
     action_id: *const u8,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can
     // return, so every error leaves it null.
@@ -1233,7 +1482,7 @@ unsafe fn contract_team_action_approve_inner(
         let identity_wallet = wallet.identity().clone();
         block_on_worker(async move {
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let status = identity_wallet
+            let approved = identity_wallet
                 .approve_contract_team_action_with_signer(
                     &moderator_id,
                     &contract_id,
@@ -1241,15 +1490,13 @@ unsafe fn contract_team_action_approve_inner(
                     signer,
                 )
                 .await?;
-            Ok::<_, PlatformWalletError>(team_action_signature_json(
-                &contract_id,
-                &action_id,
-                status,
-            ))
+            Ok::<_, PlatformWalletError>(
+                approved.map(|status| team_action_signature_json(&contract_id, &action_id, status)),
+            )
         })
     });
     let result = unwrap_option_or_return!(option);
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()

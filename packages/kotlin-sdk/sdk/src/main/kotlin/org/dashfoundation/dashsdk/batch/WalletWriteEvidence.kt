@@ -11,6 +11,10 @@ import kotlinx.serialization.json.JsonObject
  * the write is made of, in the order they were sent. Port of Swift's `WalletWriteEvidence`
  * (`packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/WalletWriteEvidence.swift`).
  *
+ * A write that returns a value and made no write of its own (an erase that submitted nothing, an
+ * app transition that is not confirmed) has no steps: this call holds no result of a wait. That
+ * never means that nothing was sent; the write's value decides whether to try again.
+ *
  * Each step is there, either with what this call's wait for it established
  * ([StepWait.Waited], the same [WaitEvidence] a typed write of the SDK returns) or with the
  * reason the call holds no result of a wait for it ([StepWait.Absent]). Rust verified the
@@ -103,11 +107,11 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * write, so two transitions of one kind in the same write have different names. A name this
  * SDK version does not know is [Other], kept as it was written.
  *
- * This SDK knows the seven steps of the identity credit writes, the wallet writes it hands
- * evidence out for. The wallet names more: its document, token, data contract, contract fee
- * claim and app transition writes have steps of their own (30 names in all), which read as
- * [Other] here until Kotlin bridges those writes' evidence. [Other] is an ordinary result,
- * not an error: the step's wait or reason is read in full beside it.
+ * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
+ * the document writes, the token writes, the data contract writes, the contract fee claim and
+ * the app transition. A step of a write this SDK has no form for yet, or one a later wallet adds,
+ * reads as [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is
+ * read in full beside it.
  */
 sealed interface WriteStep {
     /** The step's name as Rust wrote it. */
@@ -148,6 +152,121 @@ sealed interface WriteStep {
         override val name: String get() = "identity_credit_withdrawal"
     }
 
+    /** The document create. */
+    data object DocumentCreate : WriteStep {
+        override val name: String get() = "document_create"
+    }
+
+    /** The document replace. */
+    data object DocumentReplace : WriteStep {
+        override val name: String get() = "document_replace"
+    }
+
+    /** The document delete. */
+    data object DocumentDelete : WriteStep {
+        override val name: String get() = "document_delete"
+    }
+
+    /** The document erase. */
+    data object DocumentErase : WriteStep {
+        override val name: String get() = "document_erase"
+    }
+
+    /** The document transfer to another identity. */
+    data object DocumentTransfer : WriteStep {
+        override val name: String get() = "document_transfer"
+    }
+
+    /** The setting of a document's price. */
+    data object DocumentSetPrice : WriteStep {
+        override val name: String get() = "document_set_price"
+    }
+
+    /** The document purchase. */
+    data object DocumentPurchase : WriteStep {
+        override val name: String get() = "document_purchase"
+    }
+
+    /** The token claim of a distribution. */
+    data object TokenClaim : WriteStep {
+        override val name: String get() = "token_claim"
+    }
+
+    /** The token mint. */
+    data object TokenMint : WriteStep {
+        override val name: String get() = "token_mint"
+    }
+
+    /** The token burn. */
+    data object TokenBurn : WriteStep {
+        override val name: String get() = "token_burn"
+    }
+
+    /** The freeze of an identity's token balance. */
+    data object TokenFreeze : WriteStep {
+        override val name: String get() = "token_freeze"
+    }
+
+    /** The unfreeze of an identity's token balance. */
+    data object TokenUnfreeze : WriteStep {
+        override val name: String get() = "token_unfreeze"
+    }
+
+    /** The destruction of frozen token funds. */
+    data object TokenDestroyFrozenFunds : WriteStep {
+        override val name: String get() = "token_destroy_frozen_funds"
+    }
+
+    /** The pause of a token (an emergency action). */
+    data object TokenPause : WriteStep {
+        override val name: String get() = "token_pause"
+    }
+
+    /** The resume of a token (an emergency action). */
+    data object TokenResume : WriteStep {
+        override val name: String get() = "token_resume"
+    }
+
+    /** The direct purchase of tokens. */
+    data object TokenDirectPurchase : WriteStep {
+        override val name: String get() = "token_direct_purchase"
+    }
+
+    /** The setting of a token's direct-purchase price, one price or tiers. */
+    data object TokenSetPrice : WriteStep {
+        override val name: String get() = "token_set_price"
+    }
+
+    /** The token transfer. */
+    data object TokenTransfer : WriteStep {
+        override val name: String get() = "token_transfer"
+    }
+
+    /** The update of a token's configuration. */
+    data object TokenConfigUpdate : WriteStep {
+        override val name: String get() = "token_config_update"
+    }
+
+    /** The data contract create. */
+    data object DataContractCreate : WriteStep {
+        override val name: String get() = "data_contract_create"
+    }
+
+    /** The data contract update. */
+    data object DataContractUpdate : WriteStep {
+        override val name: String get() = "data_contract_update"
+    }
+
+    /** The claim of a contract's fee pot. */
+    data object ContractFeeClaim : WriteStep {
+        override val name: String get() = "contract_fee_claim"
+    }
+
+    /** The app transition a host submitted. */
+    data object AppTransition : WriteStep {
+        override val name: String get() = "app_transition"
+    }
+
     /** A step this SDK version does not know, by the name Rust wrote. */
     data class Other(override val name: String) : WriteStep
 
@@ -160,7 +279,33 @@ sealed interface WriteStep {
             IdentityCreditTransfer,
             IdentityCreditTransferToAddresses,
             IdentityCreditWithdrawal,
+            DocumentCreate,
+            DocumentReplace,
+            DocumentDelete,
+            DocumentErase,
+            DocumentTransfer,
+            DocumentSetPrice,
+            DocumentPurchase,
+            TokenClaim,
+            TokenMint,
+            TokenBurn,
+            TokenFreeze,
+            TokenUnfreeze,
+            TokenDestroyFrozenFunds,
+            TokenPause,
+            TokenResume,
+            TokenDirectPurchase,
+            TokenSetPrice,
+            TokenTransfer,
+            TokenConfigUpdate,
+            DataContractCreate,
+            DataContractUpdate,
+            ContractFeeClaim,
+            AppTransition,
         ).associateBy { it.name }
+
+        /** The names of the steps this version knows. */
+        internal val knownNames: Set<String> get() = known.keys
 
         /** The step Rust wrote as [name]; [Other] for a name this version does not know. */
         fun named(name: String): WriteStep = known[name] ?: Other(name)

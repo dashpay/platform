@@ -12,7 +12,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::*;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Flat FFI result from [`platform_wallet_search_dpns_names`].
 ///
@@ -61,6 +63,76 @@ pub unsafe extern "C" fn platform_wallet_register_dpns_name_with_signer(
     signer_handle: *mut SignerHandle,
     out_full_domain_name: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_dpns_name_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            register_dpns_name(
+                wallet_handle,
+                identity_id,
+                name,
+                contest_fund,
+                signer_handle,
+                out_full_domain_name,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_register_dpns_name_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_register_dpns_name_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    name: *const c_char,
+    contest_fund: u64,
+    signer_handle: *mut SignerHandle,
+    out_full_domain_name: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_dpns_name_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            register_dpns_name(
+                wallet_handle,
+                identity_id,
+                name,
+                contest_fund,
+                signer_handle,
+                out_full_domain_name,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_register_dpns_name_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn register_dpns_name(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    name: *const c_char,
+    contest_fund: u64,
+    signer_handle: *mut SignerHandle,
+    out_full_domain_name: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(name);
     check_ptr!(out_full_domain_name);
     // Null the out-pointer before the fallible work below (identifier/name
@@ -90,7 +162,7 @@ pub unsafe extern "C" fn platform_wallet_register_dpns_name_with_signer(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let full_name = unwrap_result_or_return!(result);
+    let full_name = keep(evidence, unwrap_result_or_return!(result));
     let full_name = unwrap_result_or_return!(paid_output_c_string(
         full_name,
         "the registered name contained an interior NUL"

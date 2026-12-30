@@ -215,6 +215,38 @@ pub enum WriteStep {
     ContractFeeClaim,
     /// The signed transition an app built, of whatever kind it is.
     AppTransition,
+    /// The update of an identity's keys.
+    IdentityUpdate,
+    /// The raise of the limits of one of an identity's keys.
+    IdentityKeyLimitsUpdate,
+    /// The delete of a pending DPNS preorder about to expire, before the name is preordered anew.
+    DpnsExpiringPreorderDelete,
+    /// The preorder of a DPNS name.
+    DpnsPreorder,
+    /// The create of a DPNS name's domain, which registers the name.
+    DpnsDomain,
+    /// The delete of a DPNS name's domain, which gives the name up and frees it.
+    DpnsNameDelete,
+    /// The tombstone of a DPNS name, which gives the name up for good.
+    DpnsNameTombstone,
+    /// A moderation of a contract's user or document, or a step of a team's action on one.
+    ContractUserModeration,
+    /// The vote of a masternode.
+    MasternodeVote,
+    /// The transfer of fee shares of a contract to another identity.
+    FeeShareTransfer,
+    /// The offer of fee shares of a contract for sale.
+    FeeShareOffer,
+    /// The withdrawal of an offer of fee shares.
+    FeeShareOfferWithdrawal,
+    /// The purchase of fee shares another identity offers.
+    FeeSharePurchase,
+    /// The transfer of credits from Platform addresses to Platform addresses.
+    AddressFundsTransfer,
+    /// The withdrawal of credits from Platform addresses to a Core address.
+    AddressCreditWithdrawal,
+    /// The funding of Platform addresses from an asset lock.
+    AddressFundingFromAssetLock,
 }
 
 impl WriteStep {
@@ -251,31 +283,29 @@ impl WriteStep {
             Self::DataContractUpdate => "data_contract_update",
             Self::ContractFeeClaim => "contract_fee_claim",
             Self::AppTransition => "app_transition",
+            Self::IdentityUpdate => "identity_update",
+            Self::IdentityKeyLimitsUpdate => "identity_key_limits_update",
+            Self::DpnsExpiringPreorderDelete => "dpns_expiring_preorder_delete",
+            Self::DpnsPreorder => "dpns_preorder",
+            Self::DpnsDomain => "dpns_domain",
+            Self::DpnsNameDelete => "dpns_name_delete",
+            Self::DpnsNameTombstone => "dpns_name_tombstone",
+            Self::ContractUserModeration => "contract_user_moderation",
+            Self::MasternodeVote => "masternode_vote",
+            Self::FeeShareTransfer => "fee_share_transfer",
+            Self::FeeShareOffer => "fee_share_offer",
+            Self::FeeShareOfferWithdrawal => "fee_share_offer_withdrawal",
+            Self::FeeSharePurchase => "fee_share_purchase",
+            Self::AddressFundsTransfer => "address_funds_transfer",
+            Self::AddressCreditWithdrawal => "address_credit_withdrawal",
+            Self::AddressFundingFromAssetLock => "address_funding_from_asset_lock",
         }
     }
 }
 
 /// The value of a typed wait and the rest of what the wait established, nothing copied.
 pub fn split_typed_wait<T>(waited: TypedWaitResult<T>) -> (T, WaitResult) {
-    let TypedWaitResult {
-        value,
-        guarantee,
-        owner_balance,
-        metadata,
-        receipt,
-        state_before_block,
-    } = waited;
-    (
-        value,
-        TypedWaitResult {
-            value: (),
-            guarantee,
-            owner_balance,
-            metadata,
-            receipt,
-            state_before_block,
-        },
-    )
+    waited.split()
 }
 
 /// The proved result of a general wait and the rest of what the wait established, nothing
@@ -418,6 +448,22 @@ pub(crate) mod test_steps {
             WriteStep::DataContractUpdate,
             WriteStep::ContractFeeClaim,
             WriteStep::AppTransition,
+            WriteStep::IdentityUpdate,
+            WriteStep::IdentityKeyLimitsUpdate,
+            WriteStep::DpnsExpiringPreorderDelete,
+            WriteStep::DpnsPreorder,
+            WriteStep::DpnsDomain,
+            WriteStep::DpnsNameDelete,
+            WriteStep::DpnsNameTombstone,
+            WriteStep::ContractUserModeration,
+            WriteStep::MasternodeVote,
+            WriteStep::FeeShareTransfer,
+            WriteStep::FeeShareOffer,
+            WriteStep::FeeShareOfferWithdrawal,
+            WriteStep::FeeSharePurchase,
+            WriteStep::AddressFundsTransfer,
+            WriteStep::AddressCreditWithdrawal,
+            WriteStep::AddressFundingFromAssetLock,
         ];
         for step in &all {
             match step {
@@ -450,7 +496,23 @@ pub(crate) mod test_steps {
                 | WriteStep::DataContractCreate
                 | WriteStep::DataContractUpdate
                 | WriteStep::ContractFeeClaim
-                | WriteStep::AppTransition => {}
+                | WriteStep::AppTransition
+                | WriteStep::IdentityUpdate
+                | WriteStep::IdentityKeyLimitsUpdate
+                | WriteStep::DpnsExpiringPreorderDelete
+                | WriteStep::DpnsPreorder
+                | WriteStep::DpnsDomain
+                | WriteStep::DpnsNameDelete
+                | WriteStep::DpnsNameTombstone
+                | WriteStep::ContractUserModeration
+                | WriteStep::MasternodeVote
+                | WriteStep::FeeShareTransfer
+                | WriteStep::FeeShareOffer
+                | WriteStep::FeeShareOfferWithdrawal
+                | WriteStep::FeeSharePurchase
+                | WriteStep::AddressFundsTransfer
+                | WriteStep::AddressCreditWithdrawal
+                | WriteStep::AddressFundingFromAssetLock => {}
             }
         }
         all

@@ -111,6 +111,7 @@ internal object ContractModerationNative {
         contractId: ByteArray,
         pot: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_moderation_offer`. */

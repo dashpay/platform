@@ -343,6 +343,20 @@ add a flat component on top of this base:
   row for why this component is so much smaller than the address write: it rewrites an existing
   balance element instead of storing a new entry.
 
+### Totals from protocol version 16
+
+The figures above are the flat fee. From protocol version 16 the
+[archive fee](overview.md#archive-fee) comes on top of it, for the bytes of the transition.
+A two-action transition in the legacy form is about 8,200 bytes, which adds about 55 million
+credits. Measured in Drive's tests at protocol version 16:
+
+| Transition (2 actions, legacy form) | Bytes | Flat fee | Archive fee | Total |
+|---|---|---|---|---|
+| `ShieldedTransfer` | 8,189 | 114,140,000 | 55,275,750 | **169,415,750** |
+| `IdentityTopUpFromShieldedPool` | 8,221 | 114,359,200 | 55,491,750 | **169,850,950** |
+| `Unshield` | 8,222 | 120,880,400 | 55,498,500 | **176,378,900** |
+| `ShieldedWithdrawal` | 8,217 | 226,480,000 | 55,464,750 | **281,944,750** |
+
 ## Where Fee Validation Runs
 
 Fee validation is integrated into the processor pipeline (see

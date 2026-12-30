@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::os::raw::c_char;
+use std::ptr;
 use std::slice;
 
 use dpp::address_funds::PlatformAddress;
@@ -26,14 +27,15 @@ use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
+use crate::pending_operations::PENDING_OPERATION_PANIC_GUIDANCE;
 use crate::platform_address_types::{
     parse_destination_credits, PlatformAddressDestinationCreditFFI,
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// One recipient of a credit transfer-to-addresses call.
 ///
@@ -78,6 +80,12 @@ pub struct PlatformAddressCreditOutputFFI {
 ///   executed. Nothing was signed. The refusal is made once; calling again
 ///   transfers.
 ///
+/// A panic in the call, where panics unwind, is reported as
+/// `ErrorTransactionBroadcastUnconfirmed` (20), maybe sent. Check the
+/// pending-operations list for a record and its outcome. A record that is
+/// only dispatched does not establish whether the transfer was sent: it is
+/// marked so before the first send, and a panic can come in between.
+///
 /// An error whose delivery class is "maybe sent" usually leaves the
 /// operation open: the host must not transfer again on its own, and a
 /// second call is refused with 101 until the first is resolved. The class
@@ -99,13 +107,20 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_with_signer(
     amount: u64,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
-    transfer_credits(
-        wallet_handle,
-        from_identity_id,
-        to_identity_id,
-        amount,
-        signer_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_transfer_credits_with_signer",
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_credits(
+                wallet_handle,
+                from_identity_id,
+                to_identity_id,
+                amount,
+                signer_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -127,16 +142,21 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_with_signer_with_wait_
     signer_handle: *mut SignerHandle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        transfer_credits(
-            wallet_handle,
-            from_identity_id,
-            to_identity_id,
-            amount,
-            signer_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_transfer_credits_with_signer",
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_credits(
+                wallet_handle,
+                from_identity_id,
+                to_identity_id,
+                amount,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -213,14 +233,21 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
     signer_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    transfer_credits_to_listed_addresses(
-        wallet_handle,
-        from_identity_id,
-        outputs,
-        outputs_count,
-        signer_handle,
-        out_new_balance,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_transfer_credits_to_addresses_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_credits_to_listed_addresses(
+                wallet_handle,
+                from_identity_id,
+                outputs,
+                outputs_count,
+                signer_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
     )
 }
 
@@ -243,17 +270,22 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        transfer_credits_to_listed_addresses(
-            wallet_handle,
-            from_identity_id,
-            outputs,
-            outputs_count,
-            signer_handle,
-            out_new_balance,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_transfer_credits_to_addresses_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_credits_to_listed_addresses(
+                wallet_handle,
+                from_identity_id,
+                outputs,
+                outputs_count,
+                signer_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -342,14 +374,21 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
     signer_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    transfer_credits_to_typed_addresses(
-        wallet_handle,
-        from_identity_id,
-        outputs,
-        outputs_count,
-        signer_handle,
-        out_new_balance,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_transfer_credits_to_addresses_with_signer_typed",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_credits_to_typed_addresses(
+                wallet_handle,
+                from_identity_id,
+                outputs,
+                outputs_count,
+                signer_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
     )
 }
 
@@ -372,17 +411,22 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        transfer_credits_to_typed_addresses(
-            wallet_handle,
-            from_identity_id,
-            outputs,
-            outputs_count,
-            signer_handle,
-            out_new_balance,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_transfer_credits_to_addresses_with_signer_typed",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_credits_to_typed_addresses(
+                wallet_handle,
+                from_identity_id,
+                outputs,
+                outputs_count,
+                signer_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

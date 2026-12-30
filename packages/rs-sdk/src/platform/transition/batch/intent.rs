@@ -275,13 +275,25 @@ impl<'a> BatchIntent<'a> {
             if relay.is_some() {
                 settings.request_settings.retries = Some(0);
             }
-            let relay = relay.unwrap_or(self.sdk);
-            match track_admission(
-                &mut self.possibly_admitted,
-                relay.broadcast_pair_in_version(&attempt.raw, settings, self.plan.platform_version),
-            )
-            .await
-            {
+            let sdk = self.sdk;
+            let platform_version = self.plan.platform_version;
+            let dispatch = async {
+                let Some(relay) = relay else {
+                    return sdk
+                        .broadcast_pair_in_version(&attempt.raw, settings, platform_version)
+                        .await;
+                };
+                let result = relay
+                    .broadcast_pair_in_version(&attempt.raw, settings, platform_version)
+                    .await;
+                // The SDK's own relay does this itself. A custom one cannot, and without it
+                // the SDK would never learn of a key type an emergency switch stops.
+                if let Err(error) = &result {
+                    handle_broadcast_error(None, sdk, error).await;
+                }
+                result
+            };
+            match track_admission(&mut self.possibly_admitted, dispatch).await {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if !self.fallback_signed

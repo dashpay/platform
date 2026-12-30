@@ -254,9 +254,19 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
   [_impl reclaimInvitationAsTopUp:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)reclaimInvitationAsTopUpWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl reclaimInvitationAsTopUpWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)reclaimInvitationAsNewIdentity:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl reclaimInvitationAsNewIdentity:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)reclaimInvitationAsNewIdentityWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl reclaimInvitationAsNewIdentityWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 @end
