@@ -1,7 +1,9 @@
 import { expect } from 'chai';
 import init, * as wasm from '@dashevo/wasm-sdk';
 import { EvoSDK, BatchBuilder } from '../../../dist/sdk.js';
-import type { BatchItem, BatchOptions, StateTransitionWaitResult } from '../../../dist/sdk.js';
+import type {
+  BatchIntent, BatchItem, BatchOptions, StateTransitionWaitResult,
+} from '../../../dist/sdk.js';
 
 function mint(nonce: bigint): wasm.TokenTransition {
   return new wasm.TokenTransition(new wasm.TokenMintTransition({
@@ -98,6 +100,27 @@ describe('BatchFacade', () => {
     expect(error).to.equal(failure);
     expect(build).to.be.calledOnceWithExactly({ ...options, items });
     expect(send.callCount).to.equal(0);
+  });
+
+  it('should take a fee share transition as an item of a batch, as a token transition is', async function test() {
+    const share = new wasm.ShareTransition(new wasm.ShareTransferTransition({
+      base: new wasm.ShareBaseTransition({ identityContractNonce: 0n, dataContractId: new Uint8Array(32) }),
+      recipientId: new Uint8Array(32).fill(1),
+      shares: 100000,
+    }));
+    const mixed: BatchItem[] = [items[0], { type: 'share', transition: share }];
+    const intent = {} as BatchIntent;
+    const build = this.sinon.stub(binding, 'buildBatch').resolves(intent);
+
+    const built = await sdk.batch.builder(options).add(mixed[0]).add(mixed[1]).build();
+
+    expect(built).to.equal(intent);
+    expect(build).to.be.calledOnceWithExactly({ ...options, items: mixed });
+    // The item is handed on as it was given: nonce 0 asks the builder to number it.
+    const handed = build.firstCall.args[0].items[1];
+    expect(handed.type).to.equal('share');
+    expect(handed.transition).to.equal(share);
+    expect(share.identityContractNonce).to.equal(0n);
   });
 
   it('should_return_the_outcome_in_two_parts', async function test() {

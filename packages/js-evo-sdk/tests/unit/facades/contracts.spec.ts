@@ -795,8 +795,8 @@ describe('ContractsFacade', () => {
     });
 
     it('should return the state of a shared owner pot from claimFees() without the last claim it never had', async function run() {
-      // A contract that gained its fee shares after the claim was checked: the pot was never
-      // paid out whole, so the result has no `lastClaim` field, as its type says.
+      // A contract that declares fee shares: its owner pot was never paid out whole, so the
+      // result has no `lastClaim` field, as its type says.
       const claimed = {
         contractId,
         pot: 'owner' as const,
@@ -827,6 +827,190 @@ describe('ContractsFacade', () => {
       expect(result.lastClaimEpoch).to.equal(undefined);
       expect(result.lastClaimTimeMs).to.equal(undefined);
       expect(result.lastClaimantId).to.equal(undefined);
+      // No amount paid is stated.
+      expect('claimed' in result.sharedOwnerPot).to.equal(false);
+    });
+
+    it('should tell a payout the wait left open from one it established', async function run() {
+      const shared = (payout: wasmSDKPackage.SharedOwnerPotPayout): wasmSDKPackage.ContractClaimFeesResult => ({
+        contractId: Object.create(wasmSDKPackage.Identifier.prototype),
+        pot: 'owner',
+        lastClaimEpoch: 7,
+        lastClaimTimeMs: BigInt(1700000600000),
+        lastClaimantId: Object.create(wasmSDKPackage.Identifier.prototype),
+        remainingCredits: BigInt(0),
+        balances: new Map([[moderatorId, BigInt(9000000)]]),
+        sharedOwnerPot: { payout, owed: BigInt(0), paidOut: BigInt(2) ** BigInt(64) },
+      });
+      const stub = this.sinon.stub(wasmSdk, 'contractClaimFees');
+      stub.onFirstCall().resolves(shared('wholePotOrHolding'));
+      stub.onSecondCall().resolves(shared('notEstablished'));
+      const options = {
+        identity: Object.create(wasmSDKPackage.Identity.prototype),
+        contractId,
+        pot: 'owner' as const,
+        signer,
+      };
+
+      const open = await client.contracts.claimFees(options);
+      const unknown = await client.contracts.claimFees(options);
+
+      expect(open.sharedOwnerPot?.payout).to.equal('wholePotOrHolding');
+      // The claimant holds nothing any more: the holding is absent, not empty.
+      expect(open.sharedOwnerPot?.holding).to.equal(undefined);
+      expect(open.sharedOwnerPot?.paidOut).to.equal(BigInt('18446744073709551616'));
+      expect(unknown.sharedOwnerPot?.payout).to.equal('notEstablished');
+    });
+  });
+
+  describe('fee share writes', () => {
+    const contractId = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
+    const holderId = '4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF';
+    const otherId = 'H2pb35GtKpjLinncBYeMsXkdDYXCbsFzzVmssce6pSJ1';
+
+    /** What a write resolves to: the wait's evidence around `result`. */
+    function waited<State>(result: State, executionProved: boolean) {
+      return {
+        result,
+        guarantee: 'AffectedState',
+        executionProved,
+        ownerBalance: BigInt(123),
+        metadata: { height: BigInt(42) },
+        receipt: executionProved ? { blockHeight: BigInt(42), code: 0, gasUsed: BigInt(362) } : undefined,
+        stateBeforeBlock: { type: 'notInResponse', verified: undefined },
+      } as unknown as wasmSDKPackage.ContractFeeShareWriteResult<
+      State & wasmSDKPackage.FeeShareItemState
+      >;
+    }
+
+    it('should forward transferFeeShares() and return the wait\'s result with the state it proved', async function run() {
+      const state = wasmSDKPackage.VerifiedContractFeeShareTransfer.fromJSON({
+        contractId,
+        senderId: holderId,
+        senderHolding: { shares: 500000, settledIndex: 12, unclaimed: 7200000 },
+        senderOffer: null,
+        recipientId: otherId,
+        recipientHolding: { shares: 100000, settledIndex: 12, unclaimed: 0 },
+      });
+      const response = waited(state, true);
+      const stub = this.sinon.stub(wasmSdk, 'contractTransferFeeShares').resolves(response);
+      const options = {
+        contractId, senderId: holderId, recipientId: otherId, shares: 100000, identityKey, signer,
+      };
+
+      const result = await client.contracts.transferFeeShares(options);
+
+      expect(stub).to.be.calledOnceWithExactly(options);
+      expect(result).to.equal(response);
+      // The state is the proof's; whether the transfer executed is the receipt's to say.
+      expect(result.executionProved).to.equal(true);
+      expect(result.receipt?.code).to.equal(0);
+      expect(result.result).to.be.instanceOf(wasmSDKPackage.VerifiedContractFeeShareTransfer);
+      expect(result.result.senderId.toBase58()).to.equal(holderId);
+      expect(result.result.senderHolding?.shares).to.equal(500000);
+      expect(result.result.senderHolding?.unclaimed).to.equal(BigInt(7200000));
+      expect(result.result.senderOffer).to.equal(undefined);
+      expect(result.result.recipientHolding?.unclaimed).to.equal(BigInt(0));
+    });
+
+    it('should forward offerFeeShares() with the price of one share as a bigint', async function run() {
+      const price = BigInt('9007199254740993');
+      const state = wasmSDKPackage.VerifiedContractFeeShareOffer.fromJSON({
+        contractId,
+        sellerId: holderId,
+        // Above the safe integers, so it travels as a decimal string in JSON.
+        offer: { shares: 200000, pricePerShare: price.toString() },
+      });
+      const stub = this.sinon.stub(wasmSdk, 'contractOfferFeeShares').resolves(waited(state, false));
+      const options = {
+        contractId, sellerId: holderId, shares: 200000, pricePerShare: price, identityKey, signer,
+      };
+
+      const result = await client.contracts.offerFeeShares(options);
+
+      expect(stub).to.be.calledOnceWithExactly(options);
+      expect(result.result.offer?.pricePerShare).to.equal(price);
+      // Without a receipt the state is the affected state alone.
+      expect(result.executionProved).to.equal(false);
+      expect(result.receipt).to.equal(undefined);
+    });
+
+    it('should forward withdrawFeeShareOffer() and return a state without an offer', async function run() {
+      const state = wasmSDKPackage.VerifiedContractFeeShareOffer.fromJSON({
+        contractId,
+        sellerId: holderId,
+        offer: null,
+      });
+      const stub = this.sinon.stub(wasmSdk, 'contractWithdrawFeeShareOffer').resolves(waited(state, true));
+      const options = {
+        contractId, sellerId: holderId, identityKey, signer,
+      };
+
+      const result = await client.contracts.withdrawFeeShareOffer(options);
+
+      expect(stub).to.be.calledOnceWithExactly(options);
+      expect(result.result.offer).to.equal(undefined);
+    });
+
+    it('should forward purchaseFeeShares() with the total the caller named, and fill none in', async function run() {
+      const state = wasmSDKPackage.VerifiedContractFeeSharePurchase.fromJSON({
+        contractId,
+        buyerId: holderId,
+        buyerHolding: { shares: 50000, settledIndex: 12, unclaimed: 0 },
+        buyerBalance: 40000000,
+        sellerId: otherId,
+        sellerHolding: null,
+        sellerOffer: null,
+        sellerBalance: null,
+      });
+      const stub = this.sinon.stub(wasmSdk, 'contractPurchaseFeeShares').resolves(waited(state, true));
+      const offers = this.sinon.stub(wasmSdk, 'getContractFeeShareOffer');
+      const options = {
+        contractId,
+        buyerId: holderId,
+        sellerId: otherId,
+        shares: 50000,
+        totalAgreedPrice: BigInt(60000000),
+        identityKey,
+        signer,
+      };
+
+      const result = await client.contracts.purchaseFeeShares(options);
+
+      expect(stub).to.be.calledOnceWithExactly(options);
+      expect(stub.firstCall.args[0].totalAgreedPrice).to.equal(BigInt(60000000));
+      // The facade reads no offer to price the purchase with.
+      expect(offers).to.not.be.called();
+      expect(result.result.buyerBalance).to.equal(BigInt(40000000));
+      // A seller the purchase left without a holding, an offer, or that is no identity.
+      expect(result.result.sellerHolding).to.equal(undefined);
+      expect(result.result.sellerOffer).to.equal(undefined);
+      expect(result.result.sellerBalance).to.equal(undefined);
+    });
+
+    it('should pass on the error of a write as it is, unconfirmed or not', async function run() {
+      const unconfirmed = Object.assign(new Error('the result is unconfirmed'), { isResultUnconfirmed: true });
+      const refused = Object.assign(new Error('not active'), {
+        name: 'ProtocolVersionNotActive', isResultUnconfirmed: false,
+      });
+      const stub = this.sinon.stub(wasmSdk, 'contractPurchaseFeeShares');
+      stub.onFirstCall().rejects(unconfirmed);
+      stub.onSecondCall().rejects(refused);
+      const options = {
+        contractId,
+        buyerId: holderId,
+        sellerId: otherId,
+        shares: 1,
+        totalAgreedPrice: BigInt(1),
+        identityKey,
+        signer,
+      };
+
+      // Sent, and nothing proved what became of it: not to be sent again blindly.
+      await expect(client.contracts.purchaseFeeShares(options)).to.be.rejectedWith(unconfirmed);
+      // Not sent: the network does not run protocol version 16.
+      await expect(client.contracts.purchaseFeeShares(options)).to.be.rejectedWith(refused);
+      expect(stub).to.be.calledTwice();
     });
   });
 });
