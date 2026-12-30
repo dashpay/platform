@@ -18,6 +18,9 @@
  *   document, a query's payload) crosses as the text, unparsed.
  * - `ContractKeptFieldValue` nests itself, which codegen cannot declare, so
  *   a removal record's `keptFields` is an `UnsafeObject` of tagged values.
+ * - A `...WithWaitResult` method resolves with a `WalletWriteResult` of
+ *   `tokens.ts`, a union codegen cannot declare, so its result is an
+ *   `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -512,12 +515,22 @@ export interface Spec extends TurboModule {
   ): Promise<NativePropertyConstraintViolation | null>;
   splitDataContractUpdateSource(text: string): Promise<NativeDataContractUpdateSource>;
   createDataContract(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  createDataContractWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   previewDataContractUpdate(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeDataContractUpdatePreview>;
   updateDataContract(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  updateDataContractWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Documents: reads
   queryDocuments(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string | null>;
@@ -540,17 +553,52 @@ export interface Spec extends TurboModule {
 
   // Documents: transitions
   createDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  createDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   replaceDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  replaceDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   deleteDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  deleteDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   deleteDocumentByValues(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
   eraseDocument(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeDocumentEraseOutcome>;
+  eraseDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   transferDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  transferDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   setDocumentPrice(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  setDocumentPriceWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   purchaseDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  purchaseDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Contract moderation: reads
   contractModerationStatus(
@@ -606,6 +654,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeClaimedContractFees>;
+  claimContractFeesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Contract fee shares (protocol version 16)
   contractFeeShareHolding(

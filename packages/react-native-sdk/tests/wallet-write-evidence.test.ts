@@ -1,5 +1,6 @@
 /**
- * The `...WithWaitResult` forms of the wallet's identity credit writes. Each
+ * The `...WithWaitResult` forms of the wallet's identity credit, token,
+ * document and contract writes. Each
  * returns what native resolves with, unchanged, for every evidence the native
  * modules give: the cases of `android/src/test/resources/wallet-write-evidence.json`,
  * the shapes `BatchMarshalWalletWriteTest` holds the Android module to and
@@ -47,6 +48,16 @@ const bareWait = {
   receipt: null,
   stateBeforeBlock: { type: 'notInResponse' },
 } as const;
+
+/** A wait in block 44 with the keys of `entries` at the block before. */
+const withEntries = (ownerBalance: string | null, entries: api.BatchStateEntry[]): api.WaitEvidence => ({
+  guarantee: { type: 'affectedState' },
+  executionProved: true,
+  ownerBalance,
+  metadata: metadata(44),
+  receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
+  stateBeforeBlock: { type: 'verifiedEntries', entries, ownerBalance, metadata: metadata(43) },
+});
 
 /**
  * Every case of the fixture, written as the public type: this compiles only
@@ -102,6 +113,60 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
       { step: 'identity_top_up', wait: { kind: 'waited', evidence: bareWait } },
     ],
   },
+  tokenMinted: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'token_mint',
+        wait: {
+          kind: 'waited',
+          evidence: withEntries('5000', [
+            {
+              key: { type: 'tokenBalance', tokenId: '0a'.repeat(32), identityId: '0b'.repeat(32) },
+              state: { type: 'value', value: { type: 'tokenAmount', amount: '100' } },
+            },
+          ]),
+        },
+      },
+    ],
+  },
+  documentReplaced: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'document_replace',
+        wait: {
+          kind: 'waited',
+          evidence: withEntries(null, [
+            {
+              key: {
+                type: 'document', contractId: '0c'.repeat(32), documentType: 'note', documentId: '0d'.repeat(32), contested: false,
+              },
+              state: { type: 'absent' },
+            },
+          ]),
+        },
+      },
+    ],
+  },
+  dataContractCreated: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'data_contract_create',
+        wait: {
+          kind: 'waited',
+          evidence: withEntries('880000', [
+            {
+              key: { type: 'identityCreditBalance', identityId: '0b'.repeat(32) },
+              state: { type: 'value', value: { type: 'credits', credits: '900000' } },
+            },
+          ]),
+        },
+      },
+    ],
+  },
+  // An erase that submitted nothing: valid evidence with no step.
   noSteps: { kind: 'available', steps: [] },
   // Any reason (`*`): each platform words it; both give `unreadable` and keep the value.
   malformedIdentity: { kind: 'unreadable', reason: '*' },
@@ -125,6 +190,9 @@ const key: api.IdentityKey = {
   expiresAt: null,
 };
 const outPoint = { txid: TXID, vout: 1 };
+const C = 'cc'.repeat(32);
+const token = { identityId: I, contractId: C, tokenPosition: 0 };
+const doc = { contractId: C, documentType: 'note', documentId: 'dd'.repeat(32) };
 
 interface Form {
   module: string;
@@ -225,6 +293,153 @@ const forms: Form[] = [
     }),
     value: I,
   },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenTransferWithWaitResult',
+    call: () => api.tokenTransferWithWaitResult(M, W, { ...token, recipientId: I, amount: '5', signingKeyId: 0 }),
+    value: { [I]: '95' },
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenMintWithWaitResult',
+    call: () => api.tokenMintWithWaitResult(M, W, { ...token, amount: '5', signingKeyId: 0 }),
+    value: {},
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenBurnWithWaitResult',
+    call: () => api.tokenBurnWithWaitResult(M, W, { ...token, amount: '5', signingKeyId: 0 }),
+    value: null,
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenFreezeWithWaitResult',
+    call: () => api.tokenFreezeWithWaitResult(M, W, { ...token, frozenIdentityId: I, signingKeyId: 0 }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenUnfreezeWithWaitResult',
+    call: () => api.tokenUnfreezeWithWaitResult(M, W, { ...token, frozenIdentityId: I, signingKeyId: 0 }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenDestroyFrozenFundsWithWaitResult',
+    call: () => api.tokenDestroyFrozenFundsWithWaitResult(M, W, { ...token, frozenIdentityId: I, signingKeyId: 0 }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenPauseWithWaitResult',
+    call: () => api.tokenPauseWithWaitResult(M, W, { ...token, signingKeyId: 0 }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenResumeWithWaitResult',
+    call: () => api.tokenResumeWithWaitResult(M, W, { ...token, signingKeyId: 0 }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenClaimWithWaitResult',
+    call: () => api.tokenClaimWithWaitResult(M, W, { ...token, distributionType: 'perpetual', signingKeyId: 0 }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenSetPriceWithWaitResult',
+    call: () => api.tokenSetPriceWithWaitResult(M, W, { ...token, pricePerToken: '10', signingKeyId: 0 }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenSetPriceTiersWithWaitResult',
+    call: () => api.tokenSetPriceTiersWithWaitResult(M, W, {
+      ...token, tiers: [{ minimumAmount: '1', pricePerToken: '10' }],
+    }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenPurchaseWithWaitResult',
+    call: () => api.tokenPurchaseWithWaitResult(M, W, {
+      ...token, amount: '5', expectedTotalCost: '50', signingKeyId: 0,
+    }),
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenUpdateConfigWithWaitResult',
+    call: () => api.tokenUpdateConfigWithWaitResult(M, W, {
+      ...token, change: { kind: 'maxSupply', maxSupply: '1000' }, signingKeyId: 0,
+    }),
+    value: { kind: 'applied' },
+  },
+  {
+    module: 'DashSdkTokens',
+    method: 'tokenCoSignConfigUpdateWithWaitResult',
+    call: () => api.tokenCoSignConfigUpdateWithWaitResult(M, W, {
+      ...token, proposedChange: { ffiTag: 1, payloadJson: '{}' }, groupPosition: 0, actionId: C,
+    }),
+    value: { kind: 'applied' },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'createDataContractWithWaitResult',
+    call: () => api.createDataContractWithWaitResult(M, W, { ownerIdentityId: I, documentSchemasJson: '{}' }),
+    value: C,
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'updateDataContractWithWaitResult',
+    call: () => api.updateDataContractWithWaitResult(M, W, {
+      ownerIdentityId: I, contractId: C, documentSchemasJson: '{}',
+    }),
+    value: C,
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'createDocumentWithWaitResult',
+    call: () => api.createDocumentWithWaitResult(M, W, {
+      ownerIdentityId: I, contractId: C, documentType: 'note', propertiesJson: '{}',
+    }),
+    value: '{"$id":"x"}',
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'replaceDocumentWithWaitResult',
+    call: () => api.replaceDocumentWithWaitResult(M, W, { ...doc, ownerIdentityId: I, propertiesJson: '{}' }),
+    value: '{"$id":"x","$revision":2}',
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'deleteDocumentWithWaitResult',
+    call: () => api.deleteDocumentWithWaitResult(M, W, { ...doc, ownerIdentityId: I }),
+    value: doc.documentId,
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'eraseDocumentWithWaitResult',
+    call: () => api.eraseDocumentWithWaitResult(M, W, { ...doc, submittingIdentityId: I }),
+    value: { kind: 'notSubmitted', reason: 'notNewestOwner', owner: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec', before: null },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'transferDocumentWithWaitResult',
+    call: () => api.transferDocumentWithWaitResult(M, W, { ...doc, ownerIdentityId: I, recipientId: W }),
+    value: '{"$id":"x"}',
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'setDocumentPriceWithWaitResult',
+    call: () => api.setDocumentPriceWithWaitResult(M, W, { ...doc, ownerIdentityId: I, price: '1000' }),
+    value: '{"$id":"x","$price":1000}',
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'purchaseDocumentWithWaitResult',
+    call: () => api.purchaseDocumentWithWaitResult(M, W, { ...doc, purchaserId: I, price: '1000' }),
+    value: '{"$id":"x"}',
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'claimContractFeesWithWaitResult',
+    call: () => api.claimContractFeesWithWaitResult(M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }),
+    value: { contractId: C, pot: 'owner', balances: [] },
+  },
 ];
 
 /** `true` only when `A` and `B` are the same type. */
@@ -247,6 +462,30 @@ type Declared = [
   ResolvesWith<typeof api.withdrawCreditsWithWaitResult, WalletWriteEvidenceResult>,
   ResolvesWith<typeof api.reclaimInvitationAsTopUpWithWaitResult, WalletWriteResult<api.Credits>>,
   ResolvesWith<typeof api.reclaimInvitationAsNewIdentityWithWaitResult, WalletWriteResult<api.IdentityId>>,
+  ResolvesWith<typeof api.tokenTransferWithWaitResult, WalletWriteResult<api.TokenBalances | null>>,
+  ResolvesWith<typeof api.tokenMintWithWaitResult, WalletWriteResult<api.TokenBalances | null>>,
+  ResolvesWith<typeof api.tokenBurnWithWaitResult, WalletWriteResult<api.TokenBalances | null>>,
+  ResolvesWith<typeof api.tokenFreezeWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenUnfreezeWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenDestroyFrozenFundsWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenPauseWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenResumeWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenClaimWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenSetPriceWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenSetPriceTiersWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenPurchaseWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.tokenUpdateConfigWithWaitResult, WalletWriteResult<api.TokenConfigUpdateOutcome>>,
+  ResolvesWith<typeof api.tokenCoSignConfigUpdateWithWaitResult, WalletWriteResult<api.TokenConfigUpdateOutcome>>,
+  ResolvesWith<typeof api.createDataContractWithWaitResult, WalletWriteResult<api.Hex>>,
+  ResolvesWith<typeof api.updateDataContractWithWaitResult, WalletWriteResult<api.Hex>>,
+  ResolvesWith<typeof api.createDocumentWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<typeof api.replaceDocumentWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<typeof api.deleteDocumentWithWaitResult, WalletWriteResult<api.Hex>>,
+  ResolvesWith<typeof api.eraseDocumentWithWaitResult, WalletWriteResult<api.DocumentEraseOutcome>>,
+  ResolvesWith<typeof api.transferDocumentWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<typeof api.setDocumentPriceWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<typeof api.purchaseDocumentWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<typeof api.claimContractFeesWithWaitResult, WalletWriteResult<api.ClaimedContractFees>>,
 ];
 
 describe('evidence of a wallet write', () => {
@@ -258,7 +497,11 @@ describe('evidence of a wallet write', () => {
 
   it('should declare what each form resolves with', () => {
     // Compiles only when each form resolves with the type named beside it.
-    const checks: Declared = [true, true, true, true, true, true, true, true, true, true, true, true, true];
+    const checks: Declared = [
+      true, true, true, true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true, true,
+    ];
 
     expect(checks).toHaveLength(forms.length);
   });

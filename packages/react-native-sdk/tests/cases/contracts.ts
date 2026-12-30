@@ -5,8 +5,38 @@
  */
 import { C, I, M, W, forward } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
 
 /** A base58 contract id, as the SDKs' queries take it. */
+
+/** The evidence of a write's one wait, as both native modules give it, under the write's step. */
+const written = (step: string): WalletWriteEvidenceResult => ({
+  kind: 'available',
+  steps: [
+    {
+      step,
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'affectedState' },
+          executionProved: true,
+          ownerBalance: '5000',
+          metadata: {
+            height: '44',
+            coreChainLockedHeight: 7,
+            epoch: 3,
+            timeMs: '1800000000044',
+            protocolVersion: 16,
+            chainId: 'dash-test-1',
+          },
+          receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+});
+
 const B58 = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
 const DOC = '7CSFGeF4WNzgDmx94zwvHkYaG3Dx4XEe5LFsFgJswLbm';
 const D = 'ee'.repeat(32);
@@ -153,6 +183,20 @@ export const cases: ForwardCase[] = [
     [M, W, { ...sections, contractId: C, expectedCurrentVersion: 1 }],
     C,
   ),
+  forward(
+    'createDataContractWithWaitResult',
+    [M, W, sections],
+    'createDataContractWithWaitResult',
+    [M, W, sections],
+    { value: C, evidence: written('data_contract_create') },
+  ),
+  forward(
+    'updateDataContractWithWaitResult',
+    [M, W, { ...sections, contractId: C, expectedCurrentVersion: 1 }],
+    'updateDataContractWithWaitResult',
+    [M, W, { ...sections, contractId: C, expectedCurrentVersion: 1 }],
+    { value: C, evidence: written('data_contract_update') },
+  ),
 
   // Documents: reads
   forward(
@@ -270,6 +314,71 @@ export const cases: ForwardCase[] = [
     '{"$id":"x"}',
   ),
 
+  // Documents: transitions with the evidence of their wait
+  forward(
+    'createDocumentWithWaitResult',
+    [M, W, { ownerIdentityId: I, contractId: C, documentType: 'note', propertiesJson: '{"message":"hi"}' }],
+    'createDocumentWithWaitResult',
+    [M, W, { ownerIdentityId: I, contractId: C, documentType: 'note', propertiesJson: '{"message":"hi"}' }],
+    { value: '{"$id":"x"}', evidence: written('document_create') },
+  ),
+  forward(
+    'replaceDocumentWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I, propertiesJson: '{}' }],
+    'replaceDocumentWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I, propertiesJson: '{}' }],
+    { value: '{"$id":"x","$revision":2}', evidence: written('document_replace') },
+  ),
+  forward(
+    'deleteDocumentWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I }],
+    'deleteDocumentWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I }],
+    { value: D, evidence: written('document_delete') },
+  ),
+  forward(
+    'eraseDocumentWithWaitResult',
+    [M, W, { ...ref, submittingIdentityId: I }],
+    'eraseDocumentWithWaitResult',
+    [M, W, { ...ref, submittingIdentityId: I }],
+    {
+      value: { kind: 'submitted', before: lifecycle, after: { ...lifecycle, state: 'absent', remainingRevisions: '0' } },
+      evidence: written('document_erase'),
+    },
+  ),
+  forward(
+    'eraseDocumentWithWaitResult',
+    [M, W, { ...ref, submittingIdentityId: I }],
+    'eraseDocumentWithWaitResult',
+    [M, W, { ...ref, submittingIdentityId: I }],
+    {
+      value: { kind: 'notSubmitted', reason: 'notNewestOwner', owner: B58, before: null },
+      evidence: { kind: 'available', steps: [] },
+    },
+    'not submitted: valid evidence with no steps',
+  ),
+  forward(
+    'transferDocumentWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I, recipientId: W }],
+    'transferDocumentWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I, recipientId: W }],
+    { value: '{"$id":"x"}', evidence: written('document_transfer') },
+  ),
+  forward(
+    'setDocumentPriceWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I, price: '18446744073709551615' }],
+    'setDocumentPriceWithWaitResult',
+    [M, W, { ...ref, ownerIdentityId: I, price: '18446744073709551615' }],
+    { value: '{"$id":"x","$price":1}', evidence: written('document_set_price') },
+  ),
+  forward(
+    'purchaseDocumentWithWaitResult',
+    [M, W, { ...ref, purchaserId: I, price: '1000' }],
+    'purchaseDocumentWithWaitResult',
+    [M, W, { ...ref, purchaserId: I, price: '1000' }],
+    { value: '{"$id":"x"}', evidence: written('document_purchase') },
+  ),
+
   // Contract moderation: reads
   forward('contractModerationStatus', [M, B58, DOC], 'contractModerationStatus', [M, B58, DOC, null], null, 'every list'),
   forward(
@@ -370,6 +479,23 @@ export const cases: ForwardCase[] = [
       sharedOwnerPot: { claimantId: B58, payout: 'holding', holding: feeShareHolding, owed: '0', paidOut: WIDE },
     },
     'a shared owner pot',
+  ),
+  forward(
+    'claimContractFeesWithWaitResult',
+    [M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }],
+    'claimContractFeesWithWaitResult',
+    [M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }],
+    {
+      value: {
+        contractId: B58,
+        pot: 'owner',
+        potAfterClaim: potState,
+        balances: [{ identityId: B58, balance: '5' }],
+        sharedOwnerPot: { claimantId: B58, payout: 'holding', holding: feeShareHolding, owed: '0', paidOut: WIDE },
+      },
+      evidence: written('contract_fee_claim'),
+    },
+    'a shared owner pot, the value as the plain form gives it',
   ),
 
   // Contract fee shares (protocol version 16)
