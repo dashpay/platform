@@ -765,15 +765,21 @@ async fn should_accept_an_update_keeping_the_fee_shares_and_leave_the_holdings_a
     );
 }
 
-/// No protocol version a network runs selects fee shares: protocol version 16 refuses a
+/// No protocol version a network runs selects fee shares: protocol versions 16 and 17 refuse a
 /// contract create and a contract update that declare them as not active, without a fee, in
-/// `check_tx` and in a block, and stores nothing.
+/// `check_tx` and in a block, and store nothing.
 #[tokio::test]
-async fn should_refuse_fee_shares_as_not_active_on_protocol_version_16() {
-    let latest = PlatformVersion::latest();
-    assert_eq!(latest.protocol_version, 16);
+async fn should_refuse_fee_shares_as_not_active_on_protocol_versions_16_and_17() {
+    assert_eq!(PlatformVersion::latest().protocol_version, 17);
+    for protocol_version in [16, 17] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("a known protocol version");
+        assert_refuses_fee_shares_as_not_active(platform_version).await;
+    }
+}
 
-    let setup = Setup::new(latest);
+async fn assert_refuses_fee_shares_as_not_active(platform_version: &'static PlatformVersion) {
+    let setup = Setup::new(platform_version);
     let fee_shares = setup.declaration();
     let contract = setup.contract(Some(fee_shares.clone()));
     let contract_id = contract.id();
@@ -782,7 +788,7 @@ async fn should_refuse_fee_shares_as_not_active_on_protocol_version_16() {
     assert!(setup.stored_contract(contract_id).is_none());
     setup.assert_no_holdings(contract_id, &fee_shares);
 
-    let setup = Setup::new(latest);
+    let setup = Setup::new(platform_version);
     let contract = setup.contract(None);
     setup.store(&contract);
     let outcome = setup
@@ -812,7 +818,10 @@ async fn should_refuse_fee_shares_as_not_active_on_protocol_version_16() {
 #[tokio::test]
 async fn should_create_and_update_an_ordinary_contract_as_before() {
     let mut fees = vec![];
-    for platform_version in [PlatformVersion::latest(), fee_shares_version()] {
+    // The test version is protocol version 16 with fee shares. From 17 reading a contract costs
+    // what it takes to build it, too.
+    let without_fee_shares = PlatformVersion::get(16).expect("a known protocol version");
+    for platform_version in [without_fee_shares, fee_shares_version()] {
         let setup = Setup::new(platform_version);
         let contract = setup.contract(None);
         let created = setup.create(contract.clone()).await;
