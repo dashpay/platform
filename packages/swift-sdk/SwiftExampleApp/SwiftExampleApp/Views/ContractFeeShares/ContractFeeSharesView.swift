@@ -39,6 +39,9 @@ struct ContractFeeSharesView: View {
     @State private var form: FeeShareForm?
     /// The request being sent, `nil` when none is.
     @State private var sending: FeeShareRequest?
+    /// The identity the last request was sent as, base58: another one may be
+    /// picked while its outcome or failure is still shown.
+    @State private var sentAs: String?
     @State private var outcome: FeeShareOutcome?
     @State private var errorText: String?
 
@@ -153,6 +156,10 @@ struct ContractFeeSharesView: View {
     private var resultSection: some View {
         if sending != nil || errorText != nil || outcome != nil {
             Section("Last Action") {
+                if let sentAs {
+                    ModerationFieldRow(label: "Sent as", value: label(forIdentity: sentAs), monospaced: true)
+                        .accessibilityIdentifier("contractFeeShares.sentAs")
+                }
                 if let sending {
                     ModerationMessageRow(
                         kind: .loading,
@@ -219,14 +226,19 @@ struct ContractFeeSharesView: View {
             return
         }
         let actorId = actor.identityIdBase58
+        // Another acting identity may be picked while one of these runs, and its
+        // own reload is under way then: this one starts no further read, which
+        // would show the state of the identity before.
         await holding.reload(
             { try await sdk.contractFeeShareHolding(contractId: contractId, identityId: actorId) },
             connectionIsCurrent: isCurrent
         )
+        guard self.actor == actor else { return }
         await ownOffer.reload(
             { try await sdk.contractFeeShareOffer(contractId: contractId, sellerId: actorId) },
             connectionIsCurrent: isCurrent
         )
+        guard self.actor == actor else { return }
         await reloadEligibility(for: actor)
     }
 
@@ -256,6 +268,7 @@ struct ContractFeeSharesView: View {
               let wallet = walletManager.wallet(for: actor.walletId),
               let actorId = Data.identifier(fromBase58: actor.identityIdBase58),
               let contractIdBytes = Data.identifier(fromBase58: contractId) else {
+            sentAs = nil
             errorText = DocumentActionError.noWallet.localizedDescription
             return
         }
@@ -263,6 +276,7 @@ struct ContractFeeSharesView: View {
         let signer = KeychainSigner(
             modelContainer: modelContext.container, network: appState.currentNetwork)
         sending = request
+        sentAs = actor.identityIdBase58
         errorText = nil
         outcome = nil
         Task {
