@@ -16,7 +16,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
 use super::*;
-use crate::changeset::{AssetLockChangeSet, KeyWithBreadcrumb, PersistenceCapabilities};
+use crate::changeset::{KeyWithBreadcrumb, Merge, PersistenceCapabilities};
 use crate::outbox::kind::{
     ApplyError, AssetLockIdentityCreate, Attribution, DurablyApplied, Evidence,
 };
@@ -259,20 +259,16 @@ impl PlatformWallet {
 fn store_identity_and_lock(
     persister: &WalletPersister,
     identity: Option<PlatformWalletChangeSet>,
-    lock: Option<AssetLockChangeSet>,
+    lock: Option<PlatformWalletChangeSet>,
 ) -> Result<DurablyApplied, ApplyError> {
-    let lock = lock.map(|lock| PlatformWalletChangeSet {
-        asset_locks: Some(lock),
-        ..Default::default()
-    });
     let is_atomic = persister
         .persistence_capabilities()
         .contains(PersistenceCapabilities::ATOMIC_CHANGESETS);
     let stores = match (identity, lock) {
-        (Some(identity), Some(lock)) if is_atomic => vec![PlatformWalletChangeSet {
-            asset_locks: lock.asset_locks,
-            ..identity
-        }],
+        (Some(mut identity), Some(lock)) if is_atomic => {
+            identity.merge(lock);
+            vec![identity]
+        }
         (identity, lock) => identity.into_iter().chain(lock).collect(),
     };
     stores

@@ -57,10 +57,18 @@ pub(crate) use document_erase::DocumentEraseGate;
 pub use document_erase::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
+mod credit_spend;
+#[cfg(test)]
+pub(crate) use credit_spend::WaitedResult;
+pub(crate) use credit_spend::{unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer};
 mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
+mod identity_nonce;
+#[cfg(test)]
+pub(crate) use identity_nonce::{signed_credit_transfer, UNADMITTED_SETTLE_TIME};
+pub(crate) use identity_nonce::{signed_identity_nonce, signed_withdrawal};
 mod identity_provisioning;
 pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
@@ -127,8 +135,6 @@ pub use withdrawal_amounts::IdentityWithdrawalAmounts;
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
-    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
-    SentWithdrawal, WithdrawalAnswer,
 };
 
 // Asking for the pages of a private store's buckets together.
