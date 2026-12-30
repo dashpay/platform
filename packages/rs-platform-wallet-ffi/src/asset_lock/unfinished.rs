@@ -295,7 +295,7 @@ pub unsafe extern "C" fn platform_wallet_acknowledge_unfinished_asset_lock(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::runtime::runtime;
     use dash_sdk::platform::Identifier;
@@ -304,7 +304,7 @@ mod tests {
     };
     use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
 
-    fn out_point() -> dashcore::OutPoint {
+    pub(in crate::asset_lock) fn out_point() -> dashcore::OutPoint {
         dashcore::OutPoint {
             txid: dashcore::Txid::from_byte_array([0x71; 32]),
             vout: 1,
@@ -313,7 +313,7 @@ mod tests {
 
     /// The handle of a wallet that tracks one registration lock at
     /// [`out_point`] for slot 3, on an SDK that answers no read.
-    fn wallet_with_a_lock() -> (Handle, impl Sized) {
+    pub(in crate::asset_lock) fn wallet_with_a_lock() -> (Handle, impl Sized) {
         runtime().block_on(async {
             let (manager, wallet_id) = test_platform_wallet_manager().await;
             let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
