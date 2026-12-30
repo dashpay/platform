@@ -321,8 +321,10 @@ private suspend fun performFeeShareRequest(
  */
 internal fun feeShareWriteErrorText(error: Throwable): String =
     if (paymentMayHaveGoneThrough(error)) {
-        mayHaveGoneThroughMessage(error) +
-            "\nRead the holding and the offers again before sending another."
+        // The app's own text for it: do not submit it again until its outcome is known.
+        // The holding and the offers read again show their state, not whether this
+        // transition executed, so the screen does not point at them as the answer.
+        mayHaveGoneThroughMessage(error)
     } else {
         errorMessageWithCode(error) ?: "The request failed."
     }

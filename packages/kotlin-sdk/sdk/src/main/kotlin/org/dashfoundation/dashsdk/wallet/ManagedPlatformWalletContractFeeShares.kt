@@ -24,7 +24,8 @@ import org.dashfoundation.dashsdk.ffi.ContractFeeSharesNative
 // Every result is the state the proof shows for the keys the transition names, at the
 // proof's block. That is the affected state, not evidence that the transition executed. A
 // failure after a transition was signed leaves its result open, and the error's delivery
-// class says so (`DashSdkError.delivery`): read the holding again before sending another.
+// class says so (`DashSdkError.delivery`): send no second one by itself. The holding and
+// the balance read again show the state they are in, not whether this transition executed.
 //
 // A share count is an unsigned 32 bit number and crosses JNI as a `Long`. A price is an
 // unsigned 64 bit amount of credits and crosses as its two's-complement `Long`.
