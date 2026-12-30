@@ -1340,6 +1340,8 @@ async fn should_put_a_matching_keyset_s_spend_to_the_hook_before_the_send() {
         // Controls for `without_writes`: a spend that gets past the check
         // waits for the store's write lock, and its rows are counted.
         {
+            // A token spend reserves its token note under the shared lock already, so the dropped
+            // control call would leave the only one reserved for the spend below.
             let (control_coordinator, _control_hook, control_anchor) =
                 if kind == Kind::TokenTransfer {
                     hooked_coordinator("match_control_token", &note, true).await

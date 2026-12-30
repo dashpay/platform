@@ -724,8 +724,11 @@ impl PlatformWallet {
 
     /// [`shielded_token_transfer`](Self::shielded_token_transfer) with the spend authority
     /// supplied as `account`'s full `OrchardKeySet` instead of the wallet seed, checked before
-    /// anything else as in
+    /// anything is parsed, built, reserved or sent, as in
     /// [`shielded_transfer_to_with_keyset`](Self::shielded_transfer_to_with_keyset).
+    ///
+    /// The call takes the wallet generation's lifecycle gate and the shielded configuration lock
+    /// itself and holds both until it returns, so a caller must hold neither.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_token_transfer_with_keyset<P: OrchardProver>(
         &self,
