@@ -467,7 +467,8 @@ impl PlatformAddressWallet {
     }
 
     /// [`Self::try_reconcile_address_infos`], storing durably when
-    /// `durably` is set.
+    /// `durably` is set. A wallet with no provider to hold the balances has
+    /// nothing written, which is then not taken for a durable write.
     async fn reconcile_storing(
         &self,
         address_infos: &AddressInfos,
@@ -508,7 +509,7 @@ impl PlatformAddressWallet {
                  provider for this wallet; local balances stay stale \
                  until the next platform-address sync"
             );
-            return Ok((crate::PlatformAddressChangeSet::default(), true));
+            return Ok((crate::PlatformAddressChangeSet::default(), !durably));
         };
         if provider.per_wallet_state(&self.wallet_id).is_none() {
             tracing::warn!(
@@ -518,7 +519,7 @@ impl PlatformAddressWallet {
                  provider state for this wallet; local balances stay \
                  stale until the next platform-address sync"
             );
-            return Ok((crate::PlatformAddressChangeSet::default(), true));
+            return Ok((crate::PlatformAddressChangeSet::default(), !durably));
         }
 
         let pool_indexes: BTreeMap<PlatformP2PKHAddress, (u32, u32)> = {

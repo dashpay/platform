@@ -159,6 +159,33 @@ async fn should_not_report_a_proof_as_recorded_for_a_removed_wallet_whose_provid
     assert!(!persisted);
 }
 
+/// A pending operation is closed once its balances are stored durably. A wallet with nothing to
+/// hold them in stores none, which does not close it.
+#[tokio::test]
+async fn should_not_report_balances_as_durably_stored_that_the_wallet_cannot_hold() {
+    let (manager, store) = manager();
+    let wallet = register(&manager).await;
+    let platform = wallet.platform();
+    let proof = proof_of(address_at(&wallet, 0).await, funds_at(5, 2, 70));
+    let provider = platform.provider.write().await.take();
+    let writes = store.address_writes();
+
+    assert!(
+        !platform
+            .reconcile_address_infos_durably(&proof, 70, "test")
+            .await
+    );
+    assert_eq!(store.address_writes(), writes);
+
+    *platform.provider.write().await = provider;
+    assert!(
+        platform
+            .reconcile_address_infos_durably(&proof, 70, "test")
+            .await
+    );
+    assert_eq!(store.address_writes(), writes + 1);
+}
+
 #[tokio::test]
 async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it_happened() {
     let (manager, store) = manager();
