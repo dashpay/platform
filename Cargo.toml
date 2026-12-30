@@ -29,6 +29,7 @@ members = [
     "packages/wasm-dpp2",
     "packages/rs-dapi-client",
     "packages/rs-dash-async",
+    "packages/rs-orchard-prover",
     "packages/dash-platform-queries",
     "packages/rs-sdk",
     "packages/rs-sdk-address-scan-tests",
@@ -165,6 +166,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.orchard]
 opt-level = 3
+[profile.dev.package.orchard-prover]
+opt-level = 3
 [profile.dev.package.pasta_curves]
 opt-level = 3
 [profile.dev.package.grovedb-commitment-tree]
@@ -217,6 +220,8 @@ opt-level = 3
 [profile.test.package.halo2_poseidon]
 opt-level = 3
 [profile.test.package.orchard]
+opt-level = 3
+[profile.test.package.orchard-prover]
 opt-level = 3
 [profile.test.package.pasta_curves]
 opt-level = 3

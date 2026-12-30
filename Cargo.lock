@@ -2410,6 +2410,7 @@ dependencies = [
  "num-cmp",
  "num_enum",
  "once_cell",
+ "orchard-prover",
  "percent-encoding",
  "platform-serialization",
  "platform-serialization-derive",
@@ -2541,6 +2542,7 @@ dependencies = [
  "nix",
  "nonempty",
  "orchard",
+ "orchard-prover",
  "platform-version",
  "prost",
  "rand 0.8.8",
@@ -5428,6 +5430,14 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_spec",
  "zip32",
+]
+
+[[package]]
+name = "orchard-prover"
+version = "5.2.0-dev.3"
+dependencies = [
+ "orchard",
+ "rand_core 0.6.4",
 ]
 
 [[package]]

@@ -124,7 +124,7 @@ mod tests {
         let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
         let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
 
-        let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+        let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
         let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
         serialize_authorized_bundle_i64(&bundle)

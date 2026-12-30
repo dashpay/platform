@@ -133,9 +133,8 @@ mod token_shielded_pool_tests {
         )
         .expect("outputs-only token pool sighash data");
         let sighash = compute_platform_sighash(&commitment, &extra_sighash_data);
-        let proven = unauthorized
-            .create_proof(get_proving_key(), &mut rng)
-            .unwrap();
+        let proven =
+            orchard_prover::create_proof(unauthorized, get_proving_key(), &mut rng).unwrap();
         let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
         let (params, value_balance) = bundle_params(&bundle);
         assert_eq!(value_balance, -(amount as i64));
@@ -188,9 +187,8 @@ mod token_shielded_pool_tests {
         let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
         let commitment: [u8; 32] = unauthorized.commitment().into();
         let sighash = compute_platform_sighash(&commitment, extra_sighash_data);
-        let proven = unauthorized
-            .create_proof(get_proving_key(), &mut rng)
-            .unwrap();
+        let proven =
+            orchard_prover::create_proof(unauthorized, get_proving_key(), &mut rng).unwrap();
         let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
         bundle_params(&bundle)
     }
