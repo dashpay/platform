@@ -200,7 +200,7 @@ class ContractModerationWritesTest {
         }
         assertThrows(DashSdkError.SerializationError::class.java) {
             ContractModerationJson.feeClaimEligibility(
-                """{"contractId":"$id1","ownerPotClaimants":[],"moderatorsPotClaimants":[],""" +
+                """{"contractId":"$id1","ownerPotClaimants":[],"feeShareOwed":[],"moderatorsPotClaimants":[],""" +
                     """"moderatorsPotTeam":"council"}""",
             )
         }

@@ -40,6 +40,7 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.contracts.ParsedContract
 import org.dashfoundation.example.ui.contracts.feeshares.ContractFeeSharesContent
+import org.dashfoundation.example.ui.contracts.feeshares.ContractFeeSharesViewModel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
 
@@ -126,16 +127,24 @@ fun ContractModerationScreen(
     val isOpen = state.isOpen(sdk)
     val top = state.stack.lastOrNull()
 
-    BackHandler(enabled = state.stack.isNotEmpty()) { state.pop() }
+    // A fee share request in flight keeps the screen open: what became of it is shown here, and
+    // the view model that holds it ends with this destination.
+    val feeShareWrites = viewModel<ContractFeeSharesViewModel>()
+    val isSending = feeShareWrites.sending != null
+
+    BackHandler(enabled = isSending || state.stack.isNotEmpty()) { if (!isSending) state.pop() }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(top?.title ?: "Moderation") },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (state.stack.isNotEmpty()) state.pop() else navController.popBackStack()
-                    }) {
+                    IconButton(
+                        enabled = !isSending,
+                        onClick = {
+                            if (state.stack.isNotEmpty()) state.pop() else navController.popBackStack()
+                        },
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -190,7 +199,7 @@ fun ContractModerationScreen(
                 ModerationDestination.ActionCounts ->
                     ContractModerationActionCountsContent(current, contractId, isCurrent)
                 ModerationDestination.FeeShares ->
-                    ContractFeeSharesContent(current, contractId, isCurrent)
+                    ContractFeeSharesContent(current, contractId, isCurrent, feeShareWrites)
             }
         }
     }
