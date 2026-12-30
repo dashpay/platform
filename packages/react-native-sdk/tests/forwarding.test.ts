@@ -13,7 +13,7 @@
 import * as api from '../src/index';
 import { nativeModuleOf, resetNativeModule } from './react-native-mock';
 import type { ForwardCase } from './helpers/forwarding';
-import { readSpecs, SUBSCRIPTION_METHODS } from './helpers/specs';
+import { NOT_FORWARDED, readSpecs } from './helpers/specs';
 import { cases as addresses } from './cases/addresses';
 import { cases as contracts } from './cases/contracts';
 import { cases as core, tipArgs } from './cases/core';
@@ -43,11 +43,19 @@ const cases: ForwardCase[] = [
 ];
 
 /**
- * Exported functions that are not calls of a native method, and
- * `subscribeToEvents`, which resolves a subscription object rather than
- * native's value (`tests/subscriptions.test.ts`).
+ * Exported functions that are not calls of a native method, and the two
+ * that do not resolve native's value as it is: `subscribeToEvents`, which
+ * resolves a subscription object (`tests/subscriptions.test.ts`), and
+ * `discoverPostQuantumAddresses` (`tests/post-quantum-discovery.test.ts`).
  */
-const NOT_CALLS = ['addListener', 'isDashSdkError', 'DashSdkError', 'subscribeToEvents'];
+const NOT_CALLS = [
+  'addListener',
+  'isDashSdkError',
+  'DashSdkError',
+  'PostQuantumDiscoveryStop',
+  'subscribeToEvents',
+  'discoverPostQuantumAddresses',
+];
 
 function invoke(c: ForwardCase): Promise<unknown> {
   return (api[c.fn] as (...args: unknown[]) => Promise<unknown>)(...c.args);
@@ -97,7 +105,7 @@ describe('forwarding', () => {
     const reached = [...new Set(cases.map((c) => `${c.module}.${c.method}`))].sort();
     const declared = readSpecs()
       .flatMap((spec) => spec.methods
-        .filter((method) => !SUBSCRIPTION_METHODS.includes(method))
+        .filter((method) => !NOT_FORWARDED.includes(method))
         .map((method) => `${spec.module}.${method}`))
       .sort();
 

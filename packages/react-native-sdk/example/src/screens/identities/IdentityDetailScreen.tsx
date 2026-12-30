@@ -18,6 +18,7 @@ import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { monospace, usePalette } from '../../theme';
 import { Link } from './rows';
 import { identitiesStore, isOpenManager, useIdentitiesState } from './state';
@@ -103,7 +104,11 @@ export function IdentityDetailScreen({ params }: ScreenProps) {
         <Action
           call="removeIdentityFromDevice"
           note="Uses this identity and the manager it was opened with (shown above), not the session's current one. Nothing is broadcast; the identity stays on Platform. On iOS its Keychain items stay (the Swift SDK leaves them to the host)."
-          run={() => removeIdentityFromDevice(managerId, identityId)}
+          run={() =>
+            postQuantumSearches.withNoneRunning(managerId, () =>
+              removeIdentityFromDevice(managerId, identityId),
+            )
+          }
         />
       )}
     </>

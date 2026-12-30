@@ -4,6 +4,7 @@ use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, lock_checking_signer, wallet_with_signing_keys,
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
+use crate::write_evidence::test_waits::full_wait;
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, PaymentDelivery};
 use async_trait::async_trait;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
@@ -1149,4 +1150,82 @@ fn should_refuse_an_explicit_document_key_platform_would_refuse() {
     let mut eddsa = key(1, SecurityLevel::HIGH);
     eddsa.set_key_type(KeyType::EDDSA_25519_HASH160);
     assert!(check(&eddsa).is_err());
+}
+
+/// What a document put's wait established reaches the caller whole, named for the kind of put,
+/// and the owner's balance its proof carries is stored as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_document_puts_wait_and_store_the_owners_balance() {
+    for (put, step) in [
+        (DocumentPut::Create, WriteStep::DocumentCreate),
+        (DocumentPut::Change, WriteStep::DocumentReplace),
+    ] {
+        let wallet = wallet_with_signing_keys().await;
+
+        let written = wallet
+            .identity()
+            .settle_document_put(&owner(), put, full_wait(own_note()))
+            .await;
+
+        assert_eq!(
+            written,
+            Written {
+                value: own_note(),
+                evidence: WriteEvidence::waited(step, full_wait(())),
+            }
+        );
+        // `full_wait` proves the owner 1,000 credits.
+        assert_eq!(wallet.managed_balance(&owner()).await, 1_000);
+    }
+}
+
+/// Each document write that goes through an SDK builder hands back the value of its result
+/// with what the wait established, under its own step.
+#[test]
+fn should_return_the_evidence_of_each_document_writes_wait_beside_its_value() {
+    let note_id = Identifier::from(NOTE_ID);
+    let waited = |step| WriteEvidence::waited(step, full_wait(()));
+
+    assert_eq!(
+        replaced(full_wait(DocumentReplaceResult::Document(own_note()))),
+        Written {
+            value: own_note(),
+            evidence: waited(WriteStep::DocumentReplace),
+        }
+    );
+    assert_eq!(
+        deleted(full_wait(DocumentDeleteResult::Deleted(note_id))),
+        Written {
+            value: note_id,
+            evidence: waited(WriteStep::DocumentDelete),
+        }
+    );
+    assert_eq!(
+        erased(full_wait(DocumentEraseResult::AbsentAsOfProof(note_id))),
+        Written {
+            value: note_id,
+            evidence: waited(WriteStep::DocumentErase),
+        }
+    );
+    assert_eq!(
+        transferred(full_wait(DocumentTransferResult::Document(own_note()))),
+        Written {
+            value: own_note(),
+            evidence: waited(WriteStep::DocumentTransfer),
+        }
+    );
+    assert_eq!(
+        priced(full_wait(DocumentSetPriceResult::Document(own_note()))),
+        Written {
+            value: own_note(),
+            evidence: waited(WriteStep::DocumentSetPrice),
+        }
+    );
+    assert_eq!(
+        purchased(full_wait(DocumentPurchaseResult::Document(own_note()))),
+        Written {
+            value: own_note(),
+            evidence: waited(WriteStep::DocumentPurchase),
+        }
+    );
 }

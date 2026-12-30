@@ -74,6 +74,8 @@ impl IdentityWallet {
             PlatformWalletError::from,
         )
         .await
+        // The proposal writes do not hand out the evidence of this wait yet.
+        .map(|written| written.value)
     }
 
     pub(super) async fn decision_proposals_contract(&self) -> WalletResult<Arc<DataContract>> {

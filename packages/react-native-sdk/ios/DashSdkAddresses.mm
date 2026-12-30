@@ -181,6 +181,16 @@ RCT_EXPORT_MODULE(DashSdkAddresses)
   [_impl refreshPostQuantumAddresses:managerId walletId:walletId addresses:addresses resolve:resolve reject:reject];
 }
 
+- (void)discoverPostQuantumAddresses:(NSString *)managerId walletId:(NSString *)walletId options:(NSDictionary *)options searchId:(NSString *)searchId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl discoverPostQuantumAddresses:managerId walletId:walletId options:options searchId:searchId resolve:resolve reject:reject];
+}
+
+- (void)stopPostQuantumDiscovery:(NSString *)searchId
+{
+  [_impl stopPostQuantumDiscovery:searchId];
+}
+
 // MARK: - Address queries
 
 - (void)platformAddressStorageBytes:(NSString *)bech32m resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

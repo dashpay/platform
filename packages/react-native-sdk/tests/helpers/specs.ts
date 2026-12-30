@@ -47,6 +47,17 @@ export function readSpec(file: string): SpecFile {
  */
 export const SUBSCRIPTION_METHODS = ['subscribeToEvents', 'acknowledgeSubscriptionEvent', 'cancelSubscription'];
 
+/**
+ * The same for the search for post-quantum addresses:
+ * `discoverPostQuantumAddresses` (`addresses.ts`) gives native an id of its
+ * own and reads the result, and the stop object makes the other call.
+ * `tests/post-quantum-discovery.test.ts` covers both.
+ */
+export const DISCOVERY_METHODS = ['discoverPostQuantumAddresses', 'stopPostQuantumDiscovery'];
+
+/** Every spec method without a forwarding case. */
+export const NOT_FORWARDED = [...SUBSCRIPTION_METHODS, ...DISCOVERY_METHODS];
+
 let cached: SpecFile[] | null = null;
 
 /** Every spec of the package, `NativeDashSdk.ts` first. */
