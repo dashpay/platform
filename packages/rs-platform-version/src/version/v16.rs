@@ -1423,6 +1423,50 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       exist.
 ///     - `insert_contract` 4 and `update_contract` 4 store the holdings, and the `fee_shares` methods
 ///       of Drive are `Some(0)`.
+///     - The contract fee claim `state` and `transform_into_action`, 1 rather than 0, pay the signer
+///       of a claim of the owner pot of a contract with fee shares what its own holding is owed,
+///       and nobody else, without the once-per-epoch rule and without reading or writing the pot's
+///       last claim: the index is what the pot ever took in (the pot and what was paid out)
+///       divided by the contract's shares, and a holding is owed what is unclaimed and its shares
+///       of what the index gained since it was settled. The claim's conversion 1
+///       (`contract_fee_claim_transition`, `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`) takes the
+///       credits from the pot to the signer's balance, adds them to what was paid out and writes
+///       the holding settled, or removes one with no shares left. On such a contract the
+///       contract owner pays the owner part of a document action fee in full, as the signer and
+///       as the gas sponsor. The moderators pot, and the owner pot and action fees of every other
+///       contract, are as before.
+///     - What was paid out, and the index a holding is settled at, count everything the pot took
+///       in over the contract's life, and the same credits come back into a pot as fees once
+///       they were claimed. Both are therefore 128 bits wide, stored in 16 bytes each (a holding
+///       is `shares u32 | settled index u128 | unclaimed u64`, 28 bytes), where every amount of
+///       credits is 64: at 64 bits a pot that had turned over about 184 million Dash would have
+///       stopped paying for good. No claim is refused for the size of an amount, and a sum that
+///       does not fit is corrupted state, an internal error.
+///     - The proof of a claim of an owner pot (`prove_state_transition` 2, `DRIVE_VERSION_V11`,
+///       not consensus) is of one set of keys whatever the contract declares: the claimant's
+///       balance, the pot, its last claim, what was paid out and the claimant's holding, each
+///       proved absent where there is none, the fee shares tree as a whole included. The keys
+///       follow from the transition alone, because an update may add fee shares to a contract in
+///       the block that pays its owner pot out: the state before that block and the state after
+///       it are then read with one query, by a client holding either revision of the contract.
+///       A client whose contract declares fee shares reads a state that holds them as the
+///       claim of a holding, with what the holding is owed there, and anything else as the
+///       payout of the whole pot. What is owed is reported, not required to be nothing: a fee
+///       that reaches the pot after the claim, in the same block, is owed again. A producer at
+///       protocol version 15 or lower proves, and is read, as before: the pot, its last claim
+///       and the balances of the recipients the contract names. A claim of the moderators pot is
+///       proved as before at every version.
+///     - `validate_fees_of_event` 2 settles whether a gas sponsor holds the document action fees
+///       it owes before estimating the writes that would charge them. With fee shares a
+///       sponsoring contract owner owes the owner part, which a document type may declare at
+///       the most credits there are, more than any pot takes: Drive refuses that write, also
+///       when it is only estimated, with an internal error. The sponsor is now refused for its
+///       balance when the transition insists on it, and passed over for the signer when it does
+///       not, with the amounts those refusals named. This covers the moderators part too, which
+///       a sponsor owes on every contract and which reached the same error.
+///     - The queries `getContractFeeShareHolding` and `getContractFeeShareHolders` are answered,
+///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). Until a
+///       contract can declare fee shares they answer that there are none.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)

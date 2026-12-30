@@ -3030,6 +3030,72 @@ $root.org = (function() {
                          */
 
                         /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getContractFeeShareHolding}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getContractFeeShareHoldingCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} [response] GetContractFeeShareHoldingResponse
+                         */
+
+                        /**
+                         * Calls getContractFeeShareHolding.
+                         * @function getContractFeeShareHolding
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingRequest} request GetContractFeeShareHoldingRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getContractFeeShareHoldingCallback} callback Node-style callback called with the error, if any, and GetContractFeeShareHoldingResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getContractFeeShareHolding = function getContractFeeShareHolding(request, callback) {
+                            return this.rpcCall(getContractFeeShareHolding, $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest, $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse, request, callback);
+                        }, "name", { value: "getContractFeeShareHolding" });
+
+                        /**
+                         * Calls getContractFeeShareHolding.
+                         * @function getContractFeeShareHolding
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingRequest} request GetContractFeeShareHoldingRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getContractFeeShareHolders}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getContractFeeShareHoldersCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} [response] GetContractFeeShareHoldersResponse
+                         */
+
+                        /**
+                         * Calls getContractFeeShareHolders.
+                         * @function getContractFeeShareHolders
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersRequest} request GetContractFeeShareHoldersRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getContractFeeShareHoldersCallback} callback Node-style callback called with the error, if any, and GetContractFeeShareHoldersResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getContractFeeShareHolders = function getContractFeeShareHolders(request, callback) {
+                            return this.rpcCall(getContractFeeShareHolders, $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest, $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse, request, callback);
+                        }, "name", { value: "getContractFeeShareHolders" });
+
+                        /**
+                         * Calls getContractFeeShareHolders.
+                         * @function getContractFeeShareHolders
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersRequest} request GetContractFeeShareHoldersRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
                          * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getDocumentHistory}.
                          * @memberof org.dash.platform.dapi.v0.Platform
                          * @typedef getDocumentHistoryCallback
@@ -42535,6 +42601,2865 @@ $root.org = (function() {
                         })();
 
                         return GetContractFeePotsResponse;
+                    })();
+
+                    v0.ContractFeeShareHolding = (function() {
+
+                        /**
+                         * Properties of a ContractFeeShareHolding.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IContractFeeShareHolding
+                         * @property {number|null} [shares] ContractFeeShareHolding shares
+                         * @property {Uint8Array|null} [settledIndex] ContractFeeShareHolding settledIndex
+                         * @property {number|Long|null} [unclaimed] ContractFeeShareHolding unclaimed
+                         */
+
+                        /**
+                         * Constructs a new ContractFeeShareHolding.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a ContractFeeShareHolding.
+                         * @implements IContractFeeShareHolding
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IContractFeeShareHolding=} [properties] Properties to set
+                         */
+                        function ContractFeeShareHolding(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * ContractFeeShareHolding shares.
+                         * @member {number} shares
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @instance
+                         */
+                        ContractFeeShareHolding.prototype.shares = 0;
+
+                        /**
+                         * ContractFeeShareHolding settledIndex.
+                         * @member {Uint8Array} settledIndex
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @instance
+                         */
+                        ContractFeeShareHolding.prototype.settledIndex = $util.newBuffer([]);
+
+                        /**
+                         * ContractFeeShareHolding unclaimed.
+                         * @member {number|Long} unclaimed
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @instance
+                         */
+                        ContractFeeShareHolding.prototype.unclaimed = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                        /**
+                         * Creates a new ContractFeeShareHolding instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IContractFeeShareHolding=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.ContractFeeShareHolding} ContractFeeShareHolding instance
+                         */
+                        ContractFeeShareHolding.create = function create(properties) {
+                            return new ContractFeeShareHolding(properties);
+                        };
+
+                        /**
+                         * Encodes the specified ContractFeeShareHolding message. Does not implicitly {@link org.dash.platform.dapi.v0.ContractFeeShareHolding.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IContractFeeShareHolding} message ContractFeeShareHolding message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        ContractFeeShareHolding.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.shares != null && Object.hasOwnProperty.call(message, "shares"))
+                                writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.shares);
+                            if (message.settledIndex != null && Object.hasOwnProperty.call(message, "settledIndex"))
+                                writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.settledIndex);
+                            if (message.unclaimed != null && Object.hasOwnProperty.call(message, "unclaimed"))
+                                writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.unclaimed);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified ContractFeeShareHolding message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.ContractFeeShareHolding.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IContractFeeShareHolding} message ContractFeeShareHolding message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        ContractFeeShareHolding.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a ContractFeeShareHolding message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.ContractFeeShareHolding} ContractFeeShareHolding
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        ContractFeeShareHolding.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.ContractFeeShareHolding();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.shares = reader.uint32();
+                                    break;
+                                case 2:
+                                    message.settledIndex = reader.bytes();
+                                    break;
+                                case 3:
+                                    message.unclaimed = reader.uint64();
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a ContractFeeShareHolding message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.ContractFeeShareHolding} ContractFeeShareHolding
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        ContractFeeShareHolding.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a ContractFeeShareHolding message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        ContractFeeShareHolding.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (message.shares != null && message.hasOwnProperty("shares"))
+                                if (!$util.isInteger(message.shares))
+                                    return "shares: integer expected";
+                            if (message.settledIndex != null && message.hasOwnProperty("settledIndex"))
+                                if (!(message.settledIndex && typeof message.settledIndex.length === "number" || $util.isString(message.settledIndex)))
+                                    return "settledIndex: buffer expected";
+                            if (message.unclaimed != null && message.hasOwnProperty("unclaimed"))
+                                if (!$util.isInteger(message.unclaimed) && !(message.unclaimed && $util.isInteger(message.unclaimed.low) && $util.isInteger(message.unclaimed.high)))
+                                    return "unclaimed: integer|Long expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates a ContractFeeShareHolding message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.ContractFeeShareHolding} ContractFeeShareHolding
+                         */
+                        ContractFeeShareHolding.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.ContractFeeShareHolding)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.ContractFeeShareHolding();
+                            if (object.shares != null)
+                                message.shares = object.shares >>> 0;
+                            if (object.settledIndex != null)
+                                if (typeof object.settledIndex === "string")
+                                    $util.base64.decode(object.settledIndex, message.settledIndex = $util.newBuffer($util.base64.length(object.settledIndex)), 0);
+                                else if (object.settledIndex.length >= 0)
+                                    message.settledIndex = object.settledIndex;
+                            if (object.unclaimed != null)
+                                if ($util.Long)
+                                    (message.unclaimed = $util.Long.fromValue(object.unclaimed)).unsigned = true;
+                                else if (typeof object.unclaimed === "string")
+                                    message.unclaimed = parseInt(object.unclaimed, 10);
+                                else if (typeof object.unclaimed === "number")
+                                    message.unclaimed = object.unclaimed;
+                                else if (typeof object.unclaimed === "object")
+                                    message.unclaimed = new $util.LongBits(object.unclaimed.low >>> 0, object.unclaimed.high >>> 0).toNumber(true);
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a ContractFeeShareHolding message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.ContractFeeShareHolding} message ContractFeeShareHolding
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        ContractFeeShareHolding.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (options.defaults) {
+                                object.shares = 0;
+                                if (options.bytes === String)
+                                    object.settledIndex = "";
+                                else {
+                                    object.settledIndex = [];
+                                    if (options.bytes !== Array)
+                                        object.settledIndex = $util.newBuffer(object.settledIndex);
+                                }
+                                if ($util.Long) {
+                                    var long = new $util.Long(0, 0, true);
+                                    object.unclaimed = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                } else
+                                    object.unclaimed = options.longs === String ? "0" : 0;
+                            }
+                            if (message.shares != null && message.hasOwnProperty("shares"))
+                                object.shares = message.shares;
+                            if (message.settledIndex != null && message.hasOwnProperty("settledIndex"))
+                                object.settledIndex = options.bytes === String ? $util.base64.encode(message.settledIndex, 0, message.settledIndex.length) : options.bytes === Array ? Array.prototype.slice.call(message.settledIndex) : message.settledIndex;
+                            if (message.unclaimed != null && message.hasOwnProperty("unclaimed"))
+                                if (typeof message.unclaimed === "number")
+                                    object.unclaimed = options.longs === String ? String(message.unclaimed) : message.unclaimed;
+                                else
+                                    object.unclaimed = options.longs === String ? $util.Long.prototype.toString.call(message.unclaimed) : options.longs === Number ? new $util.LongBits(message.unclaimed.low >>> 0, message.unclaimed.high >>> 0).toNumber(true) : message.unclaimed;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this ContractFeeShareHolding to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.ContractFeeShareHolding
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        ContractFeeShareHolding.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        return ContractFeeShareHolding;
+                    })();
+
+                    v0.GetContractFeeShareHoldingRequest = (function() {
+
+                        /**
+                         * Properties of a GetContractFeeShareHoldingRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetContractFeeShareHoldingRequest
+                         * @property {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.IGetContractFeeShareHoldingRequestV0|null} [v0] GetContractFeeShareHoldingRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetContractFeeShareHoldingRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetContractFeeShareHoldingRequest.
+                         * @implements IGetContractFeeShareHoldingRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingRequest=} [properties] Properties to set
+                         */
+                        function GetContractFeeShareHoldingRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetContractFeeShareHoldingRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.IGetContractFeeShareHoldingRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @instance
+                         */
+                        GetContractFeeShareHoldingRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetContractFeeShareHoldingRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetContractFeeShareHoldingRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetContractFeeShareHoldingRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} GetContractFeeShareHoldingRequest instance
+                         */
+                        GetContractFeeShareHoldingRequest.create = function create(properties) {
+                            return new GetContractFeeShareHoldingRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldingRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingRequest} message GetContractFeeShareHoldingRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldingRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldingRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingRequest} message GetContractFeeShareHoldingRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldingRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldingRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} GetContractFeeShareHoldingRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldingRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldingRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} GetContractFeeShareHoldingRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldingRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetContractFeeShareHoldingRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetContractFeeShareHoldingRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetContractFeeShareHoldingRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} GetContractFeeShareHoldingRequest
+                         */
+                        GetContractFeeShareHoldingRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetContractFeeShareHoldingRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} message GetContractFeeShareHoldingRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetContractFeeShareHoldingRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetContractFeeShareHoldingRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetContractFeeShareHoldingRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetContractFeeShareHoldingRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                             * @interface IGetContractFeeShareHoldingRequestV0
+                             * @property {Uint8Array|null} [contractId] GetContractFeeShareHoldingRequestV0 contractId
+                             * @property {Uint8Array|null} [identityId] GetContractFeeShareHoldingRequestV0 identityId
+                             * @property {boolean|null} [prove] GetContractFeeShareHoldingRequestV0 prove
+                             */
+
+                            /**
+                             * Constructs a new GetContractFeeShareHoldingRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest
+                             * @classdesc Represents a GetContractFeeShareHoldingRequestV0.
+                             * @implements IGetContractFeeShareHoldingRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.IGetContractFeeShareHoldingRequestV0=} [properties] Properties to set
+                             */
+                            function GetContractFeeShareHoldingRequestV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetContractFeeShareHoldingRequestV0 contractId.
+                             * @member {Uint8Array} contractId
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldingRequestV0.prototype.contractId = $util.newBuffer([]);
+
+                            /**
+                             * GetContractFeeShareHoldingRequestV0 identityId.
+                             * @member {Uint8Array} identityId
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldingRequestV0.prototype.identityId = $util.newBuffer([]);
+
+                            /**
+                             * GetContractFeeShareHoldingRequestV0 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldingRequestV0.prototype.prove = false;
+
+                            /**
+                             * Creates a new GetContractFeeShareHoldingRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.IGetContractFeeShareHoldingRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} GetContractFeeShareHoldingRequestV0 instance
+                             */
+                            GetContractFeeShareHoldingRequestV0.create = function create(properties) {
+                                return new GetContractFeeShareHoldingRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldingRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.IGetContractFeeShareHoldingRequestV0} message GetContractFeeShareHoldingRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldingRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                if (message.identityId != null && Object.hasOwnProperty.call(message, "identityId"))
+                                    writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.identityId);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 3, wireType 0 =*/24).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldingRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.IGetContractFeeShareHoldingRequestV0} message GetContractFeeShareHoldingRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldingRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldingRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} GetContractFeeShareHoldingRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldingRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.contractId = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.identityId = reader.bytes();
+                                        break;
+                                    case 3:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldingRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} GetContractFeeShareHoldingRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldingRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetContractFeeShareHoldingRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetContractFeeShareHoldingRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                    if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                        return "contractId: buffer expected";
+                                if (message.identityId != null && message.hasOwnProperty("identityId"))
+                                    if (!(message.identityId && typeof message.identityId.length === "number" || $util.isString(message.identityId)))
+                                        return "identityId: buffer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetContractFeeShareHoldingRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} GetContractFeeShareHoldingRequestV0
+                             */
+                            GetContractFeeShareHoldingRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0();
+                                if (object.contractId != null)
+                                    if (typeof object.contractId === "string")
+                                        $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                    else if (object.contractId.length >= 0)
+                                        message.contractId = object.contractId;
+                                if (object.identityId != null)
+                                    if (typeof object.identityId === "string")
+                                        $util.base64.decode(object.identityId, message.identityId = $util.newBuffer($util.base64.length(object.identityId)), 0);
+                                    else if (object.identityId.length >= 0)
+                                        message.identityId = object.identityId;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetContractFeeShareHoldingRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} message GetContractFeeShareHoldingRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetContractFeeShareHoldingRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.contractId = "";
+                                    else {
+                                        object.contractId = [];
+                                        if (options.bytes !== Array)
+                                            object.contractId = $util.newBuffer(object.contractId);
+                                    }
+                                    if (options.bytes === String)
+                                        object.identityId = "";
+                                    else {
+                                        object.identityId = [];
+                                        if (options.bytes !== Array)
+                                            object.identityId = $util.newBuffer(object.identityId);
+                                    }
+                                    object.prove = false;
+                                }
+                                if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                    object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                if (message.identityId != null && message.hasOwnProperty("identityId"))
+                                    object.identityId = options.bytes === String ? $util.base64.encode(message.identityId, 0, message.identityId.length) : options.bytes === Array ? Array.prototype.slice.call(message.identityId) : message.identityId;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetContractFeeShareHoldingRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetContractFeeShareHoldingRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetContractFeeShareHoldingRequestV0;
+                        })();
+
+                        return GetContractFeeShareHoldingRequest;
+                    })();
+
+                    v0.GetContractFeeShareHoldingResponse = (function() {
+
+                        /**
+                         * Properties of a GetContractFeeShareHoldingResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetContractFeeShareHoldingResponse
+                         * @property {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IGetContractFeeShareHoldingResponseV0|null} [v0] GetContractFeeShareHoldingResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetContractFeeShareHoldingResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetContractFeeShareHoldingResponse.
+                         * @implements IGetContractFeeShareHoldingResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingResponse=} [properties] Properties to set
+                         */
+                        function GetContractFeeShareHoldingResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetContractFeeShareHoldingResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IGetContractFeeShareHoldingResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @instance
+                         */
+                        GetContractFeeShareHoldingResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetContractFeeShareHoldingResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetContractFeeShareHoldingResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetContractFeeShareHoldingResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} GetContractFeeShareHoldingResponse instance
+                         */
+                        GetContractFeeShareHoldingResponse.create = function create(properties) {
+                            return new GetContractFeeShareHoldingResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldingResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingResponse} message GetContractFeeShareHoldingResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldingResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldingResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldingResponse} message GetContractFeeShareHoldingResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldingResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldingResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} GetContractFeeShareHoldingResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldingResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldingResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} GetContractFeeShareHoldingResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldingResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetContractFeeShareHoldingResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetContractFeeShareHoldingResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetContractFeeShareHoldingResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} GetContractFeeShareHoldingResponse
+                         */
+                        GetContractFeeShareHoldingResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetContractFeeShareHoldingResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} message GetContractFeeShareHoldingResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetContractFeeShareHoldingResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetContractFeeShareHoldingResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetContractFeeShareHoldingResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState = (function() {
+
+                            /**
+                             * Properties of a ContractFeeShareHoldingState.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                             * @interface IContractFeeShareHoldingState
+                             * @property {org.dash.platform.dapi.v0.IContractFeeShareHolding|null} [holding] ContractFeeShareHoldingState holding
+                             * @property {number|Long|null} [potCredits] ContractFeeShareHoldingState potCredits
+                             * @property {Uint8Array|null} [paidOut] ContractFeeShareHoldingState paidOut
+                             */
+
+                            /**
+                             * Constructs a new ContractFeeShareHoldingState.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                             * @classdesc Represents a ContractFeeShareHoldingState.
+                             * @implements IContractFeeShareHoldingState
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IContractFeeShareHoldingState=} [properties] Properties to set
+                             */
+                            function ContractFeeShareHoldingState(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * ContractFeeShareHoldingState holding.
+                             * @member {org.dash.platform.dapi.v0.IContractFeeShareHolding|null|undefined} holding
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @instance
+                             */
+                            ContractFeeShareHoldingState.prototype.holding = null;
+
+                            /**
+                             * ContractFeeShareHoldingState potCredits.
+                             * @member {number|Long} potCredits
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @instance
+                             */
+                            ContractFeeShareHoldingState.prototype.potCredits = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                            /**
+                             * ContractFeeShareHoldingState paidOut.
+                             * @member {Uint8Array} paidOut
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @instance
+                             */
+                            ContractFeeShareHoldingState.prototype.paidOut = $util.newBuffer([]);
+
+                            /**
+                             * Creates a new ContractFeeShareHoldingState instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IContractFeeShareHoldingState=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} ContractFeeShareHoldingState instance
+                             */
+                            ContractFeeShareHoldingState.create = function create(properties) {
+                                return new ContractFeeShareHoldingState(properties);
+                            };
+
+                            /**
+                             * Encodes the specified ContractFeeShareHoldingState message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IContractFeeShareHoldingState} message ContractFeeShareHoldingState message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            ContractFeeShareHoldingState.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.holding != null && Object.hasOwnProperty.call(message, "holding"))
+                                    $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.encode(message.holding, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.potCredits != null && Object.hasOwnProperty.call(message, "potCredits"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.potCredits);
+                                if (message.paidOut != null && Object.hasOwnProperty.call(message, "paidOut"))
+                                    writer.uint32(/* id 3, wireType 2 =*/26).bytes(message.paidOut);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified ContractFeeShareHoldingState message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IContractFeeShareHoldingState} message ContractFeeShareHoldingState message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            ContractFeeShareHoldingState.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a ContractFeeShareHoldingState message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} ContractFeeShareHoldingState
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            ContractFeeShareHoldingState.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.holding = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.potCredits = reader.uint64();
+                                        break;
+                                    case 3:
+                                        message.paidOut = reader.bytes();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a ContractFeeShareHoldingState message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} ContractFeeShareHoldingState
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            ContractFeeShareHoldingState.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a ContractFeeShareHoldingState message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            ContractFeeShareHoldingState.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.holding != null && message.hasOwnProperty("holding")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.verify(message.holding);
+                                    if (error)
+                                        return "holding." + error;
+                                }
+                                if (message.potCredits != null && message.hasOwnProperty("potCredits"))
+                                    if (!$util.isInteger(message.potCredits) && !(message.potCredits && $util.isInteger(message.potCredits.low) && $util.isInteger(message.potCredits.high)))
+                                        return "potCredits: integer|Long expected";
+                                if (message.paidOut != null && message.hasOwnProperty("paidOut"))
+                                    if (!(message.paidOut && typeof message.paidOut.length === "number" || $util.isString(message.paidOut)))
+                                        return "paidOut: buffer expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a ContractFeeShareHoldingState message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} ContractFeeShareHoldingState
+                             */
+                            ContractFeeShareHoldingState.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState();
+                                if (object.holding != null) {
+                                    if (typeof object.holding !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.holding: object expected");
+                                    message.holding = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.fromObject(object.holding);
+                                }
+                                if (object.potCredits != null)
+                                    if ($util.Long)
+                                        (message.potCredits = $util.Long.fromValue(object.potCredits)).unsigned = true;
+                                    else if (typeof object.potCredits === "string")
+                                        message.potCredits = parseInt(object.potCredits, 10);
+                                    else if (typeof object.potCredits === "number")
+                                        message.potCredits = object.potCredits;
+                                    else if (typeof object.potCredits === "object")
+                                        message.potCredits = new $util.LongBits(object.potCredits.low >>> 0, object.potCredits.high >>> 0).toNumber(true);
+                                if (object.paidOut != null)
+                                    if (typeof object.paidOut === "string")
+                                        $util.base64.decode(object.paidOut, message.paidOut = $util.newBuffer($util.base64.length(object.paidOut)), 0);
+                                    else if (object.paidOut.length >= 0)
+                                        message.paidOut = object.paidOut;
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a ContractFeeShareHoldingState message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} message ContractFeeShareHoldingState
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            ContractFeeShareHoldingState.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    object.holding = null;
+                                    if ($util.Long) {
+                                        var long = new $util.Long(0, 0, true);
+                                        object.potCredits = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                    } else
+                                        object.potCredits = options.longs === String ? "0" : 0;
+                                    if (options.bytes === String)
+                                        object.paidOut = "";
+                                    else {
+                                        object.paidOut = [];
+                                        if (options.bytes !== Array)
+                                            object.paidOut = $util.newBuffer(object.paidOut);
+                                    }
+                                }
+                                if (message.holding != null && message.hasOwnProperty("holding"))
+                                    object.holding = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.toObject(message.holding, options);
+                                if (message.potCredits != null && message.hasOwnProperty("potCredits"))
+                                    if (typeof message.potCredits === "number")
+                                        object.potCredits = options.longs === String ? String(message.potCredits) : message.potCredits;
+                                    else
+                                        object.potCredits = options.longs === String ? $util.Long.prototype.toString.call(message.potCredits) : options.longs === Number ? new $util.LongBits(message.potCredits.low >>> 0, message.potCredits.high >>> 0).toNumber(true) : message.potCredits;
+                                if (message.paidOut != null && message.hasOwnProperty("paidOut"))
+                                    object.paidOut = options.bytes === String ? $util.base64.encode(message.paidOut, 0, message.paidOut.length) : options.bytes === Array ? Array.prototype.slice.call(message.paidOut) : message.paidOut;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this ContractFeeShareHoldingState to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            ContractFeeShareHoldingState.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return ContractFeeShareHoldingState;
+                        })();
+
+                        GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetContractFeeShareHoldingResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                             * @interface IGetContractFeeShareHoldingResponseV0
+                             * @property {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IContractFeeShareHoldingState|null} [holdingState] GetContractFeeShareHoldingResponseV0 holdingState
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetContractFeeShareHoldingResponseV0 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetContractFeeShareHoldingResponseV0 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetContractFeeShareHoldingResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse
+                             * @classdesc Represents a GetContractFeeShareHoldingResponseV0.
+                             * @implements IGetContractFeeShareHoldingResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IGetContractFeeShareHoldingResponseV0=} [properties] Properties to set
+                             */
+                            function GetContractFeeShareHoldingResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetContractFeeShareHoldingResponseV0 holdingState.
+                             * @member {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IContractFeeShareHoldingState|null|undefined} holdingState
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldingResponseV0.prototype.holdingState = null;
+
+                            /**
+                             * GetContractFeeShareHoldingResponseV0 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldingResponseV0.prototype.proof = null;
+
+                            /**
+                             * GetContractFeeShareHoldingResponseV0 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldingResponseV0.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetContractFeeShareHoldingResponseV0 result.
+                             * @member {"holdingState"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetContractFeeShareHoldingResponseV0.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["holdingState", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetContractFeeShareHoldingResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IGetContractFeeShareHoldingResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} GetContractFeeShareHoldingResponseV0 instance
+                             */
+                            GetContractFeeShareHoldingResponseV0.create = function create(properties) {
+                                return new GetContractFeeShareHoldingResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldingResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IGetContractFeeShareHoldingResponseV0} message GetContractFeeShareHoldingResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldingResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.holdingState != null && Object.hasOwnProperty.call(message, "holdingState"))
+                                    $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.encode(message.holdingState, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldingResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.IGetContractFeeShareHoldingResponseV0} message GetContractFeeShareHoldingResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldingResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldingResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} GetContractFeeShareHoldingResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldingResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.holdingState = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldingResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} GetContractFeeShareHoldingResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldingResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetContractFeeShareHoldingResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetContractFeeShareHoldingResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.holdingState != null && message.hasOwnProperty("holdingState")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.verify(message.holdingState);
+                                        if (error)
+                                            return "holdingState." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetContractFeeShareHoldingResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} GetContractFeeShareHoldingResponseV0
+                             */
+                            GetContractFeeShareHoldingResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0();
+                                if (object.holdingState != null) {
+                                    if (typeof object.holdingState !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.holdingState: object expected");
+                                    message.holdingState = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.fromObject(object.holdingState);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetContractFeeShareHoldingResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} message GetContractFeeShareHoldingResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetContractFeeShareHoldingResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.holdingState != null && message.hasOwnProperty("holdingState")) {
+                                    object.holdingState = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.toObject(message.holdingState, options);
+                                    if (options.oneofs)
+                                        object.result = "holdingState";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetContractFeeShareHoldingResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetContractFeeShareHoldingResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetContractFeeShareHoldingResponseV0;
+                        })();
+
+                        return GetContractFeeShareHoldingResponse;
+                    })();
+
+                    v0.GetContractFeeShareHoldersRequest = (function() {
+
+                        /**
+                         * Properties of a GetContractFeeShareHoldersRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetContractFeeShareHoldersRequest
+                         * @property {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.IGetContractFeeShareHoldersRequestV0|null} [v0] GetContractFeeShareHoldersRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetContractFeeShareHoldersRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetContractFeeShareHoldersRequest.
+                         * @implements IGetContractFeeShareHoldersRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersRequest=} [properties] Properties to set
+                         */
+                        function GetContractFeeShareHoldersRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetContractFeeShareHoldersRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.IGetContractFeeShareHoldersRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @instance
+                         */
+                        GetContractFeeShareHoldersRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetContractFeeShareHoldersRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetContractFeeShareHoldersRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetContractFeeShareHoldersRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} GetContractFeeShareHoldersRequest instance
+                         */
+                        GetContractFeeShareHoldersRequest.create = function create(properties) {
+                            return new GetContractFeeShareHoldersRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldersRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersRequest} message GetContractFeeShareHoldersRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldersRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldersRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersRequest} message GetContractFeeShareHoldersRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldersRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldersRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} GetContractFeeShareHoldersRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldersRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldersRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} GetContractFeeShareHoldersRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldersRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetContractFeeShareHoldersRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetContractFeeShareHoldersRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetContractFeeShareHoldersRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} GetContractFeeShareHoldersRequest
+                         */
+                        GetContractFeeShareHoldersRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetContractFeeShareHoldersRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} message GetContractFeeShareHoldersRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetContractFeeShareHoldersRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetContractFeeShareHoldersRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetContractFeeShareHoldersRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetContractFeeShareHoldersRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                             * @interface IGetContractFeeShareHoldersRequestV0
+                             * @property {Uint8Array|null} [contractId] GetContractFeeShareHoldersRequestV0 contractId
+                             * @property {Uint8Array|null} [startAfter] GetContractFeeShareHoldersRequestV0 startAfter
+                             * @property {number|null} [limit] GetContractFeeShareHoldersRequestV0 limit
+                             * @property {boolean|null} [prove] GetContractFeeShareHoldersRequestV0 prove
+                             */
+
+                            /**
+                             * Constructs a new GetContractFeeShareHoldersRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest
+                             * @classdesc Represents a GetContractFeeShareHoldersRequestV0.
+                             * @implements IGetContractFeeShareHoldersRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.IGetContractFeeShareHoldersRequestV0=} [properties] Properties to set
+                             */
+                            function GetContractFeeShareHoldersRequestV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetContractFeeShareHoldersRequestV0 contractId.
+                             * @member {Uint8Array} contractId
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldersRequestV0.prototype.contractId = $util.newBuffer([]);
+
+                            /**
+                             * GetContractFeeShareHoldersRequestV0 startAfter.
+                             * @member {Uint8Array} startAfter
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldersRequestV0.prototype.startAfter = $util.newBuffer([]);
+
+                            /**
+                             * GetContractFeeShareHoldersRequestV0 limit.
+                             * @member {number} limit
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldersRequestV0.prototype.limit = 0;
+
+                            /**
+                             * GetContractFeeShareHoldersRequestV0 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldersRequestV0.prototype.prove = false;
+
+                            /**
+                             * Creates a new GetContractFeeShareHoldersRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.IGetContractFeeShareHoldersRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} GetContractFeeShareHoldersRequestV0 instance
+                             */
+                            GetContractFeeShareHoldersRequestV0.create = function create(properties) {
+                                return new GetContractFeeShareHoldersRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldersRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.IGetContractFeeShareHoldersRequestV0} message GetContractFeeShareHoldersRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldersRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
+                                    writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.startAfter);
+                                if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                    writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.limit);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 4, wireType 0 =*/32).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldersRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.IGetContractFeeShareHoldersRequestV0} message GetContractFeeShareHoldersRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldersRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldersRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} GetContractFeeShareHoldersRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldersRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.contractId = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.startAfter = reader.bytes();
+                                        break;
+                                    case 3:
+                                        message.limit = reader.uint32();
+                                        break;
+                                    case 4:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldersRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} GetContractFeeShareHoldersRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldersRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetContractFeeShareHoldersRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetContractFeeShareHoldersRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                    if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                        return "contractId: buffer expected";
+                                if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                    if (!(message.startAfter && typeof message.startAfter.length === "number" || $util.isString(message.startAfter)))
+                                        return "startAfter: buffer expected";
+                                if (message.limit != null && message.hasOwnProperty("limit"))
+                                    if (!$util.isInteger(message.limit))
+                                        return "limit: integer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetContractFeeShareHoldersRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} GetContractFeeShareHoldersRequestV0
+                             */
+                            GetContractFeeShareHoldersRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0();
+                                if (object.contractId != null)
+                                    if (typeof object.contractId === "string")
+                                        $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                    else if (object.contractId.length >= 0)
+                                        message.contractId = object.contractId;
+                                if (object.startAfter != null)
+                                    if (typeof object.startAfter === "string")
+                                        $util.base64.decode(object.startAfter, message.startAfter = $util.newBuffer($util.base64.length(object.startAfter)), 0);
+                                    else if (object.startAfter.length >= 0)
+                                        message.startAfter = object.startAfter;
+                                if (object.limit != null)
+                                    message.limit = object.limit >>> 0;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetContractFeeShareHoldersRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} message GetContractFeeShareHoldersRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetContractFeeShareHoldersRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.contractId = "";
+                                    else {
+                                        object.contractId = [];
+                                        if (options.bytes !== Array)
+                                            object.contractId = $util.newBuffer(object.contractId);
+                                    }
+                                    if (options.bytes === String)
+                                        object.startAfter = "";
+                                    else {
+                                        object.startAfter = [];
+                                        if (options.bytes !== Array)
+                                            object.startAfter = $util.newBuffer(object.startAfter);
+                                    }
+                                    object.limit = 0;
+                                    object.prove = false;
+                                }
+                                if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                    object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                    object.startAfter = options.bytes === String ? $util.base64.encode(message.startAfter, 0, message.startAfter.length) : options.bytes === Array ? Array.prototype.slice.call(message.startAfter) : message.startAfter;
+                                if (message.limit != null && message.hasOwnProperty("limit"))
+                                    object.limit = message.limit;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetContractFeeShareHoldersRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetContractFeeShareHoldersRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetContractFeeShareHoldersRequestV0;
+                        })();
+
+                        return GetContractFeeShareHoldersRequest;
+                    })();
+
+                    v0.GetContractFeeShareHoldersResponse = (function() {
+
+                        /**
+                         * Properties of a GetContractFeeShareHoldersResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetContractFeeShareHoldersResponse
+                         * @property {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IGetContractFeeShareHoldersResponseV0|null} [v0] GetContractFeeShareHoldersResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetContractFeeShareHoldersResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetContractFeeShareHoldersResponse.
+                         * @implements IGetContractFeeShareHoldersResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersResponse=} [properties] Properties to set
+                         */
+                        function GetContractFeeShareHoldersResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetContractFeeShareHoldersResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IGetContractFeeShareHoldersResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @instance
+                         */
+                        GetContractFeeShareHoldersResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetContractFeeShareHoldersResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetContractFeeShareHoldersResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetContractFeeShareHoldersResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} GetContractFeeShareHoldersResponse instance
+                         */
+                        GetContractFeeShareHoldersResponse.create = function create(properties) {
+                            return new GetContractFeeShareHoldersResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldersResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersResponse} message GetContractFeeShareHoldersResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldersResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetContractFeeShareHoldersResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractFeeShareHoldersResponse} message GetContractFeeShareHoldersResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractFeeShareHoldersResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldersResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} GetContractFeeShareHoldersResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldersResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetContractFeeShareHoldersResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} GetContractFeeShareHoldersResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractFeeShareHoldersResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetContractFeeShareHoldersResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetContractFeeShareHoldersResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetContractFeeShareHoldersResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} GetContractFeeShareHoldersResponse
+                         */
+                        GetContractFeeShareHoldersResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetContractFeeShareHoldersResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} message GetContractFeeShareHoldersResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetContractFeeShareHoldersResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetContractFeeShareHoldersResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetContractFeeShareHoldersResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetContractFeeShareHoldersResponse.ContractFeeShareHolder = (function() {
+
+                            /**
+                             * Properties of a ContractFeeShareHolder.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                             * @interface IContractFeeShareHolder
+                             * @property {Uint8Array|null} [identityId] ContractFeeShareHolder identityId
+                             * @property {org.dash.platform.dapi.v0.IContractFeeShareHolding|null} [holding] ContractFeeShareHolder holding
+                             */
+
+                            /**
+                             * Constructs a new ContractFeeShareHolder.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                             * @classdesc Represents a ContractFeeShareHolder.
+                             * @implements IContractFeeShareHolder
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolder=} [properties] Properties to set
+                             */
+                            function ContractFeeShareHolder(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * ContractFeeShareHolder identityId.
+                             * @member {Uint8Array} identityId
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @instance
+                             */
+                            ContractFeeShareHolder.prototype.identityId = $util.newBuffer([]);
+
+                            /**
+                             * ContractFeeShareHolder holding.
+                             * @member {org.dash.platform.dapi.v0.IContractFeeShareHolding|null|undefined} holding
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @instance
+                             */
+                            ContractFeeShareHolder.prototype.holding = null;
+
+                            /**
+                             * Creates a new ContractFeeShareHolder instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolder=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} ContractFeeShareHolder instance
+                             */
+                            ContractFeeShareHolder.create = function create(properties) {
+                                return new ContractFeeShareHolder(properties);
+                            };
+
+                            /**
+                             * Encodes the specified ContractFeeShareHolder message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolder} message ContractFeeShareHolder message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            ContractFeeShareHolder.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.identityId != null && Object.hasOwnProperty.call(message, "identityId"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.identityId);
+                                if (message.holding != null && Object.hasOwnProperty.call(message, "holding"))
+                                    $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.encode(message.holding, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified ContractFeeShareHolder message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolder} message ContractFeeShareHolder message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            ContractFeeShareHolder.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a ContractFeeShareHolder message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} ContractFeeShareHolder
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            ContractFeeShareHolder.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.identityId = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.holding = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a ContractFeeShareHolder message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} ContractFeeShareHolder
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            ContractFeeShareHolder.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a ContractFeeShareHolder message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            ContractFeeShareHolder.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.identityId != null && message.hasOwnProperty("identityId"))
+                                    if (!(message.identityId && typeof message.identityId.length === "number" || $util.isString(message.identityId)))
+                                        return "identityId: buffer expected";
+                                if (message.holding != null && message.hasOwnProperty("holding")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.verify(message.holding);
+                                    if (error)
+                                        return "holding." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a ContractFeeShareHolder message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} ContractFeeShareHolder
+                             */
+                            ContractFeeShareHolder.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder();
+                                if (object.identityId != null)
+                                    if (typeof object.identityId === "string")
+                                        $util.base64.decode(object.identityId, message.identityId = $util.newBuffer($util.base64.length(object.identityId)), 0);
+                                    else if (object.identityId.length >= 0)
+                                        message.identityId = object.identityId;
+                                if (object.holding != null) {
+                                    if (typeof object.holding !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.holding: object expected");
+                                    message.holding = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.fromObject(object.holding);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a ContractFeeShareHolder message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} message ContractFeeShareHolder
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            ContractFeeShareHolder.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.identityId = "";
+                                    else {
+                                        object.identityId = [];
+                                        if (options.bytes !== Array)
+                                            object.identityId = $util.newBuffer(object.identityId);
+                                    }
+                                    object.holding = null;
+                                }
+                                if (message.identityId != null && message.hasOwnProperty("identityId"))
+                                    object.identityId = options.bytes === String ? $util.base64.encode(message.identityId, 0, message.identityId.length) : options.bytes === Array ? Array.prototype.slice.call(message.identityId) : message.identityId;
+                                if (message.holding != null && message.hasOwnProperty("holding"))
+                                    object.holding = $root.org.dash.platform.dapi.v0.ContractFeeShareHolding.toObject(message.holding, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this ContractFeeShareHolder to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            ContractFeeShareHolder.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return ContractFeeShareHolder;
+                        })();
+
+                        GetContractFeeShareHoldersResponse.ContractFeeShareHolders = (function() {
+
+                            /**
+                             * Properties of a ContractFeeShareHolders.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                             * @interface IContractFeeShareHolders
+                             * @property {Array.<org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolder>|null} [holders] ContractFeeShareHolders holders
+                             */
+
+                            /**
+                             * Constructs a new ContractFeeShareHolders.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                             * @classdesc Represents a ContractFeeShareHolders.
+                             * @implements IContractFeeShareHolders
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolders=} [properties] Properties to set
+                             */
+                            function ContractFeeShareHolders(properties) {
+                                this.holders = [];
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * ContractFeeShareHolders holders.
+                             * @member {Array.<org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolder>} holders
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @instance
+                             */
+                            ContractFeeShareHolders.prototype.holders = $util.emptyArray;
+
+                            /**
+                             * Creates a new ContractFeeShareHolders instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolders=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} ContractFeeShareHolders instance
+                             */
+                            ContractFeeShareHolders.create = function create(properties) {
+                                return new ContractFeeShareHolders(properties);
+                            };
+
+                            /**
+                             * Encodes the specified ContractFeeShareHolders message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolders} message ContractFeeShareHolders message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            ContractFeeShareHolders.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.holders != null && message.holders.length)
+                                    for (var i = 0; i < message.holders.length; ++i)
+                                        $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.encode(message.holders[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified ContractFeeShareHolders message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolders} message ContractFeeShareHolders message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            ContractFeeShareHolders.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a ContractFeeShareHolders message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} ContractFeeShareHolders
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            ContractFeeShareHolders.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if (!(message.holders && message.holders.length))
+                                            message.holders = [];
+                                        message.holders.push($root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.decode(reader, reader.uint32()));
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a ContractFeeShareHolders message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} ContractFeeShareHolders
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            ContractFeeShareHolders.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a ContractFeeShareHolders message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            ContractFeeShareHolders.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.holders != null && message.hasOwnProperty("holders")) {
+                                    if (!Array.isArray(message.holders))
+                                        return "holders: array expected";
+                                    for (var i = 0; i < message.holders.length; ++i) {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.verify(message.holders[i]);
+                                        if (error)
+                                            return "holders." + error;
+                                    }
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a ContractFeeShareHolders message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} ContractFeeShareHolders
+                             */
+                            ContractFeeShareHolders.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders();
+                                if (object.holders) {
+                                    if (!Array.isArray(object.holders))
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.holders: array expected");
+                                    message.holders = [];
+                                    for (var i = 0; i < object.holders.length; ++i) {
+                                        if (typeof object.holders[i] !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.holders: object expected");
+                                        message.holders[i] = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.fromObject(object.holders[i]);
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a ContractFeeShareHolders message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} message ContractFeeShareHolders
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            ContractFeeShareHolders.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.arrays || options.defaults)
+                                    object.holders = [];
+                                if (message.holders && message.holders.length) {
+                                    object.holders = [];
+                                    for (var j = 0; j < message.holders.length; ++j)
+                                        object.holders[j] = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.toObject(message.holders[j], options);
+                                }
+                                return object;
+                            };
+
+                            /**
+                             * Converts this ContractFeeShareHolders to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            ContractFeeShareHolders.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return ContractFeeShareHolders;
+                        })();
+
+                        GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetContractFeeShareHoldersResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                             * @interface IGetContractFeeShareHoldersResponseV0
+                             * @property {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolders|null} [holders] GetContractFeeShareHoldersResponseV0 holders
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetContractFeeShareHoldersResponseV0 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetContractFeeShareHoldersResponseV0 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetContractFeeShareHoldersResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse
+                             * @classdesc Represents a GetContractFeeShareHoldersResponseV0.
+                             * @implements IGetContractFeeShareHoldersResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IGetContractFeeShareHoldersResponseV0=} [properties] Properties to set
+                             */
+                            function GetContractFeeShareHoldersResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetContractFeeShareHoldersResponseV0 holders.
+                             * @member {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IContractFeeShareHolders|null|undefined} holders
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldersResponseV0.prototype.holders = null;
+
+                            /**
+                             * GetContractFeeShareHoldersResponseV0 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldersResponseV0.prototype.proof = null;
+
+                            /**
+                             * GetContractFeeShareHoldersResponseV0 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @instance
+                             */
+                            GetContractFeeShareHoldersResponseV0.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetContractFeeShareHoldersResponseV0 result.
+                             * @member {"holders"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetContractFeeShareHoldersResponseV0.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["holders", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetContractFeeShareHoldersResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IGetContractFeeShareHoldersResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} GetContractFeeShareHoldersResponseV0 instance
+                             */
+                            GetContractFeeShareHoldersResponseV0.create = function create(properties) {
+                                return new GetContractFeeShareHoldersResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldersResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IGetContractFeeShareHoldersResponseV0} message GetContractFeeShareHoldersResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldersResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.holders != null && Object.hasOwnProperty.call(message, "holders"))
+                                    $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.encode(message.holders, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetContractFeeShareHoldersResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.IGetContractFeeShareHoldersResponseV0} message GetContractFeeShareHoldersResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractFeeShareHoldersResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldersResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} GetContractFeeShareHoldersResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldersResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.holders = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetContractFeeShareHoldersResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} GetContractFeeShareHoldersResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractFeeShareHoldersResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetContractFeeShareHoldersResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetContractFeeShareHoldersResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.holders != null && message.hasOwnProperty("holders")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.verify(message.holders);
+                                        if (error)
+                                            return "holders." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetContractFeeShareHoldersResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} GetContractFeeShareHoldersResponseV0
+                             */
+                            GetContractFeeShareHoldersResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0();
+                                if (object.holders != null) {
+                                    if (typeof object.holders !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.holders: object expected");
+                                    message.holders = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.fromObject(object.holders);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetContractFeeShareHoldersResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} message GetContractFeeShareHoldersResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetContractFeeShareHoldersResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.holders != null && message.hasOwnProperty("holders")) {
+                                    object.holders = $root.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.toObject(message.holders, options);
+                                    if (options.oneofs)
+                                        object.result = "holders";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetContractFeeShareHoldersResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetContractFeeShareHoldersResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetContractFeeShareHoldersResponseV0;
+                        })();
+
+                        return GetContractFeeShareHoldersResponse;
                     })();
 
                     v0.GetContractGroupsForContractRequest = (function() {

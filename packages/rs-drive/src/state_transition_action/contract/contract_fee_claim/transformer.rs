@@ -1,3 +1,4 @@
+use crate::drive::contract::fee_pots::types::ContractFeeShareHolding;
 use crate::state_transition_action::contract::contract_fee_claim::v0::ContractFeeClaimTransitionActionV0;
 use crate::state_transition_action::contract::contract_fee_claim::ContractFeeClaimTransitionAction;
 use dpp::block::epoch::EpochIndex;
@@ -25,6 +26,30 @@ impl ContractFeeClaimTransitionAction {
                     time_ms,
                     payouts,
                     settled_action_counts,
+                )
+                .into()
+            }
+        }
+    }
+
+    /// The action of a borrowed transition that claims the signer's holding of the contract's
+    /// fee shares: the signer alone is paid `owed` out of the owner pot, and its holding
+    /// becomes `holding_after_claim`, `None` when it is removed.
+    pub fn from_borrowed_transition_with_fee_share_claim(
+        value: &ContractFeeClaimTransition,
+        epoch_index: EpochIndex,
+        time_ms: TimestampMillis,
+        owed: Credits,
+        holding_after_claim: Option<ContractFeeShareHolding>,
+    ) -> Self {
+        match value {
+            ContractFeeClaimTransition::V0(v0) => {
+                ContractFeeClaimTransitionActionV0::from_borrowed_transition_with_fee_share_claim(
+                    v0,
+                    epoch_index,
+                    time_ms,
+                    owed,
+                    holding_after_claim,
                 )
                 .into()
             }

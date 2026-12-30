@@ -1,3 +1,4 @@
+use crate::drive::contract::fee_pots::types::ContractFeeShareHolding;
 use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
@@ -10,10 +11,12 @@ use dpp::identifier::Identifier;
 use grovedb::TransactionArg;
 use platform_version::version::PlatformVersion;
 
-/// Operations on the fee pots a contract's document action fees accumulate in.
+/// Operations on the fee pots a contract's document action fees accumulate in, and on the fee
+/// shares that divide a contract's owner pot between their holders.
 ///
 /// Neither `AddToPot` nor `DeductFromPot` creates or destroys credits: the batch that carries
-/// one also moves the same credits out of, or into, identity balances.
+/// one also moves the same credits out of, or into, identity balances. The fee shares
+/// operations hold no credits at all: a holding and what was paid out are records.
 #[derive(Clone, Debug)]
 pub enum ContractFeePotOperationType {
     /// Adds credits to a pot. The new total is computed from the committed one, so
@@ -43,6 +46,34 @@ pub enum ContractFeePotOperationType {
         pot: ContractFeePot,
         /// The claim: its epoch, its block time and who claimed.
         last_claim: ContractFeePotLastClaim,
+    },
+    /// Writes one identity's holding of a contract's fee shares, as given. Two writes of one
+    /// holding in a batch would keep only the last, so `apply_drive_operations` refuses a
+    /// batch that writes or removes one holding more than once.
+    SetFeeShareHolding {
+        /// The contract the fee shares belong to.
+        contract_id: Identifier,
+        /// The holder.
+        identity_id: Identifier,
+        /// The holding to store.
+        holding: ContractFeeShareHolding,
+    },
+    /// Removes one identity's holding of a contract's fee shares: one left with no shares and
+    /// nothing unclaimed.
+    RemoveFeeShareHolding {
+        /// The contract the fee shares belong to.
+        contract_id: Identifier,
+        /// The holder.
+        identity_id: Identifier,
+    },
+    /// Adds to what a contract's shareholders were paid out of its owner pot. The new total is
+    /// computed from the committed one, so `apply_drive_operations` merges every such write of
+    /// one contract in a batch into one.
+    AddToFeeSharesPaidOut {
+        /// The contract the fee shares belong to.
+        contract_id: Identifier,
+        /// The credits paid out.
+        amount: Credits,
     },
 }
 
@@ -89,6 +120,37 @@ impl DriveLowLevelOperationConverter for ContractFeePotOperationType {
                 pot,
                 &last_claim,
                 estimated_costs_only_with_layer_info,
+                platform_version,
+            ),
+            ContractFeePotOperationType::SetFeeShareHolding {
+                contract_id,
+                identity_id,
+                holding,
+            } => drive.set_contract_fee_share_holding_operations(
+                contract_id,
+                identity_id,
+                &holding,
+                estimated_costs_only_with_layer_info,
+                platform_version,
+            ),
+            ContractFeePotOperationType::RemoveFeeShareHolding {
+                contract_id,
+                identity_id,
+            } => drive.remove_contract_fee_share_holding_operations(
+                contract_id,
+                identity_id,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            ),
+            ContractFeePotOperationType::AddToFeeSharesPaidOut {
+                contract_id,
+                amount,
+            } => drive.add_to_contract_fee_shares_paid_out_operations(
+                contract_id,
+                amount,
+                estimated_costs_only_with_layer_info,
+                transaction,
                 platform_version,
             ),
         }
