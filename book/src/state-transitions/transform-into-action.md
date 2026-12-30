@@ -251,9 +251,17 @@ During transformation, the platform:
    `BatchedTransitionAction` items -- each of which is a `DocumentAction`,
    a `TokenAction` or a `ShareAction`.
 
+A batch of several items (from protocol version 16) is not resolved as one group. The
+items are taken in wire order and each one goes through these steps by itself. In a
+block each item is also validated and applied before the next one is transformed, so an
+item is resolved against the state the items before it left. Check tx resolves each item
+against the committed state. Fee share items need this: a transfer writes the holdings
+as it read them, so two items of one contract can never be resolved against the same
+state and applied together (see [Atomic Multi-Item Batches](atomic-batches.md)).
+
 If any sub-transition fails validation, the entire batch fails, and the platform
-produces a `BumpIdentityDataContractNonceAction` instead (bumping the nonce to
-prevent replay, while charging the user).
+produces a `BumpIdentityDataContractNonceAction` instead (bumping the nonce of the
+first item to prevent replay, while charging the user).
 
 ## When Transformation Fails
 

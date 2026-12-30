@@ -139,11 +139,13 @@ document, token or contract's fee shares. The sub-transitions are of three kinds
   EmergencyAction, ConfigUpdate, Claim, DirectPurchase, SetPriceForDirectPurchase
 - **Fee share operations** (from protocol version 16): Transfer, SetPrice, Purchase
 
-The kind is the first byte of an item on the wire (`00` document, `01` token, `02` share)
-and its `$transition` key in JSON (`"document"`, `"token"`, `"share"`). The operation is
-the next byte and the `$action` key. The third kind was appended, so the bytes of a
-document item and of a token item did not change. A `share` item carries the contract id
-and the signer's nonce for that contract, then the fields of its action:
+In a V1 batch, the kind is the first byte of an item on the wire (`00` document, `01`
+token, `02` share) and its `$transition` key in JSON (`"document"`, `"token"`,
+`"share"`). The operation is the next byte and the `$action` key. The third kind was
+appended, so the bytes of a document item and of a token item did not change. A V0 batch
+holds document items only: its items have no kind byte and no `$transition` key, and
+start with the document operation. A `share` item carries the contract id and the
+signer's nonce for that contract, then the fields of its action:
 
 | Action | `$action` | Byte | Fields |
 |---|---|---|---|
@@ -156,8 +158,12 @@ and the signer's nonce for that contract, then the fields of its action:
 that carries a `share` item is signed with a `CRITICAL` key.
 
 This batching is important for atomicity: either all operations in the batch succeed
-or none of them do. It also means a single identity nonce covers the entire batch,
-preventing partial replay attacks.
+or none of them do. Each item carries its own nonce for its contract. The items of one
+contract, whatever their kind, must carry increasing nonces in the order of the batch
+(`NonIncreasingBatchNonceError`, 10429). A batch that succeeds uses the nonce of every
+item. One that is refused with a fee uses only the nonce of its first item, which is
+enough to keep the whole batch from being replayed
+(see [Atomic Multi-Item Batches](atomic-batches.md)).
 
 ## Signatures and Authentication
 

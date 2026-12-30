@@ -285,9 +285,11 @@ A purchase settles both holdings at the index, moves the shares as a transfer do
 **The buyer pays the seller's price.** The price charged is `shares * pricePerShare`, read from the offer when the purchase executes. `totalAgreedPrice` is only the buyer's limit:
 
 - If the shares cost less than the buyer agreed to, the buyer pays the lower amount.
-- If they cost more, the purchase is refused (`FeeSharePurchasePriceTooLowError`, 41132). A seller cannot raise the price on a purchase that is already signed.
+- If they cost more, the purchase is refused (`FeeSharePurchasePriceTooLowError`, 41132).
 
-A client sets `totalAgreedPrice` from the price it showed its user, never from an offer fetched at signing time.
+A seller can change its price while a purchase waits. The buyer then pays the new price when it is within `totalAgreedPrice`, and never more than `totalAgreedPrice`.
+
+A client sets `totalAgreedPrice` to the most its user agreed to pay, which is normally the price it showed. It never takes it from an offer fetched at signing time. A limit above the price shown is room for the seller to raise the price.
 
 **A buyer may take any part of an offer.** The rest stays for sale at the same price.
 
@@ -300,7 +302,7 @@ Example: the index is 12 and the owner offers 200,000 shares at 1,000 credits ea
 | Buyer, before | no holding | | | none | |
 | Buyer, after | 50,000 | 12 | 0 | none | 50,000,000 and its gas less |
 
-The buyer is charged 50,000 x 1,000 = 50,000,000 credits, not the 60,000,000 it agreed to. The 7,200,000 credits the owner's shares earned before the sale stay the owner's. Had the owner raised its price to 1,201 credits before the purchase executed, the shares would have cost 60,050,000 and the purchase would have been refused.
+The buyer is charged 50,000 x 1,000 = 50,000,000 credits, not the 60,000,000 it agreed to. The 7,200,000 credits the owner's shares earned before the sale stay the owner's. Had the owner raised its price to 1,100 credits before the purchase executed, the buyer would have paid 55,000,000, which is still within what it agreed to. At 1,201 credits the shares would have cost 60,050,000 and the purchase would have been refused.
 
 The rules of a purchase:
 
@@ -309,7 +311,7 @@ The rules of a purchase:
 | 1 to 1,000,000 shares | `InvalidFeeShareAmountError` (10907) | without a fee |
 | The seller is not the signer | `FeeSharePurchaseFromOurselfError` (10911) | without a fee |
 | `totalAgreedPrice` is at least 1 credit per share and at most 9,223,372,036,854,775,807 credits | `InvalidFeeShareAgreedPriceError` (10910) | without a fee |
-| The buyer's balance covers the price | `IdentityInsufficientBalanceError` (40210) | without a fee |
+| The buyer's balance covers the price | `IdentityInsufficientBalanceError` (40210) | without a fee, or with a fee as a later item of a batch |
 | The contract exists and declares fee shares | 10400, 41126 | with a fee |
 | The seller has an offer | `FeeShareOfferNotFoundError` (41130) | with a fee |
 | The offer covers the shares | `FeeShareOfferInsufficientError` (41131) | with a fee |
@@ -317,7 +319,7 @@ The rules of a purchase:
 | The block time has reached `lockedUntil` | `ContractFeeSharesLockedError` (41128) | with a fee |
 | The seller holds the shares, and they are among its free shares | 41127, 41129, both naming the seller | with a fee |
 
-The buyer pays the gas, which includes the storage of a new holding. No action fee and no token cost applies, and the gas of a `share` item is never paid by the contract owner as a sponsor. When the key that signs has a credit budget, the price counts against it (`IdentityPublicKeyBudgetExceededError`, 40218, without a fee).
+The buyer pays the gas, which includes the storage of a new holding. No action fee and no token cost applies, and the gas of a `share` item is never paid by the contract owner as a sponsor. When the key that signs has a credit budget, the price counts against it (`IdentityPublicKeyBudgetExceededError`, 40218, refused as an unaffordable price is).
 
 ### An offer never covers more shares than its seller has free
 
@@ -388,7 +390,8 @@ A node judges a state transition twice: in check tx, when the transition arrives
 | The key that signs is `CRITICAL` (20004, see [Signing keys](#signing-keys)) | refuses | left out, no fee |
 | The declaration's own rules (10906) | refuses | left out, no fee |
 | The rules of a `share` item that need no state (10907 to 10911) | refuses | left out, no fee |
-| A buyer's balance covers the price (40210) | refuses | left out, no fee |
+| A buyer's balance covers the price (40210) | refuses | left out, no fee. As a later item of a batch: refused with a fee |
+| The key that signs is not bound to another contract, a document type or a contract group (20014, see [Signing keys](#signing-keys)) | refuses | refused with a fee |
 | The contract exists (10400) and declares fee shares (41126) | refuses | refused with a fee |
 | A purchase: the seller's offer exists, covers the shares and costs no more than agreed (41130, 41131, 41132) | refuses | refused with a fee |
 | A claim: the signer has a holding (41113) and is owed something (41112) | refuses | refused with a fee |
@@ -402,11 +405,14 @@ A node judges a state transition twice: in check tx, when the transition arrives
 
 Three consequences worth knowing:
 
-- **A transfer or an offer the lock forbids is admitted by check tx and then costs a fee in the block.** A client checks the lock and the free shares itself before it signs. The contract and the block time are all it needs.
+- **A transfer or an offer the lock forbids is admitted by check tx and then costs a fee in the block.** A client checks the lock and the free shares itself before it signs. The lock needs only the contract and the block time. The free shares also need the signer's holding as it is now ([`getContractFeeShareHolding`](#getcontractfeeshareholding)), because earlier transfers and sales lowered it. In a batch, a client also counts what the items before it move.
 - **A purchase follows the offer while it waits.** Check tx reads the seller's offer when the purchase arrives and on every recheck. If the offer was withdrawn, used up or priced above what the buyer agreed to, the purchase leaves the mempool with the error a block would give. A block that still holds it refuses it with a fee.
-- **Check tx holds a buyer to the price it reads then,** not to the whole `totalAgreedPrice`. If the seller raises its price within what the buyer agreed to while the purchase waits, and the buyer's balance does not cover the new price, the block refuses the purchase without a fee.
+- **Check tx holds a buyer to the price it reads then,** not to the whole `totalAgreedPrice`. If the seller raises its price within what the buyer agreed to while the purchase waits, and the buyer's balance does not cover the new price, the block refuses the purchase without a fee. This holds for a purchase that is the only item of its batch, or the first one.
 
-In a batch of several items, check tx judges each item against the committed state. The block judges each item against the state the items before it left ([Atomic Multi-Item Batches](../state-transitions/atomic-batches.md)).
+In a batch of several items, check tx judges each item against the committed state. The block judges each item against the state the items before it left ([Atomic Multi-Item Batches](../state-transitions/atomic-batches.md)). Two things follow for a client that builds one:
+
+- **Each item carries its own nonce.** The items of one contract, whatever their kind, carry increasing nonces in the order of the batch. A batch that breaks the order is refused without a fee (`NonIncreasingBatchNonceError`, 10429).
+- **What the signer can pay is judged item by item.** If the first item costs more than the signer's balance or the budget of its key (40210, 40218), the batch is left out without a fee. If a later item does, the batch is refused with a fee: the items before it are undone and the nonce of the first item is used.
 
 ## Signing keys
 
@@ -418,7 +424,9 @@ A batch that carries a `share` item is signed with a `CRITICAL` key. A weaker ke
 | One `setPrice` or one `purchase` and nothing else | `AUTHENTICATION` |
 | Several items | `AUTHENTICATION` |
 
-A key bound to the whole contract may sign. A key bound to another contract, to one document type or to a contract group may not. A claim is signed with a `CRITICAL` `AUTHENTICATION` key, as on every contract.
+A key bound to the whole contract may sign. A key bound to another contract, to one document type or to a contract group may not (`ContractBoundedKeyOutOfBoundsError`, 20014). Check tx refuses such a batch, and a block that holds one refuses it with a fee.
+
+A claim is signed with a `CRITICAL` `AUTHENTICATION` key, as on every contract.
 
 ## Limits
 
@@ -436,7 +444,7 @@ The number of holdings of a contract is not limited to its number of shares: a h
 
 ## The `share` item on the wire
 
-A batch item starts with one byte for its kind: `00` a document item, `01` a token item, `02` a `share` item. A `share` item continues with one byte for its action: `00` `transfer`, `01` `setPrice`, `02` `purchase`. Numbers are variable-length integers, so the length of an item depends on its values.
+An item of a V1 batch starts with one byte for its kind: `00` a document item, `01` a token item, `02` a `share` item. A V0 batch holds document items only, so its items have no kind byte and it cannot carry a `share` item. A `share` item continues with one byte for its action: `00` `transfer`, `01` `setPrice`, `02` `purchase`. Numbers are variable-length integers, so the length of an item depends on its values.
 
 These are the bytes of the four JSON items shown above. The transfer of 100,000 shares is 74 bytes:
 
@@ -625,9 +633,11 @@ A refusal **with a fee** stays in the block: the signer pays for the work and it
 | 10910 | `InvalidFeeShareAgreedPriceError` | A purchase agreeing to less than 1 credit per share, or to more credits than exist | without a fee |
 | 10911 | `FeeSharePurchaseFromOurselfError` | A purchase from the identity that signs it | without a fee |
 | 20004 | `InvalidSignaturePublicKeySecurityLevelError` | A batch with a `share` item signed with a key that is not `CRITICAL` | without a fee |
-| 40210 | `IdentityInsufficientBalanceError` | A buyer whose balance does not cover the price | without a fee |
-| 40218 | `IdentityPublicKeyBudgetExceededError` | A price above the credit budget of the key that signs | without a fee |
+| 10429 | `NonIncreasingBatchNonceError` | Two items of one contract whose nonces do not increase in the order of the batch | without a fee |
+| 40210 | `IdentityInsufficientBalanceError` | A buyer whose balance does not cover the price | without a fee, or with a fee as a later item of a batch |
+| 40218 | `IdentityPublicKeyBudgetExceededError` | A price above the credit budget of the key that signs | without a fee, or with a fee as a later item of a batch |
 | 10400 | `DataContractNotPresentError` | A `share` item or a claim names a contract that does not exist | with a fee |
+| 20014 | `ContractBoundedKeyOutOfBoundsError` | A batch with a `share` item signed with a key bound to another contract, to one document type or to a contract group | with a fee |
 | 40002 | `DataContractConfigUpdateError` | An update changes or removes a declaration | with a fee |
 | 40216 | `RecipientIdentityDoesNotExistError` | A transfer to an identity that does not exist | with a fee |
 | 41112 | `ContractFeesNothingToClaimError` | A claim of a holding that is owed nothing | with a fee |
@@ -641,7 +651,7 @@ A refusal **with a fee** stays in the block: the signer pays for the work and it
 | 41131 | `FeeShareOfferInsufficientError` | A purchase of more shares than the offer covers | with a fee |
 | 41132 | `FeeSharePurchasePriceTooLowError` | The shares cost more at the seller's price than the buyer agreed to | with a fee |
 
-In a batch of several items, an item refused with a fee undoes the items before it. The signer pays, and the nonce of the first item is used.
+In a batch of several items, an item refused with a fee undoes the items before it. The signer pays, and the nonce of the first item is used. A later item the signer cannot pay for (40210, 40218) is refused this way too.
 
 ## What fee shares do not do
 
