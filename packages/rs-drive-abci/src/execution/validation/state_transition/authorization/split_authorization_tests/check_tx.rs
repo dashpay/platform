@@ -24,6 +24,7 @@ use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+use dpp::identity::IdentityV0;
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::address_funding_from_asset_lock_transition::{
@@ -277,15 +278,13 @@ async fn should_recheck_an_ordinary_signing_key_after_disabling_it() {
     }
 }
 
-/// Either form of a transfer is refused while its recipient does not exist, at both levels, and
-/// the refusal is not remembered: the same pair is admitted once the recipient does.
+/// Drive refuses either form of a transfer while its recipient does not exist, at both levels,
+/// and admits the same bytes once it does: neither form's refusal is cached here. Tenderdash,
+/// which these tests do not run, keeps its own cache of refused transactions.
 #[tokio::test]
 async fn should_refuse_either_form_of_a_transfer_until_its_recipient_exists() {
-    // The setup is seeded, so another platform tells the id the recipient will have
-    let recipient_id = sender(&mut platform(), 60, dash_to_credits!(1.0))
-        .identity
-        .id();
     let mut p = platform();
+    let recipient_id = Identifier::new([0x22; 32]);
     let (legacy, split, ..) = transfers_to(&mut p, recipient_id).await;
     let missing = ConsensusError::from(IdentityNotFoundError::new(recipient_id)).code();
     for raw in [&legacy, &split] {
@@ -295,8 +294,22 @@ async fn should_refuse_either_form_of_a_transfer_until_its_recipient_exists() {
             unpaid(result);
         }
     }
-    let recipient = sender(&mut p, 60, dash_to_credits!(1.0));
-    assert_eq!(recipient.identity.id(), recipient_id);
+    p.drive
+        .add_new_identity(
+            IdentityV0 {
+                id: recipient_id,
+                public_keys: BTreeMap::new(),
+                balance: 0,
+                revision: 0,
+            }
+            .into(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            VERSION,
+        )
+        .unwrap();
     for raw in [&legacy, &split] {
         for level in [FirstTimeCheck, Recheck] {
             assert_eq!(check(&p, raw, level, VERSION).code, 0);
