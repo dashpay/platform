@@ -10833,9 +10833,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     transactionData: transactionData
                 )
             }
-            // InBlock / InChainLockedBlock — `blockHash` MUST be
-            // present and 32 bytes for the row to round-trip
-            // correctly to Rust as a `BlockHash`.
+            // Without a hash of 32 bytes the block cannot go back to Rust as one.
             guard let blockHash = row.blockHash, blockHash.count == 32 else {
                 return nil
             }
