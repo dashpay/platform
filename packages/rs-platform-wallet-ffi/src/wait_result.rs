@@ -59,11 +59,16 @@
 //!
 //! # A panic
 //!
-//! Both forms of a write run their inner function through [`guarded_write`], so a panic in it
-//! is reported the same way by both: as a result, where panics unwind, and never as an
-//! unwind into the caller's C frame, which would end the host's process. The result says the
-//! write may have been sent ([`WritePanic`]), because a panic can come after the broadcast,
-//! and `wait_result_json_out` is null, as on every failure.
+//! A write whose two forms run their inner function through [`guarded_write`] reports a panic
+//! in it the same way from both: as a result, where panics unwind, and never as an unwind
+//! into the caller's C frame, which would end the host's process. The result says the write
+//! may have been sent ([`WritePanic`]), because a panic can come after the broadcast, and
+//! `wait_result_json_out` is null, as on every failure.
+//!
+//! Not every write is there yet. A pair added since the helper goes through it; of the pairs
+//! exported before it, some have a guard of their own and some have none. The test in
+//! `wait_result::tests::guard` names both groups, and fails for a pair that is in neither and
+//! not on the helper.
 
 use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use platform_wallet::{
@@ -111,10 +116,11 @@ impl WritePanic {
     }
 }
 
-/// The body of both exported forms of a wallet write. `call` is the inner function the two
-/// forms share; the plain form passes a null `out`, the `_with_wait_result` form its
-/// `wait_result_json_out`. On success with a non-null `out` the evidence `call` kept is
-/// written there ([`with_wait_result`]).
+/// The body of both exported forms of a wallet write that is guarded here (the module's
+/// documentation says which are). `call` is the inner function the two forms share; the plain
+/// form passes a null `out`, the `_with_wait_result` form its `wait_result_json_out`. On
+/// success with a non-null `out` the evidence `call` kept is written there
+/// ([`with_wait_result`]).
 ///
 /// `block_on_worker` re-raises a worker's panic on the calling thread, which is inside the
 /// export's `extern "C"` frame. Here it is caught first ([`catch_panic_to_code`], which says
