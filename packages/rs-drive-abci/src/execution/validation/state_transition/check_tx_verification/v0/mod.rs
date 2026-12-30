@@ -1231,31 +1231,44 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     }
                 }
 
-                let action = if relies_on_gas_sponsor_to_pay {
-                    // A block judges the totals `propertyConstraints` read in its advanced
-                    // structure validation, and other writes move them while a batch waits.
-                    // What it meters is no part of the recheck's estimate
-                    let result = state_transition.validate_advanced_structure_from_state(
-                        &next_block_info(platform.state.last_block_info()),
-                        platform.config.network,
-                        &action,
-                        signer.as_ref(),
-                        &mut StateTransitionExecutionContext::default_for_platform_version(
+                // As on the first check: what a block would refuse without a fee leaves the
+                // mempool, where it would hold its sender's nonce until it expires
+                let validates_state = state_transition.validates_full_state_on_check_tx()
+                    || relies_on_gas_sponsor_to_pay;
+                let action = if validates_state {
+                    let last_block_info = platform.state.last_block_info();
+                    let next_block_info = next_block_info(last_block_info);
+                    // A sponsored batch is judged at the next block's height, as on the first
+                    // check: judged at the last block's, a reveal exactly old enough for the
+                    // next block would leave the mempool although that block accepts it
+                    let block_info = if relies_on_gas_sponsor_to_pay {
+                        &next_block_info
+                    } else {
+                        last_block_info
+                    };
+                    if relies_on_gas_sponsor_to_pay {
+                        // A block judges the totals `propertyConstraints` read in its advanced
+                        // structure validation, and other writes move them while a batch waits.
+                        // What it meters is no part of the recheck's estimate
+                        let result = state_transition.validate_advanced_structure_from_state(
+                            block_info,
+                            platform.config.network,
+                            &action,
+                            signer.as_ref(),
+                            &mut StateTransitionExecutionContext::default_for_platform_version(
+                                platform_version,
+                            )?,
                             platform_version,
-                        )?,
-                        platform_version,
-                    )?;
-                    if !result.is_valid() {
-                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        )?;
+                        if !result.is_valid() {
+                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        }
                     }
-                    // At the next block's height, as on the first check: judged at the last
-                    // block's, a reveal exactly old enough for the next block would leave the
-                    // mempool although that block accepts it
                     let result = state_transition.validate_state(
                         Some(action),
                         platform,
                         ValidationMode::RecheckTx,
-                        &next_block_info(platform.state.last_block_info()),
+                        block_info,
                         &mut state_transition_execution_context,
                         None,
                     )?;
@@ -1280,7 +1293,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
 
                 // As on the first check, for a batch whose state was not validated
-                let reservation = if relies_on_gas_sponsor_to_pay {
+                let reservation = if validates_state {
                     CheckTxReservation::default()
                 } else {
                     reserve_unvalidated_state_work(&action, platform, platform_version)?

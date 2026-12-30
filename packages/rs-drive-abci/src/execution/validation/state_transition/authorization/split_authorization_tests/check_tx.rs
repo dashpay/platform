@@ -22,6 +22,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::address_funds::AddressFundsFeeStrategyStep::{DeductFromInput, ReduceOutput};
 use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
@@ -83,12 +84,21 @@ pub(super) fn estimate(
 }
 
 async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition, Identifier, u32) {
-    let owner = sender(p, 45, dash_to_credits!(1.0));
     let recipient = sender(p, 60, dash_to_credits!(1.0));
+    transfers_to(p, recipient.identity.id()).await
+}
+
+/// A transfer to `recipient_id` in the legacy and in the split form, its sender's id and the id
+/// of the key that signed it
+async fn transfers_to(
+    p: &mut Platform,
+    recipient_id: Identifier,
+) -> (RawStateTransition, RawStateTransition, Identifier, u32) {
+    let owner = sender(p, 45, dash_to_credits!(1.0));
     let key = &owner.transfer_key;
     let st = transfer(
         owner.identity.id(),
-        recipient.identity.id(),
+        recipient_id,
         1_000_000,
         1,
         key.id(),
@@ -264,6 +274,33 @@ async fn should_recheck_an_ordinary_signing_key_after_disabling_it() {
         let result = check(&p, &raw, Recheck, VERSION);
         assert_eq!(result.code, 20006);
         unpaid(result);
+    }
+}
+
+/// Either form of a transfer is refused while its recipient does not exist, at both levels, and
+/// the refusal is not remembered: the same pair is admitted once the recipient does.
+#[tokio::test]
+async fn should_refuse_either_form_of_a_transfer_until_its_recipient_exists() {
+    // The setup is seeded, so another platform tells the id the recipient will have
+    let recipient_id = sender(&mut platform(), 60, dash_to_credits!(1.0))
+        .identity
+        .id();
+    let mut p = platform();
+    let (legacy, split, ..) = transfers_to(&mut p, recipient_id).await;
+    let missing = ConsensusError::from(IdentityNotFoundError::new(recipient_id)).code();
+    for raw in [&legacy, &split] {
+        for level in [FirstTimeCheck, Recheck] {
+            let result = check(&p, raw, level, VERSION);
+            assert_eq!(result.code, missing);
+            unpaid(result);
+        }
+    }
+    let recipient = sender(&mut p, 60, dash_to_credits!(1.0));
+    assert_eq!(recipient.identity.id(), recipient_id);
+    for raw in [&legacy, &split] {
+        for level in [FirstTimeCheck, Recheck] {
+            assert_eq!(check(&p, raw, level, VERSION).code, 0);
+        }
     }
 }
 

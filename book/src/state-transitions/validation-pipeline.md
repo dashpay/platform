@@ -17,10 +17,15 @@ signature verification (on the first check, also the proofs of possession of the
 identity update adds), basic structure, and balance checks. The goal is to filter out
 obvious garbage cheaply, without doing expensive state lookups.
 
-A `MasternodeVote` is the exception. A block refuses a failed vote without charging anyone,
-and the proposer drops it from the block without a trace, so check_tx runs the vote's advanced
-structure and state validation as well. A vote that a block would refuse, such as a Lock vote
-on a contest without locking, is refused when it is broadcast, with its error.
+A `MasternodeVote` and an `IdentityCreditTransfer` are the exceptions. A block refuses either
+without charging anyone when its state validation fails, and the proposer drops it from the block
+without a trace, so check_tx runs that state validation as well (`validates_full_state_on_check_tx`),
+on the first check and on every recheck. For a vote the first check also runs the advanced
+structure validation that reads state. A vote that a block would refuse, such as a Lock vote on a
+contest without locking, is refused when it is broadcast, with its error. So is a transfer to an
+identity that does not exist, with `IdentityNotFoundError`, and the sender's nonce stays free. As
+check_tx reads committed state only, a transfer to an identity whose creation still waits in the
+mempool is refused too, until a block holds that identity.
 
 A transition that adds keys to an identity (an identity update, and an identity create in each
 of its forms) has the contract bounds of those keys judged in check_tx too, with the validation
