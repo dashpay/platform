@@ -95,7 +95,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * `dashpay_contact_profiles` table (mirror of the Rust
  * `contact_profiles` map — persister-projected with tombstone deletes,
  * restored at load) and the `dashpay_payments` table (mirror of the Rust
- * `dashpay_payments` map — pull-persisted via `refreshDashPayPayments`,
+ * `dashpay_payments` map, written by Rust,
  * restored at load).
  *
  * Version 4 (wallet-scoped platform addresses): rebuilds

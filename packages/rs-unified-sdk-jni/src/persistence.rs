@@ -52,6 +52,7 @@ use crate::chain_fork::{
     FOLLOW_CHAIN_FORK_DESCRIPTOR, LOAD_CHAIN_FORK_ROWS_DESCRIPTOR,
     WALLET_CHANGESET_INSTANT_LOCKS_DESCRIPTOR,
 };
+use crate::dashpay_payments::{tramp_persist_dashpay_payments, PERSIST_DASHPAY_PAYMENT_DESCRIPTOR};
 use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
@@ -193,12 +194,9 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
         // pre-restore contact payments) rather than misreporting.
         on_list_wallet_core_txids_fn: None,
         on_list_wallet_core_txids_free_fn: None,
-        // Android derives contact attribution from transaction history on
-        // reads and doesn't consume `PaymentEntry` rows, so there is
-        // nothing to land these in. `None` keeps the Rust-side payment
-        // recording in-memory-only on Android — same behaviour as before
-        // the slot existed.
-        on_persist_dashpay_payments_fn: None,
+        // Taken out again for a bridge that inherits the no-op (see
+        // `restrict_payment_writer`).
+        on_persist_dashpay_payments_fn: Some(tramp_persist_dashpay_payments),
         release_fn: Some(release_persistence_ctx),
     }
 }
@@ -481,6 +479,25 @@ fn gate_account_writers(vtable: &mut PersistenceCallbacks, registrations: bool, 
     }
     if !pools {
         vtable.on_persist_account_address_pools_fn = None;
+    }
+}
+
+/// Leave the payments slot of `vtable` unwired when the concrete `bridge`
+/// inherits `NativePersistenceBridge`'s no-op for it. `FFIPersister` derives
+/// `DASHPAY_PAYMENTS` from the slot, and an inherited no-op would acknowledge
+/// a verdict on a sent payment it never stored.
+pub(crate) fn restrict_payment_writer(
+    env: &mut JNIEnv,
+    bridge: &JObject,
+    vtable: &mut PersistenceCallbacks,
+) {
+    if !bridge_overrides(
+        env,
+        bridge,
+        "onPersistDashpayPayment",
+        PERSIST_DASHPAY_PAYMENT_DESCRIPTOR,
+    ) {
+        vtable.on_persist_dashpay_payments_fn = None;
     }
 }
 
@@ -868,7 +885,10 @@ fn bytes<'l>(
 }
 
 /// Copy a NUL-terminated C string into a JVM `String`; null → "".
-fn cstr<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JString<'l>, jni::errors::Error> {
+pub(crate) fn cstr<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const c_char,
+) -> Result<JString<'l>, jni::errors::Error> {
     if ptr.is_null() {
         return env.new_string("");
     }
@@ -878,7 +898,10 @@ fn cstr<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JString<'l>, jni::er
 }
 
 /// Copy a NUL-terminated C string into an optional JVM `String`; null → JVM null.
-fn cstr_opt<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JObject<'l>, jni::errors::Error> {
+pub(crate) fn cstr_opt<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const c_char,
+) -> Result<JObject<'l>, jni::errors::Error> {
     if ptr.is_null() {
         return Ok(JObject::null());
     }
@@ -6598,6 +6621,10 @@ pub(crate) fn read_bytes_field_vec(
 /// [`nativeVerifyPersistenceBridgeDescriptors`] resolves the whole table up
 /// front instead; keep this table in sync with the `call_method` sites.
 const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
+    (
+        "onPersistDashpayPayment",
+        PERSIST_DASHPAY_PAYMENT_DESCRIPTOR,
+    ),
     ("onLoadChainForkRows", LOAD_CHAIN_FORK_ROWS_DESCRIPTOR),
     ("onFollowChainFork", FOLLOW_CHAIN_FORK_DESCRIPTOR),
     (

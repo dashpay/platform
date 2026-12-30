@@ -58,6 +58,7 @@ import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PrivateContactRequestsPositionEntity
 import org.dashfoundation.dashsdk.persistence.entities.PrivateShieldedAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedNoteEntity
@@ -206,6 +207,7 @@ class PlatformWalletPersistenceHandler(
             CAPABILITY_TRACKED_ASSET_LOCKS or
             CAPABILITY_TRACKED_MASTERNODES or
             CAPABILITY_CORE_SWEEP_REMOVAL or
+            NativePersistenceBridge.CAPABILITY_DASHPAY_PAYMENTS or
             CAPABILITY_ASSET_LOCK_OPERATION_IDS or
             CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS or
             CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE or
@@ -3780,6 +3782,51 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
+    /**
+     * Port of Swift `persistDashpayPayments`. A row that did not change is left
+     * alone: a refresh hands over the whole history, and a rewrite would fire
+     * every observer of an open payment list.
+     *
+     * Payments hang on their identity. One whose owner this store lacks fails
+     * the round: a sent payment and its memo are nowhere on the chain.
+     */
+    @Suppress("LongParameterList")
+    override fun onPersistDashpayPayment(
+        walletId: ByteArray,
+        ownerId: ByteArray,
+        counterpartyId: ByteArray,
+        amountDuffs: Long,
+        direction: Int,
+        status: Int,
+        txid: String,
+        memo: String?,
+    ): Int = guarded {
+        stage(walletId) { db ->
+            val owner = checkNotNull(db.identityDao().getByIdentityId(ownerId)) {
+                "the owner of a DashPay payment is not stored"
+            }
+            val existing = db.dashpayDao().getPayment(owner.networkRaw, ownerId, txid)
+            val payment = DashpayPaymentEntity(
+                networkRaw = owner.networkRaw,
+                ownerIdentityId = ownerId,
+                counterpartyIdentityId = counterpartyId,
+                amountDuffs = amountDuffs,
+                directionRaw = direction,
+                statusRaw = status,
+                txid = txid,
+                memo = memo,
+                createdAt = existing?.createdAt ?: now(),
+                lastUpdated = now(),
+            )
+            val unchanged = existing != null &&
+                existing.counterpartyIdentityId.contentEquals(counterpartyId) &&
+                existing.amountDuffs == amountDuffs && existing.directionRaw == direction &&
+                existing.statusRaw == status && existing.memo == memo
+            if (!unchanged) db.dashpayDao().upsertPayments(listOf(payment))
+        }
+        0
+    }
+
     override fun onPersistIdentityRemoval(walletId: ByteArray, identityId: ByteArray): Int = guarded {
         val identityBase58 = identityId.toBase58String()
         stage(walletId) { db ->
@@ -5611,9 +5658,7 @@ class PlatformWalletPersistenceHandler(
                 .toTypedArray()
             // Payment history — restores the Rust `dashpay_payments` map
             // so Sent entries (and their memos) survive relaunch; the
-            // reconcile sweep can only re-derive Received entries. Rows
-            // reach Room solely via `refreshDashPayPayments` (the sweep
-            // reconciles in-memory without persisting).
+            // reconcile sweep can only re-derive Received entries.
             val paymentRows = database.dashpayDao()
                 .getPaymentsByOwner(idRow.identityId)
                 // Wrong-length counterparty ids and empty txids are dropped

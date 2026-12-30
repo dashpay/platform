@@ -246,7 +246,7 @@ class PlatformWalletPersistenceHandlerTest {
         // The private contact request scan state is bit 15 (0x8000); the
         // asset-lock sidecars are bits 13, 14, 18 and 19 (0x2000, 0x4000,
         // 0x40000, 0x80000); tracked masternodes are bit 10 (0x400).
-        assertEquals(0xcefbfL, handler.persistenceCapabilitiesBits())
+        assertEquals(0xcffbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
@@ -8001,8 +8001,7 @@ class PlatformWalletPersistenceHandlerTest {
         val contactId = ByteArray(32) { 27 }
         seedIdentity(ownerId)
         persistContactProfile(ownerId, contactId)
-        // Payments are pull-persisted (refreshDashPayPayments → DAO); the
-        // load path reads whatever rows the refresh landed.
+        // The load path reads whatever payment rows are stored.
         db.dashpayDao().upsertPayments(
             listOf(
                 org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity(

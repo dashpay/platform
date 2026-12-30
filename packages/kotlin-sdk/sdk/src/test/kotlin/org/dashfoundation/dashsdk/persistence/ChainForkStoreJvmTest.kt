@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.persistence
 
 import org.dashfoundation.dashsdk.ffi.ChainForkRowsData
+import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 
 /**
  * [ChainForkStoreTest] on the JVM. The plan of a fork is made by a stand-in, so
@@ -82,4 +83,14 @@ private object StandInForkHost : ForkHost {
         walletId: ByteArray,
         txids: List<ByteArray>,
     ): Int = handler.onWalletChangesetInstantLocks(walletId, txids.packed(), txids.size)
+
+    override fun sendPayment(
+        handler: PlatformWalletPersistenceHandler,
+        walletId: ByteArray,
+        payment: DashpayPaymentEntity,
+    ): Int = with(payment) {
+        handler.onPersistDashpayPayment(
+            walletId, ownerIdentityId, counterpartyIdentityId, amountDuffs, directionRaw, statusRaw, txid, memo,
+        )
+    }
 }

@@ -30,6 +30,7 @@ mod contract_update;
 mod credits;
 mod dashpay;
 mod dashpay_payment_address;
+mod dashpay_payments;
 mod decision_proposals;
 mod destinations;
 mod dpns_contests;

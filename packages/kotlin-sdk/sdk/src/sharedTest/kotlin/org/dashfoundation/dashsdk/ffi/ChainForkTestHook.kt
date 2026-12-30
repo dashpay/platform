@@ -32,4 +32,18 @@ internal object ChainForkTestHook {
         walletId: ByteArray,
         txids: ByteArray,
     ): Int
+
+    /** Call the slot of DashPay payments with one payment inside the round the caller opened. */
+    @Suppress("LongParameterList")
+    external fun nativeSendDashPayPayment(
+        bridge: NativePersistenceBridge,
+        walletId: ByteArray,
+        ownerId: ByteArray,
+        counterpartyId: ByteArray,
+        amountDuffs: Long,
+        direction: Int,
+        status: Int,
+        txid: String,
+        memo: String?,
+    ): Int
 }

@@ -1,25 +1,25 @@
 //! Test-only entry points: have a Kotlin `NativePersistenceBridge` follow a chain fork, and take
-//! InstantSend locks, through the callback tables a wallet manager gets.
+//! InstantSend locks and DashPay payments, through the callback tables a wallet manager gets.
 //!
 //! A fork otherwise needs a synced wallet whose chain is replaced. Compiled only with the
 //! `test-hooks` feature and declared only in the SDK's test sources (`ChainForkTestHook`).
 
 use crate::chain_fork::{outpoints, txids};
 use crate::persistence::KotlinPersistenceCtx;
-use crate::support::{guard, throw_sdk_exception};
+use crate::support::{guard, read_jcstring, throw_sdk_exception};
 use crate::wallet_manager::{bridge_persistence, BridgePersistence};
-use jni::objects::{JByteArray, JClass, JObject};
-use jni::sys::{jbyteArray, jint};
+use jni::objects::{JByteArray, JClass, JObject, JString};
+use jni::sys::{jbyteArray, jint, jlong};
 use jni::JNIEnv;
-use platform_wallet_ffi::platform_wallet_test_host_chain_fork;
 use platform_wallet_ffi::types::{platform_wallet_identifier_array_free, IdentifierArray};
+use platform_wallet_ffi::{platform_wallet_test_host_chain_fork, DashpayPaymentPersistEntryFFI};
 use std::ptr;
 
-fn wallet_id(env: &JNIEnv, id: &JByteArray) -> Result<[u8; 32], String> {
+fn id32(env: &JNIEnv, id: &JByteArray) -> Result<[u8; 32], String> {
     env.convert_byte_array(id)
         .map_err(|error| error.to_string())?
         .try_into()
-        .map_err(|_| "walletId must be 32 bytes".to_string())
+        .map_err(|_| "an id must be 32 bytes".to_string())
 }
 
 /// Follow a fork as `platform_wallet_test_host_chain_fork` describes. The lists are packed as in
@@ -44,7 +44,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ChainForkTestHook_nat
                     .map_err(|error| error.to_string())
             };
             Ok::<_, String>((
-                wallet_id(env, &wallet)?,
+                id32(env, &wallet)?,
                 txids("removed", &read(&removed)?)?,
                 txids("unconfirmed", &read(&unconfirmed)?)?,
                 outpoints(&read(&restored)?)?,
@@ -121,7 +121,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ChainForkTestHook_nat
             let locked = env
                 .convert_byte_array(&locked)
                 .map_err(|error| error.to_string())?;
-            Ok::<_, String>((wallet_id(env, &wallet)?, txids("locked", &locked)?))
+            Ok::<_, String>((id32(env, &wallet)?, txids("locked", &locked)?))
         })();
         let (id, locked) = match locks {
             Ok(locks) => locks,
@@ -146,6 +146,74 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ChainForkTestHook_nat
         drop(unsafe { Box::<KotlinPersistenceCtx>::from_raw(context) });
         code.unwrap_or_else(|| {
             throw_sdk_exception(env, 99, "the bridge takes no InstantSend locks");
+            1
+        })
+    })
+}
+
+/// Call the payments slot with one payment, inside whatever round the caller opened, and return its
+/// code. Throws for a bridge the slot is not wired for.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ChainForkTestHook_nativeSendDashPayPayment(
+    mut env: JNIEnv,
+    _class: JClass,
+    bridge: JObject,
+    wallet: JByteArray,
+    owner: JByteArray,
+    counterparty: JByteArray,
+    amount_duffs: jlong,
+    direction: jint,
+    status: jint,
+    txid: JString,
+    memo: JString,
+) -> jint {
+    guard(&mut env, 1, |env| {
+        let payment = (|| {
+            let memo = if memo.is_null() {
+                None
+            } else {
+                Some(read_jcstring(env, &memo).map_err(|error| error.to_string())?)
+            };
+            Ok::<_, String>((
+                id32(env, &wallet)?,
+                id32(env, &owner)?,
+                id32(env, &counterparty)?,
+                read_jcstring(env, &txid).map_err(|error| error.to_string())?,
+                memo,
+            ))
+        })();
+        let (id, owner_identity_id, counterparty_id, txid, memo) = match payment {
+            Ok(payment) => payment,
+            Err(error) => {
+                throw_sdk_exception(env, 99, &error);
+                return 1;
+            }
+        };
+        let Some(BridgePersistence {
+            context, callbacks, ..
+        }) = bridge_persistence(env, &bridge)
+        else {
+            return 1;
+        };
+        let entry = DashpayPaymentPersistEntryFFI {
+            owner_identity_id,
+            counterparty_id,
+            amount_duffs: amount_duffs as u64,
+            direction_raw: direction as u8,
+            status_raw: status as u8,
+            txid: txid.as_ptr(),
+            memo: memo.as_ref().map_or(ptr::null(), |memo| memo.as_ptr()),
+        };
+        let code = callbacks
+            .on_persist_dashpay_payments_fn
+            // SAFETY: the context is the live one of this bridge, and the entry's strings outlive
+            // the call.
+            .map(|slot| unsafe { slot(context.cast(), id.as_ptr(), &entry, 1) });
+        // SAFETY: boxed by `bridge_persistence` and handed to no manager.
+        drop(unsafe { Box::<KotlinPersistenceCtx>::from_raw(context) });
+        code.unwrap_or_else(|| {
+            throw_sdk_exception(env, 99, "the bridge takes no payments");
             1
         })
     })

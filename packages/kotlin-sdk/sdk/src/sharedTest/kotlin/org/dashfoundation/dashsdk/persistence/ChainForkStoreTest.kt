@@ -4,6 +4,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
+import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
@@ -21,6 +23,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -599,6 +602,57 @@ abstract class ChainForkStoreTest {
             .associate { it.txid.take(2) to it.statusRaw }
         assertEquals(mapOf("02" to 0, "03" to 2, "04" to 1, "05" to 1, "7f" to 0), statuses(0x31))
         assertEquals(mapOf("02" to 1), statuses(0x32))
+    }
+
+    /** Rust stores a payment when it records or changes one, and the whole history again for a refresh. */
+    @Test
+    fun shouldStoreThePaymentsRustHandsOver() {
+        seed {
+            wallet(a, above)
+            identity(0x31, a)
+        }
+        fun send(status: Int, memo: String?, owner: Int = 0x31, keep: Boolean = true): Int {
+            assertEquals(0, handler.onChangesetBegin(a))
+            val payment = DashpayPaymentEntity(1, txid(owner), txid(0xCC), 5, 0, status, txid(2).toHex(), memo)
+            assertEquals(0, host.sendPayment(handler, a, payment))
+            return handler.onChangesetEnd(a, keep)
+        }
+        fun stored() = runBlocking { db.dashpayDao().getPaymentsByOwner(txid(0x31)) }
+
+        assertEquals(0, send(status = 0, memo = "for pizza", keep = false))
+        assertTrue("a round that fails stores nothing", stored().isEmpty())
+        assertEquals(0, send(status = 0, memo = "for pizza"))
+        val first = stored().single()
+        assertEquals(listOf(5L, 0, 0, "for pizza"), with(first) { listOf(amountDuffs, directionRaw, statusRaw, memo) })
+        assertArrayEquals(txid(0xCC), first.counterpartyIdentityId)
+
+        Thread.sleep(5)
+        assertEquals(0, send(status = 0, memo = "for pizza"))
+        assertEquals("one that did not change is left alone", first.lastUpdated, stored().single().lastUpdated)
+        assertEquals(0, send(status = 1, memo = null))
+        val changed = stored().single()
+        assertEquals(listOf(1, null, first.createdAt), listOf(changed.statusRaw, changed.memo, changed.createdAt))
+
+        assertEquals("a payment without its owner must not be dropped", 1, send(status = 0, memo = null, owner = 0x33))
+        // A fork takes the confirmation back.
+        follow(a, removed = listOf(2))
+        assertEquals(0, stored().single().statusRaw)
+    }
+
+    /** Rust hands its verdicts on sent payments only to a store that keeps them. */
+    @Test
+    fun shouldAttestPaymentsOnlyForABridgeThatStoresThem() {
+        assumeTrue("needs the native library", host === NativeForkHost)
+        val bit = NativePersistenceBridge.CAPABILITY_DASHPAY_PAYMENTS
+        fun attests(bridge: NativePersistenceBridge) =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+        assertTrue(attests(handler))
+        assertFalse(
+            attests(object : NativePersistenceBridge() {
+                override fun persistenceCapabilitiesVersion(): Int = 1
+                override fun persistenceCapabilitiesBits(): Long = bit
+            }),
+        )
     }
 
     @Test

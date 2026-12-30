@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.persistence
 
 import org.dashfoundation.dashsdk.ffi.ChainForkTestHook
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 
 /** Rust's side of the store in [ChainForkStoreTest]. */
 internal interface ForkHost {
@@ -22,6 +23,9 @@ internal interface ForkHost {
 
     /** Send a round's InstantSend locks, inside the open round. */
     fun sendLocks(handler: PlatformWalletPersistenceHandler, walletId: ByteArray, txids: List<ByteArray>): Int
+
+    /** Send one DashPay payment, inside the open round. */
+    fun sendPayment(handler: PlatformWalletPersistenceHandler, walletId: ByteArray, payment: DashpayPaymentEntity): Int
 }
 
 /** Rust itself, through the callback tables a wallet manager gets. */
@@ -51,6 +55,16 @@ internal object NativeForkHost : ForkHost {
         walletId: ByteArray,
         txids: List<ByteArray>,
     ): Int = ChainForkTestHook.nativeSendInstantLocks(handler, walletId, txids.packed())
+
+    override fun sendPayment(
+        handler: PlatformWalletPersistenceHandler,
+        walletId: ByteArray,
+        payment: DashpayPaymentEntity,
+    ): Int = with(payment) {
+        ChainForkTestHook.nativeSendDashPayPayment(
+            handler, walletId, ownerIdentityId, counterpartyIdentityId, amountDuffs, directionRaw, statusRaw, txid, memo,
+        )
+    }
 }
 
 internal fun List<ByteArray>.packed(): ByteArray = fold(ByteArray(0)) { all, item -> all + item }

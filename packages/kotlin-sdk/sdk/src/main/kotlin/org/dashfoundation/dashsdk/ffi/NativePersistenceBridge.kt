@@ -109,6 +109,14 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_CORE_SWEEP_REMOVAL: Long = 0x800
 
         /**
+         * `PersistenceCapabilities::DASHPAY_PAYMENTS` (bit 12, `0x1000`): the
+         * store keeps the payments [onPersistDashpayPayment] hands it, in the
+         * round that carries them. The one Kotlin home of this bit, aliased by
+         * the public diagnostic mirror.
+         */
+        const val CAPABILITY_DASHPAY_PAYMENTS: Long = 1L shl 12
+
+        /**
          * `PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS` (bit 13,
          * `0x2000`): a tracked asset lock's operation id survives store and
          * load, on the terminal row too, and missing or malformed data fails
@@ -584,6 +592,31 @@ abstract class NativePersistenceBridge {
      * Wired only for a bridge that overrides it. Descriptor: `([B[BI)I`.
      */
     open fun onWalletChangesetInstantLocks(walletId: ByteArray, txids: ByteArray, count: Int): Int = 0
+
+    /**
+     * `on_persist_dashpay_payments_fn`: one DashPay payment of the wallet's
+     * identity [ownerId], as Rust records it. Keyed by [txid], the display hex,
+     * and written again when it changes. Fired after the identities of the
+     * round, so the owner's row is there. [direction] is 0 for sent and 1 for
+     * received, [status] 0 for pending, 1 for confirmed and 2 for failed.
+     *
+     * Wired only for a bridge that overrides it, and Rust hands the verdicts on
+     * sent payments only to a store that also declares
+     * [CAPABILITY_DASHPAY_PAYMENTS].
+     *
+     * Descriptor: `([B[B[BJIILjava/lang/String;Ljava/lang/String;)I`.
+     */
+    @Suppress("LongParameterList")
+    open fun onPersistDashpayPayment(
+        walletId: ByteArray,
+        ownerId: ByteArray,
+        counterpartyId: ByteArray,
+        amountDuffs: Long,
+        direction: Int,
+        status: Int,
+        txid: String,
+        memo: String?,
+    ): Int = 0
 
     /**
      * First half of `on_persist_chain_truncation_fn`: read the rows Rust plans
