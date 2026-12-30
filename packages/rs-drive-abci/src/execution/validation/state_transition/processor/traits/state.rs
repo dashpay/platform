@@ -47,9 +47,10 @@ pub(crate) trait StateTransitionStateValidation: StateTransitionActionTransforme
         true
     }
 
-    /// Validates full state on check tx, this is only the case for masternode voting.
-    /// This is because masternodes do not pay for the voting, so we need to make sure they can
-    /// actually vote
+    /// Whether check tx runs the transition's own state validation, on the first check and on
+    /// every recheck. It does for a transition a block refuses without a fee when that
+    /// validation fails: a masternode vote and an identity credit transfer. Mempool admission
+    /// only, block execution never reads this.
     fn validates_full_state_on_check_tx(&self) -> bool {
         false
     }
@@ -355,11 +356,14 @@ impl StateTransitionStateValidation for StateTransition {
         }
     }
 
-    /// A block refuses a masternode vote that fails state validation without charging anyone,
-    /// and a proposer drops it silently, so only check_tx can tell the voter why.
+    /// A block refuses a masternode vote or an identity credit transfer that fails state
+    /// validation without charging anyone, and a proposer drops it silently, so only check_tx
+    /// can tell the sender why. Admitted, it would also hold the sender's nonce in every other
+    /// mempool until it expires there.
     fn validates_full_state_on_check_tx(&self) -> bool {
         match self {
             StateTransition::MasternodeVote(st) => st.validates_full_state_on_check_tx(),
+            StateTransition::IdentityCreditTransfer(st) => st.validates_full_state_on_check_tx(),
             _ => false,
         }
     }
