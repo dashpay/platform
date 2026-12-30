@@ -215,6 +215,7 @@ export interface Spec extends TurboModule {
     senderIdentityId: string,
     uri: string,
     intent: string,
+    shieldedAddress: string | null,
   ): Promise<NativeContactRequestResult>;
   showContactCode(
     managerId: string,
@@ -285,12 +286,14 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
+    shieldedAddress: string | null,
   ): Promise<NativeAcceptedContactRequest>;
   acceptPublicContactRequest(
     managerId: string,
     walletId: string,
     ourIdentityId: string,
     senderIdentityId: string,
+    shieldedAddress: string | null,
   ): Promise<NativeAcceptedContactRequest>;
   privateContactReadiness(
     managerId: string,

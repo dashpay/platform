@@ -30,6 +30,7 @@ import { useAcceptQuestion } from './AcceptQuestion';
 import { AcceptRequest } from './AcceptRequest';
 import { olderAcceptNote } from './contactRequestNotices';
 import { contactRequests } from './contactRequests';
+import { useShieldedAddressChoice } from './useShieldedAddressChoice';
 
 export function ContactRequestScreen({ params }: ScreenProps) {
   const { managerId, walletId, identityId } = useSession();
@@ -119,6 +120,7 @@ function IncomingRequestActions({
 }) {
   const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
   const accept = useAcceptQuestion('acceptPrivateContactRequest-question');
+  const address = useShieldedAddressChoice('acceptPrivateContactRequest');
   return (
     <>
       <AcceptRequest pair={pair} />
@@ -136,6 +138,7 @@ function IncomingRequestActions({
               identityId,
               contactId,
               requiredNumberArg(account),
+              address.arg,
             ),
           );
         }}
@@ -146,6 +149,7 @@ function IncomingRequestActions({
           value={account}
           onChangeText={setAccount}
         />
+        {address.field}
       </Action>
       {accept.question}
 

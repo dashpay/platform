@@ -98,8 +98,9 @@ its contact ([Show what an identity received](shielded-payments.md#show-what-an-
 The Rust wallet adds the address by itself, also in the first request of an identity that was
 just registered or found. It leaves the field out only for a wallet with no shielded side, for
 an identity the wallet's recovery phrase does not prove to be its own, and on a network whose
-contract does not have the field. If it cannot make an address the request should carry, it
-refuses the request and sends nothing.
+contract does not have the field, or where the user
+[asks for a request without one](#a-request-without-a-shielded-address-on-purpose). If it
+cannot make an address the request should carry, it refuses the request and sends nothing.
 
 ### Requests nobody else can see
 
@@ -189,11 +190,29 @@ the call sent nothing because it found an earlier request.
 | Identity not proved | The wallet's seed derives none of the identity's master keys at the index the wallet holds it at. Finding the identity again helps where that index is wrong | Yes |
 | Identity changed | The identity moved to another index in the wallet while the address was derived. A request sent again carries the address | Yes |
 | No shielded account | The identity's index is past the ones that have a shielded account | Yes |
+| Not wanted | The caller [asked for none](#a-request-without-a-shielded-address-on-purpose) | No |
 
 Rust decides the last column and gives it with the reason (`is_expected`, `isExpected`): do not
 derive it from the reason. The reason names no identity, key or account.
 
 A request through a key exchange always carries the address. It is refused where there is none.
+
+#### A request without a shielded address on purpose
+
+A user who does not want a contact to pay them at a shielded address can say so for each request.
+The older sends and the accepts with an older reply take the choice: `ShieldedAddressChoice` in
+Rust, Swift and Kotlin (`Give` or `LeaveOut`) and `shieldedAddress` in React Native (`give` or
+`leaveOut`). The default gives one. The example apps show it as **Don't allow shielded payments**.
+
+- It is for that request alone. The wallet does not keep it: the next request, also one sent
+  again, gives an address unless the caller says otherwise.
+- It takes nothing back from a contact who read an address before, or who reads the one on the
+  user's profile: whoever has an address can pay it.
+- With `again` it replaces an earlier public request that gave an address. Without the choice
+  such a repeat is refused, as it would take the address away by accident.
+- A request through a key exchange has no such choice: the address is how the contact pays. An app
+  that learns only after the tap that the contact is reached that way says so and sends nothing.
+- The automatic answer to a request from a contact code gives an address.
 
 Both SDKs keep contacts, their keys and the address indexes in the wallet's store and do
 the encryption in Rust. In Rust the calls are on the `platform-wallet` crate's identity

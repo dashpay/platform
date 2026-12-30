@@ -787,12 +787,12 @@ class FfiSmokeTest {
             assertThrows(DashSDKException::class.java) {
                 DashpayNative.sendPrivateContactRequest(
                     0L, ByteArray(32), 0L, 0, ByteArray(32), ByteArray(32),
-                    0, null, null, 0L,
+                    0, false, null, null, 0L,
                 )
             }
             assertThrows(DashSDKException::class.java) {
                 DashpayNative.acceptPrivateContactRequest(
-                    0L, ByteArray(32), 0L, 0, 0L, 0L,
+                    0L, ByteArray(32), 0L, 0, 0L, false, 0L,
                 )
             }
         }
@@ -802,7 +802,7 @@ class FfiSmokeTest {
         }
         assertThrows(DashSDKException::class.java) {
             DashpayNative.acceptContactRequestReplyingInKind(
-                0L, ByteArray(32), 0L, 0, 0L, 0L,
+                0L, ByteArray(32), 0L, 0, 0L, false, 0L,
             )
         }
         // The private contact read is benign on a miss (null, as Swift's

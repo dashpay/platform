@@ -52,7 +52,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * (`PlatformWalletManager.mnemonicResolverHandle`), matching the Swift
      * wrapper's internally-pinned `MnemonicResolver`. [accountLabel]
      * (encrypted by the SDK) and [autoAcceptProof] are optional. [intent] is
-     * the user's to say. Returns the request the contact has, whether this
+     * the user's to say, and so is [shieldedAddress]: whether the request gives
+     * the contact a shielded address. Returns the request the contact has, whether this
      * call sent it, and why one it sent carries no shielded address — close it
      * (or `use {}`) when done.
      */
@@ -64,10 +65,12 @@ class Dashpay internal constructor(private val walletHandle: Long,
         coreSignerHandle: Long,
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): ContactRequestResult = gate.opReturningCompletedResult {
         val sent = mapNativeErrors {
             TokensNative.sendContactRequest(
                 walletHandle, senderIdentityId, recipientIdentityId, intent.ffiValue,
+                shieldedAddress.leavesOut,
                 accountLabel, autoAcceptProof, signerHandle, coreSignerHandle,
             )
         }
@@ -79,17 +82,19 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * reciprocal request via [signerHandle] and keying the reciprocal
      * send + external-account registration through [coreSignerHandle]
      * (the manager's `MnemonicResolverHandle`). Returns the newly-established
-     * contact, and why a reply this call sent carries no shielded address —
+     * contact, and why a reply this call sent carries no shielded address
+     * ([shieldedAddress] says whether it gives one):
      * close it (or `use {}`) when done.
      */
     suspend fun acceptContactRequest(
         request: ContactRequestRef,
         signerHandle: Long,
         coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): AcceptedContactRequest = gate.opReturningCompletedResult {
         val accepted = mapNativeErrors {
             TokensNative.acceptContactRequest(
-                walletHandle, request.value, signerHandle, coreSignerHandle,
+                walletHandle, request.value, shieldedAddress.leavesOut, signerHandle, coreSignerHandle,
             )
         }
         AcceptedContactRequest.of(accepted)
@@ -341,6 +346,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
         senderId: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): AcceptedContactRequest? = gate.opReturningCompletedResult {
         mapNativeErrors {
             val identityHandle = managedIdentityHandleOrZero(ourIdentityId)
@@ -352,7 +358,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 try {
                     AcceptedContactRequest.of(
                         TokensNative.acceptContactRequest(
-                            walletHandle, requestHandle, signerHandle, coreSignerHandle,
+                            walletHandle, requestHandle, shieldedAddress.leavesOut, signerHandle, coreSignerHandle,
                         ),
                     )
                 } finally {
@@ -1028,7 +1034,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Scan-to-send: parse an auto-accept QR [uri] and send the contact
      * request it describes from [senderIdentityId]. Blocking network
-     * call; runs on IO. [intent] and the result are as for
+     * call; runs on IO. [intent], [shieldedAddress] and the result are as for
      * [sendContactRequest]; a request already sent is returned as it was
      * sent, with or without the code's proof.
      * ← Swift `sendContactRequestFromQR`.
@@ -1039,10 +1045,12 @@ class Dashpay internal constructor(private val walletHandle: Long,
         intent: ContactRequestIntent,
         signerHandle: Long,
         coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): ContactRequestResult = gate.opReturningCompletedResult {
         val sent = mapNativeErrors {
             DashpayNative.sendContactRequestFromQr(
-                walletHandle, senderIdentityId, uri, intent.ffiValue, signerHandle, coreSignerHandle,
+                walletHandle, senderIdentityId, uri, intent.ffiValue,
+                shieldedAddress.leavesOut, signerHandle, coreSignerHandle,
             )
         }
         ContactRequestResult.of(sent)

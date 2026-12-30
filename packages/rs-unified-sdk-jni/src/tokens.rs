@@ -1352,6 +1352,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
     sender_identity_id: JByteArray,
     recipient_identity_id: JByteArray,
     intent: jint,
+    leave_out_shielded_address: jboolean,
     account_label: JString,
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
@@ -1397,6 +1398,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
                 sender.as_ptr(),
                 recipient.as_ptr(),
                 intent,
+                leave_out_shielded_address == JNI_TRUE,
                 opt_c_ptr(&label),
                 proof_ptr,
                 proof_len,
@@ -1428,6 +1430,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_acceptCo
     _class: JClass,
     wallet_handle: jlong,
     request_handle: jlong,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
     core_signer_handle: jlong,
 ) -> jlongArray {
@@ -1438,6 +1441,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_acceptCo
             platform_wallet_ffi::platform_wallet_accept_contact_request_with_signer(
                 wallet_handle as Handle,
                 request_handle as Handle,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_handle as *mut Handle,

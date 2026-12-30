@@ -16,6 +16,8 @@ struct AddViaQRSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var uri = ""
+    /// The request is to give the code's owner no shielded address.
+    @State private var noShieldedAddress = false
     @State private var isSending = false
     @State private var errorMessage: String?
     /// The code's owner while `errorMessage` is about an earlier request to them
@@ -57,6 +59,13 @@ struct AddViaQRSheet: View {
                             + "private one, which is paid for, you are asked before it is sent."
                     )
                 }
+                Section {
+                    Toggle("Don't allow shielded payments", isOn: $noShieldedAddress)
+                        .disabled(isSending)
+                        .accessibilityIdentifier("dashpay.qr.noShieldedAddress")
+                } footer: {
+                    Text(AddContactNotes.ofSwitch(noShieldedAddress: noShieldedAddress))
+                }
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.caption)
@@ -92,6 +101,9 @@ struct AddViaQRSheet: View {
             .navigationTitle("Add via QR")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: uri) { _, _ in forgetAnswer() }
+            .onChange(of: noShieldedAddress) { _, _ in
+                if errorMessage == ContactRequestRoute.alwaysGivesShieldedAddressMessage { forgetAnswer() }
+            }
             // A DashPay sync ends every few seconds: a hold ends without a tap
             .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
                 if !syncing { Task { await reloadHeldOwner() } }
@@ -270,6 +282,9 @@ struct AddViaQRSheet: View {
                 case .keyExchangeKeysMissing, .classicalKeysMissing:
                     errorMessage = route.note
                     return
+                case .keyExchange where !confirmedKeyExchange && noShieldedAddress:
+                    errorMessage = ContactRequestRoute.alwaysGivesShieldedAddressMessage
+                    return
                 case .keyExchange where !confirmedKeyExchange:
                     keyExchangeOwner = ScannedCodeOwner(username: username, identityId: ownerId)
                     return
@@ -285,6 +300,7 @@ struct AddViaQRSheet: View {
                         senderIdentityId: identity.identityId,
                         uri: code,
                         intent: .first,
+                        shieldedAddress: noShieldedAddress ? .leaveOut : .give,
                         signer: signer
                     )
                     if case .alreadySent = sent {

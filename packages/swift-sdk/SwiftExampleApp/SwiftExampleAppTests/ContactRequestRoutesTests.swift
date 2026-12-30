@@ -821,6 +821,20 @@ final class ContactRequestRoutesTests: XCTestCase {
         }
     }
 
+    /// Another request without an address takes away the one an earlier request gave.
+    func testShouldSayThatARepeatWithoutAShieldedAddressTakesTheEarlierOneAway() {
+        let older = ContactRequestActivity.Submission(kind: .request, way: .publicly, contactName: "bob")
+        func said(_ choice: ShieldedAddressChoice) -> String {
+            ContactRequestClosingNotice.alreadySent(
+                offeringAgain: older, isPrivatePair: false, shieldedAddress: choice).message
+        }
+        XCTAssertTrue(said(.give).hasSuffix("only the shielded address in it is new."), said(.give))
+        XCTAssertTrue(
+            said(.leaveOut).hasSuffix("and no shielded address, also where they had one."), said(.leaveOut))
+        XCTAssertNotEqual(
+            AddContactNotes.ofSwitch(noShieldedAddress: true), AddContactNotes.ofSwitch(noShieldedAddress: false))
+    }
+
     /// The request is sent, so the text only adds what the contact did not get. Where
     /// Rust says that this is so for every request, the sheet closes as before.
     func testShouldSayWhyASentRequestCarriesNoShieldedAddressOnlyWhereThatIsNews() {
@@ -832,6 +846,7 @@ final class ContactRequestRoutesTests: XCTestCase {
             (.identityNotProved, "this wallet could not confirm that the identity comes from its recovery phrase"),
             (.identityChanged, "the identity changed while the request was being made"),
             (.noShieldedAccount, "this identity has no shielded account"),
+            (.notWanted, "you chose not to give them one"),
         ]
         XCTAssertEqual(reasons.map(\.0), MissingShieldedAddress.Reason.allCases)
         for (reason, why) in reasons {

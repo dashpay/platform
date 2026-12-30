@@ -24,6 +24,22 @@ public enum ContactRequestIntent: Sendable, Equatable {
     }
 }
 
+/// Whether a contact request of DashPay's older types, a reply included, gives the
+/// contact a shielded address of the sender's to pay them at: the user's to say, for
+/// each request. It is about this request alone. The contact's wallet drops an address
+/// that an earlier request gave once it reads this one, but whoever kept that address can
+/// still pay it, as anybody can pay one that the sender's profile publishes. A request
+/// through a key exchange always gives one.
+public enum ShieldedAddressChoice: Sendable, Equatable {
+    /// Give one where the wallet can (`MissingShieldedAddress` says why it could not).
+    case give
+    /// The user does not want to be paid at one by this contact: leave it out.
+    case leaveOut
+
+    /// The C interface's `leave_out_shielded_address`.
+    var leavesOut: Bool { self == .leaveOut }
+}
+
 /// How a send of one of DashPay's older contact requests ended
 /// (`CONTACT_REQUEST_OUTCOME_*`), with the request the contact has.
 public enum ContactRequestOutcome: Sendable {
@@ -103,11 +119,15 @@ public struct MissingShieldedAddress: Sendable, Equatable {
         case identityChanged
         /// The identity's index is past the ones that have a shielded account.
         case noShieldedAccount
+        /// The user did not want the contact to get one
+        /// (`ShieldedAddressChoice.leaveOut`).
+        case notWanted
     }
 
     public let reason: Reason
-    /// Whether that is so for every request this wallet sends, on this network and
-    /// with this library, so that there is nothing to tell the user. Rust decides.
+    /// Whether there is nothing to tell the user, as that is so for every request this
+    /// wallet sends, on this network and with this library, or is what they asked for.
+    /// Rust decides.
     public let isExpected: Bool
 
     public init(reason: Reason, isExpected: Bool) {
@@ -126,6 +146,7 @@ public struct MissingShieldedAddress: Sendable, Equatable {
         case UInt8(MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED): reason = .identityNotProved
         case UInt8(MISSING_SHIELDED_ADDRESS_IDENTITY_CHANGED): reason = .identityChanged
         case UInt8(MISSING_SHIELDED_ADDRESS_NO_SHIELDED_ACCOUNT): reason = .noShieldedAccount
+        case UInt8(MISSING_SHIELDED_ADDRESS_NOT_WANTED): reason = .notWanted
         default:
             throw PlatformWalletError.deserialization(
                 "Unknown reason \(missing.reason) for a missing shielded address")

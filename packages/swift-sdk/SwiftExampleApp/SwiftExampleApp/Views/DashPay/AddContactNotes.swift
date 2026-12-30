@@ -56,6 +56,19 @@ struct AddContactNotes: Equatable {
             : "This request is public: anybody can see on chain which two identities it connects."
     }
 
+    /// What stands under **Don't allow shielded payments**. `isAlwaysGiven`: it is on for a
+    /// contact whose request always gives an address.
+    static func ofSwitch(noShieldedAddress: Bool, isAlwaysGiven: Bool = false) -> String {
+        if isAlwaysGiven {
+            return "A request to this contact always gives them a shielded address, as that is how they pay "
+                + "you. Turn this off to send it."
+        }
+        return noShieldedAddress
+            ? "This request gives them no shielded address. They can still pay one that they have from you, or "
+                + "that is on your profile."
+            : "This request gives them a shielded address of their own to pay you at privately."
+    }
+
     /// Whether the contact is known to have the request now, and was not before:
     /// what failed until then is over.
     func hasArrived(since old: AddContactNotes) -> Bool { arrived != nil && old.arrived == nil }

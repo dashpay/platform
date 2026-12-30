@@ -89,7 +89,9 @@ export const alreadySentMessage = (kind: ContactRequest['kind']): string =>
 export const OLDER_REQUEST_INTENT_NOTE =
   'first finds a request that this identity sent to them before, and sends and pays nothing then. ' +
   'again sends another one and pays for it each time: use it when a contact cannot pay you. It ' +
-  'carries the same Dash addresses as before; only the shielded address in it is new.';
+  'carries the same Dash addresses as before; only the shielded address in it is new. ' +
+  'shieldedAddress leaveOut sends one without a shielded address, for a contact who is not to pay ' +
+  'you at one; an earlier one that they have from you is then taken away.';
 
 const NO_ADDRESS_REASONS: Record<MissingShieldedAddressReason, string> = {
   networkDoesNotCarryIt: 'the network does not support it yet',
@@ -100,6 +102,7 @@ const NO_ADDRESS_REASONS: Record<MissingShieldedAddressReason, string> = {
     'this wallet could not confirm that the identity comes from its recovery phrase',
   identityChanged: 'the identity changed while the request was being made',
   noShieldedAccount: 'this identity has no shielded account',
+  notWanted: 'you chose not to give them one',
 };
 
 /**

@@ -30,6 +30,7 @@ import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
 import org.dashfoundation.dashsdk.tokens.ContactRequestResult
 import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
@@ -200,6 +201,7 @@ internal suspend fun sendFirstRequest(
             recipientIdentityId = submission.recipient,
             intent = olderIntent,
             accountLabel = submission.accountLabel,
+            shieldedAddress = submission.shieldedAddress,
         )
     }
     Way.PUBLIC -> sendOlderRequest(wallet, manager, identityId, submission.recipient, submission.way) {
@@ -210,6 +212,7 @@ internal suspend fun sendFirstRequest(
             signerHandle = manager.signerHandle,
             coreSignerHandle = manager.mnemonicResolverHandle,
             accountLabel = submission.accountLabel,
+            shieldedAddress = submission.shieldedAddress,
         )
     }
 }
@@ -350,7 +353,7 @@ internal fun KeyExchangeRequestOutcome.asEndFromCode(hasProof: () -> Boolean): C
 
 /**
  * Accepts the request [contactId] sent [identityId] the way [accept] says.
- * [readRoute] as for [sendOlderRequest].
+ * [shieldedAddress] is for a reply of one of the older types. [readRoute] as for [sendOlderRequest].
  */
 internal suspend fun replyToRequest(
     wallet: ManagedPlatformWallet,
@@ -358,6 +361,7 @@ internal suspend fun replyToRequest(
     identityId: ByteArray,
     contactId: ByteArray,
     accept: CollisionAccept,
+    shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     readRoute: suspend () -> ContactRequestRouteState.Read =
         { readContactRequestRoute(wallet, manager, identityId, contactId) },
 ): ContactRequestEnd = runContactRequest(
@@ -372,7 +376,7 @@ internal suspend fun replyToRequest(
         find = { requestToAccept(wallet, identityId, contactId) },
         repliesPrivately = { walletRepliesPrivately(wallet, identityId, contactId) },
         accept = { request, agreed ->
-            acceptContactRequest(wallet, manager, request, agreed, onCalling = called)
+            acceptContactRequest(wallet, manager, request, agreed, shieldedAddress, onCalling = called)
         },
     ).asContactRequestEnd()
 }

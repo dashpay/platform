@@ -32,6 +32,7 @@ final class ContactRequestOutcomeTests: XCTestCase {
             (4, .identityNotProved),
             (5, .identityChanged),
             (6, .noShieldedAccount),
+            (7, .notWanted),
         ]
         XCTAssertEqual(numbered.map(\.1), MissingShieldedAddress.Reason.allCases)
         for (number, reason) in numbered {
@@ -43,7 +44,13 @@ final class ContactRequestOutcomeTests: XCTestCase {
             }
         }
         XCTAssertThrowsError(
-            try MissingShieldedAddress(ffi: MissingShieldedAddressFFI(reason: 7, is_expected: false)))
+            try MissingShieldedAddress(ffi: MissingShieldedAddressFFI(reason: 8, is_expected: false)))
+    }
+
+    /// The C interface takes `true` for leaving it out, the opposite of the choice's first case.
+    func testShouldLeaveTheAddressOutOnlyWhereTheUserSaysSo() {
+        XCTAssertFalse(ShieldedAddressChoice.give.leavesOut)
+        XCTAssertTrue(ShieldedAddressChoice.leaveOut.leavesOut)
     }
 
     func testShouldGiveTheReasonOnlyWithARequestThisCallSent() throws {

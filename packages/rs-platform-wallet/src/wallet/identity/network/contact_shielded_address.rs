@@ -52,15 +52,17 @@ pub enum MissingShieldedAddress {
     IdentityChanged,
     /// The identity's index is past the ones that have a shielded account.
     NoShieldedAccount,
+    /// The user did not want the contact to get one ([`ShieldedAddressChoice::LeaveOut`]).
+    NotWanted,
 }
 
 impl MissingShieldedAddress {
-    /// Whether the reason is the network or the build, and so the same for every request this wallet
-    /// sends: there is nothing to tell the user then. The other reasons concern them, as their request
-    /// could have carried the address.
+    /// Whether there is nothing to tell the user: the reason is the network or the build, and so the
+    /// same for every request this wallet sends, or the user's own choice. The other reasons concern
+    /// them, as their request could have carried the address.
     pub const fn is_expected(self) -> bool {
         match self {
-            Self::NetworkDoesNotCarryIt | Self::BuiltWithoutShielded => true,
+            Self::NetworkDoesNotCarryIt | Self::BuiltWithoutShielded | Self::NotWanted => true,
             Self::ShieldedNotSetUp
             | Self::IdentityNotProved
             | Self::IdentityChanged

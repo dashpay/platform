@@ -361,6 +361,7 @@ extension MissingShieldedAddress {
         case .identityNotProved: "this wallet could not confirm that the identity comes from its recovery phrase"
         case .identityChanged: "the identity changed while the request was being made"
         case .noShieldedAccount: "this identity has no shielded account"
+        case .notWanted: "you chose not to give them one"
         }
         return "This contact did not get a shielded address to pay you at, because \(why)."
     }
@@ -386,18 +387,23 @@ struct ContactRequestClosingNotice: Equatable {
     /// next one goes so too: the wallet refuses a public one, which would show that
     /// the two are connected.
     static func alreadySent(
-        offeringAgain submission: ContactRequestActivity.Submission, isPrivatePair: Bool
+        offeringAgain submission: ContactRequestActivity.Submission, isPrivatePair: Bool,
+        shieldedAddress: ShieldedAddressChoice = .give
     ) -> Self {
         let way = isPrivatePair ? .privately : submission.way
         let price = switch way {
         case .privately: "It is paid from this wallet's shielded balance, about 0.002 DASH each time."
         case .publicly: "Its fee is paid from this identity's credits each time."
         }
+        let addresses = switch shieldedAddress {
+        case .give: "It carries the same Dash addresses as before; only the shielded address in it is new."
+        case .leaveOut:
+            "It carries the same Dash addresses as before and no shielded address, also where they had one."
+        }
         return .init(
             title: alreadySent.title,
             message: "\(alreadySent.message)\n\nIf \(submission.contactName) cannot pay you, you can send the "
-                + "request again. \(price) It carries the same Dash addresses as before; only the shielded "
-                + "address in it is new.",
+                + "request again. \(price) \(addresses)",
             sendsAgain: way)
     }
 

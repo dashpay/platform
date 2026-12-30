@@ -63,6 +63,7 @@ import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.AcceptedContactRequest
 import org.dashfoundation.dashsdk.tokens.ContactRequestResult
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
@@ -4370,6 +4371,8 @@ class PlatformWalletManager(
      * before the read.
      *
      * @param intent which request is wanted: the user's to say.
+     * @param shieldedAddress whether it gives the contact a shielded address: the
+     *   user's to say too.
      * @return the request the contact has, whether this call paid for it, and
      *   why one it paid for carries no shielded address; close it (or `use {}`)
      *   when done.
@@ -4382,6 +4385,7 @@ class PlatformWalletManager(
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
         account: Int = 0,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): ContactRequestResult = teardownGate.opReturningCompletedResult {
         require(account >= 0) { "account must be non-negative, got $account" }
         val sent = mapNativeErrors {
@@ -4393,6 +4397,7 @@ class PlatformWalletManager(
                 senderIdentityId,
                 recipientIdentityId,
                 intent.ffiValue,
+                shieldedAddress.leavesOut,
                 accountLabel,
                 autoAcceptProof,
                 signerHandle,
@@ -4422,6 +4427,7 @@ class PlatformWalletManager(
         walletId: ByteArray,
         request: ContactRequestRef,
         account: Int = 0,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): AcceptedContactRequest = teardownGate.opReturningCompletedResult {
         require(account >= 0) { "account must be non-negative, got $account" }
         val accepted = mapNativeErrors {
@@ -4431,6 +4437,7 @@ class PlatformWalletManager(
                 mnemonicResolver.nativeHandle,
                 account,
                 request.value,
+                shieldedAddress.leavesOut,
                 signerHandle,
             )
         }
@@ -4473,6 +4480,7 @@ class PlatformWalletManager(
         walletId: ByteArray,
         request: ContactRequestRef,
         account: Int = 0,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): AcceptedContactRequest = teardownGate.opReturningCompletedResult {
         require(account >= 0) { "account must be non-negative, got $account" }
         val accepted = mapNativeErrors {
@@ -4482,6 +4490,7 @@ class PlatformWalletManager(
                 mnemonicResolver.nativeHandle,
                 account,
                 request.value,
+                shieldedAddress.leavesOut,
                 signerHandle,
             )
         }

@@ -51,7 +51,7 @@ use platform_wallet::{
     contact_code_kind, contact_code_username, AcceptedContactRequest, ContactCodeKind,
     ContactRequest, ContactRequestIntent, ContactRequestOutcome, KeyExchangeCryptoProvider,
     KeyExchangeDecapsulation, KeyExchangeWrappingKey, MissingShieldedAddress, PlatformWalletError,
-    PrivateDocumentKeyPaths,
+    PrivateDocumentKeyPaths, ShieldedAddressChoice,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
@@ -345,6 +345,8 @@ pub const MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED: u8 = 4;
 pub const MISSING_SHIELDED_ADDRESS_IDENTITY_CHANGED: u8 = 5;
 /// The identity's index is past the ones that have a shielded account.
 pub const MISSING_SHIELDED_ADDRESS_NO_SHIELDED_ACCOUNT: u8 = 6;
+/// The user did not want the contact to get one (`leave_out_shielded_address`).
+pub const MISSING_SHIELDED_ADDRESS_NOT_WANTED: u8 = 7;
 
 /// Why the contact request a call sent, a reply included, carries no shielded address of its sender:
 /// the contact then has none of the sender's to pay them at privately. The request was sent all the
@@ -354,9 +356,10 @@ pub const MISSING_SHIELDED_ADDRESS_NO_SHIELDED_ACCOUNT: u8 = 6;
 pub struct MissingShieldedAddressFFI {
     /// One of the `MISSING_SHIELDED_ADDRESS_*` values.
     pub reason: u8,
-    /// Whether that is so for every request this wallet sends, on this network and with this library,
-    /// so that there is nothing to tell the user (`MissingShieldedAddress::is_expected`). `false`
-    /// where `reason` is `MISSING_SHIELDED_ADDRESS_NONE`.
+    /// Whether there is nothing to tell the user, as that is so for every request this wallet sends,
+    /// on this network and with this library, or is what they asked for
+    /// (`MissingShieldedAddress::is_expected`). `false` where `reason` is
+    /// `MISSING_SHIELDED_ADDRESS_NONE`.
     pub is_expected: bool,
 }
 
@@ -382,11 +385,21 @@ impl From<Option<MissingShieldedAddress>> for MissingShieldedAddressFFI {
             MissingShieldedAddress::NoShieldedAccount => {
                 MISSING_SHIELDED_ADDRESS_NO_SHIELDED_ACCOUNT
             }
+            MissingShieldedAddress::NotWanted => MISSING_SHIELDED_ADDRESS_NOT_WANTED,
         };
         Self {
             reason,
             is_expected: missing.is_expected(),
         }
+    }
+}
+
+/// The choice a host gave as `leave_out_shielded_address`.
+pub(crate) fn shielded_address_choice(leave_out_shielded_address: bool) -> ShieldedAddressChoice {
+    if leave_out_shielded_address {
+        ShieldedAddressChoice::LeaveOut
+    } else {
+        ShieldedAddressChoice::Give
     }
 }
 
@@ -456,6 +469,10 @@ pub(crate) unsafe fn hand_out_accepted_contact(
 /// say. Where the wallet cannot read what the sender sent before, the call is
 /// refused as `NotSent`.
 ///
+/// `leave_out_shielded_address` is the user's to say too: `true` where this
+/// contact is not to get a shielded address to pay the sender at. A repeated
+/// request then takes away the one an earlier request gave them.
+///
 /// Returns the request the contact has as a handle into
 /// `CONTACT_REQUEST_STORAGE` via `out_request_handle`, and one of the
 /// `CONTACT_REQUEST_OUTCOME_*` values via `out_outcome`: only that says whether
@@ -488,6 +505,7 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
     sender_identity_id: *const u8,
     recipient_identity_id: *const u8,
     intent: u8,
+    leave_out_shielded_address: bool,
     account_label: *const c_char,
     auto_accept_proof: *const u8,
     auto_accept_proof_len: usize,
@@ -542,6 +560,7 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
                     &sender,
                     &recipient,
                     intent,
+                    shielded_address_choice(leave_out_shielded_address),
                     label,
                     platform_wallet::AutoAcceptProofSource::from_option(proof),
                     signer,
@@ -599,8 +618,8 @@ pub(crate) unsafe fn read_auto_accept_proof(
 /// From a code that holds a key for the older types the request carries a proof
 /// that it came from the code. From one that holds a key for requests through a
 /// key exchange it is sent without: `contact_request_has_contact_code_proof`
-/// tells which it was. `intent`, `out_request_handle`, `out_outcome` and
-/// `out_missing_address` are as for
+/// tells which it was. `intent`, `leave_out_shielded_address`,
+/// `out_request_handle`, `out_outcome` and `out_missing_address` are as for
 /// [`platform_wallet_send_contact_request_with_signer`]; a request already sent is
 /// returned as it was sent, with or without a proof.
 ///
@@ -618,6 +637,7 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
     sender_identity_id: *const u8,
     uri: *const c_char,
     intent: u8,
+    leave_out_shielded_address: bool,
     signer_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_request_handle: *mut Handle,
@@ -656,7 +676,14 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             identity
                 .dashpay()
-                .send_contact_request_from_qr(&sender, &uri, intent, signer, &provider)
+                .send_contact_request_from_qr(
+                    &sender,
+                    &uri,
+                    intent,
+                    shielded_address_choice(leave_out_shielded_address),
+                    signer,
+                    &provider,
+                )
                 .await
         })
     });
@@ -745,6 +772,8 @@ pub unsafe extern "C" fn platform_wallet_contact_code_kind(
 /// `signer_handle` and returns a handle into
 /// `ESTABLISHED_CONTACT_STORAGE` pointing at the newly-established
 /// contact. Release via [`crate::established_contact_destroy`].
+/// `leave_out_shielded_address` is for the reply, as for
+/// [`platform_wallet_send_contact_request_with_signer`].
 /// `out_missing_address` says why the reply this call sent carries no shielded
 /// address of the accepting identity ([`MissingShieldedAddressFFI`]); a reply that
 /// was sent before is adopted, and nothing is said of it.
@@ -765,6 +794,7 @@ pub unsafe extern "C" fn platform_wallet_contact_code_kind(
 pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer(
     wallet_handle: Handle,
     request_handle: Handle,
+    leave_out_shielded_address: bool,
     signer_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_established_handle: *mut Handle,
@@ -799,7 +829,12 @@ pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer(
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             identity
                 .dashpay()
-                .accept_contact_request_with_external_signer(&request, signer, &provider)
+                .accept_contact_request_with_external_signer(
+                    &request,
+                    shielded_address_choice(leave_out_shielded_address),
+                    signer,
+                    &provider,
+                )
                 .await
         })
     });
@@ -2589,6 +2624,7 @@ mod tests {
             (MissingShieldedAddress::IdentityNotProved, 4, false),
             (MissingShieldedAddress::IdentityChanged, 5, false),
             (MissingShieldedAddress::NoShieldedAccount, 6, false),
+            (MissingShieldedAddress::NotWanted, 7, true),
         ] {
             assert_eq!(
                 MissingShieldedAddressFFI::from(Some(missing)),
@@ -2615,6 +2651,7 @@ mod tests {
                     OWNER.as_ptr(),
                     OWNER.as_ptr(),
                     unknown,
+                    false,
                     std::ptr::null(),
                     std::ptr::null(),
                     0,
@@ -2640,6 +2677,7 @@ mod tests {
                     OWNER.as_ptr(),
                     c"dash:?du=alice&dapk=x".as_ptr(),
                     unknown,
+                    false,
                     signer,
                     resolver,
                     &mut handle,

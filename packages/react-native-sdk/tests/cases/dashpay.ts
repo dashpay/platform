@@ -181,8 +181,16 @@ export const cases: ForwardCase[] = [
     'sendContactRequestFromQr',
     [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
     'sendContactRequestFromQr',
-    [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', null],
     { outcome: 'sent', missingShieldedAddress: null },
+  ),
+  forward(
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', 'leaveOut'],
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', 'leaveOut'],
+    { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
   ),
   forward('showContactCode', [M, W, I, 'alice'], 'showContactCode', [M, W, I, 'alice'], {
     code: 'dash:?du=alice&dapk=abcd',
@@ -220,12 +228,28 @@ export const cases: ForwardCase[] = [
     [M, I],
     [{ ownerIdentityId: I, ignoredSenderId: C, ignoredAtMs: '1765000000000' }],
   ),
-  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0], {
+  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0, null], {
     missingShieldedAddress: { reason: 'shieldedNotSetUp', isExpected: false },
   }),
-  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C], {
+  forward(
+    'acceptPrivateContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    'acceptPrivateContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
+  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C, null], {
     missingShieldedAddress: null,
   }),
+  forward(
+    'acceptPublicContactRequest',
+    [M, W, I, C, 'leaveOut'],
+    'acceptPublicContactRequest',
+    [M, W, I, C, 'leaveOut'],
+    { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
   forward(
     'privateContactReadiness',
     [M, W, I],

@@ -53,7 +53,7 @@ use super::private_documents::PrivateDocumentKeyPaths;
 use super::signing_key::{first_available, SigningAttempts};
 use super::{
     dashpay_contract, AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome,
-    DashPayView, IdentityWallet,
+    DashPayView, IdentityWallet, ShieldedAddressChoice,
 };
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{ContactChangeSet, PrivateContactRequestsPosition};
@@ -653,6 +653,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
         intent: ContactRequestIntent,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -672,6 +673,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             sender_identity_id,
             recipient_identity_id,
             asked_for,
+            shielded_address_choice,
             account_label,
             auto_accept_proof,
             signer,
@@ -684,6 +686,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub(super) async fn send_private_reply<S, C, F, Fut>(
         &self,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
         pay: F,
@@ -698,6 +701,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             &request.recipient_id,
             &request.sender_id,
             OlderRequestAskedFor::Reply,
+            shielded_address_choice,
             None,
             AutoAcceptProofSource::None,
             signer,
@@ -714,6 +718,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
         asked_for: OlderRequestAskedFor,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -830,6 +835,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             sender_identity_id,
             recipient_identity_id,
             &asked_for,
+            shielded_address_choice,
             account_label,
             auto_accept_proof,
             signer,
@@ -1279,6 +1285,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
         asked_for: &OlderRequestAskedFor,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -1322,23 +1329,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await?;
         let shielded_address = self
-            .contact_shielded_address(
-                sender_identity_id,
-                recipient_identity_id,
+            .shielded_address_for(
+                (sender_identity_id, recipient_identity_id),
                 account_reference,
+                asked_for,
+                shielded_address_choice,
                 crypto,
             )
             .await?;
         let missing_shielded_address = shielded_address.as_ref().err().copied();
         let shielded_address = shielded_address.ok();
-        if missing_shielded_address.is_some() {
-            self.refuse_dropping_the_shielded_address(
-                sender_identity_id,
-                recipient_identity_id,
-                asked_for,
-            )
-            .await?;
-        }
         let extended_public_key: [u8; COMPACT_XPUB_LEN] =
             xpub_bytes.as_slice().try_into().map_err(|_| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -1660,6 +1660,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn accept_private_contact_request<S, C, F, Fut>(
         &self,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
         pay: F,
@@ -1688,7 +1689,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         Box::pin(
             self.accept_contact_request_replying_with(request, crypto, || {
-                self.send_private_reply(request, signer, crypto, pay)
+                self.send_private_reply(request, shielded_address_choice, signer, crypto, pay)
             }),
         )
         .await
@@ -1701,6 +1702,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn accept_contact_request_replying_in_kind<S, C, F, Fut>(
         &self,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
         pay: F,
@@ -1719,10 +1721,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await);
         }
         if self.needs_private_reply(request).await {
-            Box::pin(self.accept_private_contact_request(request, signer, crypto, pay)).await
+            Box::pin(self.accept_private_contact_request(
+                request,
+                shielded_address_choice,
+                signer,
+                crypto,
+                pay,
+            ))
+            .await
         } else {
-            Box::pin(self.accept_contact_request_with_external_signer(request, signer, crypto))
-                .await
+            Box::pin(self.accept_contact_request_with_external_signer(
+                request,
+                shielded_address_choice,
+                signer,
+                crypto,
+            ))
+            .await
         }
     }
 

@@ -99,6 +99,39 @@ test.each(['sendContactRequest', 'sendPrivateContactRequest'])(
   },
 );
 
+test('the older sends and accepts leave the shielded address out where the user says so', async () => {
+  const leaveOut = 'leaveOut';
+  await type('sendContactRequest-recipientId-input', 'r');
+  await press('sendContactRequest-shieldedAddress-leaveOut');
+  await press('sendContactRequest-button');
+  await type('sendPrivateContactRequest-recipientId-input', 'r');
+  await type('sendPrivateContactRequest-account-input', '0');
+  await press('sendPrivateContactRequest-shieldedAddress-leaveOut');
+  await press('sendPrivateContactRequest-button');
+  await type('acceptPublicContactRequest-senderIdentityId-input', 's');
+  await press('acceptPublicContactRequest-shieldedAddress-leaveOut');
+  await press('acceptPublicContactRequest-button');
+
+  // This action makes the public accept or the paid one, as the wallet replies.
+  await type('acceptContactRequest-senderIdentityId-input', 't');
+  await type('acceptContactRequest-account-input', '2');
+  await press('acceptContactRequest-shieldedAddress-leaveOut');
+  await press('acceptContactRequest-button');
+  nativeModule.privateContact.mockResolvedValue({ receivedPrivately: true });
+  await press('acceptContactRequest-button');
+  await press('acceptContactRequest-question.accept');
+
+  expect(nativeCalls()).toMatchObject({
+    sendContactRequest: [['m', 'w', { shieldedAddress: leaveOut }]],
+    sendPrivateContactRequest: [['m', 'w', { shieldedAddress: leaveOut }]],
+    acceptPublicContactRequest: [
+      ['m', 'w', 'i', 's', leaveOut],
+      ['m', 'w', 'i', 't', leaveOut],
+    ],
+    acceptContactRequest: [['m', 'w', 'i', 't', 2, leaveOut]],
+  });
+});
+
 const WHY_NO_ADDRESS: [MissingShieldedAddressReason, string][] = [
   ['networkDoesNotCarryIt', 'the network does not support it yet'],
   ['builtWithoutShielded', 'this app was built without shielded support'],
@@ -112,6 +145,7 @@ const WHY_NO_ADDRESS: [MissingShieldedAddressReason, string][] = [
   ],
   ['identityChanged', 'the identity changed while the request was being made'],
   ['noShieldedAccount', 'this identity has no shielded account'],
+  ['notWanted', 'you chose not to give them one'],
 ];
 
 const noteOf = (call: string) => (output(call) as { note?: string }).note;
@@ -195,8 +229,8 @@ test('contact reads, accept and the payment address use the session identity as 
   expect(nativeCalls()).toStrictEqual({
     contactLists: [['m', 'w', 'i']],
     acceptContactRequest: [
-      ['m', 'w', 'i', 's', 2],
-      ['m', 'w', 'i', 's', undefined],
+      ['m', 'w', 'i', 's', 2, null],
+      ['m', 'w', 'i', 's', undefined, null],
     ],
     // Each accept asks first whether the wallet would pay for the answer.
     privateContact: [

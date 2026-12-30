@@ -12,6 +12,8 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
+import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation.EARLIER_UNSETTLED
@@ -1088,6 +1090,33 @@ class ContactRequestRunsTest {
         }
     }
 
+    /** The choice belongs to the older kinds: another route has no switch, so what the form kept counts for nothing. */
+    @Test
+    fun `should leave the shielded address out only of an older request and keep that for the next one`() {
+        fun submission(route: Dashpay.ContactRequestRoute, noShieldedAddress: Boolean) = ContactRequestSubmission.of(
+            recipient = ByteArray(32),
+            route = route,
+            sendPrivately = false,
+            accountLabel = "",
+            dpnsLabel = null,
+            noShieldedAddress = noShieldedAddress,
+        )
+        assertEquals(
+            ShieldedAddressChoice.LEAVE_OUT,
+            submission(CLASSICAL, noShieldedAddress = true).answering(privately = true).shieldedAddress,
+        )
+        assertEquals(ShieldedAddressChoice.GIVE, submission(CLASSICAL, noShieldedAddress = false).shieldedAddress)
+        assertEquals(ShieldedAddressChoice.GIVE, submission(KEY_EXCHANGE, noShieldedAddress = true).shieldedAddress)
+
+        val older = Request(Kind.FIRST, "bob", Way.PUBLIC, shieldedAddress = ShieldedAddressChoice.LEAVE_OUT)
+        val again = ContactRequestCoordinator.Ended(older, ContactRequestEnd.AlreadySent, number = 1)
+            .toSendAgain(isPrivatePair = true)!!
+        assertEquals(ShieldedAddressChoice.LEAVE_OUT, again.shieldedAddress)
+        val message = ContactRequestClosingNotice.alreadySentOfferingAgain(again).message
+        assertTrue(message, message.contains("no shielded address, also where they had one"))
+        assertFalse(message, message.contains("only the shielded address in it is new"))
+    }
+
     /**
      * It is sent, so it ends as any other, but the user is told what the contact did not get. Where
      * Rust says that this is so for every request, there is nothing to tell.
@@ -1104,6 +1133,7 @@ class ContactRequestRunsTest {
                 "this wallet could not confirm that the identity comes from its recovery phrase",
             MissingShieldedAddress.Reason.IDENTITY_CHANGED to "the identity changed while the request was being made",
             MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT to "this identity has no shielded account",
+            MissingShieldedAddress.Reason.NOT_WANTED to "you chose not to give them one",
         )
         assertEquals(MissingShieldedAddress.Reason.entries.toSet(), reasons.keys)
         for ((reason, because) in reasons) {

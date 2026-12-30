@@ -298,7 +298,7 @@ extension PlatformWalletManager {
     /// nothing, and a call with `.again` sends a private request too.
     /// `intent` is the user's to say. The outcome says whether this call paid
     /// for the request the contact now has, and why one it paid for carries no
-    /// shielded address.
+    /// shielded address. `shieldedAddress` is as for `sendContactRequest`.
     /// `.privateContactStoreNotRead` sent nothing; calling again continues
     /// the read. `.privateContactPaymentsNotRestored` and
     /// `.privateContactRecoveryUnsupported` refuse before the read.
@@ -309,6 +309,7 @@ extension PlatformWalletManager {
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
         intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
         accountLabel: String? = nil,
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
@@ -345,6 +346,7 @@ extension PlatformWalletManager {
                                         senderPtr,
                                         recipientPtr,
                                         intent.ffi,
+                                        shieldedAddress.leavesOut,
                                         labelPtr,
                                         proofPtr,
                                         proofLen,
@@ -379,6 +381,7 @@ extension PlatformWalletManager {
         resolver: MnemonicResolver,
         account: UInt32 = 0,
         request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> AcceptedContactRequest {
         let handle = try privateContactRequestManagerHandle(
@@ -404,6 +407,7 @@ extension PlatformWalletManager {
                         resolverHandle,
                         account,
                         requestHandle,
+                        shieldedAddress.leavesOut,
                         signerHandle,
                         &outHandle,
                         &missingAddress
@@ -440,6 +444,7 @@ extension PlatformWalletManager {
         resolver: MnemonicResolver,
         account: UInt32 = 0,
         request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> AcceptedContactRequest {
         let handle = try privateContactRequestManagerHandle(
@@ -467,6 +472,7 @@ extension PlatformWalletManager {
                         resolverHandle,
                         account,
                         requestHandle,
+                        shieldedAddress.leavesOut,
                         signerHandle,
                         &outHandle,
                         &missingAddress

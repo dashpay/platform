@@ -600,6 +600,7 @@ export type ContactRequestOutcome = 'sent' | 'alreadySent';
  * - `identityChanged`: the identity moved to another index in the wallet while the address was derived.
  *   Another request carries it.
  * - `noShieldedAccount`: the identity's index is past the ones that have a shielded account.
+ * - `notWanted`: the user chose not to give one ({@link ShieldedAddressChoice}).
  *
  * Swift and Kotlin `MissingShieldedAddress.Reason`.
  */
@@ -609,7 +610,21 @@ export type MissingShieldedAddressReason =
   | 'shieldedNotSetUp'
   | 'identityNotProved'
   | 'identityChanged'
-  | 'noShieldedAccount';
+  | 'noShieldedAccount'
+  | 'notWanted';
+
+/**
+ * Whether a contact request of DashPay's older types, a reply included, gives the contact a
+ * shielded address of the sender to pay them at privately. For that one request: a contact
+ * can still pay an address that an earlier request gave them, or one on the sender's
+ * profile. A request through a key exchange always gives one, so its calls take no choice.
+ *
+ * - `give`: the request carries one wherever the wallet can. The default.
+ * - `leaveOut`: it carries none, and says so with the reason `notWanted`.
+ *
+ * Swift and Kotlin `ShieldedAddressChoice`.
+ */
+export type ShieldedAddressChoice = 'give' | 'leaveOut';
 
 /**
  * Why a contact request of DashPay's older types, a reply included, went out without the
@@ -620,9 +635,9 @@ export type MissingShieldedAddressReason =
 export interface MissingShieldedAddress {
   reason: MissingShieldedAddressReason;
   /**
-   * Whether that is so for every request this wallet sends, on this network and with this
-   * library, so that there is nothing to tell the user. Rust decides: do not derive it
-   * from `reason`.
+   * Whether there is nothing to tell the user: that is so for every request this wallet
+   * sends, on this network and with this library, or the user asked for it. Rust decides:
+   * do not derive it from `reason`.
    */
   isExpected: boolean;
 }
@@ -659,6 +674,8 @@ export interface SendContactRequestArgs {
   accountLabel?: string;
   /** From the recipient's auto-accept QR code. */
   autoAcceptProof?: Hex;
+  /** Whether the request gives the recipient a shielded address. Omitted: `give`. */
+  shieldedAddress?: ShieldedAddressChoice;
 }
 
 /** Arguments of {@link sendPrivateContactRequest}. */

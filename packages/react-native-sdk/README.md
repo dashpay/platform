@@ -624,8 +624,12 @@ if (route === 'keyExchange') {
   them at privately. Where the wallet could give none, the request goes out without it, and the
   older sends and accepts say why in `missingShieldedAddress` (`null` otherwise). Tell the user
   unless its `isExpected` is true: then it is so for every request, on this network or with this
-  library. `shieldedNotSetUp` is the one an app can avoid: call `bindShielded` for the wallet
+  library, or your app asked for it. `shieldedNotSetUp` is the one an app can avoid: call `bindShielded` for the wallet
   before it sends.
+- For a user who does not want a contact to pay them at a shielded address, pass
+  `shieldedAddress: 'leaveOut'` to `sendContactRequest` and `sendPrivateContactRequest`, or
+  `'leaveOut'` as the last argument of `sendContactRequestFromQr` and of the older accepts. It is
+  for that request alone, and an address the contact has from before can still be paid.
 - `classical` names the older calls: `sendContactRequest`,
   `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
   `acceptPrivateContactRequest`. `keyExchangeKeysMissing`
