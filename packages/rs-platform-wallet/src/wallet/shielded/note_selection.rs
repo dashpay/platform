@@ -856,7 +856,7 @@ pub struct ShieldedSpendPlan {
     pub fee: Credits,
     /// The sum of the selected notes.
     pub total_input: Credits,
-    /// The selected notes' nullifiers, sorted.
+    /// The selected notes' nullifiers, sorted; each note once, as the store holds it once.
     pub nullifiers: Vec<[u8; 32]>,
     /// Commits to the protocol version the fee was priced at, the kind (a withdrawal's Core
     /// fee rate too), the amount, the fee and the selected notes.

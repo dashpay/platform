@@ -115,7 +115,7 @@ public enum ShieldedSpendAmount: Sendable, Equatable {
 
 /// A shielded spend planned before it is confirmed
 /// (`PlatformWalletManager.shieldedPlanSpend`): the notes Rust would select
-/// now, by count and digest, and their exact fee. All amounts are credits.
+/// now, by count, digest and nullifiers, and their exact fee. All amounts are credits.
 /// Pass it as `plan:` to the spend to run exactly this plan; the spend throws
 /// `PlatformWalletError.shieldedPlanChanged` when the notes moved since.
 public struct ShieldedSpendPlan: Sendable, Equatable {
@@ -143,6 +143,14 @@ public struct ShieldedSpendPlan: Sendable, Equatable {
     public let noteCount: UInt32
     /// 32 bytes naming the selection; opaque to the host.
     public let digest: Data
+    /// The nullifiers of the selected notes, 32 bytes each, sorted and without
+    /// repeats. A spend run with this plan that records a History row records it
+    /// with this set, in any order. The set does not identify that row: a spend
+    /// refused before its transition is built records none, any other spend can
+    /// select the same notes, and a row a sync derives from the chain lists only
+    /// the inputs it can link, together with those of other spends in its batch,
+    /// and can be a spend made elsewhere with the same seed.
+    public let nullifiers: [Data]
 }
 
 extension ShieldedSpendPlan {
@@ -151,6 +159,15 @@ extension ShieldedSpendPlan {
             throw PlatformWalletError.deserialization(
                 "unknown shielded spend plan kind \(ffi.kind)"
             )
+        }
+        let noteCount = Int(ffi.note_count)
+        let nullifiers: [Data] = try withUnsafeBytes(of: ffi.nullifiers) { raw in
+            guard noteCount <= raw.count / 32 else {
+                throw PlatformWalletError.deserialization(
+                    "shielded spend plan names \(noteCount) notes, more than it carries"
+                )
+            }
+            return (0..<noteCount).map { Data(raw[($0 * 32)..<(($0 + 1) * 32)]) }
         }
         self.init(
             kind: kind,
@@ -161,7 +178,8 @@ extension ShieldedSpendPlan {
             totalInput: ffi.total_input,
             totalDebited: ffi.total_debited,
             noteCount: ffi.note_count,
-            digest: withUnsafeBytes(of: ffi.digest) { Data($0) }
+            digest: withUnsafeBytes(of: ffi.digest) { Data($0) },
+            nullifiers: nullifiers
         )
     }
 }

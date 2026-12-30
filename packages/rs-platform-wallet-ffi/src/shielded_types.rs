@@ -156,9 +156,16 @@ pub struct ShieldedShieldPreflightFFI {
     pub max_shieldable_credits: u64,
 }
 
+/// The most notes a `ShieldedSpendPlanFFI` carries. This is the capacity of the
+/// C layout, not a protocol limit: it matches the transition's action cap
+/// (`max_shielded_transition_actions`) of every protocol version so far, and a
+/// version that raises the cap must raise it too, which changes the layout.
+/// Planning fails rather than shorten the list.
+pub const SHIELDED_SPEND_PLAN_MAX_NOTES: usize = 16;
+
 /// A shielded spend planned ahead of the spend
 /// (`platform_wallet_manager_shielded_plan_spend`): the notes it selects, by
-/// count and digest, and their exact fee. All amounts are credits.
+/// count, digest and nullifiers, and their exact fee. All amounts are credits.
 ///
 /// `kind` is the spend's fee kind as `platform_wallet_shielded_estimate_fee`
 /// numbers it: `0` transfer, `1` unshield, `2` withdrawal, `4` identity top-up.
@@ -191,6 +198,9 @@ pub struct ShieldedSpendPlanFFI {
     pub total_debited: u64,
     pub note_count: u32,
     pub digest: [u8; 32],
+    /// The selected notes' nullifiers, sorted and without repeats. The first
+    /// `note_count` entries are set, the rest are zero.
+    pub nullifiers: [[u8; 32]; SHIELDED_SPEND_PLAN_MAX_NOTES],
 }
 
 /// Per-wallet outcome from a completed shielded sync pass.
