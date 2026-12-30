@@ -1051,17 +1051,18 @@ async fn should_hold_an_offer_and_a_purchase_to_the_release_rule_of_the_seller()
         .await;
     setup.buys(buyer, seller, 50, 150, 150, NOW + 2_000).await;
     assert_eq!(setup.offer(seller, None), offered(100, 3));
-    // Nothing is free now; midway half of the 400 are, of which 150 have moved.
+    // It holds 300, all of them still locked at this time: not one more is sold.
     setup
         .refused(
             buyer,
             purchase_item(contract_id, buyer.contract_nonce(), seller.id(), 1, 3),
-            NOW + 2_999,
+            NOW + 2_000,
             FEE_SHARES_NOT_RELEASED,
             &[],
         )
         .await;
-    // 200 of the 400 are free at the midpoint. It holds 300, 200 of them still locked.
+    // At 3,500 the rule has freed 250 of the 400, so it locks 150 of the 300 it holds: the
+    // 100 it still offers are free.
     setup.buys(buyer, seller, 100, 300, 300, NOW + 3_500).await;
     assert_eq!(setup.offer(seller, None), None);
     assert_eq!(setup.holding(seller, None), held(200, 0, 0));
@@ -1206,7 +1207,12 @@ async fn should_keep_the_books_through_a_random_sequence_of_sales_transfers_clai
         let signer = actors[a];
         let other = actors[b];
         let held_shares = before.holdings[a].map_or(0, |holding| holding.shares);
-        // Now and then one share too many, which is refused.
+        // Now and then one share more than the signer holds, which is refused.
+        let shares_of_signer = if rng.gen_ratio(1, 6) {
+            held_shares + 1
+        } else {
+            rng.gen_range(1..=held_shares.max(1))
+        };
         let over = u32::from(rng.gen_ratio(1, 6));
 
         if kind == 5 {
@@ -1219,24 +1225,10 @@ async fn should_keep_the_books_through_a_random_sequence_of_sales_transfers_clai
             );
         } else {
             let transition = match kind {
-                0 => {
-                    setup
-                        .transfer(
-                            signer,
-                            other.id(),
-                            rng.gen_range(1..=held_shares.max(1)) + over,
-                        )
-                        .await
-                }
+                0 => setup.transfer(signer, other.id(), shares_of_signer).await,
                 1 => {
                     setup
-                        .set_price(
-                            signer,
-                            Some((
-                                rng.gen_range(1..=held_shares.max(1)) + over,
-                                rng.gen_range(1..40u64),
-                            )),
-                        )
+                        .set_price(signer, Some((shares_of_signer, rng.gen_range(1..40u64))))
                         .await
                 }
                 2 => setup.set_price(signer, None).await,

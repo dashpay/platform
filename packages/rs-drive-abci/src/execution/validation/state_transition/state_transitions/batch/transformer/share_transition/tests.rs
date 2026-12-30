@@ -1637,18 +1637,29 @@ async fn should_prove_both_holdings_of_a_transfer() {
     };
     assert_eq!(state.items.len(), 1);
     assert_eq!(state.items[0].kind, BatchItemKind::ShareTransfer);
+    // The two holdings, and the sender's offer of shares for sale: it has none.
+    assert_eq!(state.items[0].entries.len(), 3);
     let entries: BTreeMap<Identifier, &EntryState> = state.items[0]
         .entries
         .iter()
-        .map(|entry| match &entry.key {
+        .filter_map(|entry| match &entry.key {
             StateKey::FeeShareHolding {
                 contract_id,
                 identity_id,
             } => {
                 assert_eq!(*contract_id, setup.contract.id());
-                (*identity_id, &entry.state)
+                Some((*identity_id, &entry.state))
             }
-            other => panic!("expected a fee share holding, got {other:?}"),
+            StateKey::FeeShareOffer {
+                contract_id,
+                identity_id,
+            } => {
+                assert_eq!(*contract_id, setup.contract.id());
+                assert_eq!(*identity_id, setup.owner.id());
+                assert_eq!(entry.state, EntryState::Absent);
+                None
+            }
+            other => panic!("expected a fee share holding or offer, got {other:?}"),
         })
         .collect();
     assert_eq!(entries.len(), 2);
@@ -1773,19 +1784,27 @@ async fn should_prove_the_holdings_a_batch_of_transfers_leaves() {
         .iter()
         .map(|item| {
             assert_eq!(item.kind, BatchItemKind::ShareTransfer);
+            // The two holdings, and the sender's offer of shares for sale: it has none.
+            assert_eq!(item.entries.len(), 3);
             let mut holdings: Vec<_> = item
                 .entries
                 .iter()
-                .map(|entry| {
-                    let StateKey::FeeShareHolding { identity_id, .. } = &entry.key else {
-                        panic!("expected a fee share holding, got {:?}", entry.key);
+                .filter_map(|entry| {
+                    let identity_id = match &entry.key {
+                        StateKey::FeeShareHolding { identity_id, .. } => identity_id,
+                        StateKey::FeeShareOffer { identity_id, .. } => {
+                            assert_eq!(*identity_id, setup.owner.id());
+                            assert_eq!(entry.state, EntryState::Absent);
+                            return None;
+                        }
+                        other => panic!("expected a fee share holding or offer, got {other:?}"),
                     };
                     let holding = match &entry.state {
                         EntryState::Value(StateValue::FeeShareHolding(holding)) => Some(*holding),
                         EntryState::Absent => None,
                         other => panic!("expected a holding or its absence, got {other:?}"),
                     };
-                    (*identity_id, holding)
+                    Some((*identity_id, holding))
                 })
                 .collect();
             holdings.sort_by_key(|(identity, _)| *identity != setup.owner.id());
