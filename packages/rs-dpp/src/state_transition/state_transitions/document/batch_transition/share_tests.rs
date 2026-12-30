@@ -248,7 +248,7 @@ fn should_refuse_a_batch_carrying_a_share_item_as_not_active_on_every_protocol_v
             assert!(!active_version_range.contains(&protocol_version));
         }
     }
-    assert_eq!(LATEST_VERSION, 16);
+    assert_eq!(LATEST_VERSION, 17);
 
     // A mock version is not bound by the range, and this one does not select fee shares
     let decoded =
