@@ -15,11 +15,11 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
     private let platformPaymentTypeTag: UInt32 = 14
 
     private func handler(
-        _ container: ModelContainer, faulting model: any PersistentModel.Type,
+        _ container: ModelContainer, network: Network? = .testnet, faulting model: any PersistentModel.Type,
         afterServing served: Int = 0, faultLimit: Int = .max
     ) -> Handler {
         Handler(
-            modelContainer: container, network: .testnet,
+            modelContainer: container, network: network,
             modelFetcher: FetchFaultInjector(faulting: model, afterServing: served, faultLimit: faultLimit))
     }
 
@@ -257,6 +257,9 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
             }
             XCTAssertTrue(handler.persistIdentities(
                 walletId: walletId, upserts: [identity(identityId, walletId: walletId)], removed: []), name)
+            XCTAssertNoThrow(try handler.persistIdentityBalanceBlockTime(
+                walletId: walletId, identityId: identityId,
+                blockTime: BlockTime(height: 9, core_height: 8, timestamp: 7)), name)
             XCTAssertTrue(handler.persistAccountAddresses(
                 walletId: walletId, accountKey: platformPaymentAccount, entries: [try platformAddressEntry()]), name)
             XCTAssertNoThrow(try handler.persistAddressBalances(
@@ -280,6 +283,32 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
             ), "\(model)")
             XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
         }
+    }
+
+    /// A handler without a network takes it from the wallet row. Filed under
+    /// a guessed one, the time would not be found again.
+    func testShouldRefuseABalanceTimeWhoseWalletCouldNotBeRead() throws {
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        context.insert(PersistentWallet(walletId: walletId, network: .mainnet))
+        try context.save()
+        let time = BlockTime(height: 9, core_height: 8, timestamp: 7)
+
+        for blockTime in [time, nil] {
+            let faulting = handler(container, network: nil, faulting: PersistentWallet.self)
+            faulting.beginChangeset(walletId: walletId)
+            XCTAssertThrowsError(try faulting.persistIdentityBalanceBlockTime(
+                walletId: walletId, identityId: identityId, blockTime: blockTime))
+            XCTAssertFalse(faulting.endChangeset(walletId: walletId, success: false))
+        }
+
+        let live = Handler(modelContainer: container, network: nil)
+        live.beginChangeset(walletId: walletId)
+        try live.persistIdentityBalanceBlockTime(walletId: walletId, identityId: identityId, blockTime: time)
+        XCTAssertTrue(live.endChangeset(walletId: walletId, success: true))
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentIdentityBalanceMetadata>())
+        XCTAssertEqual(rows.map(\.networkRaw), [Network.mainnet.rawValue])
+        XCTAssertEqual(try live.loadIdentityBalanceBlockTime(walletId: walletId, identityId: identityId)?.height, 9)
     }
 
     /// A payment whose row cannot be read is tried once more before the

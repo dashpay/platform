@@ -4492,7 +4492,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // No save() — bracketed by changesetBegin/End.
         return true
         } catch {
-            SDKLogger.event("persistence_profile_addresses_failed", category: .persistence,
+            SDKLogger.event("persistence_identities_failed", category: .persistence,
                 severity: .error, error: error)
             return false
         }
@@ -5882,11 +5882,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     // MARK: - Identity balance freshness (additive persistence extension)
 
-    private func balanceMetadataDescriptor(walletId: Data, identityId: Data)
+    /// Matches legacy identity persistence when the wallet's network is
+    /// unresolved. Throws when the wallet row cannot be read: filed under a
+    /// guessed network, the freshness would not be found again.
+    private func balanceMetadataNetworkRaw(walletId: Data) throws -> UInt32 {
+        (try self.network ?? walletNetworkChecked(walletId: walletId) ?? .testnet).rawValue
+    }
+
+    private func balanceMetadataDescriptor(networkRaw: UInt32, walletId: Data, identityId: Data)
         -> FetchDescriptor<PersistentIdentityBalanceMetadata> {
-        // Match legacy identity persistence when the wallet's network is unresolved.
-        let network = self.network ?? walletNetwork(walletId: walletId) ?? .testnet
-        let networkRaw = network.rawValue
         return FetchDescriptor(predicate: #Predicate {
             $0.networkRaw == networkRaw && $0.walletId == walletId && $0.identityId == identityId
         })
@@ -5897,8 +5901,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             guard inChangeset else {
                 throw PlatformWalletError.walletOperation("Balance metadata requires an identity changeset")
             }
-            let descriptor = balanceMetadataDescriptor(walletId: walletId, identityId: identityId)
-            let existing = try backgroundContext.fetch(descriptor).first
+            let networkRaw = try balanceMetadataNetworkRaw(walletId: walletId)
+            let descriptor = balanceMetadataDescriptor(
+                networkRaw: networkRaw, walletId: walletId, identityId: identityId)
+            let existing = try modelFetcher.fetch(descriptor, in: backgroundContext).first
             guard let blockTime else {
                 if let existing { backgroundContext.delete(existing) }
                 return
@@ -5910,9 +5916,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             } else {
                 // An unresolved legacy network can mislabel this sidecar as testnet;
                 // scoped deletion may retain it until an unscoped orphan purge.
-                let network = self.network ?? walletNetwork(walletId: walletId) ?? .testnet
                 backgroundContext.insert(PersistentIdentityBalanceMetadata(
-                    networkRaw: network.rawValue, walletId: walletId, identityId: identityId,
+                    networkRaw: networkRaw, walletId: walletId, identityId: identityId,
                     platformHeight: blockTime.height, coreHeight: blockTime.core_height,
                     timestampMillis: blockTime.timestamp))
             }
@@ -5922,8 +5927,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     func loadIdentityBalanceBlockTime(walletId: Data, identityId: Data) throws -> BlockTime? {
         try onQueue {
-            let descriptor = balanceMetadataDescriptor(walletId: walletId, identityId: identityId)
-            guard let row = try backgroundContext.fetch(descriptor).first else { return nil }
+            let descriptor = balanceMetadataDescriptor(
+                networkRaw: try balanceMetadataNetworkRaw(walletId: walletId),
+                walletId: walletId, identityId: identityId)
+            guard let row = try modelFetcher.fetch(descriptor, in: backgroundContext).first else { return nil }
             return BlockTime(height: UInt64(bitPattern: row.platformHeight), core_height: row.coreHeight,
                              timestamp: UInt64(bitPattern: row.timestampMillis))
         }
