@@ -1695,6 +1695,11 @@ struct WalletStorageDetailView: View {
                     value: record.transactionAccountingBackfilled ? "Yes" : "No"
                 )
             }
+            Section("DashPay Backfill Record") {
+                FieldRow(label: "Floor", value: record.dashpayBackfillFloor.map { "\($0)" } ?? "None")
+                FieldRow(label: "Rewound From", value: record.dashpayBackfillRewoundFrom.map { "\($0)" } ?? "None")
+                FieldRow(label: "Covered", value: record.dashpayBackfillCovered.map { "\($0.count) bytes" } ?? "None")
+            }
             Section("Relationships") {
                 FieldRow(label: "Accounts", value: "\(record.accounts.count)")
                 // Inverse of `PersistentIdentity.wallet`. Surfaces

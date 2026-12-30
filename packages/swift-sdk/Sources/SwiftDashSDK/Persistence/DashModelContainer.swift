@@ -442,7 +442,9 @@ public enum DashSchemaV6: VersionedSchema {
 /// (`identityRecipient`) and the optional Platform addresses its external
 /// funding pays (`platformAddressRecipients`). The wallet's pending operations are two entities
 /// of their own (`PersistentPendingOperation`,
-/// `PersistentPendingOperationGate`). The columns are optional and the
+/// `PersistentPendingOperationGate`), and a wallet keeps Rust's DashPay
+/// backfill record (`dashpayBackfillFloor`, `dashpayBackfillRewoundFrom`,
+/// `dashpayBackfillCovered`). The columns are optional and the
 /// tables start empty, so a lightweight migration preserves every existing
 /// row. `PersistentDPNSName` is unique per name and identity, where V6 has one
 /// row per name. `PersistentCoreAddress` is unique per wallet, address and
