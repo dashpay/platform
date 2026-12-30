@@ -454,10 +454,10 @@ refused unpaid, like a failed signature (see Stage 8).
 That is the usual outcome, not the whole rule. Where the line between a paid and an unpaid
 refusal runs for a new check, and which existing refusals sit on the other side of it, is in
 [Paid and unpaid refusals](../contributing/coding-conventions.md#paid-and-unpaid-refusals).
-In short: a refusal decided by the transition and its contract alone is unpaid, because
-`check_tx` gives it and no honest proposer holds such a transition; a refusal that depends on
-other stored data that can change before the block is paid, because an honest proposer can
-hold it.
+In short: a refusal decided by the transition and its contract alone, whatever update the
+contract gets, is unpaid, because `check_tx` gives it and no honest proposer holds such a
+transition; a refusal that depends on stored data that can change before the block, the
+contract included, is paid, because an honest proposer can hold it.
 
 ## Rules and Guidelines
 
