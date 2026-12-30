@@ -38,12 +38,13 @@ extension ManagedPlatformWallet {
         return try await moderationCall(
             "contract_moderation_offer",
             signer: nil,
+            waitEvidence: .discard,
             decode: ContractModerationOffer.decode(fromJSON:)
-        ) { handle, _, out in
+        ) { handle, _, out, _ in
             contract.withUnsafeBufferPointer { contractBp in
                 platform_wallet_contract_moderation_offer(handle, contractBp.baseAddress!, out)
             }
-        }
+        }.value
     }
 
     /// Send one moderation of `targetIdentityId` on `contractId`, signed by
@@ -69,6 +70,46 @@ extension ManagedPlatformWallet {
         reason: ContractModerationReasonInput,
         signer: KeychainSigner
     ) async throws -> ModeratedContractUser {
+        try await moderateContractUser(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            targetIdentityId: targetIdentityId, action: action, suspendUntilMs: suspendUntilMs,
+            reason: reason, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``moderateContractUser(moderatorIdentityId:contractId:targetIdentityId:action:suspendUntilMs:reason:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// target's status. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/contractUserModeration``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func moderateContractUserWithWaitResult(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        targetIdentityId: Identifier,
+        action: ContractUserModerationAction,
+        suspendUntilMs: UInt64?,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ModeratedContractUser> {
+        let (value, evidence) = try await moderateContractUser(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            targetIdentityId: targetIdentityId, action: action, suspendUntilMs: suspendUntilMs,
+            reason: reason, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func moderateContractUser<Evidence>(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        targetIdentityId: Identifier,
+        action: ContractUserModerationAction,
+        suspendUntilMs: UInt64?,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ModeratedContractUser, evidence: Evidence) {
         let moderator = try Self.moderationIdentifier(moderatorIdentityId, "moderatorIdentityId")
         let contract = try Self.moderationIdentifier(contractId, "contractId")
         let target = try Self.moderationIdentifier(targetIdentityId, "targetIdentityId")
@@ -78,15 +119,16 @@ extension ManagedPlatformWallet {
         return try await moderationCall(
             "contract_user_moderate",
             signer: signer,
+            waitEvidence: waitEvidence,
             decode: ModeratedContractUser.decode(fromJSON:)
-        ) { handle, signerHandle, out in
+        ) { handle, signerHandle, out, waitResultOut in
             withOptionalPointer(to: suspendUntilMs) { untilPtr in
                 withOptionalBytes(reasonDocument) { reasonDocumentPtr in
                     reasonText.withCString { reasonTextPtr in
                         moderator.withUnsafeBufferPointer { moderatorBp in
                             contract.withUnsafeBufferPointer { contractBp in
                                 target.withUnsafeBufferPointer { targetBp in
-                                    platform_wallet_contract_user_moderate(
+                                    platform_wallet_contract_user_moderate_with_wait_result(
                                         handle,
                                         moderatorBp.baseAddress!,
                                         contractBp.baseAddress!,
@@ -96,7 +138,8 @@ extension ManagedPlatformWallet {
                                         reasonTextPtr,
                                         reasonDocumentPtr,
                                         signerHandle,
-                                        out
+                                        out,
+                                        waitResultOut
                                     )
                                 }
                             }
@@ -123,6 +166,44 @@ extension ManagedPlatformWallet {
         reason: ContractModerationReasonInput,
         signer: KeychainSigner
     ) async throws -> ContractDocumentDeletion {
+        try await deleteContractDocument(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentId: documentId, reason: reason,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``deleteContractDocument(moderatorIdentityId:contractId:documentTypeName:documentId:reason:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// removal record. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its one step, ``WalletWriteStep/contractUserModeration``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func deleteContractDocumentWithWaitResult(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentId: Identifier,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractDocumentDeletion> {
+        let (value, evidence) = try await deleteContractDocument(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentId: documentId, reason: reason,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func deleteContractDocument<Evidence>(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentId: Identifier,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractDocumentDeletion, evidence: Evidence) {
         let moderator = try Self.moderationIdentifier(moderatorIdentityId, "moderatorIdentityId")
         let contract = try Self.moderationIdentifier(contractId, "contractId")
         let document = try Self.moderationIdentifier(documentId, "documentId")
@@ -131,15 +212,16 @@ extension ManagedPlatformWallet {
         return try await moderationCall(
             "contract_document_delete",
             signer: signer,
+            waitEvidence: waitEvidence,
             decode: ContractDocumentDeletion.decode(fromJSON:)
-        ) { handle, signerHandle, out in
+        ) { handle, signerHandle, out, waitResultOut in
             withOptionalBytes(reasonDocument) { reasonDocumentPtr in
                 reasonText.withCString { reasonTextPtr in
                     documentTypeName.withCString { typePtr in
                         moderator.withUnsafeBufferPointer { moderatorBp in
                             contract.withUnsafeBufferPointer { contractBp in
                                 document.withUnsafeBufferPointer { documentBp in
-                                    platform_wallet_contract_document_delete(
+                                    platform_wallet_contract_document_delete_with_wait_result(
                                         handle,
                                         moderatorBp.baseAddress!,
                                         contractBp.baseAddress!,
@@ -148,7 +230,8 @@ extension ManagedPlatformWallet {
                                         reasonTextPtr,
                                         reasonDocumentPtr,
                                         signerHandle,
-                                        out
+                                        out,
+                                        waitResultOut
                                     )
                                 }
                             }
@@ -173,6 +256,41 @@ extension ManagedPlatformWallet {
         documentBytes: Data,
         signer: KeychainSigner
     ) async throws -> ContractDocumentRestore {
+        try await restoreContractDocument(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentBytes: documentBytes, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``restoreContractDocument(moderatorIdentityId:contractId:documentTypeName:documentBytes:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// restore. Refuses, fails and succeeds exactly as the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/contractUserModeration``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func restoreContractDocumentWithWaitResult(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentBytes: Data,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractDocumentRestore> {
+        let (value, evidence) = try await restoreContractDocument(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentBytes: documentBytes, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func restoreContractDocument<Evidence>(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentBytes: Data,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractDocumentRestore, evidence: Evidence) {
         let moderator = try Self.moderationIdentifier(moderatorIdentityId, "moderatorIdentityId")
         let contract = try Self.moderationIdentifier(contractId, "contractId")
         guard !documentBytes.isEmpty else {
@@ -182,13 +300,14 @@ extension ManagedPlatformWallet {
         return try await moderationCall(
             "contract_document_restore",
             signer: signer,
+            waitEvidence: waitEvidence,
             decode: ContractDocumentRestore.decode(fromJSON:)
-        ) { handle, signerHandle, out in
+        ) { handle, signerHandle, out, waitResultOut in
             documentTypeName.withCString { typePtr in
                 moderator.withUnsafeBufferPointer { moderatorBp in
                     contract.withUnsafeBufferPointer { contractBp in
                         bytes.withUnsafeBufferPointer { bytesBp in
-                            platform_wallet_contract_document_restore(
+                            platform_wallet_contract_document_restore_with_wait_result(
                                 handle,
                                 moderatorBp.baseAddress!,
                                 contractBp.baseAddress!,
@@ -196,7 +315,8 @@ extension ManagedPlatformWallet {
                                 bytesBp.baseAddress!,
                                 UInt(bytesBp.count),
                                 signerHandle,
-                                out
+                                out,
+                                waitResultOut
                             )
                         }
                     }
@@ -224,6 +344,46 @@ extension ManagedPlatformWallet {
         reason: ContractModerationReasonInput,
         signer: KeychainSigner
     ) async throws -> ContractDocumentFieldsChange {
+        try await changeContractDocumentFields(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentId: documentId, fieldsJSON: fieldsJSON,
+            reason: reason, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``changeContractDocumentFields(moderatorIdentityId:contractId:documentTypeName:documentId:fieldsJSON:reason:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// document as it now stands. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/contractUserModeration``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func changeContractDocumentFieldsWithWaitResult(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentId: Identifier,
+        fieldsJSON: String,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractDocumentFieldsChange> {
+        let (value, evidence) = try await changeContractDocumentFields(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentId: documentId, fieldsJSON: fieldsJSON,
+            reason: reason, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func changeContractDocumentFields<Evidence>(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentId: Identifier,
+        fieldsJSON: String,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractDocumentFieldsChange, evidence: Evidence) {
         let moderator = try Self.moderationIdentifier(moderatorIdentityId, "moderatorIdentityId")
         let contract = try Self.moderationIdentifier(contractId, "contractId")
         let document = try Self.moderationIdentifier(documentId, "documentId")
@@ -232,8 +392,9 @@ extension ManagedPlatformWallet {
         return try await moderationCall(
             "contract_document_change_fields",
             signer: signer,
+            waitEvidence: waitEvidence,
             decode: ContractDocumentFieldsChange.decode(fromJSON:)
-        ) { handle, signerHandle, out in
+        ) { handle, signerHandle, out, waitResultOut in
             withOptionalBytes(reasonDocument) { reasonDocumentPtr in
                 reasonText.withCString { reasonTextPtr in
                     fieldsJSON.withCString { fieldsPtr in
@@ -241,7 +402,7 @@ extension ManagedPlatformWallet {
                             moderator.withUnsafeBufferPointer { moderatorBp in
                                 contract.withUnsafeBufferPointer { contractBp in
                                     document.withUnsafeBufferPointer { documentBp in
-                                        platform_wallet_contract_document_change_fields(
+                                        platform_wallet_contract_document_change_fields_with_wait_result(
                                             handle,
                                             moderatorBp.baseAddress!,
                                             contractBp.baseAddress!,
@@ -251,7 +412,8 @@ extension ManagedPlatformWallet {
                                             reasonTextPtr,
                                             reasonDocumentPtr,
                                             signerHandle,
-                                            out
+                                            out,
+                                            waitResultOut
                                         )
                                     }
                                 }
@@ -279,6 +441,44 @@ extension ManagedPlatformWallet {
         reason: ContractModerationReasonInput,
         signer: KeychainSigner
     ) async throws -> ContractTeamActionSignature {
+        try await proposeSettledContractDocumentDeletion(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentId: documentId, reason: reason,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``proposeSettledContractDocumentDeletion(moderatorIdentityId:contractId:documentTypeName:documentId:reason:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// team action. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its one step, ``WalletWriteStep/contractUserModeration``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func proposeSettledContractDocumentDeletionWithWaitResult(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentId: Identifier,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractTeamActionSignature> {
+        let (value, evidence) = try await proposeSettledContractDocumentDeletion(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId,
+            documentTypeName: documentTypeName, documentId: documentId, reason: reason,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func proposeSettledContractDocumentDeletion<Evidence>(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        documentTypeName: String,
+        documentId: Identifier,
+        reason: ContractModerationReasonInput,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractTeamActionSignature, evidence: Evidence) {
         let moderator = try Self.moderationIdentifier(moderatorIdentityId, "moderatorIdentityId")
         let contract = try Self.moderationIdentifier(contractId, "contractId")
         let document = try Self.moderationIdentifier(documentId, "documentId")
@@ -287,15 +487,16 @@ extension ManagedPlatformWallet {
         return try await moderationCall(
             "contract_document_propose_settled_deletion",
             signer: signer,
+            waitEvidence: waitEvidence,
             decode: ContractTeamActionSignature.decode(fromJSON:)
-        ) { handle, signerHandle, out in
+        ) { handle, signerHandle, out, waitResultOut in
             withOptionalBytes(reasonDocument) { reasonDocumentPtr in
                 reasonText.withCString { reasonTextPtr in
                     documentTypeName.withCString { typePtr in
                         moderator.withUnsafeBufferPointer { moderatorBp in
                             contract.withUnsafeBufferPointer { contractBp in
                                 document.withUnsafeBufferPointer { documentBp in
-                                    platform_wallet_contract_document_propose_settled_deletion(
+                                    platform_wallet_contract_document_propose_settled_deletion_with_wait_result(
                                         handle,
                                         moderatorBp.baseAddress!,
                                         contractBp.baseAddress!,
@@ -304,7 +505,8 @@ extension ManagedPlatformWallet {
                                         reasonTextPtr,
                                         reasonDocumentPtr,
                                         signerHandle,
-                                        out
+                                        out,
+                                        waitResultOut
                                     )
                                 }
                             }
@@ -327,24 +529,58 @@ extension ManagedPlatformWallet {
         actionId: Identifier,
         signer: KeychainSigner
     ) async throws -> ContractTeamActionSignature {
+        try await approveContractTeamAction(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId, actionId: actionId,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``approveContractTeamAction(moderatorIdentityId:contractId:actionId:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// action's status. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/contractUserModeration``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func approveContractTeamActionWithWaitResult(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        actionId: Identifier,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractTeamActionSignature> {
+        let (value, evidence) = try await approveContractTeamAction(
+            moderatorIdentityId: moderatorIdentityId, contractId: contractId, actionId: actionId,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func approveContractTeamAction<Evidence>(
+        moderatorIdentityId: Identifier,
+        contractId: Identifier,
+        actionId: Identifier,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractTeamActionSignature, evidence: Evidence) {
         let moderator = try Self.moderationIdentifier(moderatorIdentityId, "moderatorIdentityId")
         let contract = try Self.moderationIdentifier(contractId, "contractId")
         let action = try Self.moderationIdentifier(actionId, "actionId")
         return try await moderationCall(
             "contract_team_action_approve",
             signer: signer,
+            waitEvidence: waitEvidence,
             decode: ContractTeamActionSignature.decode(fromJSON:)
-        ) { handle, signerHandle, out in
+        ) { handle, signerHandle, out, waitResultOut in
             moderator.withUnsafeBufferPointer { moderatorBp in
                 contract.withUnsafeBufferPointer { contractBp in
                     action.withUnsafeBufferPointer { actionBp in
-                        platform_wallet_contract_team_action_approve(
+                        platform_wallet_contract_team_action_approve_with_wait_result(
                             handle,
                             moderatorBp.baseAddress!,
                             contractBp.baseAddress!,
                             actionBp.baseAddress!,
                             signerHandle,
-                            out
+                            out,
+                            waitResultOut
                         )
                     }
                 }
@@ -363,52 +599,59 @@ extension ManagedPlatformWallet {
     }
 
     /// Run one moderation FFI call off the caller's actor and return the JSON
-    /// it wrote.
+    /// it wrote, decoded, with the evidence of its wait as `waitEvidence`
+    /// asks for it. The body every moderation write and its
+    /// `...WithWaitResult` form share; the offer read passes ``discard``.
     ///
     /// Lifetime contract: the wallet and `signer` are pinned with
     /// `withExtendedLifetime` across the synchronous FFI call: a wallet deinit
     /// mid-call would destroy the handle the call uses, and Rust holds a
     /// `passUnretained` ctx pointer to the signer. `call` gets the signer's
-    /// handle, `nil` without a signer. The JSON Rust hands over is freed with
-    /// `platform_wallet_string_free` once `decode` has read it.
-    private func moderationCall<Output: Sendable>(
+    /// handle, `nil` without a signer, and the `wait_result_json_out` to pass
+    /// to an export that takes one. The JSON Rust hands over is freed with
+    /// `platform_wallet_string_free` on every path, and so is the evidence.
+    private func moderationCall<Output: Sendable, Evidence>(
         _ name: String,
         signer: KeychainSigner?,
+        waitEvidence: WaitEvidenceRequest<Evidence>,
         decode: @escaping @Sendable (String) throws -> Output,
         _ call: @escaping @Sendable (
             Handle,
             OpaquePointer?,
-            UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+            UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
+            UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
         ) -> PlatformWalletFFIResult
-    ) async throws -> Output {
+    ) async throws -> (value: Output, evidence: Evidence) {
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: Output, evidence: Evidence) in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = jsonPtr { platform_wallet_string_free(p) } }
 
             // The signer handle is read here, inside the task, and handed to
             // `call`: an `OpaquePointer` is not `Sendable`, so it is not
             // captured across the task boundary.
-            let result = withExtendedLifetime((self, signer)) {
-                call(handle, signer?.handle, &jsonPtr)
-            }
-
-            try result.check()
-            // Every call with a signer broadcast a transition that Rust
-            // reported as done, so a guard past this point carries Rust's
-            // handback class; the offer read takes no signer and pays nothing.
-            let paid = signer != nil
-            // On success the Rust side always writes the JSON; a null pointer
-            // is an FFI contract violation.
-            guard let jsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "\(name) returned no JSON",
-                    payment: paid ? .handbackFailure : nil
-                )
-            }
-            let json = String(cString: jsonPtr)
-            guard paid else { return try decode(json) }
-            return try PlatformWalletError.readingPaidOutput { try decode(json) }
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    call(handle, signer?.handle, &jsonPtr, waitResultOut)
+                }
+            }, value: {
+                // Every call with a signer broadcast a transition that Rust
+                // reported as done, so a guard past this point carries Rust's
+                // handback class; the offer read takes no signer and pays nothing.
+                let paid = signer != nil
+                // On success the Rust side always writes the JSON; a null pointer
+                // is an FFI contract violation.
+                guard let jsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "\(name) returned no JSON",
+                        payment: paid ? .handbackFailure : nil
+                    )
+                }
+                let json = String(cString: jsonPtr)
+                guard paid else { return try decode(json) }
+                return try PlatformWalletError.readingPaidOutput { try decode(json) }
+            })
         }.value
     }
 }

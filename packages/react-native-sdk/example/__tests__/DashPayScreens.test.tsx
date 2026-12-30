@@ -831,6 +831,49 @@ test('should show the reclaimed mark the app keeps on a row the SDK still stores
   expect(text('invitations-row-0-title')).toBe('120000 duffs, created, reclaimed (this app)');
 });
 
+test('should mark an invitation reclaimed with the evidence of its wait as reclaimed, and show the evidence', async () => {
+  const written = {
+    value: '12000000000',
+    evidence: {
+      kind: 'available',
+      steps: [
+        {
+          step: 'identity_top_up',
+          wait: {
+            kind: 'waited',
+            evidence: {
+              guarantee: { type: 'affectedState' },
+              executionProved: true,
+              ownerBalance: '12000000000',
+              metadata: {
+                height: '42',
+                coreChainLockedHeight: 900,
+                epoch: 3,
+                timeMs: '1734567890123',
+                protocolVersion: 16,
+                chainId: 'dashmate_local',
+              },
+              receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
+              stateBeforeBlock: { type: 'notInResponse' },
+            },
+          },
+        },
+      ],
+    },
+  };
+  nativeModule.invitations.mockResolvedValue(RESULTS.invitations);
+  nativeModule.reclaimInvitationAsTopUpWithWaitResult.mockResolvedValue(written);
+  await open('dashpay-invitations');
+  await press('invitations-button');
+  await press('invitations-row-0');
+  await press('reclaimInvitationAsTopUpWithWaitResult-button');
+  expect(output('reclaimInvitationAsTopUpWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+  await press('back-button');
+  await press('invitations-button');
+
+  expect(text('invitations-row-0-title')).toBe('120000 duffs, created, reclaimed (this app)');
+});
+
 test('should update the shown list when a reclaim settles after going back to it', async () => {
   nativeModule.invitations.mockResolvedValue(RESULTS.invitations);
   let finish: (balance: string) => void = () => undefined;

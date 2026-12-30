@@ -50,27 +50,54 @@
 //! again.
 //!
 //! A call can succeed and hold no result of a write: an erase that was not submitted
-//! (`platform_wallet_document_erase_and_observe`), or an app transition whose outcome is not
-//! `CONFIRMED` (`platform_wallet_submit_app_transition`). Its value says which, and its
+//! (`platform_wallet_document_erase_and_observe`), an app transition whose outcome is not
+//! `CONFIRMED` (`platform_wallet_submit_app_transition`), or a refund of an external address
+//! funding that an earlier call of the session sent and proved, and whose record alone was
+//! left to store (`platform_address_wallet_refund_unpayable_external_funding_signer`). Its
 //! evidence is `{"steps": []}`: nothing was sent, or the transition is not known to have
-//! executed.
+//! executed. The value says which for the first two; the refund returns an empty changeset
+//! either way, and the empty steps are what tells that this call sent nothing.
 //!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
 //! # A panic
 //!
-//! A write whose two forms run their inner function through [`guarded_write`] reports a panic
-//! in it the same way from both: as a result, where panics unwind, and never as an unwind
-//! into the caller's C frame, which would end the host's process. The result says the write
-//! may have been sent ([`WritePanic`]), because a panic can come after the broadcast, and
-//! `wait_result_json_out` is null, as on every failure.
+//! Both forms of a write report a panic in it the same way: as a result, where panics unwind,
+//! and never as an unwind into the caller's C frame, which would end the host's process. The
+//! result says the write may have been sent, because a panic can come after the broadcast,
+//! and `wait_result_json_out` is null, as on every failure. An iOS build aborts on a panic
+//! (`panic = "abort"`), so no guard has an effect there.
 //!
-//! Not every write is there yet. A pair added since the helper goes through it; of the pairs
-//! exported before it, some have a guard of their own and some have none. The test in
-//! `wait_result::tests::guard` names both groups, and fails for a pair that is in neither and
-//! not on the helper.
+//! Every pair runs its inner function through [`guarded_write`], with the report its family
+//! gives ([`WritePanic`]): [`WRITE_PANIC_GUIDANCE`], or a text of its own where there is more
+//! to say. Those are:
+//!
+//! - a credit transfer to an identity and a credit withdrawal, which are pending operations;
+//! - a top-up of an identity from Platform addresses;
+//! - a registration paid from Platform addresses;
+//! - the submission of an app transition;
+//! - a claim of contract fees, the writes of fee shares, and a purchase of them;
+//! - a moderation write;
+//! - a transfer between Platform addresses and a withdrawal from them;
+//! - a funding of Platform addresses from an asset lock, its resumes and its refund
+//!   ([`WritePanic::funding`]).
+//!
+//! The panic is named for the plain form, or, for a Platform address write, for the operation
+//! it has always reported under, which one constant per operation holds.
+//!
+//! Six pairs keep a guard of their own instead, in the files that export them: the writes
+//! paid by an asset lock (a registration, a top-up and their resumes, in
+//! `identity_registration_funded_with_signer` and `identity_top_up`). Their guard names the
+//! operation and the lock's resume, and the top-up of another identity writes the outpoint of
+//! the lock it built once the guard has returned.
+//!
+//! The test in `wait_result::tests::guard` reads the sources and holds every exported pair to
+//! this: it names the six, and fails for any other pair that is not on the helper.
 
-use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use crate::error::{
+    catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+    FUNDING_PANIC_GUIDANCE,
+};
 use platform_wallet::{
     panicked_payment_class, PaymentDelivery, StepEvidence, StepWait, WriteEvidence, Written,
 };
@@ -105,8 +132,7 @@ impl WritePanic {
     /// `ErrorTransactionBroadcastUnconfirmed`, maybe sent and never retried, the class the
     /// wallet gives a call that panicked ([`panicked_payment_class`]).
     ///
-    /// A write that holds an asset lock needs more than this says: build its [`WritePanic`]
-    /// with the guidance that names the lock's resume.
+    /// A write that holds an asset lock needs more than this says: [`Self::funding`].
     pub(crate) fn maybe_sent(guidance: &'static str) -> Self {
         Self {
             code: PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
@@ -114,11 +140,19 @@ impl WritePanic {
             guidance,
         }
     }
+
+    /// The report of a write that builds, resumes or consumes an asset lock, as
+    /// [`catch_funding_panic`](crate::error::catch_funding_panic) reports it: the lock may
+    /// have been broadcast, and the guidance names its resume.
+    pub(crate) fn funding() -> Self {
+        Self::maybe_sent(FUNDING_PANIC_GUIDANCE)
+    }
 }
 
-/// The body of both exported forms of a wallet write that is guarded here (the module's
-/// documentation says which are). `call` is the inner function the two forms share; the plain
-/// form passes a null `out`, the `_with_wait_result` form its `wait_result_json_out`. On
+/// The body of both exported forms of a wallet write (the module's documentation names the
+/// six pairs that keep a guard of their own). `call` is the inner function the two forms
+/// share; the plain form passes a null `out`, the `_with_wait_result` form its
+/// `wait_result_json_out`. On
 /// success with a non-null `out` the evidence `call` kept is written there
 /// ([`with_wait_result`]).
 ///

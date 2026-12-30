@@ -87,6 +87,7 @@ import obtainSelfSignedCertificateTaskFactory from './listr/tasks/ssl/selfSigned
 import waitForNodeToBeReadyTaskFactory from './listr/tasks/platform/waitForNodeToBeReadyTaskFactory.js';
 import enableSingleNodeQuorumsTaskFactory from './listr/tasks/setup/local/enableSingleNodeQuorumsTaskFactory.js';
 import enableCoreQuorumsTaskFactory from './listr/tasks/setup/local/enableCoreQuorumsTaskFactory.js';
+import enableRotatingQuorumsTaskFactory from './listr/tasks/setup/local/enableRotatingQuorumsTaskFactory.js';
 import startGroupNodesTaskFactory from './listr/tasks/startGroupNodesTaskFactory.js';
 import buildServicesTaskFactory from './listr/tasks/buildServicesTaskFactory.js';
 import reindexNodeTaskFactory from './listr/tasks/reindexNodeTaskFactory.js';
@@ -351,6 +352,7 @@ export default async function createDIContainer(options = {}, { signal } = {}) {
     waitForNodeToBeReadyTask: asFunction(waitForNodeToBeReadyTaskFactory).singleton(),
     enableSingleNodeQuorumsTask: asFunction(enableSingleNodeQuorumsTaskFactory).singleton(),
     enableCoreQuorumsTask: asFunction(enableCoreQuorumsTaskFactory).singleton(),
+    enableRotatingQuorumsTask: asFunction(enableRotatingQuorumsTaskFactory).singleton(),
     registerMasternodeGuideTask: asFunction(registerMasternodeGuideTaskFactory).singleton(),
     obtainZeroSSLCertificateTask: asFunction(obtainZeroSSLCertificateTaskFactory).singleton(),
     cleanupZeroSSLCertificatesTask: asFunction(cleanupZeroSSLCertificatesTaskFactory).singleton(),

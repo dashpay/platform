@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import {
   identityWithdrawals,
   withdrawCredits,
+  withdrawCreditsWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { IdentityWithdrawal } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -39,6 +40,12 @@ export function WithdrawScreen({ params }: ScreenProps) {
         <TextField testID="withdrawCredits-amount-input" label="amount (credits)" value={amount} onChangeText={setAmount} />
         <TextField testID="withdrawCredits-toAddress-input" label="toAddress (Core)" value={toAddress} onChangeText={setToAddress} />
       </Action>
+
+      <Action
+        call="withdrawCreditsWithWaitResult"
+        note="The same withdrawal with the fields above, returning the evidence of its wait alone (the withdrawal returns nothing). It is a withdrawal of its own: press one of the two."
+        run={() => withdrawCreditsWithWaitResult(managerId, walletId, { identityId, amount, toAddress })}
+      />
 
       <Action
         call="identityWithdrawals"

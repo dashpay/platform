@@ -2,7 +2,10 @@
 //! go through it.
 
 use super::*;
+use crate::app_transition::SUBMIT_PANIC_GUIDANCE;
 use crate::error::{platform_wallet_ffi_result_free, PlatformWalletFFIPaymentDelivery};
+use crate::identity_registration_with_signer::REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE;
+use crate::pending_operations::PENDING_OPERATION_PANIC_GUIDANCE;
 use platform_wallet::PaymentDelivery;
 use std::collections::BTreeMap;
 use std::fs;
@@ -132,58 +135,142 @@ fn should_leave_a_write_that_does_not_panic_as_it_is() {
     unsafe { platform_wallet_ffi_result_free(&mut result) };
 }
 
-/// Pairs that have a panic guard of their own, from before [`guarded_write`]: the guard is
-/// around both forms, in a function this check does not read.
-const GUARDED_BEFORE_THE_HELPER: &[&str] = &[
-    "platform_wallet_contract_fee_claim",
-    "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver",
+/// The body of every exported function of the crate, by its name.
+fn every_exported_body() -> BTreeMap<String, String> {
+    let mut sources = Vec::new();
+    rust_sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut sources,
+    );
+    sources
+        .iter()
+        .flat_map(|path| {
+            exported_bodies(&fs::read_to_string(path).expect("a source file is readable"))
+        })
+        .collect()
+}
+
+/// A family that has more to tell a host than [`WRITE_PANIC_GUIDANCE`] reports a panic with
+/// its own text: both forms of each of `exports` name `constant` as their report, and that
+/// report, given to the guard with an inner function that panics after keeping its evidence,
+/// comes back from both forms as a write that may have been sent, with `guidance` after the
+/// panic and no evidence handed out.
+fn assert_family_report(constant: &str, guidance: &'static str, exports: &[&str]) {
+    assert!(!guidance.contains("  "), "{guidance:?}");
+    assert_ne!(guidance, WRITE_PANIC_GUIDANCE);
+
+    let bodies = every_exported_body();
+    let report = format!("WritePanic::maybe_sent({constant}),");
+    for plain in exports {
+        for form in [plain.to_string(), format!("{plain}{WITH_WAIT_RESULT}")] {
+            let body = bodies
+                .get(&form)
+                .unwrap_or_else(|| panic!("{form} is not exported"));
+            assert!(body.contains(&report), "{form} does not report {constant}");
+        }
+    }
+
+    let plain = unsafe {
+        guarded_write(
+            exports[0],
+            WritePanic::maybe_sent(guidance),
+            ptr::null_mut(),
+            panics_after_keeping,
+        )
+    };
+    let mut out = stale();
+    let with_evidence = unsafe {
+        guarded_write(
+            exports[0],
+            WritePanic::maybe_sent(guidance),
+            &mut out,
+            panics_after_keeping,
+        )
+    };
+    assert!(out.is_null(), "a panicked write hands out no evidence");
+    for mut result in [plain, with_evidence] {
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+        assert_eq!(
+            message(&result),
+            format!(
+                "{} panicked: the bookkeeping failed. {guidance}",
+                exports[0]
+            )
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+}
+
+/// A credit transfer to an identity and a credit withdrawal are pending operations: after a
+/// panic the host is told that the wallet may hold a record of the write and goes on looking,
+/// and where to read it.
+#[test]
+fn should_point_a_panicked_pending_operation_at_the_wallets_record_of_it() {
+    assert_family_report(
+        "PENDING_OPERATION_PANIC_GUIDANCE",
+        PENDING_OPERATION_PANIC_GUIDANCE,
+        &[
+            "platform_wallet_transfer_credits_with_signer",
+            "platform_wallet_withdraw_credits_with_signer",
+        ],
+    );
+    assert!(PENDING_OPERATION_PANIC_GUIDANCE.contains("pending operations"));
+    assert!(PENDING_OPERATION_PANIC_GUIDANCE.contains("do NOT send it again"));
+}
+
+/// A registration paid from Platform addresses says the same after a panic whichever export
+/// started it: the identity's and the addresses' state decide, not a second registration.
+#[test]
+fn should_tell_a_panicked_registration_from_addresses_to_read_the_identity_and_the_addresses() {
+    assert_family_report(
+        "REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE",
+        REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE,
+        &[
+            "platform_wallet_register_identity_with_signer",
+            "platform_wallet_register_identity_with_signer_auto",
+            "platform_wallet_register_identity_with_signer_typed",
+            "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver",
+        ],
+    );
+    assert!(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE.contains("do NOT submit it again"));
+}
+
+/// An error from the app transition's submit otherwise means that nothing was sent. A panic
+/// is the one that does not: it is classed as maybe sent and tells the app to treat it as
+/// `PENDING`, which is to submit the same bytes again, never a new transition.
+#[test]
+fn should_tell_a_panicked_app_transition_submission_to_be_read_as_pending() {
+    assert_family_report(
+        "SUBMIT_PANIC_GUIDANCE",
+        SUBMIT_PANIC_GUIDANCE,
+        &["platform_wallet_submit_app_transition"],
+    );
+    assert!(SUBMIT_PANIC_GUIDANCE.contains("not NOT_SENT"));
+    assert!(SUBMIT_PANIC_GUIDANCE.contains("Treat it as PENDING"));
+    assert!(SUBMIT_PANIC_GUIDANCE.contains("same signed bytes"));
+}
+
+/// Pairs that keep a panic guard of their own, from before [`guarded_write`]: the guard is
+/// around both forms, in a function this check does not read. They are the writes paid by an
+/// asset lock. Their guard reports a panic under the name of the operation, not of the
+/// export, with the guidance that names the lock's resume, and the top-up of another
+/// identity writes the outpoint of the lock it built after the guard has returned. None is
+/// added: a new pair goes through the helper from the start.
+const WITH_A_GUARD_OF_THEIR_OWN: &[&str] = &[
     "platform_wallet_register_identity_with_funding_signer",
     "platform_wallet_resume_identity_top_up_to_recorded_recipient_signer",
     "platform_wallet_resume_identity_with_existing_asset_lock_signer",
-    "platform_wallet_top_up_external_identity_from_addresses_with_signer",
     "platform_wallet_top_up_external_identity_with_funding_signer",
-    "platform_wallet_top_up_from_addresses_with_signer",
-    "platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver",
-    "platform_wallet_top_up_identity_from_addresses_with_signer",
     "platform_wallet_top_up_identity_with_funding_signer",
     "platform_wallet_topup_identity_with_existing_asset_lock_signer",
-];
-
-/// Pairs exported before [`guarded_write`] whose forms have no panic guard yet. A name is
-/// taken off this list when its pair moves to the helper, and none is added: a new pair goes
-/// through the helper from the start.
-const NOT_GUARDED_YET: &[&str] = &[
-    "platform_wallet_create_data_contract_with_signer",
-    "platform_wallet_create_document_with_signer",
-    "platform_wallet_document_delete",
-    "platform_wallet_document_delete_by_values",
-    "platform_wallet_document_erase_and_observe",
-    "platform_wallet_document_purchase",
-    "platform_wallet_document_replace",
-    "platform_wallet_document_set_price",
-    "platform_wallet_document_transfer",
-    "platform_wallet_register_identity_with_signer",
-    "platform_wallet_register_identity_with_signer_auto",
-    "platform_wallet_register_identity_with_signer_typed",
-    "platform_wallet_submit_app_transition",
-    "platform_wallet_token_burn",
-    "platform_wallet_token_claim",
-    "platform_wallet_token_destroy_frozen_funds",
-    "platform_wallet_token_freeze",
-    "platform_wallet_token_mint",
-    "platform_wallet_token_pause",
-    "platform_wallet_token_purchase",
-    "platform_wallet_token_resume",
-    "platform_wallet_token_set_price",
-    "platform_wallet_token_set_price_tiers",
-    "platform_wallet_token_transfer",
-    "platform_wallet_token_unfreeze",
-    "platform_wallet_token_update_config_and_refresh",
-    "platform_wallet_transfer_credits_to_addresses_with_signer",
-    "platform_wallet_transfer_credits_to_addresses_with_signer_typed",
-    "platform_wallet_transfer_credits_with_signer",
-    "platform_wallet_update_data_contract_with_signer",
-    "platform_wallet_withdraw_credits_with_signer",
 ];
 
 const WITH_WAIT_RESULT: &str = "_with_wait_result";
@@ -271,10 +358,98 @@ fn should_read_the_same_bodies_whatever_ends_the_lines_of_a_source() {
     }
 }
 
+/// `body` with nothing between its tokens, so that two bodies laid out differently compare as
+/// the same code.
+fn without_whitespace(body: &str) -> String {
+    body.split_whitespace().collect()
+}
+
+/// Whether the two forms of a pair on the helper are one call but for the evidence pointer:
+/// the plain form's body, with its null pointer replaced by `wait_result_json_out`, is the
+/// other form's body. So they name the same operation and report of a panic, call the same
+/// inner function and hand it the same arguments in the same order.
+fn differ_in_the_evidence_pointer_alone(plain_body: &str, with_evidence_body: &str) -> bool {
+    without_whitespace(plain_body).replacen("ptr::null_mut(),", "wait_result_json_out,", 1)
+        == without_whitespace(with_evidence_body)
+}
+
+/// The body of one form of a pair on the helper, as an export writes it.
+fn a_form(guidance: &str, out: &str, inner: &str, arguments: &str) -> String {
+    format!(
+        "
+    guarded_write(
+        \"platform_wallet_x\",
+        WritePanic::maybe_sent({guidance}),
+        {out},
+        |evidence| unsafe {{ {inner}({arguments}, evidence) }},
+    )"
+    )
+}
+
+/// A `_with_wait_result` form that is not its plain form with the evidence pointer is told
+/// apart, although each of the two runs through the guard under the right name: one that hands
+/// its inner function two arguments the other way round, one that calls another inner function,
+/// and one that reports a panic with another text. A form that is only laid out differently is
+/// the same.
+#[test]
+fn should_tell_a_pair_whose_forms_differ_in_more_than_the_evidence_pointer() {
+    let plain = a_form("WRITE_PANIC_GUIDANCE", "ptr::null_mut()", "x", "from, to");
+    let twin =
+        |guidance, inner, arguments| a_form(guidance, "wait_result_json_out", inner, arguments);
+
+    assert!(differ_in_the_evidence_pointer_alone(
+        &plain,
+        &twin("WRITE_PANIC_GUIDANCE", "x", "from, to")
+    ));
+    assert!(differ_in_the_evidence_pointer_alone(
+        &plain,
+        &twin("WRITE_PANIC_GUIDANCE", "x", "from,\n                to")
+    ));
+
+    for (case, with_evidence) in [
+        (
+            "two arguments swapped",
+            twin("WRITE_PANIC_GUIDANCE", "x", "to, from"),
+        ),
+        (
+            "another inner function",
+            twin("WRITE_PANIC_GUIDANCE", "y", "from, to"),
+        ),
+        (
+            "another report of a panic",
+            twin("PENDING_OPERATION_PANIC_GUIDANCE", "x", "from, to"),
+        ),
+        (
+            "no evidence pointer",
+            a_form("WRITE_PANIC_GUIDANCE", "ptr::null_mut()", "x", "from, to"),
+        ),
+    ] {
+        // Each of them passes what is asked of one form by itself.
+        assert!(with_evidence
+            .trim_start()
+            .starts_with("guarded_write(\n        \"platform_wallet_x\","));
+        assert_eq!(with_evidence.matches("evidence").count(), 2, "{case}");
+        assert!(
+            !differ_in_the_evidence_pointer_alone(&plain, &with_evidence),
+            "{case}: taken for the plain form with the evidence pointer"
+        );
+    }
+}
+
+/// What `body`, the body of an exported function, names its operation to [`guarded_write`]:
+/// the first argument, a name in quotes or the constant that holds one, as it is written.
+/// `None` when the body is not one call of it.
+fn guarded_operation(body: &str) -> Option<&str> {
+    let operation = body.trim_start().strip_prefix("guarded_write(")?;
+    operation.trim_start().split(',').next()
+}
+
 /// Every exported write with a `_with_wait_result` form runs both its forms through
-/// [`guarded_write`] under the plain form's name, and reaches its inner function nowhere
-/// else, so the two forms differ in the out-pointer alone. The pairs exported before the
-/// helper are named above; a pair that is in neither list and not on the helper fails here.
+/// [`guarded_write`] under one name, and reaches its inner function nowhere else, and the two
+/// forms are the same code but for the out-pointer ([`differ_in_the_evidence_pointer_alone`]).
+/// The name is the plain form's, or the constant with the name a family reported its panics
+/// under before the helper (`platform_addresses::operation_of`). The pairs that keep a guard
+/// of their own are named above; any other pair that is not on the helper fails here.
 #[test]
 fn should_run_both_forms_of_every_write_through_the_panic_guard() {
     let mut sources = Vec::new();
@@ -294,18 +469,25 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
             let plain_body = bodies
                 .get(plain)
                 .unwrap_or_else(|| panic!("{with_evidence} has no plain form beside it"));
-            if GUARDED_BEFORE_THE_HELPER.contains(&plain) || NOT_GUARDED_YET.contains(&plain) {
+            if WITH_A_GUARD_OF_THEIR_OWN.contains(&plain) {
                 listed.push(plain.to_string());
                 continue;
             }
-            let operation = format!("guarded_write(\n        \"{plain}\",");
+            let operation = guarded_operation(plain_body)
+                .unwrap_or_else(|| panic!("{plain} does not run through guarded_write"));
             for (form, body, out) in [
                 (plain, plain_body, "ptr::null_mut(),"),
                 (with_evidence.as_str(), body, "wait_result_json_out,"),
             ] {
-                assert!(
-                    body.trim_start().starts_with(&operation),
-                    "{form} does not run through guarded_write under the name {plain}"
+                assert_eq!(
+                    guarded_operation(body),
+                    Some(operation),
+                    "{form} does not run through guarded_write under the name of {plain}"
+                );
+                assert_eq!(
+                    operation,
+                    super::platform_addresses::operation_of(plain),
+                    "{form} reports a panic under another name than it is known by"
                 );
                 assert!(
                     body.contains(out),
@@ -321,24 +503,27 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
                     "{form} makes its own evidence"
                 );
             }
+            assert!(
+                differ_in_the_evidence_pointer_alone(plain_body, body),
+                "{plain} and {with_evidence} differ in more than the evidence pointer"
+            );
             through_the_helper.push(plain.to_string());
         }
     }
 
     listed.sort();
-    let mut expected: Vec<String> = GUARDED_BEFORE_THE_HELPER
+    let mut expected: Vec<String> = WITH_A_GUARD_OF_THEIR_OWN
         .iter()
-        .chain(NOT_GUARDED_YET)
         .map(|name| name.to_string())
         .collect();
     expected.sort();
     assert_eq!(
         listed, expected,
-        "a pair on a list is exported no more, or is listed twice"
+        "a pair on the list is exported no more, or is listed twice"
     );
     assert_eq!(
         through_the_helper.len(),
-        27,
+        85,
         "the pairs on the helper: {through_the_helper:?}"
     );
 }

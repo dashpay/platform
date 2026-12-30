@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
-use platform_wallet::panicked_payment_class;
 use platform_wallet::wallet::platform_addresses::InputSelection;
 
 use crate::check_ptr;
@@ -17,6 +16,10 @@ use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use super::parse_input_selection;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::os::raw::c_char;
+use std::ptr;
 
 /// Transfer credits between platform addresses.
 ///
@@ -52,6 +55,106 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
     signer_address_handle: *mut SignerHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_to_p2pkh_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_transfer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const AddressBalanceEntryFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_to_p2pkh_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_transfer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn transfer_to_p2pkh_outputs(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const AddressBalanceEntryFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     transfer(
         handle,
         account_index,
@@ -71,6 +174,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
         None,
         None,
         out_changeset,
+        evidence,
     )
 }
 
@@ -121,6 +225,106 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
     signer_address_handle: *mut SignerHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_to_typed_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_transfer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_to_typed_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_transfer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn transfer_to_typed_outputs(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     transfer(
         handle,
         account_index,
@@ -140,6 +344,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
         None,
         None,
         out_changeset,
+        evidence,
     )
 }
 
@@ -226,6 +431,102 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_typed_with_resolver(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_typed_with_resolver(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn transfer_typed_with_resolver(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     *out_changeset = PlatformAddressChangeSetFFI::empty();
     check_ptr!(mnemonic_resolver_handle);
@@ -241,32 +542,24 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
             "this transfer fetches the nonces of its inputs: use Explicit or Auto",
         )),
     };
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
-        "platform address transfer",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        Some(panicked_payment_class()),
-        TRANSFER_PANIC_GUIDANCE,
-        || {
-            transfer(
-                handle,
-                account_index,
-                decode_inputs,
-                || {
-                    parse_destination_credits(outputs, outputs_count)
-                        .map_err(PlatformWalletFFIResult::from)
-                },
-                fee_strategy,
-                fee_strategy_count,
-                signer_address_handle,
-                Some(mnemonic_resolver_handle),
-                None,
-                out_changeset,
-            )
-        },
+    transfer(
+        handle,
+        account_index,
+        decode_inputs,
+        || parse_destination_credits(outputs, outputs_count).map_err(PlatformWalletFFIResult::from),
+        fee_strategy,
+        fee_strategy_count,
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        None,
+        out_changeset,
+        evidence,
     )
 }
+
+/// What the transfer exports are called in a refusal and in the report of a
+/// panic: one name, for the guard at each export and for the body they share.
+pub(crate) const TRANSFER_OPERATION: &str = "platform address transfer";
 
 /// What a host does after a transfer panicked: the panic may have come after
 /// the broadcast.
@@ -274,7 +567,8 @@ pub(super) const TRANSFER_PANIC_GUIDANCE: &str =
     "The transfer may have been sent. Do not retry it: sync \
      the platform addresses and check their balances first.";
 
-/// Body of the transfer exports; `decode_inputs` and `decode_outputs` marshal
+/// Body of the transfer exports, which keeps the evidence of the transfer's wait in
+/// `evidence`; `decode_inputs` and `decode_outputs` marshal
 /// the export's inputs and outputs into what the wallet takes. With a
 /// `mnemonic_resolver_handle` the transfer also signs for the `P2pqkh`
 /// addresses the wallet holds, and with `max_fee_credits` it is refused
@@ -295,6 +589,7 @@ pub(super) unsafe fn transfer(
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
     max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     // Sentinel first: output/input parsing, the wallet lookup, and the async
@@ -306,7 +601,7 @@ pub(super) unsafe fn transfer(
     // Blocking on the runtime panics inside a Tokio context (a wallet
     // callback runs on it), and the panic cannot unwind through `extern "C"`:
     // refused before anything is decoded or signed, the changeset left empty.
-    if let Err(result) = ensure_not_on_runtime("platform address transfer") {
+    if let Err(result) = ensure_not_on_runtime(TRANSFER_OPERATION) {
         return result;
     }
 
@@ -383,7 +678,7 @@ pub(super) unsafe fn transfer(
             )
             .await
     });
-    let changeset = unwrap_result_or_return!(result);
+    let changeset = keep(evidence, unwrap_result_or_return!(result));
     *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
     PlatformWalletFFIResult::ok()
 }

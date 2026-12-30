@@ -12,10 +12,15 @@ import {
   assignTopUpRecipient,
   platformAddressBalances,
   resumeTopUpToRecordedRecipient,
+  resumeTopUpToRecordedRecipientWithWaitResult,
   resumeTopUpWithAssetLock,
+  resumeTopUpWithAssetLockWithWaitResult,
   topUpIdentityFromAccountAddresses,
+  topUpIdentityFromAccountAddressesWithWaitResult,
   topUpIdentityFromAddresses,
+  topUpIdentityFromAddressesWithWaitResult,
   topUpIdentityFromCore,
+  topUpIdentityFromCoreWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   AddressCredits,
@@ -95,6 +100,23 @@ export function TopUpScreen({ params }: ScreenProps) {
         />
       </Action>
 
+      <Action
+        call="topUpIdentityFromAccountAddressesWithWaitResult"
+        note="The same top-up with the fields above, returning the new balance with the evidence of its wait (value and evidence). It is a top-up of its own: press one of the two."
+        run={() =>
+          topUpIdentityFromAccountAddressesWithWaitResult(
+            managerId,
+            walletId,
+            identityId,
+            withoutOmitted({
+              accountIndex: requiredNumberArg(paymentAccount),
+              amountCredits: accountCredits,
+              feeReserveCredits: optionalText(feeReserve),
+            }),
+          )
+        }
+      />
+
       <Section
         title="Inputs from the P2PKH balances"
         note="Uses managerId and walletId. For topUpIdentityFromAddresses, which takes P2PKH addresses only. Picks the largest balances first, up to the amount, and fills the inputs below; check them before the top-up. The balances are what the last Platform address sync found."
@@ -142,6 +164,14 @@ export function TopUpScreen({ params }: ScreenProps) {
         />
       </Action>
 
+      <Action
+        call="topUpIdentityFromAddressesWithWaitResult"
+        note="The same top-up from the inputs above, returning the new balance with the evidence of its wait. It is a top-up of its own: press one of the two."
+        run={() =>
+          topUpIdentityFromAddressesWithWaitResult(managerId, walletId, identityId, jsonArg(inputs) as AddressCredits[])
+        }
+      />
+
       <StartSpv name="identity-top-up" managerId={managerId} />
 
       <Action
@@ -158,6 +188,17 @@ export function TopUpScreen({ params }: ScreenProps) {
         <TextField testID="topUpIdentityFromCore-accountIndex-input" label="accountIndex" value={accountIndex} onChangeText={setAccountIndex} />
       </Action>
 
+      <Action
+        call="topUpIdentityFromCoreWithWaitResult"
+        note="The same top-up with the fields above, returning the new balance with the evidence of its wait. It is a top-up of its own, with a new asset lock: press one of the two."
+        run={() =>
+          topUpIdentityFromCoreWithWaitResult(managerId, walletId, identityId, {
+            amountDuffs,
+            accountIndex: requiredNumberArg(accountIndex),
+          })
+        }
+      />
+
       <Section title="Tracked asset lock" note="The outpoint of a tracked top-up lock (its txid as explorers show it); filled in when opened from a lock.">
         <TextField testID="identity-top-up-txid-input" label="txid" value={txid} onChangeText={setTxid} />
         <TextField testID="identity-top-up-vout-input" label="vout" value={vout} onChangeText={setVout} />
@@ -170,9 +211,21 @@ export function TopUpScreen({ params }: ScreenProps) {
       />
 
       <Action
+        call="resumeTopUpWithAssetLockWithWaitResult"
+        note="The same resume, returning the new balance with the evidence of its wait."
+        run={() => resumeTopUpWithAssetLockWithWaitResult(managerId, walletId, identityId, outPoint())}
+      />
+
+      <Action
         call="resumeTopUpToRecordedRecipient"
         note="Uses managerId, walletId and the outpoint above: tops up the identity the lock records."
         run={() => resumeTopUpToRecordedRecipient(managerId, walletId, outPoint())}
+      />
+
+      <Action
+        call="resumeTopUpToRecordedRecipientWithWaitResult"
+        note="The same resume, returning the identity paid and its new balance with the evidence of its wait."
+        run={() => resumeTopUpToRecordedRecipientWithWaitResult(managerId, walletId, outPoint())}
       />
 
       <Action

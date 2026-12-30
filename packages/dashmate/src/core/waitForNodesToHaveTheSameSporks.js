@@ -1,4 +1,5 @@
 import lodash from 'lodash';
+import wait from '../util/wait.js';
 
 const { isEqual } = lodash;
 
@@ -33,8 +34,12 @@ export default async function waitForNodesToHaveTheSameSporks(coreServices, time
   while (!isReady) {
     isReady = await checkSporksAreTheSame(coreServices);
 
-    if (Date.now() > deadline) {
-      throw new Error(`Syncing sporks deadline of ${timeout} exceeded`);
+    if (!isReady) {
+      if (Date.now() > deadline) {
+        throw new Error(`Syncing sporks deadline of ${timeout} exceeded`);
+      }
+
+      await wait(100);
     }
   }
 }

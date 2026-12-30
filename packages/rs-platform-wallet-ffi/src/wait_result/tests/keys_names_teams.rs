@@ -109,7 +109,7 @@ fn should_write_a_step_of_each_of_these_families_under_its_own_name() {
 /// Runs the plain form and the `_with_wait_result` form of one write, which must refuse the
 /// same inputs with the same result, the second one writing no evidence, and returns the
 /// code both refused with.
-unsafe fn refused_alike(
+pub(super) unsafe fn refused_alike(
     name: &'static str,
     plain: impl FnOnce() -> PlatformWalletFFIResult,
     with_wait_result: impl FnOnce(*mut *mut c_char) -> PlatformWalletFFIResult,
