@@ -604,7 +604,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// `None`.
     ///
     /// An input that an InstantSend-locked transaction already spent ends the attempt with
-    /// [`PlatformWalletError::TransactionSuperseded`]: the lock can never confirm.
+    /// [`PlatformWalletError::TransactionSuperseded`]: the lock can never confirm, and its row is
+    /// removed.
     ///
     /// Any other input conflict can shorten the wait, never veto the attempt. Restored records
     /// can predate an offline reorg and do not prove finalized ancestry. Recheck before reporting a
@@ -764,6 +765,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         })
     }
 
+    /// Remove the locks of `txid`, a transaction that lost an input for good, as its sweep does.
+    ///
+    /// The sweep alone is not enough: it names only transactions the wallet recorded, and one that
+    /// had already lost when it was loaded never is. Its row would stand against every new
+    /// registration or top-up. A lock that has a proof meanwhile stays.
+    async fn remove_superseded_locks(&self, txid: &Txid) {
+        let mut removal = AssetLockChangeSet::default();
+        if let Ok(mut info) = self.core.write_info().await {
+            info.tracked_asset_locks.retain(|out_point, lock| {
+                let lost = out_point.txid == *txid && needs_a_proof(lock);
+                if lost {
+                    removal.removed.insert(*out_point);
+                }
+                !lost
+            });
+        }
+        self.queue_asset_lock_changeset(removal);
+    }
+
     async fn resume_asset_lock_attempt(
         &self,
         out_point: &OutPoint,
@@ -816,9 +836,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             (timeout, ready, delivery)
         };
         drop(watched);
-        // No proof can come any more. The row stays until the sweep removes it.
+        // No proof can come any more.
         if let Err(lost @ BroadcastError::Superseded { .. }) = delivery {
             claim.release_on_drop();
+            self.remove_superseded_locks(&transaction.txid()).await;
             return Err(lost.into());
         }
         let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));

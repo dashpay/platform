@@ -293,8 +293,7 @@ pub enum PlatformWalletFFIResultCode {
     /// - `PlatformWalletError::TransactionSuperseded`: another transaction won one
     ///   of its inputs, known before the send or learned while it waited. The
     ///   message names the winner. A resumed asset lock reports it too: that lock
-    ///   can never confirm, and its row goes once the wallet drops the losing
-    ///   transaction.
+    ///   can never confirm, and its row is removed.
     ///
     /// A send whose outcome the wallet does not know is
     /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20) instead. For a

@@ -299,11 +299,11 @@ pub enum PlatformWalletError {
     )]
     TransactionBroadcastUnconfirmed(String),
 
-    /// Another transaction won an input of this one, so this one can never confirm and nothing was
-    /// paid. The wallet's own proof: it saw the winner InstantSend-locked, or removed the loser for
-    /// it. The inputs the winner did not spend are free again.
+    /// Another transaction won an input of this one, or of one it builds on, so this one can never
+    /// confirm and nothing was paid. The wallet's own proof: it saw the winner InstantSend-locked,
+    /// or removed the loser for it. The inputs the winner did not spend are free again.
     #[error(
-        "Transaction {txid} did not go through: transaction {by} already spent one of its inputs, \
+        "Transaction {txid} did not go through: transaction {by} already spent a coin it depends on, \
          so it can never confirm"
     )]
     TransactionSuperseded {

@@ -28,7 +28,7 @@ pub enum BroadcastError {
     /// Another transaction won an input of this one, so this one can never confirm. The wallet's
     /// own finding, from what it saw on the chain: a [`TransactionBroadcaster`] does not report it.
     #[error(
-        "transaction {txid} can never confirm: transaction {by} already spent one of its inputs"
+        "transaction {txid} can never confirm: transaction {by} already spent a coin it depends on"
     )]
     Superseded { txid: Txid, by: Txid },
 }

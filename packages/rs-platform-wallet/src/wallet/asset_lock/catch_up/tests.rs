@@ -250,7 +250,7 @@ async fn should_send_an_interrupted_lock_and_store_its_proof_once_it_arrives() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn should_call_a_lock_contested_once_its_transaction_was_superseded() {
+async fn should_drop_a_lock_once_its_transaction_was_superseded() {
     let wallet = Restarted::wallet().await;
     let out_point = wallet.interrupted(Built, 1).await;
     wallet.network.answers(Answer::Silence);
@@ -261,8 +261,10 @@ async fn should_call_a_lock_contested_once_its_transaction_was_superseded() {
         sends.note_swept(&[out_point.txid], Txid::from_byte_array([0xee; 32]));
     });
 
-    let reason = wallet.reason(out_point).await;
-    assert_eq!(reason, Some(AssetLockStuckReason::InputContested));
+    let row = wallet.manager.tracked_resume_metadata(&out_point).await;
+    assert!(row.is_none());
+    assert!(wallet.open().is_empty());
+    assert_eq!(wallet.reason(out_point).await, None);
     assert_eq!(wallet.network.sent(), [out_point.txid]);
 }
 

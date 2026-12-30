@@ -2661,7 +2661,7 @@ async fn unbounded_resume_of_an_ambiguous_rebroadcast_terminates() {
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
 }
 
-/// It ends at once, without waiting for a proof that cannot come, and leaves the row to the sweep.
+/// It ends at once, without waiting for a proof that cannot come, and takes the row with it.
 #[tokio::test]
 async fn should_end_a_resume_whose_transaction_was_superseded() {
     let winner = Txid::from_byte_array([0xee; 32]);
@@ -2682,8 +2682,43 @@ async fn should_end_a_resume_whose_transaction_was_superseded() {
             PlatformWalletError::TransactionSuperseded { by, .. } if by == winner
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-        assert_eq!(fixture.status().await, Some(status));
+        assert_eq!(fixture.status().await, None);
         assert!(!fixture.manager.resume_cleanup_excluded(&fixture.out_point));
+    }
+}
+
+/// The wallet never recorded the transaction of such a lock, so no sweep would ever name it, and
+/// the row would stand against every new registration or top-up.
+#[tokio::test]
+async fn should_remove_a_lock_that_had_lost_its_coin_before_the_resume() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+        let fixture = tracked_lock_at(network, status).await;
+        {
+            let mut wallets = fixture.wallet_manager.write().await;
+            let info = wallets.info_mut(&fixture.wallet_id);
+            let lock = &info.tracked_asset_locks[&fixture.out_point];
+            let winner = fixtures::transaction(2, lock.transaction.input.clone(), Vec::new());
+            fixtures::see_instant_lock(&mut info.core_wallet, winner);
+        }
+
+        let resumed = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, None)
+            .await;
+
+        assert_matches!(
+            resumed,
+            Err(PlatformWalletError::TransactionSuperseded { .. })
+        );
+        assert_eq!(broadcaster.sent(), 0);
+        assert_eq!(fixture.status().await, None);
+        let stored = fixture.persister.stored_changesets();
+        assert!(stored
+            .iter()
+            .filter_map(|changes| changes.asset_locks.as_ref())
+            .any(|locks| locks.removed.contains(&fixture.out_point)));
     }
 }
 
