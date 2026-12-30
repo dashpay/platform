@@ -351,6 +351,20 @@ final class ChainTruncationPersistTests: XCTestCase {
         _ store: Store, wallet: Data, _ byte: UInt8, context: UInt32, height: UInt32,
         spends: [Data] = [], coin: Bool = true, vout: UInt32 = 0, locks: [Data] = []
     ) {
+        store.handler.beginChangeset(walletId: wallet)
+        put(
+            store, wallet: wallet, byte, context: context, height: height, spends: spends,
+            coin: coin, vout: vout
+        )
+        if !locks.isEmpty { XCTAssertEqual(sendLocks(store, wallet: wallet, locks), 0) }
+        XCTAssertTrue(store.handler.endChangeset(walletId: wallet, success: true))
+    }
+
+    /// The record of `store`, inside whatever round is open.
+    private func put(
+        _ store: Store, wallet: Data, _ byte: UInt8, context: UInt32, height: UInt32,
+        spends: [Data] = [], coin: Bool = true, vout: UInt32 = 0
+    ) {
         let name = strdup("Standard")
         let address = strdup("yCoin")
         defer {
@@ -359,7 +373,6 @@ final class ChainTruncationPersistTests: XCTestCase {
         }
         let bytes = Array(Seed.serialized(spends: spends))
         let inputs = spends.map(Self.rawOutpoint)
-        store.handler.beginChangeset(walletId: wallet)
         bytes.withUnsafeBufferPointer { bytes in
             inputs.withUnsafeBufferPointer { inputs in
                 var record = TransactionRecordFFI()
@@ -402,8 +415,6 @@ final class ChainTruncationPersistTests: XCTestCase {
                 }
             }
         }
-        if !locks.isEmpty { XCTAssertEqual(sendLocks(store, wallet: wallet, locks), 0) }
-        XCTAssertTrue(store.handler.endChangeset(walletId: wallet, success: true))
     }
 
     /// The C slot for InstantSend locks, inside whatever round is open.
@@ -1512,20 +1523,31 @@ final class ChainTruncationPersistTests: XCTestCase {
         }
     }
 
-    /// A round that sweeps `loser` and frees nothing, through the C slot.
-    private func sweep(_ store: Store, _ loser: Data, winner: Data, wallet: Data) {
+    /// A round that sweeps `loser`, through the C slot. `records` is what the
+    /// same round stores before.
+    private func sweep(
+        _ store: Store, _ loser: Data, winner: Data, wallet: Data, minedAt: UInt32? = nil,
+        released: [Data] = [], records: () -> Void = {}
+    ) {
         guard let slot = store.handler.makePersistenceCallbacksExtension()
             .on_persist_wallet_changeset_sweeps_fn
         else { return XCTFail("the store takes no sweeps") }
         store.handler.beginChangeset(walletId: wallet)
+        records()
         withUnsafePointer(to: Self.raw(loser)) { losers in
-            var batch = SweepBatchFFI()
-            batch.superseded_by = Self.raw(winner)
-            batch.txids = losers
-            batch.txids_count = 1
-            XCTAssertEqual(slot(
-                Unmanaged.passUnretained(store.handler).toOpaque(), Array(wallet), &batch, 1
-            ), 0)
+            released.map(Self.rawOutpoint).withUnsafeBufferPointer { released in
+                var batch = SweepBatchFFI()
+                batch.superseded_by = Self.raw(winner)
+                batch.txids = losers
+                batch.txids_count = 1
+                batch.released_outpoints = released.baseAddress
+                batch.released_outpoints_count = UInt(released.count)
+                batch.has_winner_mined_height = minedAt != nil
+                batch.winner_mined_height = minedAt ?? 0
+                XCTAssertEqual(slot(
+                    Unmanaged.passUnretained(store.handler).toOpaque(), Array(wallet), &batch, 1
+                ), 0)
+            }
         }
         XCTAssertTrue(store.handler.endChangeset(walletId: wallet, success: true))
     }
@@ -1546,6 +1568,128 @@ final class ChainTruncationPersistTests: XCTestCase {
             )
         }
         XCTAssertTrue(store.handler.endChangeset(walletId: wallet, success: true))
+    }
+
+    // MARK: - Sweeps of a loser two wallets recorded
+
+    /// 2 is the loser. 3 beat it, and took coin 1 of `A` and coin 4 of `B`.
+    private func loser(_ seed: Seed, aHasCoin: Bool = true, synced: UInt32 = 95) {
+        seed.wallet(walletA, synced: synced)
+        seed.wallet(walletB, synced: synced)
+        if aHasCoin { seed.transaction(txid(0x01), height: 90, of: [walletA]) }
+        seed.transaction(txid(0x04), height: 90, of: [walletB])
+        seed.transaction(txid(0x02), height: 0, spends: taken, of: [walletA, walletB])
+        if aHasCoin {
+            seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+        } else {
+            seed.pending(outpoint(0x01), spentBy: txid(0x02), of: walletA)
+        }
+        seed.coin(txid(0x04), of: walletB, spentBy: txid(0x02))
+    }
+
+    private var taken: [Data] { [outpoint(0x01), outpoint(0x04)] }
+
+    private func claims(_ store: Store) throws -> [PersistentPendingInput] {
+        try store.context.fetch(FetchDescriptor<PersistentPendingInput>())
+    }
+
+    /// The claims of a loser whose row is gone, of one wallet or of all.
+    private func detached(_ store: Store, _ wallet: Data? = nil) throws -> Int {
+        try claims(store).filter {
+            !$0.isSweptTombstone && $0.spendingTransaction == nil
+                && (wallet == nil || $0.walletId == wallet)
+        }.count
+    }
+
+    /// The first byte of each coin a load gives `wallet`.
+    private func handedBack(_ store: Store, _ wallet: Data) throws -> [UInt8] {
+        try restored(store, wallet).coins.map { $0.outpoint[0] }
+    }
+
+    /// The same rows under a new handler, as after a restart.
+    private func restart(_ store: Store, network: Network = .testnet) -> Store {
+        Store(
+            container: store.container,
+            handler: PlatformWalletPersistenceHandler(modelContainer: store.container, network: network)
+        )
+    }
+
+    /// The walk through every way a sweep of a shared loser reaches the store:
+    /// each kind of winner, both orders of the wallets' rounds, the coin there,
+    /// coming in between or after both, and a restart after either round.
+    ///
+    /// In every one: a coin the network has consumed is never handed back after
+    /// its wallet's own round.
+    func testShouldNeverHandBackAConsumedCoinAfterItsWalletsOwnRound() throws {
+        // How the winner got there, and the context `B` records it in, if it pays `B`.
+        let winners: [(kind: String, mined: Bool, bRecords: UInt32?)] = [
+            ("mined, paying nobody here", true, nil), ("mined, paying B", true, 2),
+            ("in a chain-locked block, paying B", true, 3), ("InstantSend-locked", false, nil),
+        ]
+        var walks = 0
+        for (kind, mined, bRecords) in winners {
+            for order in [[walletA, walletB], [walletB, walletA]] {
+                for coinComes in ["before", "between", "after"] {
+                    for restartAfter in 0...2 {
+                        walks += 1
+                        try walk(
+                            "\(kind), \(short(order[0])) first, coin \(coinComes), restart after \(restartAfter)",
+                            mined: mined, bRecords: bRecords, order: order,
+                            coinComes: coinComes, restartAfter: restartAfter
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(walks, 72)
+    }
+
+    private func walk(
+        _ name: String, mined: Bool, bRecords: UInt32?, order: [Data], coinComes: String,
+        restartAfter: Int
+    ) throws {
+        var store = try open()
+        try seed(store) { loser($0, aHasCoin: coinComes == "before") }
+        // A wallet loaded again knows only what the store has, which the loser
+        // is not any more.
+        var knowsLoser = true
+        var swept: [Data] = []
+        func check() throws {
+            for wallet in swept {
+                let coin: UInt8 = wallet == walletA ? 1 : 4
+                XCTAssertFalse(try handedBack(store, wallet).contains(coin), "\(name): coin \(coin)")
+            }
+        }
+        for (round, wallet) in order.enumerated() {
+            let records = wallet == walletB ? bRecords : nil
+            if knowsLoser {
+                sweep(store, txid(0x02), winner: txid(0x03), wallet: wallet, minedAt: mined ? above : nil) {
+                    guard let records else { return }
+                    put(store, wallet: wallet, 0x03, context: records, height: above, spends: taken, vout: 1)
+                }
+            } else {
+                // To this wallet the winner is a plain spend of its coin.
+                self.store(
+                    store, wallet: wallet, 0x03, context: mined ? records ?? 2 : 1,
+                    height: mined ? above : 0, spends: taken, coin: false
+                )
+            }
+            swept.append(wallet)
+            try check()
+            if restartAfter == round + 1 {
+                store = restart(store)
+                try check()
+                XCTAssertEqual(try detached(store), 0, "\(name): a restart leaves no claim nobody will sweep")
+                if round == 0 { knowsLoser = false }
+            }
+            if coinComes == "between" && round == 0 || coinComes == "after" && round == 1 {
+                self.store(store, wallet: walletA, 0x01, context: 2, height: 96)
+                try check()
+            }
+        }
+        XCTAssertEqual(try detached(store), 0, "\(name): no claim is left")
+        store = restart(store)
+        try check()
     }
 
     /// The record of an unfinished asset lock comes back at load by its txid
