@@ -12,7 +12,8 @@ use std::future::Future;
 
 use crate::util::now_secs;
 use crate::wallet::identity::crypto::auto_accept::{
-    auto_accept_derivation_path, contact_code_key_derivation_path, parse_dashpay_contact_uri,
+    auto_accept_derivation_path, contact_code_key_derivation_path, encode_auto_accept_key_blob,
+    encode_dashpay_contact_uri, parse_dashpay_contact_uri,
 };
 use crate::wallet::identity::crypto::contact_info::{
     decode_private_data, encode_private_data, ContactInfoPrivateData, UnreadableContactInfo,
@@ -4433,6 +4434,161 @@ async fn should_go_by_what_was_sent_before_the_recipient_was_looked_up() {
         .await
         .unwrap();
     assert!(!after.asked_for(&bob.id()).is_answered_by(&request));
+}
+
+/// Another call sends its request while this one looks up whose code was scanned. That request is what
+/// the user asked for: nothing is signed or sent for a second one, whichever intent they had.
+#[tokio::test]
+async fn should_send_nothing_from_a_code_after_a_request_sent_during_its_lookup() {
+    use crate::wallet::identity::network::dpns_marketplace::domain_by_normalized_label_query;
+
+    let (alice, bob) = participants();
+    let dpns = Arc::new(
+        dpp::system_data_contracts::load_system_data_contract(
+            dpp::data_contracts::SystemDataContract::DPNS,
+            classical(),
+        )
+        .unwrap(),
+    );
+    let name_of_bob = Document::V0(DocumentV0 {
+        id: identifier(0xD0),
+        owner_id: bob.id(),
+        properties: BTreeMap::from([(
+            "records".to_string(),
+            Value::Map(vec![(
+                Value::Text("identity".to_string()),
+                Value::Identifier(bob.id().to_buffer()),
+            )]),
+        )]),
+        ..Default::default()
+    });
+    let key = EcdsaSecretKey::from_bytes(&[7; 32]).unwrap();
+    let code = encode_dashpay_contact_uri("bob", &encode_auto_accept_key_blob(&key, u32::MAX));
+    let request = ContactRequest::new(
+        alice.id(),
+        bob.id(),
+        ENCRYPTION_KEY_ID,
+        DECRYPTION_KEY_ID,
+        7,
+        vec![7; 96],
+        100,
+        BLOCK_TIME_MS,
+    );
+    for intent in [ContactRequestIntent::First, ContactRequestIntent::Again] {
+        let mut sdk = dashpay_sdk(&[&alice, &bob], vec![], classical(), Some(15)).await;
+        sdk.mock()
+            .expect_fetch(dpns.id(), Some((*dpns).clone()))
+            .await
+            .unwrap();
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(
+                domain_by_normalized_label_query(Arc::clone(&dpns), "b0b".to_string()),
+                Some(Documents::from_iter([(
+                    identifier(0xD0),
+                    Some(name_of_bob.clone()),
+                )])),
+            )
+            .await
+            .unwrap();
+        let (_manager, wallet) =
+            wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, &alice).await;
+        let during_the_lookup = {
+            let (wallet, request) = (Arc::clone(&wallet), request.clone());
+            move || {
+                let iw = wallet.identity();
+                let mut wm = iw
+                    .core
+                    .wallet_manager
+                    .try_write()
+                    .expect("free in a lookup");
+                wm.info_mut(&wallet.wallet_id())
+                    .identity_manager
+                    .managed_identity_mut(&request.sender_id)
+                    .unwrap()
+                    .add_sent_contact_request(request.clone(), &iw.persister)
+                    .unwrap();
+            }
+        };
+        let looked_up = Arc::new(AtomicUsize::new(0));
+        wallet
+            .identity()
+            .core
+            .sdk
+            .set_context_provider(RunsOnTheNameLookup {
+                dashpay: DashpayContractProvider(Arc::new(
+                    dpp::system_data_contracts::load_system_data_contract(
+                        dpp::data_contracts::SystemDataContract::Dashpay,
+                        classical(),
+                    )
+                    .unwrap(),
+                )),
+                dpns: Arc::clone(&dpns),
+                looked_up: Arc::clone(&looked_up),
+                run: Box::new(during_the_lookup),
+            })
+            .unwrap();
+        let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+        let answer = wallet
+            .test_dashpay()
+            .send_contact_request_from_qr(
+                &alice.id(),
+                &code,
+                intent,
+                &signer,
+                &crypto_for(ALICE_PHRASE),
+            )
+            .await;
+        assert!(looked_up.load(Ordering::SeqCst) > 0, "{answer:?}");
+        assert_matches!(&answer, Ok(ContactRequestOutcome::AlreadySent(sent)) if *sent == request,
+            "{intent:?}");
+        assert_eq!(signed.load(Ordering::SeqCst), 0);
+        assert!(unconfirmed_to(&wallet, ALICE, &bob).await.is_none());
+    }
+}
+
+/// Holds DashPay and DPNS, and runs `run` the first time a name lookup asks for DPNS.
+struct RunsOnTheNameLookup {
+    dashpay: DashpayContractProvider,
+    dpns: Arc<DataContract>,
+    looked_up: Arc<AtomicUsize>,
+    run: Box<dyn Fn() + Send + Sync>,
+}
+
+impl ContextProvider for RunsOnTheNameLookup {
+    fn get_data_contract(
+        &self,
+        id: &Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        if *id != self.dpns.id() {
+            return self.dashpay.get_data_contract(id, platform_version);
+        }
+        if self.looked_up.fetch_add(1, Ordering::SeqCst) == 0 {
+            (self.run)();
+        }
+        Ok(Some(Arc::clone(&self.dpns)))
+    }
+
+    fn get_token_configuration(
+        &self,
+        token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        self.dashpay.get_token_configuration(token_id)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        self.dashpay
+            .get_quorum_public_key(quorum_type, quorum_hash, core_chain_locked_height)
+    }
+
+    fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
+        self.dashpay.get_platform_activation_height()
+    }
 }
 
 async fn track_sent(wallet: &PlatformWallet, request: ContactRequest) {
