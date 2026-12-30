@@ -14,6 +14,7 @@ pub(crate) fn classify_broadcast_result(
     match result {
         Ok(_) => (Some(local_txid), PlatformWalletFFIResult::ok()),
         Err(error @ PlatformWalletError::TransactionBroadcast(_))
+        | Err(error @ PlatformWalletError::TransactionSuperseded { .. })
         | Err(error @ PlatformWalletError::TransactionBroadcastUnconfirmed(_)) => {
             (Some(local_txid), error.into())
         }
@@ -252,6 +253,17 @@ mod outcome_tests {
         assert_eq!(rejected.0, Some(txid(2)));
         assert_eq!(
             rejected.1.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
+        );
+
+        let superseded = PlatformWalletError::TransactionSuperseded {
+            txid: txid(5),
+            by: txid(6),
+        };
+        let superseded = classify_broadcast_result(Err(superseded), txid(5));
+        assert_eq!(superseded.0, Some(txid(5)));
+        assert_eq!(
+            superseded.1.code,
             PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
         );
 

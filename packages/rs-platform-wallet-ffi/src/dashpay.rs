@@ -1144,8 +1144,8 @@ pub unsafe extern "C" fn platform_wallet_prepare_dashpay_payment(
 /// Broadcast a prepared contact payment and record it. Consumes the handle
 /// on every outcome.
 ///
-/// A definitive rejection (`ErrorTransactionBroadcastRejected`) or a stale
-/// handle (`ErrorStaleReservationToken`, 34) sent nothing: the inputs are
+/// A payment that did not go through (`ErrorTransactionBroadcastRejected`, 26) or a
+/// stale handle (`ErrorStaleReservationToken`, 34) paid nothing: the inputs are
 /// released, and the contact address is left or returned available unless
 /// the wallet has since seen it paid. An unconfirmed outcome may have
 /// reached the network and keeps both. A payment whose contact address

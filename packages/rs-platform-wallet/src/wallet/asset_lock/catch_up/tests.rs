@@ -28,6 +28,8 @@ enum Answer {
     Refuse,
     /// Never answers.
     Hang,
+    /// Says nothing until the broadcaster gives up, as for a transaction the network refuses.
+    Silence,
 }
 
 /// The Core network as a wallet's broadcaster sees it.
@@ -71,6 +73,12 @@ impl TransactionBroadcaster for CoreNetwork {
             Answer::Accept => Ok(txid),
             Answer::Refuse => refused("refused before dispatch"),
             Answer::Hang => std::future::pending().await,
+            Answer::Silence => {
+                seconds(60).await;
+                Err(BroadcastError::MaybeSent {
+                    reason: "no acceptance signal".to_string(),
+                })
+            }
         }
     }
 
@@ -239,6 +247,23 @@ async fn should_send_an_interrupted_lock_and_store_its_proof_once_it_arrives() {
         assert!(wallet.open().is_empty());
         assert_eq!(wallet.reason(out_point).await, None);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_call_a_lock_contested_once_its_transaction_was_superseded() {
+    let wallet = Restarted::wallet().await;
+    let out_point = wallet.interrupted(Built, 1).await;
+    wallet.network.answers(Answer::Silence);
+
+    tokio::join!(wallet.pass_at(START), async {
+        seconds(20).await;
+        let sends = wallet.manager.core.generation().sends_in_flight();
+        sends.note_swept(&[out_point.txid], Txid::from_byte_array([0xee; 32]));
+    });
+
+    let reason = wallet.reason(out_point).await;
+    assert_eq!(reason, Some(AssetLockStuckReason::InputContested));
+    assert_eq!(wallet.network.sent(), [out_point.txid]);
 }
 
 /// Its own flow sends it: a second send would turn a clean refusal of the first into an unknown

@@ -13,8 +13,12 @@ pub(crate) mod scenario;
 pub(crate) mod signing;
 
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use dashcore::blockdata::script::Builder;
@@ -31,6 +35,8 @@ use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
 use dpp::prelude::Identifier;
 #[cfg(all(test, feature = "shielded"))]
 use dpp::shielded::builder::OrchardProver;
+#[cfg(test)]
+use futures::future::BoxFuture;
 #[cfg(all(test, feature = "shielded"))]
 use grovedb_commitment_tree::ProvingKey;
 use key_wallet::account::account_type::StandardAccountType;
@@ -215,6 +221,55 @@ impl TransactionBroadcaster for AlwaysMaybeSentBroadcaster {
         Err(BroadcastError::MaybeSent {
             reason: "simulated ambiguous broadcast".to_string(),
         })
+    }
+}
+
+/// Broadcaster whose sends nobody answers, for what the wallet learns while one waits.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct UnansweredBroadcaster {
+    sent: AtomicUsize,
+    meanwhile: Mutex<Option<Meanwhile>>,
+}
+
+#[cfg(test)]
+type Meanwhile = Box<dyn FnOnce(Transaction) -> BoxFuture<'static, ()> + Send>;
+
+#[cfg(test)]
+impl UnansweredBroadcaster {
+    /// Run `event` during the next send, on the transaction it sends.
+    pub(crate) fn meanwhile<F>(&self, event: impl FnOnce(Transaction) -> F + Send + 'static)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        *self.meanwhile.lock().unwrap() = Some(Box::new(|sent| Box::pin(event(sent))));
+    }
+
+    /// During the next send, the wallet of `generation` sweeps the transaction for `winner`.
+    pub(crate) fn sweep_meanwhile(&self, generation: &Arc<WalletGeneration>, winner: Txid) {
+        let generation = Arc::clone(generation);
+        self.meanwhile(move |sent| async move {
+            generation
+                .sends_in_flight()
+                .note_swept(&[sent.txid()], winner);
+        });
+    }
+
+    pub(crate) fn sent(&self) -> usize {
+        self.sent.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl TransactionBroadcaster for UnansweredBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile(transaction.clone()).await;
+        }
+        AlwaysMaybeSentBroadcaster.broadcast(transaction).await
     }
 }
 

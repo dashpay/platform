@@ -737,9 +737,10 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 ///   Resume this one with
 ///   [`crate::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`],
 ///   which pays the identity its row records.
-/// - `ErrorTransactionBroadcastRejected` (26) means Core definitively
-///   rejected the lock and it was removed, with its inputs released: a new
-///   call is safe.
+/// - `ErrorTransactionBroadcastRejected` (26) means the lock did not go
+///   through (it never left the device, or lost an input to another
+///   transaction) and was removed, with its inputs released: a new call is
+///   safe.
 /// - `ErrorTransactionBroadcastUnconfirmed` (20) means the lock may be on the
 ///   network, or its row may come back after a restart while its inputs stay
 ///   reserved: do not retry; resume this outpoint (after the next launch if

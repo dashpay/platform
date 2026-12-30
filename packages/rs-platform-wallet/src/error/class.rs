@@ -336,7 +336,7 @@ impl PlatformWalletError {
                 ErrorClass::retryable_if(*retryable).refusing_resume()
             }
             // A double-spend verdict.
-            Self::AssetLockInputConflict { .. } => {
+            Self::AssetLockInputConflict { .. } | Self::TransactionSuperseded { .. } => {
                 ErrorClass::not_sent()
                     .refusing_resume()
                     .leaving_asset_lock(InputContested)

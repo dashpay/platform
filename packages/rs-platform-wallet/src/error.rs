@@ -299,6 +299,18 @@ pub enum PlatformWalletError {
     )]
     TransactionBroadcastUnconfirmed(String),
 
+    /// Another transaction won an input of this one, so this one can never confirm and nothing was
+    /// paid. The wallet's own proof: it saw the winner InstantSend-locked, or removed the loser for
+    /// it. The inputs the winner did not spend are free again.
+    #[error(
+        "Transaction {txid} did not go through: transaction {by} already spent one of its inputs, \
+         so it can never confirm"
+    )]
+    TransactionSuperseded {
+        txid: dashcore::Txid,
+        by: dashcore::Txid,
+    },
+
     /// The finalized payment is too old to broadcast safely. Rebuild it. Age starts at input
     /// reservation, before signing, and is measured in `last_processed_height` blocks.
     ///

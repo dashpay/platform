@@ -1,15 +1,16 @@
 //! Event handler that releases in-broadcast input fences when the wallet
-//! OBSERVES the fenced outpoints spent.
+//! OBSERVES the fenced outpoints spent, and tells a send in flight that its
+//! transaction was swept.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use dash_spv::EventHandler;
-use dashcore::OutPoint;
 
 use crate::changeset::core_bridge::spent_outpoints;
 use crate::events::{PlatformEventHandler, WalletEvent};
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
@@ -19,6 +20,9 @@ use crate::wallet::PlatformWallet;
 /// it. Height advances during catch-up are not evidence either. A mempool detection or a newly
 /// inserted block record retires the fence whether the spender was our transaction or a competitor.
 /// InstantLock and ChainLock promotions carry no new spend.
+///
+/// A sweep is not a new spend either. It says that a transaction of the wallet lost, which the send
+/// of that transaction, if it still waits, reports.
 ///
 /// # Lock order
 ///
@@ -43,18 +47,32 @@ impl SpendObservationHandler {
         }
     }
 
-    fn observe(&self, wallet_id: WalletId, outpoints: Vec<OutPoint>) {
+    fn with_generation(&self, wallet_id: &WalletId, tell: impl FnOnce(&WalletGeneration)) {
         let Some(wallets) = self.wallets.upgrade() else {
             return;
         };
-        if let Some(wallet) = wallets.load().get(&wallet_id) {
-            wallet.generation().observe_spent(outpoints);
+        if let Some(wallet) = wallets.load().get(wallet_id) {
+            tell(wallet.generation());
         }
     }
 }
 
 impl EventHandler for SpendObservationHandler {
     fn on_wallet_event(&self, event: &WalletEvent) {
+        if let WalletEvent::TransactionsSwept {
+            wallet_id,
+            txids,
+            superseded_by,
+            ..
+        } = event
+        {
+            self.with_generation(wallet_id, |generation| {
+                generation
+                    .sends_in_flight()
+                    .note_swept(txids, *superseded_by)
+            });
+            return;
+        }
         let Some(wallet_id) = observing_wallet(event) else {
             return;
         };
@@ -62,7 +80,7 @@ impl EventHandler for SpendObservationHandler {
         if outpoints.is_empty() {
             return;
         }
-        self.observe(*wallet_id, outpoints);
+        self.with_generation(wallet_id, |generation| generation.observe_spent(outpoints));
     }
 }
 

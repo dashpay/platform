@@ -16,6 +16,12 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletError::payment_delivery` and `is_retryable`; never derive
   either from a list of variants. `MaybeSent` waits for a sync and is never
   paid again. `LockHeld` resumes the asset lock it names.
+- **Core transactions are sent in one place.** Only `wallet/core/send.rs` calls
+  the broadcaster; everything else goes through `CoreWallet::send`. The network
+  never says that it refused a transaction, so the send asks what the wallet saw
+  itself: a transaction that lost an input to another one ends as
+  `TransactionSuperseded`, not as `MaybeSent`. Nothing a node answers counts as
+  that proof.
 - **No new lock beside an unfinished one.** A registration is refused while any
   registration lock of the wallet is unfinished, a top-up while an unfinished
   lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may

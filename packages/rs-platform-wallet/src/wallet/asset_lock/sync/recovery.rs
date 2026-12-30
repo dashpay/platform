@@ -600,7 +600,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// `timeout` the caller chose and [`PlatformWalletError::TransactionBroadcastUnconfirmed`] for
     /// `None`.
     ///
-    /// An apparent input conflict can shorten the wait, never veto the attempt. Restored records
+    /// An input that an InstantSend-locked transaction already spent ends the attempt with
+    /// [`PlatformWalletError::TransactionSuperseded`]: the lock can never confirm.
+    ///
+    /// Any other input conflict can shorten the wait, never veto the attempt. Restored records
     /// can predate an offline reorg and do not prove finalized ancestry. Recheck before reporting a
     /// provisional conflict; a recoverable proof wins, and finality without a proof suppresses the
     /// conflict but leaves submission unconfirmed. If a `Broadcast` retry missed readiness and
@@ -804,10 +807,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if built {
                 claim.preserve_on_drop();
             }
-            let delivery = self.core.broadcaster.broadcast(&transaction).await;
-            send.handed_over = !matches!(delivery, Err(BroadcastError::Rejected { .. }));
+            let delivery = self.core.send(&transaction).await;
+            send.handed_over = !delivery.as_ref().is_err_and(BroadcastError::frees_inputs);
             (timeout, ready, delivery)
         };
+        // No proof can come any more. The row stays until the sweep removes it.
+        if let Err(lost @ BroadcastError::Superseded { .. }) = delivery {
+            claim.release_on_drop();
+            return Err(lost.into());
+        }
         let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));
         if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
             claim.release_on_drop();
@@ -865,6 +873,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     (true, Err(BroadcastError::MaybeSent { reason })) => format!(
                         "asset lock {out_point} was re-broadcast with an unknown outcome and no \
                          InstantSend/ChainLock proof arrived within {limit:?}: {reason}"),
+                    (true, Err(lost @ BroadcastError::Superseded { .. })) => return Err(lost.into()),
                     (true, Ok(_)) => format!("asset lock {out_point} was re-broadcast but no \
                         InstantSend/ChainLock proof arrived within {limit:?}; the lock remains tracked and resumable"),
                 };

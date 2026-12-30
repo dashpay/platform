@@ -34,7 +34,7 @@ use crate::{
     broadcaster::{BroadcastError, TransactionBroadcaster},
     test_support::{
         cold_mock_sdk_on_network_at, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster,
-        RecordingPersister, WalletSigner,
+        RecordingPersister, UnansweredBroadcaster, WalletSigner,
     },
     wallet::asset_lock::{
         catch_up::{AssetLockStuckReason, CatchUpAttempt},
@@ -277,7 +277,9 @@ fn should_name_a_reason_for_exactly_the_listed_failures() {
         let source = error.dispatched_source();
         let expected = if matches!(
             source,
-            E::AssetLockInputConflict { .. } | E::AssetLockInputContested { .. }
+            E::AssetLockInputConflict { .. }
+                | E::AssetLockInputContested { .. }
+                | E::TransactionSuperseded { .. }
         ) {
             InputContested
         } else if matches!(source, E::AssetLockTooManyInputs { .. }) {
@@ -297,7 +299,7 @@ fn should_name_a_reason_for_exactly_the_listed_failures() {
         }
     }
     // The input-cap refusal has two rows (a new build and a resume).
-    assert_eq!(named, 5);
+    assert_eq!(named, 6);
 }
 
 #[test]
@@ -2657,6 +2659,32 @@ async fn unbounded_resume_of_an_ambiguous_rebroadcast_terminates() {
         PlatformWalletError::TransactionBroadcastUnconfirmed(_)
     );
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
+}
+
+/// It ends at once, without waiting for a proof that cannot come, and leaves the row to the sweep.
+#[tokio::test]
+async fn should_end_a_resume_whose_transaction_was_superseded() {
+    let winner = Txid::from_byte_array([0xee; 32]);
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+        let fixture = tracked_lock_at(network, status.clone()).await;
+        broadcaster.sweep_meanwhile(fixture.manager.core.generation(), winner);
+
+        let error = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, None)
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            error,
+            PlatformWalletError::TransactionSuperseded { by, .. } if by == winner
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(fixture.status().await, Some(status));
+        assert!(!fixture.manager.resume_cleanup_excluded(&fixture.out_point));
+    }
 }
 
 #[tokio::test]

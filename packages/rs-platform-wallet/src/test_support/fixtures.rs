@@ -94,10 +94,20 @@ pub(crate) fn asset_lock_of(
 
 /// The wallet has seen the InstantSend lock of `transaction`, which its first BIP44 account paid.
 pub(crate) fn see_instant_lock(wallet: &mut ManagedWalletInfo, transaction: Transaction) {
+    let locked = TransactionContext::InstantSend(InstantLock::default());
+    see_transaction(wallet, transaction, locked);
+}
+
+/// The wallet holds `transaction`, which its first BIP44 account paid, as seen in `context`.
+pub(crate) fn see_transaction(
+    wallet: &mut ManagedWalletInfo,
+    transaction: Transaction,
+    context: TransactionContext,
+) {
     let record = TransactionRecord::new(
         transaction,
         BIP44,
-        TransactionContext::InstantSend(InstantLock::default()),
+        context,
         TransactionType::AssetLock,
         TransactionDirection::Outgoing,
         Vec::new(),

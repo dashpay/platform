@@ -284,9 +284,20 @@ pub enum PlatformWalletFFIResultCode {
     /// another identity slot reports
     /// [`Self::ErrorAssetLockRegistrationSlotMismatch`] (114) instead.
     ErrorAssetLockFundingMismatch = 25,
-    /// Maps `PlatformWalletError::TransactionBroadcast`. Core definitively
-    /// rejected the transaction, so its UTXO reservation was released and the
-    /// host may safely retry after addressing the rejection reason. For a
+    /// The Core transaction did not go through and never will on its own, so its
+    /// UTXO reservation was released and the host may build another. The network
+    /// itself never says no; the wallet returns this code for what it knows:
+    ///
+    /// - `PlatformWalletError::TransactionBroadcast`: this send did not leave the
+    ///   device (no SPV client running, or no connected peer).
+    /// - `PlatformWalletError::TransactionSuperseded`: another transaction won one
+    ///   of its inputs, known before the send or learned while it waited. The
+    ///   message names the winner. A resumed asset lock reports it too: that lock
+    ///   can never confirm, and its row goes once the wallet drops the losing
+    ///   transaction.
+    ///
+    /// A send whose outcome the wallet does not know is
+    /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20) instead. For a
     /// pooled wallet drain (one with an operation context), an identity
     /// registration or top-up lock, or an external Platform-address funding,
     /// only once its tracked row's removal is durable; otherwise the outcome is
@@ -2419,7 +2430,8 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::MasternodeWithdrawalUnconfirmed { .. } => {
                 PlatformWalletFFIResultCode::ErrorMasternodeWithdrawalUnconfirmed
             }
-            PlatformWalletError::TransactionBroadcast(..) => {
+            PlatformWalletError::TransactionBroadcast(..)
+            | PlatformWalletError::TransactionSuperseded { .. } => {
                 PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
             }
             // The finalized-transaction handle path's age guard. Shares the
@@ -4914,6 +4926,26 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert_eq!(msg, rendered, "Display payload must survive verbatim");
+    }
+
+    #[test]
+    fn should_report_a_superseded_transaction_as_not_sent_and_name_the_winner() {
+        let winner = dashcore::Txid::from_byte_array([7; 32]);
+        let superseded = PlatformWalletError::TransactionSuperseded {
+            txid: dashcore::Txid::from_byte_array([8; 32]),
+            by: winner,
+        };
+        let result: PlatformWalletFFIResult = superseded.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
+        assert!(message.contains(&winner.to_string()));
     }
 
     /// A prepared payment refused because its address was taken carries the
