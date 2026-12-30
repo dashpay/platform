@@ -120,10 +120,11 @@ Signature verification adds a fixed cost per algorithm:
 | `ML_DSA_65_ECDSA_P384` | 500,000 |
 | `ML_DSA_65_ECDSA_P384_HASH256` | 505,000 |
 
-The last seven are the key types of protocol version 16. Verification is the
-small part of what a post-quantum signature costs there. Its bytes pay the
-[archive fee](#archive-fee): an ML-DSA-65 signature is 3,309 bytes, which is
-22,335,750 credits in the legacy form and 2,792,796 in the split form.
+The last seven are the signing key types of protocol version 16. Verification
+is the small part of what a post-quantum signature costs there. Its bytes pay
+the [archive fee](#archive-fee): an ML-DSA-65 signature is 3,309 bytes, 3,312
+with the length that precedes it, which is 22,356,000 credits in the legacy
+form and 2,795,328 in the split form.
 
 Hashing costs scale with the number of blocks processed:
 
@@ -169,9 +170,23 @@ the minimum. Measured in Drive's tests at protocol version 16:
 |---|---|---|
 | Credit transfer between identities, signed with an `ECDSA_SECP256K1` key | 100,000 | 1,510,300 |
 | Transfer from one P2PKH address to an address that already holds credits | 6,500,000 | 1,459,590 |
-| Credit withdrawal from an identity | 400,000,000 | 212,237,830 |
+| Credit withdrawal from an identity, naming its output script | 400,000,000 | 212,338,030 |
 
-The minimums are defined in `StateTransitionMinFees`:
+A withdrawal that takes its address from a transfer key of the identity
+instead pays 212,237,830 when one key is read and 218,307,050 when 256 are, the
+most a withdrawal may read (`max_transfer_keys_read_for_withdrawal`).
+
+`StateTransitionMinFees` holds the base amounts, and the check adds to them:
+
+- A transfer or a withdrawal must also cover its amount.
+- A batch must also cover the credits it spends (document purchases and the
+  collateral of contested creates) and the compute fee of the shielded bundles
+  it carries.
+- From protocol version 16 a batch of more than one item must cover in addition
+  the archive fee of the whole signed batch, what its `user_fee_increase` adds,
+  and the flat fee of each multiple-choice proposal.
+
+The base amounts:
 
 ### Identity-Based Transitions (protocol versions 1--9)
 
