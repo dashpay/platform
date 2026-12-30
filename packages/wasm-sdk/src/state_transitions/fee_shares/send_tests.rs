@@ -127,6 +127,7 @@ async fn answering(signed: &StateTransition, proved: StateTransitionProofResult)
                 ..Default::default()
             }),
             state_before_block: None,
+            state_after_block: None,
             transaction_receipt: None,
         })),
     };
@@ -397,6 +398,7 @@ async fn should_fetch_the_contract_of_a_write_before_signing_and_send_nothing_wi
                 ..Default::default()
             }),
             state_before_block: None,
+            state_after_block: None,
             transaction_receipt: None,
         })),
     };

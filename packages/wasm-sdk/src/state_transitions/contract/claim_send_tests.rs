@@ -151,6 +151,7 @@ async fn should_send_the_claim_of_a_holding_and_return_the_state_of_the_shared_p
                 ..Default::default()
             }),
             state_before_block: None,
+            state_after_block: None,
             transaction_receipt: None,
         })),
     };
