@@ -33,6 +33,12 @@
 //! - `{"type": "proved_by_later_read", "tag": 1}`: this call sent the transition and its wait
 //!   returned no verified result; proved reads made afterwards showed that it executed.
 //!
+//! A call can succeed and hold no result of a write: an erase that was not submitted
+//! (`platform_wallet_document_erase_and_observe`), or an app transition whose outcome is not
+//! `CONFIRMED` (`platform_wallet_submit_app_transition`). Its value says which, and its
+//! evidence is `{"steps": []}`: nothing was sent, or the transition is not known to have
+//! executed.
+//!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};

@@ -69,6 +69,9 @@ use super::IdentityWallet;
 use crate::broadcast_outcome::wait_refusal_cause;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::refuse_deprecated_addresses;
+use crate::write_evidence::{
+    split_wait, AbsentWait, WaitResult, WriteEvidence, WriteStep, Written,
+};
 use crate::WalletResult;
 
 /// The transitions an identity key signs: the variant byte in front of the serialized
@@ -271,11 +274,20 @@ impl IdentityWallet {
     /// An error means nothing was sent: the bytes are not a signed app transition, or the wallet
     /// was removed ([`PlatformWalletError::WalletRemovedBeforeSend`]). The wallet's own copy of
     /// the identity is not updated: refresh it after an identity update.
+    ///
+    /// # The evidence
+    ///
+    /// The outcome rests on the result wait or, when that proves no execution, on the proved
+    /// block that holds the bytes. Only [`AppTransitionOutcome::Confirmed`] has evidence
+    /// ([`WriteStep::AppTransition`]): what this call's wait established when it returned a
+    /// verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none and the
+    /// block alone confirmed the transition. Every other outcome has no step: nothing was
+    /// sent, or the transition is not known to have executed, as where another write fails.
     pub async fn submit_app_transition(
         &self,
         signed_bytes: &[u8],
         may_have_been_sent: bool,
-    ) -> Result<AppTransitionOutcome, PlatformWalletError> {
+    ) -> Result<Written<AppTransitionOutcome>, PlatformWalletError> {
         let transition = decode_signed(signed_bytes)
             .map_err(|error| PlatformWalletError::InvalidParameter(error.to_string()))?;
         let sdk = &self.core.sdk;
@@ -289,19 +301,19 @@ impl IdentityWallet {
         // `broadcast_tracking_delivery` does not report next to the last refusal.
         let broadcast = transition.broadcast(sdk, None).await;
         drop(lifecycle);
-        let outcome = settle(
+        let settled = settle(
             broadcast,
             may_have_been_sent,
             || wait_for_execution(sdk, &transition),
             || find_proved_code(|| proved_result_code(sdk, signed_bytes)),
         )
         .await;
-        if outcome != AppTransitionOutcome::NotSent {
+        if settled.value != AppTransitionOutcome::NotSent {
             if let Some(owner_id) = transition.owner_id() {
                 sdk.refresh_identity_nonce(&owner_id).await;
             }
         }
-        Ok(outcome)
+        Ok(settled)
     }
 
     async fn check_app_transition<S>(
@@ -743,12 +755,13 @@ where
     })
 }
 
-/// Wait for a node to report the result, and return whether its answer proves that this
-/// transition executed. The answer for a balance change proves only the balances afterwards.
+/// Wait for a node to report the result, and return what its answer established:
+/// [`WaitResult::is_execution_proved`] says whether it proves that this transition executed.
+/// The answer for a balance change proves only the balances afterwards.
 async fn wait_for_execution(
     sdk: &dash_sdk::Sdk,
     transition: &StateTransition,
-) -> Result<bool, dash_sdk::Error> {
+) -> Result<WaitResult, dash_sdk::Error> {
     within_result_wait(register_proof_contracts(sdk, transition), |time_left| {
         let settings = PutSettings {
             wait_timeout: Some(time_left),
@@ -761,7 +774,7 @@ async fn wait_for_execution(
         )
     })
     .await
-    .map(|wait| wait.is_execution_proved())
+    .map(|wait| split_wait(wait).1)
 }
 
 /// Run `prepare`, then `wait` with what is left of [`RESULT_WAIT`]. A `prepare` that takes all
@@ -829,33 +842,74 @@ where
 /// What a submission's broadcast proves about the transition, and when that leaves it open,
 /// what `wait` ([`wait_for_execution`]) and then `proved_code` ([`find_proved_code`]) do. A
 /// refusal `wait` reports is one node's word: it only names the error a proved code stands for.
+///
+/// A confirmed transition comes with what `wait` established when it returned a verified
+/// result, and says that its block alone proved it when `wait` returned none. Any other
+/// outcome has no step.
 async fn settle<W, WaitFut, C, CodeFut>(
     broadcast: Result<(), dash_sdk::Error>,
     may_have_been_sent: bool,
     wait: W,
     proved_code: C,
-) -> AppTransitionOutcome
+) -> Written<AppTransitionOutcome>
 where
     W: FnOnce() -> WaitFut,
-    WaitFut: Future<Output = Result<bool, dash_sdk::Error>>,
+    WaitFut: Future<Output = Result<WaitResult, dash_sdk::Error>>,
     C: FnOnce() -> CodeFut,
     CodeFut: Future<Output = Option<u32>>,
 {
+    let step = WriteStep::AppTransition;
     if let Err(error) = broadcast {
         tracing::info!(%error, may_have_been_sent, "app transition: broadcast not acknowledged");
         if !may_have_been_sent && !may_have_been_accepted(&error) {
-            return refusal_outcome(&error).unwrap_or(AppTransitionOutcome::NotSent);
+            return Written {
+                value: refusal_outcome(&error).unwrap_or(AppTransitionOutcome::NotSent),
+                evidence: WriteEvidence::none(),
+            };
         }
     }
-    let reported = match wait().await {
-        Ok(true) => return AppTransitionOutcome::Confirmed,
-        Ok(false) => None,
+    let (waited, reported) = match wait().await {
+        Ok(wait) if wait.is_execution_proved() => {
+            return Written {
+                value: AppTransitionOutcome::Confirmed,
+                evidence: WriteEvidence::waited(step, wait),
+            }
+        }
+        Ok(wait) => (Some(wait), None),
         Err(error) => {
             tracing::info!(%error, "app transition: no result reported");
-            Some(error)
+            (None, Some(error))
         }
     };
-    let code = match proved_code().await {
+    let outcome = outcome_of_proved_code(proved_code().await, reported.as_ref());
+    let evidence = match (&outcome, waited) {
+        (AppTransitionOutcome::Confirmed, Some(wait)) => WriteEvidence::waited(step, wait),
+        (AppTransitionOutcome::Confirmed, None) => {
+            WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+        }
+        (
+            AppTransitionOutcome::Pending
+            | AppTransitionOutcome::NotSent
+            | AppTransitionOutcome::Stale
+            | AppTransitionOutcome::InsufficientCredits
+            | AppTransitionOutcome::Rejected { .. },
+            _,
+        ) => WriteEvidence::none(),
+    };
+    Written {
+        value: outcome,
+        evidence,
+    }
+}
+
+/// The outcome the proved block that holds the transition gives it: `code` is the result code
+/// in that block, `None` when no such block was found, and `reported` what the result wait
+/// failed with, which names the error a code stands for.
+fn outcome_of_proved_code(
+    code: Option<u32>,
+    reported: Option<&dash_sdk::Error>,
+) -> AppTransitionOutcome {
+    let code = match code {
         None => return AppTransitionOutcome::Pending,
         Some(0) => return AppTransitionOutcome::Confirmed,
         // The nonce can be used by a copy of this transition that landed.
@@ -863,7 +917,6 @@ where
         Some(code) => code,
     };
     match reported
-        .as_ref()
         .and_then(result_refusal)
         .filter(|refusal| refusal.code() == code)
     {

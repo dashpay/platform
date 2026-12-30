@@ -26,6 +26,8 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
+mod documents_tokens_contracts;
+
 fn metadata(height: u64) -> ResponseMetadata {
     ResponseMetadata {
         height,

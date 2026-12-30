@@ -2,6 +2,7 @@ use super::super::decision_proposal::tests::{owner, proposals_sdk, FixedSignatur
 use super::*;
 use crate::test_support::prelude::*;
 use crate::test_support::signing::{lock_checking_signer, wallet_with_signing_keys_on};
+use crate::write_evidence::test_waits::full_wait;
 use dash_sdk::{
     drive::query::{OrderClause, WhereClause, WhereOperator},
     error::StateTransitionBroadcastError,
@@ -513,6 +514,39 @@ async fn should_keep_the_proved_balance_of_each_wallet_identity_the_claim_paid()
         777_000
     );
     assert!(manager.identity(&id(5)).is_none());
+}
+
+/// What the claim's wait established reaches the caller whole, and the balance its proof
+/// shows for an identity of this wallet is stored as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_fee_claims_wait_and_store_the_paid_balance() {
+    let wallet =
+        wallet_with_signing_keys_on(proposals_sdk(), Arc::new(NoPlatformPersistence)).await;
+    let claimed = ClaimedContractFees {
+        contract_id: id(0xEE),
+        pot: ContractFeePot::Owner,
+        last_claim: ContractFeePotLastClaim {
+            epoch_index: 3,
+            time_ms: 1_700_000_000_000,
+            claimant_id: owner(),
+        },
+        remaining_credits: 1,
+        balances: BTreeMap::from([(owner(), 777_000)]),
+    };
+
+    let written = wallet
+        .identity()
+        .settle_contract_fee_claim(full_wait(claimed.clone()))
+        .await;
+
+    assert_eq!(
+        written,
+        Written {
+            value: claimed,
+            evidence: WriteEvidence::waited(WriteStep::ContractFeeClaim, full_wait(())),
+        }
+    );
+    assert_eq!(wallet.managed_balance(&owner()).await, 777_000);
 }
 
 #[test]

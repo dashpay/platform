@@ -11,6 +11,7 @@ use std::time::Duration;
 use dash_sdk::dapi_client::CanRetry;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::tokens::transitions::ConfigUpdateResult;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, DataContractWithSerialization, TokenContractPosition};
@@ -23,6 +24,7 @@ use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 const CONFIG_UPDATE_REFRESH_ATTEMPTS: u32 = 3;
 
@@ -112,7 +114,8 @@ where
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Update config with a caller-supplied signer + key.
+    /// Update config with a caller-supplied signer + key. Returns the update's result with
+    /// what the wait for it established ([`WriteStep::TokenConfigUpdate`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_update_config_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -127,8 +130,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
-    ) -> Result<ConfigUpdateResult, dash_sdk::Error> {
-        self.token_update_config_with_metadata(
+    ) -> Result<Written<ConfigUpdateResult>, dash_sdk::Error> {
+        self.token_update_config_waited(
             data_contract,
             token_position,
             identity_id,
@@ -140,11 +143,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             options,
         )
         .await
-        .map(|(result, _)| result)
+        .map(|waited| Written::waited(WriteStep::TokenConfigUpdate, waited))
     }
 
+    /// The update of [`Self::token_update_config_with_signer`], returning what its wait
+    /// answered whole.
     #[allow(clippy::too_many_arguments)]
-    async fn token_update_config_with_metadata<S: Signer<IdentityPublicKey>>(
+    async fn token_update_config_waited<S: Signer<IdentityPublicKey>>(
         &self,
         data_contract: Arc<DataContract>,
         token_position: TokenContractPosition,
@@ -157,7 +162,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
-    ) -> Result<(ConfigUpdateResult, ResponseMetadata), dash_sdk::Error> {
+    ) -> Result<TypedWaitResult<ConfigUpdateResult>, dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::config_update::TokenConfigUpdateTransitionBuilder;
 
         check_token_signing_key(
@@ -188,14 +193,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let result = self
             .core
             .sdk
-            .token_update_contract_token_configuration_with_metadata(builder, signing_key, signer)
+            .token_update_contract_token_configuration_with_wait_result(
+                builder,
+                signing_key,
+                signer,
+            )
             .await;
         self.refresh_balance_after_operation(&identity_id, result.is_ok())
             .await;
         result
     }
 
-    /// Update config with an external signer.
+    /// Update config with an external signer. Returns the update's result with what the wait
+    /// for it established ([`WriteStep::TokenConfigUpdate`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_update_config_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -206,7 +216,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> WalletResult<dash_sdk::platform::tokens::transitions::ConfigUpdateResult> {
+    ) -> WalletResult<Written<ConfigUpdateResult>> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let (data_contract, config_change, public_note, group_info) =
@@ -244,6 +254,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
     /// Update config with an external signer, then report what the update
     /// did and, when it was applied, the contract it produced.
+    ///
+    /// The evidence is what the wait for the update established
+    /// ([`WriteStep::TokenConfigUpdate`]), whatever the outcome: the fetch of the contract
+    /// afterwards is a read, and adds nothing to it.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_update_config_and_refresh_with_external_signer<
         S: Signer<IdentityPublicKey>,
@@ -256,13 +270,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> WalletResult<TokenConfigUpdateOutcome> {
+    ) -> WalletResult<Written<TokenConfigUpdateOutcome>> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let minimum_version = data_contract.version().saturating_add(1);
         let signer = &SigningAttempts::new(signer);
         let (data_contract, config_change, public_note, group_info) =
             (&data_contract, &config_change, &public_note, &group_info);
-        let (result, metadata) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || {
                     self.token_resolve_signing_key(
@@ -275,7 +289,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 },
                 |signing_key| async move {
                     let signer = &KeyCheckWitness::new(signer);
-                    self.token_update_config_with_metadata(
+                    self.token_update_config_waited(
                         Arc::clone(data_contract),
                         token_position,
                         identity_id,
@@ -292,12 +306,45 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             )
             .await?;
 
-        if !config_update_applied(&result) {
-            return Ok(TokenConfigUpdateOutcome::Pending);
-        }
+        Ok(self
+            .settle_config_update(token_contract_id, minimum_version, waited)
+            .await)
+    }
 
+    /// What a configuration update whose wait answered `waited` did, with what that wait
+    /// established: when the update was applied, the contract at `minimum_version` or later
+    /// is fetched and registered for proof verification.
+    async fn settle_config_update(
+        &self,
+        token_contract_id: Identifier,
+        minimum_version: u32,
+        waited: TypedWaitResult<ConfigUpdateResult>,
+    ) -> Written<TokenConfigUpdateOutcome> {
+        let (result, wait) = split_typed_wait(waited);
+        let outcome = if config_update_applied(&result) {
+            self.refreshed_after_config_update(
+                token_contract_id,
+                minimum_version,
+                wait.metadata.height,
+            )
+            .await
+        } else {
+            TokenConfigUpdateOutcome::Pending
+        };
+        Written {
+            value: outcome,
+            evidence: WriteEvidence::waited(WriteStep::TokenConfigUpdate, wait),
+        }
+    }
+
+    async fn refreshed_after_config_update(
+        &self,
+        token_contract_id: Identifier,
+        minimum_version: u32,
+        confirmed_height: u64,
+    ) -> TokenConfigUpdateOutcome {
         let refreshed = refetch_at_or_after(
-            metadata.height,
+            confirmed_height,
             minimum_version,
             CONFIG_UPDATE_REFRESH_ATTEMPTS,
             CONFIG_UPDATE_REFRESH_DELAY,
@@ -310,7 +357,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             },
         )
         .await;
-        Ok(match refreshed {
+        match refreshed {
             Ok((contract, serialization)) => {
                 if let Some(provider) = self.core.sdk.context_provider() {
                     provider.register_data_contract(Arc::new(contract.clone()));
@@ -324,13 +371,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 minimum_version,
                 reason,
             },
-        })
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::signing::wallet_with_signing_keys;
+    use crate::write_evidence::test_waits::full_wait;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::document::{Document, DocumentV0};
     use dpp::tests::fixtures::get_data_contract_fixture;
@@ -361,6 +410,28 @@ mod tests {
         assert!(!config_update_applied(
             &ConfigUpdateResult::GroupActionWithDocument(1, None)
         ));
+    }
+
+    /// What the update's wait established reaches the caller whole. A group action still open
+    /// changed nothing, so no contract is fetched after it.
+    #[tokio::test]
+    async fn should_return_the_evidence_of_a_config_updates_wait_beside_its_outcome() {
+        let wallet = wallet_with_signing_keys().await;
+
+        let written = wallet
+            .identity()
+            .settle_config_update(
+                Identifier::from([7; 32]),
+                3,
+                full_wait(ConfigUpdateResult::GroupActionWithDocument(1, None)),
+            )
+            .await;
+
+        assert!(matches!(written.value, TokenConfigUpdateOutcome::Pending));
+        assert_eq!(
+            written.evidence,
+            WriteEvidence::waited(WriteStep::TokenConfigUpdate, full_wait(()))
+        );
     }
 
     fn at(height: u64) -> ResponseMetadata {

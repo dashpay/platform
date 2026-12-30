@@ -110,3 +110,50 @@ fn should_carry_the_evidence_over_to_another_value() {
         WriteEvidence::waited(WriteStep::IdentityTopUp, expected_wait())
     );
 }
+
+/// A step's name is what a host reads: it does not change, and no two steps share one.
+#[test]
+fn should_name_each_step_of_the_document_token_contract_and_app_writes() {
+    let names = [
+        (WriteStep::DocumentCreate, "document_create"),
+        (WriteStep::DocumentReplace, "document_replace"),
+        (WriteStep::DocumentDelete, "document_delete"),
+        (WriteStep::DocumentErase, "document_erase"),
+        (WriteStep::DocumentTransfer, "document_transfer"),
+        (WriteStep::DocumentSetPrice, "document_set_price"),
+        (WriteStep::DocumentPurchase, "document_purchase"),
+        (WriteStep::TokenClaim, "token_claim"),
+        (WriteStep::TokenMint, "token_mint"),
+        (WriteStep::TokenBurn, "token_burn"),
+        (WriteStep::TokenFreeze, "token_freeze"),
+        (WriteStep::TokenUnfreeze, "token_unfreeze"),
+        (
+            WriteStep::TokenDestroyFrozenFunds,
+            "token_destroy_frozen_funds",
+        ),
+        (WriteStep::TokenPause, "token_pause"),
+        (WriteStep::TokenResume, "token_resume"),
+        (WriteStep::TokenDirectPurchase, "token_direct_purchase"),
+        (WriteStep::TokenSetPrice, "token_set_price"),
+        (WriteStep::TokenTransfer, "token_transfer"),
+        (WriteStep::TokenConfigUpdate, "token_config_update"),
+        (WriteStep::DataContractCreate, "data_contract_create"),
+        (WriteStep::DataContractUpdate, "data_contract_update"),
+        (WriteStep::ContractFeeClaim, "contract_fee_claim"),
+        (WriteStep::AppTransition, "app_transition"),
+    ];
+
+    for (step, name) in names {
+        assert_eq!(step.name(), name);
+    }
+    let distinct: std::collections::BTreeSet<_> = names.iter().map(|(_, name)| name).collect();
+    assert_eq!(distinct.len(), names.len());
+}
+
+#[test]
+fn should_have_no_step_for_a_call_that_holds_no_result_of_a_write() {
+    let none = WriteEvidence::none();
+
+    assert!(none.steps().is_empty());
+    assert_eq!(none.wait_of(WriteStep::DocumentErase), None);
+}

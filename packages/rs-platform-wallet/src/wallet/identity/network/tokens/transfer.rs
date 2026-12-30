@@ -15,10 +15,12 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::{WriteStep, Written};
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Transfer tokens using a caller-supplied signer + key. Returns the SDK's `TransferResult` so
-    /// the caller can inspect the proof-verified outcome.
+    /// the caller can inspect the proof-verified outcome, with what the wait for the transfer
+    /// established ([`WriteStep::TokenTransfer`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -33,7 +35,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::TransferResult, dash_sdk::Error> {
+    ) -> Result<Written<dash_sdk::platform::tokens::transitions::TransferResult>, dash_sdk::Error>
+    {
         use dash_sdk::platform::tokens::builders::transfer::TokenTransferTransitionBuilder;
 
         check_token_signing_key(
@@ -60,18 +63,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        let result = self
+        let waited = self
             .core
             .sdk
-            .token_transfer(builder, signing_key, signer)
+            .token_transfer_with_wait_result(builder, signing_key, signer)
             .await;
-        self.refresh_balance_after_operation(&from_identity_id, result.is_ok())
-            .await;
-        result
+        self.settle_token_write(&from_identity_id, WriteStep::TokenTransfer, waited)
+            .await
     }
 
     /// Transfer tokens using an external signer. The contract is fetched internally and the signing
-    /// key is selected via the shared `token_resolve_signing_key` helper.
+    /// key is selected via the shared `token_resolve_signing_key` helper. Returns the transfer's
+    /// result with what the wait for it established ([`WriteStep::TokenTransfer`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -82,7 +85,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         amount: TokenAmount,
         public_note: Option<String>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::TransferResult, PlatformWalletError> {
+    ) -> Result<Written<dash_sdk::platform::tokens::transitions::TransferResult>, PlatformWalletError>
+    {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let (data_contract, public_note) = (&data_contract, &public_note);

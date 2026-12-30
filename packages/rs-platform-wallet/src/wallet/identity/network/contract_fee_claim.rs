@@ -7,8 +7,9 @@ use std::future::Future;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::moderation_charters::ModerationTeam;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::contract_fee_claim::{
-    ClaimContractFeesWithMetadata, ClaimedContractFees,
+    ClaimContractFeesWithWaitResult, ClaimedContractFees,
 };
 use dash_sdk::platform::transition::contract_user_moderation::signing_key_for_moderation;
 use dash_sdk::platform::Fetch;
@@ -21,6 +22,7 @@ use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{DataContract, Identifier};
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 use super::signing_key::SigningAttempts;
 use super::*;
@@ -61,7 +63,8 @@ pub struct ContractFeeClaimEligibility {
 impl IdentityWallet {
     /// Pay out `pot` of `contract_id`, signed by `claimant_identity_id`, an identity this
     /// wallet holds, and return the claim as its proof shows it: the pot's last claim, the
-    /// credits left in it and the balances it paid.
+    /// credits left in it and the balances it paid, with what the wait for the claim
+    /// established ([`WriteStep::ContractFeeClaim`]).
     ///
     /// rs-sdk picks the signing key (the claimant's first CRITICAL authentication key without
     /// contract bounds that `signer` can sign with), fetches the contract again for the proof
@@ -92,19 +95,19 @@ impl IdentityWallet {
         contract_id: &Identifier,
         pot: ContractFeePot,
         signer: &S,
-    ) -> WalletResult<ClaimedContractFees>
+    ) -> WalletResult<Written<ClaimedContractFees>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let attempts = SigningAttempts::new(signer);
         let attempts = &attempts;
-        let (claimed, metadata) = self
+        let waited = self
             .sign_with_a_moderation_key(
                 claimant_identity_id,
                 attempts,
                 |claimant, key| async move {
                     Ok(claimant
-                        .claim_contract_fees_with_metadata(
+                        .claim_contract_fees_with_wait_result(
                             &self.core.sdk,
                             *contract_id,
                             pot,
@@ -117,8 +120,22 @@ impl IdentityWallet {
             )
             .await?;
 
-        self.persist_claimed_balances(&claimed, &metadata).await;
-        Ok(claimed)
+        Ok(self.settle_contract_fee_claim(waited).await)
+    }
+
+    /// Keeps the balances the wait of a claim proved, and hands back the claim with what
+    /// that wait established.
+    pub(super) async fn settle_contract_fee_claim(
+        &self,
+        waited: TypedWaitResult<ClaimedContractFees>,
+    ) -> Written<ClaimedContractFees> {
+        let (claimed, wait) = split_typed_wait(waited);
+        self.persist_claimed_balances(&claimed, &wait.metadata)
+            .await;
+        Written {
+            value: claimed,
+            evidence: WriteEvidence::waited(WriteStep::ContractFeeClaim, wait),
+        }
     }
 
     async fn persist_claimed_balances(
