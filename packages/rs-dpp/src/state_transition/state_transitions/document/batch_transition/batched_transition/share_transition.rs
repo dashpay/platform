@@ -2,6 +2,8 @@
 //! document and the token transitions. Each acts on the fee shares a contract declares
 //! (`config.feeShares`) in the name of the identity that signs the batch.
 
+use crate::data_contract::config::fee_shares::ContractFeeShareOffer;
+use crate::fee::Credits;
 use crate::prelude::IdentityNonce;
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
@@ -9,13 +11,20 @@ use crate::serialization::JsonConvertible;
 use crate::serialization::ValueConvertible;
 use crate::state_transition::batch_transition::share_base_transition::share_base_transition_accessors::ShareBaseTransitionAccessors;
 use crate::state_transition::batch_transition::share_base_transition::v0::v0_methods::ShareBaseTransitionV0Methods;
+use crate::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
 use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
 use crate::state_transition::batch_transition::share_purchase_transition::validate_structure::SharePurchaseTransitionStructureValidation;
-use crate::state_transition::batch_transition::share_purchase_transition::SharePurchaseTransition;
+use crate::state_transition::batch_transition::share_purchase_transition::{
+    SharePurchaseTransition, SharePurchaseTransitionV0,
+};
 use crate::state_transition::batch_transition::share_set_price_transition::validate_structure::ShareSetPriceTransitionStructureValidation;
-use crate::state_transition::batch_transition::share_set_price_transition::ShareSetPriceTransition;
+use crate::state_transition::batch_transition::share_set_price_transition::{
+    ShareSetPriceTransition, ShareSetPriceTransitionV0,
+};
 use crate::state_transition::batch_transition::share_transfer_transition::validate_structure::ShareTransferTransitionStructureValidation;
-use crate::state_transition::batch_transition::share_transfer_transition::ShareTransferTransition;
+use crate::state_transition::batch_transition::share_transfer_transition::{
+    ShareTransferTransition, ShareTransferTransitionV0,
+};
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
@@ -57,6 +66,66 @@ impl JsonConvertible for ShareTransition {}
 
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
 impl ValueConvertible for ShareTransition {}
+
+impl ShareTransition {
+    /// The transfer of `shares` fee shares of `data_contract_id` from the signer to
+    /// `recipient_id`, at the signer's nonce `identity_contract_nonce` for the contract.
+    ///
+    /// Nothing is checked here: [`ShareTransitionV0Methods::validate_structure`] holds the
+    /// item to its rules.
+    pub fn new_transfer(
+        data_contract_id: Identifier,
+        identity_contract_nonce: IdentityNonce,
+        recipient_id: Identifier,
+        shares: u32,
+    ) -> Self {
+        Self::Transfer(ShareTransferTransition::V0(ShareTransferTransitionV0 {
+            base: Self::new_base(data_contract_id, identity_contract_nonce),
+            recipient_id,
+            shares,
+        }))
+    }
+
+    /// The setting of the signer's offer of fee shares of `data_contract_id` for sale:
+    /// `offer` in place of the one it has, or the withdrawal of that one when `None`.
+    pub fn new_set_price(
+        data_contract_id: Identifier,
+        identity_contract_nonce: IdentityNonce,
+        offer: Option<ContractFeeShareOffer>,
+    ) -> Self {
+        Self::SetPrice(ShareSetPriceTransition::V0(ShareSetPriceTransitionV0 {
+            base: Self::new_base(data_contract_id, identity_contract_nonce),
+            offer,
+        }))
+    }
+
+    /// The purchase of `shares` fee shares of `data_contract_id` from the offer of
+    /// `seller_id`, for at most `total_agreed_price` credits in all.
+    pub fn new_purchase(
+        data_contract_id: Identifier,
+        identity_contract_nonce: IdentityNonce,
+        seller_id: Identifier,
+        shares: u32,
+        total_agreed_price: Credits,
+    ) -> Self {
+        Self::Purchase(SharePurchaseTransition::V0(SharePurchaseTransitionV0 {
+            base: Self::new_base(data_contract_id, identity_contract_nonce),
+            seller_id,
+            shares,
+            total_agreed_price,
+        }))
+    }
+
+    fn new_base(
+        data_contract_id: Identifier,
+        identity_contract_nonce: IdentityNonce,
+    ) -> ShareBaseTransition {
+        ShareBaseTransition::V0(ShareBaseTransitionV0 {
+            identity_contract_nonce,
+            data_contract_id,
+        })
+    }
+}
 
 /// What every fee share transition answers.
 pub trait ShareTransitionV0Methods {

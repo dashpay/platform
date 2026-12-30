@@ -573,6 +573,7 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getContractFeePots",
                 "getContractFeeShareHolding",
                 "getContractFeeShareHolders",
+                "getContractFeeShareOffers",
                 "getDataContracts",
                 "getDataContractsByRange",
                 "getDocumentHistory",

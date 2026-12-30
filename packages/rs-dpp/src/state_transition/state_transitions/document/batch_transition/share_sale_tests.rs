@@ -23,7 +23,10 @@ use crate::state_transition::batch_transition::batched_transition::share_transit
 use crate::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef,
 };
+use crate::state_transition::batch_transition::share_base_transition::share_base_transition_accessors::ShareBaseTransitionAccessors;
+use crate::state_transition::batch_transition::share_base_transition::v0::v0_methods::ShareBaseTransitionV0Methods;
 use crate::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
+use crate::state_transition::batch_transition::share_transfer_transition::v0::v0_methods::ShareTransferTransitionV0Methods;
 use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
 use crate::state_transition::batch_transition::share_purchase_transition::{
     SharePurchaseTransition, SharePurchaseTransitionV0,
@@ -460,6 +463,79 @@ fn should_cover_a_sale_item_only_with_a_key_bound_to_its_whole_contract() {
             BatchedTransitionBoundsCheck::Denied
         );
     }
+}
+
+/// A client that picks a key before it builds an item asks the same two rules the batch
+/// answers with: the purposes of a lone item's key, and what a key's contract bounds cover.
+#[test]
+fn should_answer_a_client_picking_a_key_as_the_batch_holding_the_item_answers() {
+    for item in sale_items().into_iter().chain([transfer(1)]) {
+        let BatchTransition::V1(lone) = batch_of(vec![item.clone()]) else {
+            panic!("expected a version 1 batch");
+        };
+        assert_eq!(
+            BatchTransitionV1::share_item_signing_key_purposes(&item),
+            lone.purpose_requirement(),
+            "{item}"
+        );
+
+        let member = BatchedTransitionRef::Share(&item);
+        for bounds in [
+            ContractBounds::SingleContract {
+                id: Identifier::new(CONTRACT),
+            },
+            ContractBounds::SingleContract {
+                id: Identifier::new([9; 32]),
+            },
+            ContractBounds::SingleContractDocumentType {
+                id: Identifier::new(CONTRACT),
+                document_type_name: "note".to_string(),
+            },
+            ContractBounds::ContractGroup {
+                id: Identifier::new([8; 32]),
+            },
+        ] {
+            assert_eq!(
+                bounds.check_fee_share_operation(item.data_contract_id()),
+                bounds.check_batched_transition(member),
+                "{item}: {bounds:?}"
+            );
+        }
+    }
+}
+
+/// The constructors build the items field for field, at the nonce given.
+#[test]
+fn should_construct_each_item_as_its_fields() {
+    let contract_id = Identifier::new(CONTRACT);
+    assert_eq!(
+        ShareTransition::new_set_price(
+            contract_id,
+            15,
+            Some(ContractFeeShareOffer {
+                shares: 250_000,
+                price_per_share: 1_000,
+            })
+        ),
+        set_price(15, Some((250_000, 1_000)))
+    );
+    assert_eq!(
+        ShareTransition::new_set_price(contract_id, 15, None),
+        set_price(15, None)
+    );
+    assert_eq!(
+        ShareTransition::new_purchase(contract_id, 16, Identifier::new(SELLER), 5, 7),
+        purchase(16, SELLER, 5, 7)
+    );
+    let ShareTransition::Transfer(built) =
+        ShareTransition::new_transfer(contract_id, 3, Identifier::new(SELLER), 9)
+    else {
+        panic!("expected a transfer");
+    };
+    assert_eq!(built.recipient_id(), Identifier::new(SELLER));
+    assert_eq!(built.shares(), 9);
+    assert_eq!(built.base().identity_contract_nonce(), 3);
+    assert_eq!(built.base().data_contract_id(), contract_id);
 }
 
 #[test]
