@@ -91,22 +91,26 @@ class WalletWriteEvidenceTest {
     }
 
     /**
-     * Every step the wallet names is known, and reads back as written. The names are read from the
-     * wallet's own source (`WriteStep::name` in `packages/rs-platform-wallet/src/write_evidence.rs`),
-     * so a step added there that this SDK lacks fails this test instead of reading as
-     * [WriteStep.Other] unnoticed; and a name this SDK knows that the wallet dropped fails it too.
+     * Every step this SDK knows is one the wallet names, and reads back as written. The names are
+     * read from the wallet's own source (`WriteStep::name` in `packages/rs-platform-wallet/src/write_evidence.rs`),
+     * so a name this SDK knows that the wallet dropped or spells differently fails this test instead
+     * of never matching unnoticed.
+     *
+     * A step the wallet names that this SDK lacks does not fail it. The wallet gains steps in its own
+     * pull requests, ahead of the SDK forms that return them, and until then such a step reads as
+     * [WriteStep.Other], which [should_keep_a_step_name_this_version_does_not_know] covers.
      */
     @Test
-    fun should_know_every_step_the_wallet_names() {
-        val rust = rustStepNames()
-        assertEquals("the wallet names 30 steps today", 30, rust.size)
-        for (name in rust) {
+    fun should_know_only_steps_the_wallet_names() {
+        val rust = rustStepNames().toSet()
+        assertTrue("the wallet's step names were read from its source", rust.isNotEmpty())
+        assertEquals("steps this SDK knows that the wallet does not name", emptySet<String>(), WriteStep.knownNames - rust)
+        for (name in WriteStep.knownNames) {
             val step = BatchJson.walletWriteEvidence(steps(waited.replace("identity_top_up", name))).steps.single().step
             assertFalse("$name is known", step is WriteStep.Other)
             assertEquals(name, step.name)
             assertSame(step, WriteStep.named(name))
         }
-        assertEquals(rust.toSet(), WriteStep.knownNames)
     }
 
     /** The names `WriteStep::name` writes, in the order of its match. */

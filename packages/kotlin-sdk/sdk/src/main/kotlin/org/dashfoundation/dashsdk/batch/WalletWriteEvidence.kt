@@ -107,10 +107,11 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * write, so two transitions of one kind in the same write have different names. A name this
  * SDK version does not know is [Other], kept as it was written.
  *
- * This SDK knows every step the wallet names today (30): those of the identity credit writes,
+ * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
  * the document writes, the token writes, the data contract writes, the contract fee claim and
- * the app transition. A step a later wallet adds reads as [Other]. [Other] is an ordinary result,
- * not an error: the step's wait or reason is read in full beside it.
+ * the app transition. A step of a write this SDK has no form for yet, or one a later wallet adds,
+ * reads as [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is
+ * read in full beside it.
  */
 sealed interface WriteStep {
     /** The step's name as Rust wrote it. */
