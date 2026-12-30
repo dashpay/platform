@@ -183,6 +183,9 @@ final class WalletWriteEvidenceTests: XCTestCase {
         ("fee_share_offer", .feeShareOffer),
         ("fee_share_offer_withdrawal", .feeShareOfferWithdrawal),
         ("fee_share_purchase", .feeSharePurchase),
+        ("address_funds_transfer", .addressFundsTransfer),
+        ("address_credit_withdrawal", .addressCreditWithdrawal),
+        ("address_funding_from_asset_lock", .addressFundingFromAssetLock),
     ]
 
     func testShouldReadEveryStepNameRustWritesAsItsOwnCase() throws {
@@ -205,7 +208,8 @@ final class WalletWriteEvidenceTests: XCTestCase {
     }
 
     /// A write that succeeded and sent nothing to wait for: an erase that
-    /// submitted nothing, an app transition that is not confirmed.
+    /// submitted nothing, an app transition that is not confirmed, a refund of
+    /// an address funding called again only to store its record.
     func testShouldReadAnEvidenceWithNoStepsAsAnEmptyList() throws {
         let none = #"{"steps": []}"#
         XCTAssertEqual(try WalletWriteEvidence.decode(json: none), WalletWriteEvidence(steps: []))
