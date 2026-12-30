@@ -50,8 +50,31 @@ pub mod test_utils {
         handle
     }
 
+    /// [`create_identity_with_classical_master_key`] with an ECDSA_HASH160 AUTHENTICATION key
+    /// at HIGH as key 1: a classical key Platform refuses for a new identity from protocol
+    /// version 16. A hash key carries no proof of possession, so a put still signs one key.
+    pub fn create_identity_with_a_hash160_key() -> Box<Identity> {
+        let mut identity = create_identity_with_classical_master_key();
+        let Identity::V0(v0) = &mut *identity;
+        v0.public_keys.insert(
+            1,
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: 1,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                key_type: KeyType::ECDSA_HASH160,
+                read_only: false,
+                data: BinaryData::new(vec![1u8; 20]),
+                disabled_at: None,
+                contract_bounds: None,
+            }),
+        );
+        identity
+    }
+
     /// A new identity whose only key is a secp256k1 AUTHENTICATION MASTER key at id 0: a
-    /// classical master key, which Platform refuses for a new identity from protocol version 16.
+    /// classical master key, which Platform still takes for a new identity at protocol version
+    /// 16, as it did before.
     pub fn create_identity_with_classical_master_key() -> Box<Identity> {
         let key = *create_mock_identity_public_key_with_id(0);
         Box::new(Identity::V0(IdentityV0 {

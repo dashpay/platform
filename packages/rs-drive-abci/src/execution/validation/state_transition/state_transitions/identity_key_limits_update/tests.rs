@@ -946,7 +946,7 @@ async fn should_not_bound_the_budget_of_a_classical_key_without_an_expiry() {
     }
 }
 
-/// An ECDSA_SECP256K1 key may still be added without an expiry below MASTER, so one that
+/// An ECDSA_SECP256K1 key may still be added without an expiry, so one that
 /// carries an expiry is no temporary classical key and neither bound holds it: both limits are
 /// raised past them.
 #[tokio::test]

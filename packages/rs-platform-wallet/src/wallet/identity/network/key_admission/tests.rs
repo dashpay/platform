@@ -37,11 +37,22 @@ fn assert_refused_before_dispatch(result: WalletResult<()>) {
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
+/// The network still takes a secp256k1 master key at protocol version 16. A master key of
+/// another classical type, here ECDSA_HASH160, is refused from 16.
 #[test]
-fn should_refuse_a_secp256k1_master_key_only_from_protocol_version_16() {
+fn should_take_a_secp256k1_master_key_and_refuse_a_hash160_one_from_protocol_version_16() {
     let secp256k1 = secp256k1_master();
     assert!(refuse_keys_the_network_refuses(15, [&secp256k1]).is_ok());
-    let refused = refuse_keys_the_network_refuses(16, [&secp256k1]);
+    assert!(refuse_keys_the_network_refuses(16, [&secp256k1]).is_ok());
+
+    let hash160 = key(
+        0,
+        KeyType::ECDSA_HASH160,
+        SecurityLevel::MASTER,
+        vec![2; 20],
+    );
+    assert!(refuse_keys_the_network_refuses(15, [&hash160]).is_ok());
+    let refused = refuse_keys_the_network_refuses(16, [&hash160]);
     assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
     assert_refused_before_dispatch(refused);
 
@@ -455,6 +466,15 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
             .await
             .expect("admitted before key exchanges"),
         before
+    );
+    // A classical key set that crosses the activation: its secp256k1 master key is still
+    // taken at the latest version, so it is refused for the pair, as a post-quantum one is.
+    assert_refuses_the_pair(
+        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(latest)), &classical)
+            .await
+            .map(|_| ()),
+        &[4, 5],
+        latest,
     );
 
     assert_refuses_the_pair(
