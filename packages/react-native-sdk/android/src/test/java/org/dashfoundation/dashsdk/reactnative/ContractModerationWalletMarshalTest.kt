@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.moderation.ContractFeeClaimBalance
 import org.dashfoundation.dashsdk.moderation.ContractFeeClaimEligibility
 import org.dashfoundation.dashsdk.moderation.ContractFeePot
 import org.dashfoundation.dashsdk.moderation.ContractFeePotState
+import org.dashfoundation.dashsdk.moderation.ContractFeeShareOwed
 import org.dashfoundation.dashsdk.moderation.ContractIdentityModerationOffer
 import org.dashfoundation.dashsdk.moderation.ContractModerationList
 import org.dashfoundation.dashsdk.moderation.ContractModerationOffer
@@ -100,6 +101,7 @@ class ContractModerationWalletMarshalTest {
             mapOf(
                 "contractId" to "c",
                 "ownerPotClaimants" to listOf("o"),
+                "feeShareOwed" to listOf(mapOf("identityId" to "o", "owed" to "18446744073709551615")),
                 "moderatorsPotClaimants" to listOf("m1", "m2"),
                 "moderatorsPotTeam" to "electedInterim",
             ),
@@ -107,7 +109,7 @@ class ContractModerationWalletMarshalTest {
                 ContractFeeClaimEligibility(
                     contractId = "c",
                     ownerPotClaimants = listOf("o"),
-                    feeShareOwed = emptyList(),
+                    feeShareOwed = listOf(ContractFeeShareOwed("o", ULong.MAX_VALUE)),
                     moderatorsPotClaimants = listOf("m1", "m2"),
                     moderatorsPotTeam = ContractModeratorsPotTeam.ELECTED_INTERIM,
                 ),
@@ -123,6 +125,8 @@ class ContractModerationWalletMarshalTest {
             ),
         )
         assertEquals("owner", claimed["pot"])
+        assertNull("a pot paid out whole has no shared owner pot", claimed["sharedOwnerPot"])
+        assertEquals(true, claimed.containsKey("sharedOwnerPot"))
         assertEquals(
             mapOf(
                 "credits" to "18446744073709551615",

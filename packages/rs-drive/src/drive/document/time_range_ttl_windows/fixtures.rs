@@ -17,6 +17,7 @@ use dpp::data_contract::document_type::{DocumentTypeRef, IndexLevel, TimeRangeTr
 use dpp::data_contract::DataContractFactory;
 use dpp::document::{Document, DocumentV0};
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
 use dpp::platform_value::{platform_value, Identifier, Value};
 use dpp::prelude::DataContract;
 use dpp::version::PlatformVersion;
@@ -105,6 +106,17 @@ pub(super) fn windowed_document(
         revision: Some(1),
         ..Default::default()
     })
+}
+
+/// What the write of `operations` prepays.
+pub(super) fn prepaid(operations: Vec<LowLevelDriveOperation>) -> Credits {
+    operations
+        .into_iter()
+        .map(|operation| match operation {
+            LowLevelDriveOperation::PreCalculatedFeeResult(fee) => fee.processing_fee,
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Creates `document` in a block at its creation time.
