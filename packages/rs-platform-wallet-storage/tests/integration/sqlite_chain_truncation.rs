@@ -27,16 +27,21 @@ use dpp::prelude::Identifier;
 use key_wallet::{
     bip32::ChildIndex,
     transaction_checking::TransactionContext,
-    wallet::{initialization::WalletAccountCreationOptions, ManagedWalletInfo},
+    wallet::{
+        initialization::WalletAccountCreationOptions,
+        managed_wallet_info::asset_lock_builder::AssetLockFundingType, ManagedWalletInfo,
+    },
     WalletCoreBalance,
 };
 use platform_wallet::{
     changeset::{
-        spawn_wallet_event_adapter, AccountRegistrationEntry, ChainTruncation, IdentityChangeSet,
-        IdentityEntry, PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
+        spawn_wallet_event_adapter, AccountRegistrationEntry, AssetLockChangeSet, AssetLockEntry,
+        ChainTruncation, IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet,
+        PlatformWalletPersistence, WalletMetadataEntry,
     },
     key_wallet_manager::{WalletEvent, WalletInterface, WalletManager},
     wallet::{
+        asset_lock::tracked::AssetLockStatus,
         identity::{IdentityStatus, PaymentEntry, PaymentStatus},
         persister::WalletPersister,
         platform_wallet::{PlatformWalletInfo, WalletId},
@@ -1040,6 +1045,108 @@ async fn should_remove_a_named_transaction_with_its_lock() {
     assert_eq!(locks(&session), 0);
     let restored = session.store.restored_view(wallet_id);
     assert_eq!(restored.coins.keys().collect::<Vec<_>>(), [&funding]);
+}
+
+fn store_asset_lock(
+    store: &Store,
+    wallet_id: WalletId,
+    funding: &Transaction,
+    status: AssetLockStatus,
+) {
+    let entry = AssetLockEntry {
+        out_point: OutPoint::new(funding.txid(), 0),
+        transaction: funding.clone(),
+        account_index: 0,
+        funding_type: AssetLockFundingType::IdentityTopUp,
+        identity_index: 0,
+        operation_id: None,
+        shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
+        amount_duffs: 1,
+        status,
+        proof: None,
+    };
+    store
+        .persister()
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                asset_locks: Some(AssetLockChangeSet {
+                    asset_locks: [(entry.out_point, entry)].into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+/// The status of an asset lock can be all the store knows of the finality of the transaction that
+/// funds it. Its coin stays spent then, whether the store has the transaction in the mempool or in
+/// a block the fork dropped.
+#[tokio::test]
+async fn should_keep_the_coin_a_finalized_asset_lock_spent() {
+    for (status, is_final) in [
+        (AssetLockStatus::Built, false),
+        (AssetLockStatus::Broadcast, false),
+        (AssetLockStatus::InstantSendLocked, true),
+        (AssetLockStatus::ChainLocked, true),
+        (AssetLockStatus::Consumed, true),
+        (AssetLockStatus::RecoveredFromChain, true),
+    ] {
+        for mined in [false, true] {
+            let case = format!("{status:?}, mined: {mined}");
+            let mut session = Session::open(Rounds::PerStep).await;
+            let wallet_id = session.chain.wallet_id;
+            let coin = session.chain.funding;
+            let funding = session.chain.spend(coin, FUNDING);
+            if mined {
+                session.chain.mine(vec![funding.clone()]).await;
+            } else {
+                session.chain.relay(&funding, None).await;
+            }
+            session.step().await;
+            store_asset_lock(&session.store, wallet_id, &funding, status.clone());
+
+            let removed = session
+                .store
+                .persister()
+                .store_chain_truncation(
+                    wallet_id,
+                    &ChainTruncation {
+                        height: BASE,
+                        restored_outpoints: vec![coin],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+            let goes = mined && !is_final;
+            assert_eq!(
+                removed,
+                Some(if goes { vec![funding.txid()] } else { vec![] }),
+                "{case}"
+            );
+            assert_eq!(
+                session.store.transaction_rows(&funding.txid()),
+                if goes { vec![] } else { vec![None] },
+                "{case}"
+            );
+            let spent: bool = session
+                .store
+                .persister()
+                .lock_conn_for_test()
+                .query_row(
+                    "SELECT spent FROM core_utxos WHERE outpoint = ?1",
+                    [blob::encode_outpoint(&coin).unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(spent, is_final, "{case}");
+        }
+    }
 }
 
 /// A fork of one wallet leaves the rows of another alone.
