@@ -98,7 +98,7 @@ use drive::query::{
     OrderClause, SelectProjection, WhereClause, WhereOperator,
 };
 use drive_proof_verifier::types::{
-    contract_groups::*, contract_moderation::*, data_contracts_by_range::*,
+    contract_fee_shares::*, contract_groups::*, contract_moderation::*, data_contracts_by_range::*,
     data_contracts_latest_versions::*, emergency_switches::*, groups::*,
     identity_keys_remaining_budgets::*, identity_token_balance::*, private_document_entries::*, token_info::*, token_status::*,
     yes_no_vote_polls::*, *,
@@ -939,6 +939,27 @@ fn moderation_cases(contracts: &Contracts) -> Vec<Case> {
             },
         )
     };
+    let fee_share_holding = |name, identity_id: [u8; 32]| {
+        case::<ContractFeeShareHoldingState, GetContractFeeShareHoldingRequest>(
+            name,
+            get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequestV0 {
+                contract_id: team.clone(),
+                identity_id: identity_id.to_vec(),
+                prove: true,
+            },
+        )
+    };
+    let fee_share_holders = |name, start_after: Option<[u8; 32]>| {
+        case::<ContractFeeShareHolders, GetContractFeeShareHoldersRequest>(
+            name,
+            get_contract_fee_share_holders_request::GetContractFeeShareHoldersRequestV0 {
+                contract_id: team.clone(),
+                start_after: start_after.map(Vec::from),
+                limit: Some(2),
+                prove: true,
+            },
+        )
+    };
     vec![
         case::<ContractModerationListStatuses, GetContractModerationStatusRequest>(
             "contract-moderation-status",
@@ -998,10 +1019,15 @@ fn moderation_cases(contracts: &Contracts) -> Vec<Case> {
         case::<ContractFeePots, GetContractFeePotsRequest>(
             "contract-fee-pots",
             get_contract_fee_pots_request::GetContractFeePotsRequestV0 {
-                contract_id: team,
+                contract_id: team.clone(),
                 prove: true,
             },
         ),
+        fee_share_holding("contract-fee-share-holding", IDENTITIES[1]),
+        // Proves the pot and what was paid out of it, beside the absence of a holding
+        fee_share_holding("contract-fee-share-holding-of-another", ABSENT),
+        fee_share_holders("contract-fee-share-holders", None),
+        fee_share_holders("contract-fee-share-holders-after", Some(IDENTITIES[1])),
     ]
 }
 

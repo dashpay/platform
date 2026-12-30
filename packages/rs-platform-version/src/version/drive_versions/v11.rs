@@ -155,6 +155,12 @@ use crate::version::drive_versions::{
 ///   What was paid out is stored in 16 bytes and a holding in 28 (its settled index in 16):
 ///   both count the pot's whole life. No contract declaring fee shares is admitted, so nothing
 ///   reaches any of them on a network.
+/// * **The fee share queries**: three more `fee_shares` methods are `Some(0)`, `None` in every
+///   earlier table: `prove_contract_fee_share_holding_state` proves one identity's holding with
+///   the owner pot and what was paid out of it, and `fetch_contract_fee_share_holders` and
+///   `prove_contract_fee_share_holders` read and prove one page of a contract's holders. Block
+///   execution calls none of them. On a network they answer that a contract declares no fee
+///   shares.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -200,6 +206,9 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 set_contract_fee_share_holding: Some(0),
                 remove_contract_fee_share_holding: Some(0),
                 add_to_contract_fee_shares_paid_out: Some(0),
+                prove_contract_fee_share_holding_state: Some(0),
+                fetch_contract_fee_share_holders: Some(0),
+                prove_contract_fee_share_holders: Some(0),
             },
             update: DriveContractUpdateMethodVersions {
                 update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51); the update that adds fee shares creates the fee shares tree

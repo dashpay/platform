@@ -72,6 +72,10 @@ pub enum FeeSharesAccountingError {
     /// What the shareholders were paid out, with this payout, does not fit in 128 bits.
     #[error("the credits paid out to a contract's shareholders do not fit in 128 bits")]
     PaidOutOverflow,
+    /// There is a holding, but no record of what the shareholders were paid out. The record is
+    /// written with the first holdings, at 0, and never removed.
+    #[error("there is a fee share holding but no record of what the shareholders were paid out")]
+    PaidOutMissing,
 }
 
 /// Everything a contract's owner fee pot ever took in for its shares: what is in the pot and

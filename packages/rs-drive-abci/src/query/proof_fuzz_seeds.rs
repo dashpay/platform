@@ -39,6 +39,8 @@ use dpp::contract_group::ContractGroupMember;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
+use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
 use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
 use dpp::data_contract::config::v0::DataContractConfigSettersV0;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
@@ -604,6 +606,23 @@ impl SeedState {
         team.set_id([0x53; 32].into());
         // The fixture's owner is random
         team.set_owner_id(target_1);
+        // No protocol version lets a contract declare fee shares yet, but the latest one stores,
+        // proves and verifies them
+        team.set_config(
+            team.config()
+                .clone()
+                .with_fee_shares(Some(ContractFeeShares::V0(ContractFeeSharesV0 {
+                    total: 100,
+                    locked_until: None,
+                    allocations: [(target_1, 50), (target_2, 30), (target_3, 20)]
+                        .map(|(identity, shares)| ContractFeeShareAllocation {
+                            identity,
+                            shares,
+                            release: None,
+                        })
+                        .to_vec(),
+                }))),
+        );
         self.store_contract(cases::TEAM, team);
         let team = &self.contracts[cases::TEAM];
         propose_settled_deletion(&self.platform.drive, team, 1, false);
@@ -1185,6 +1204,8 @@ impl SeedState {
             "GetContractTeamActionSignersRequest" => query_contract_team_action_signers,
             "GetContractModerationActionCountsRequest" => query_contract_moderation_action_counts,
             "GetContractFeePotsRequest" => query_contract_fee_pots,
+            "GetContractFeeShareHoldingRequest" => query_contract_fee_share_holding,
+            "GetContractFeeShareHoldersRequest" => query_contract_fee_share_holders,
             "GetContractExecutionRequest" => query_contract_execution,
             "GetIdentityTokenBalancesRequest" => query_identity_token_balances,
             "GetIdentitiesTokenBalancesRequest" => query_identities_token_balances,
