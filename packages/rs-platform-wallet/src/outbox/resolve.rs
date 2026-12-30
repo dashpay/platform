@@ -94,6 +94,9 @@ pub(crate) struct WaitProof<'a> {
     pub(crate) result: &'a StateTransitionProofResult,
     /// The metadata of the proof.
     pub(crate) metadata: &'a ResponseMetadata,
+    /// The verified block result of the attempt that was waited for, when the
+    /// answer carried it: what [`OutcomeSource::receipt`] reads.
+    pub(crate) receipt: Option<VerifiedTransactionReceipt>,
 }
 
 /// Where resolving an operation left it.
@@ -434,7 +437,20 @@ impl Outbox {
         record: &mut PendingOperation,
         wait: Option<WaitProof<'_>>,
     ) -> Result<Finding, ResolveError> {
-        if let Some(WaitProof { result, metadata }) = wait {
+        if let Some(WaitProof {
+            result,
+            metadata,
+            receipt,
+        }) = wait
+        {
+            // Proved already: a lookup that no node answers now must not
+            // leave it unconfirmed.
+            if let Some(receipt) = receipt.filter(|receipt| !receipt.proved_included_paid()) {
+                return Ok(Finding::Outcome(OperationState::Landed {
+                    height: receipt.block_height,
+                    by: LandedBy::Hash,
+                }));
+            }
             match Self::attribute(context, record, Evidence::WaitProof { result, metadata }).await?
             {
                 Attribution::Landed { height } => {
@@ -744,7 +760,7 @@ fn lookup_cannot_answer(error: &dash_sdk::Error) -> bool {
 }
 
 /// The transition of the operation's latest attempt, from its stored bytes.
-fn latest_transition(
+pub(crate) fn latest_transition(
     record: &PendingOperation,
 ) -> Result<
     (

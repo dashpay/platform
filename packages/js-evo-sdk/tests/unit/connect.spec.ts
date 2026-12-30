@@ -21,8 +21,9 @@ describe('EvoSDK.connect()', () => {
   let prefetchDevnetWithUrlStub: SinonStub;
   let prefetchTestnetStub: SinonStub;
 
-  beforeEach(async function setup() {
-    await init();
+  before(() => init());
+
+  beforeEach(function setup() {
     context = {} as wasmSDKPackage.WasmTrustedContext;
     builder = {
       withTrustedContext: this.sinon.stub(),

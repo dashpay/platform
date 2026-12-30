@@ -320,7 +320,9 @@ console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.execut
 console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
 ```
 
-Use `0n` for an automatically assigned token nonce. This binding supplies an
+Use `0n` for an automatically assigned token nonce. A fee share action is an
+item too, `{ type: 'share', transition }` with a `ShareTransition`, numbered
+the same way (see [Fee shares](#fee-shares)). This binding supplies an
 identity signer and has no Orchard bundle signer or separate witness relay.
 The Rust SDK owns form selection, signing, nonce reservations and verification.
 Keep the intent for repeated waits, `submit()` retries with the same bytes,
@@ -440,7 +442,69 @@ the block itself does. Pass `{ proveStateBeforeBlock: false }` in the put
 settings to not ask for it. The typed methods (`documentCreate`, `tokenMint`,
 `identityTopUp` and the like) return their usual values and do not expose it.
 To read it, submit through `buildBatch`, `signIdentityTransition`, a raw
-transition or one of the full-transition waits above.
+transition or one of the full-transition waits above. The writes of
+[fee shares](#fee-shares) are the exception: they resolve to the wait's result.
+
+### Fee shares
+
+From protocol version 16 a contract may divide its owner fee pot into fee
+shares held by identities (`config.feeShares`). A holder claims what its shares
+earned, hands shares on, and sells them through an offer at a fixed price for
+each.
+
+```js
+const contract = await client.getDataContract(contractId);
+if (!contract) throw new Error('no such contract');
+const offer = await client.getContractFeeShareOffer({ contractId, sellerId });
+if (!offer) throw new Error('the seller has no offer');
+
+// The total is the buyer's own limit: the SDK reads no offer to fill it in.
+const bought = await client.contractPurchaseFeeShares({
+  contractId, buyerId, sellerId, shares: 50_000,
+  totalAgreedPrice: 50_000n * offer.pricePerShare,
+  identityKey, signer,
+});
+console.log(bought.result.buyerHolding, bought.executionProved, bought.receipt?.code);
+
+// Later, once the contract's actions paid fees. A holding that was just bought is owed
+// nothing yet, and a claim of nothing is refused, with a fee.
+const state = await client.getContractFeeShareHolding({ contractId, identityId: buyerId });
+const owed = state.owed(contract); // what a claim would pay, as a bigint
+if (owed > 0n) {
+  const claim = await client.contractClaimFees({ identity, contractId, pot: 'owner', signer });
+  if (claim.sharedOwnerPot) console.log(claim.sharedOwnerPot.payout, claim.sharedOwnerPot.holding);
+}
+
+await client.contractTransferFeeShares({
+  contractId, senderId: buyerId, recipientId, shares: 10_000, identityKey, signer,
+});
+await client.contractOfferFeeShares({
+  contractId, sellerId: buyerId, shares: 20_000, pricePerShare: 1_200n, identityKey, signer,
+});
+await client.contractWithdrawFeeShareOffer({ contractId, sellerId: buyerId, identityKey, signer });
+```
+
+- `contractTransferFeeShares`, `contractOfferFeeShares`,
+  `contractWithdrawFeeShareOffer` and `contractPurchaseFeeShares` resolve to a
+  `StateTransitionWaitResult` whose `result` is a
+  `VerifiedContractFeeShareTransfer`, `VerifiedContractFeeShareOffer` or
+  `VerifiedContractFeeSharePurchase`: the state the proof shows at
+  `metadata.height`. It is the affected state, not evidence that the write
+  executed. `executionProved` says whether it did, from the `receipt`.
+- No result names an amount: no proof gives what a claim paid or what a
+  purchase charged. A purchase charges the seller's price, which may be less
+  than `totalAgreedPrice`.
+- `contractClaimFees` resolves to one of two results, told apart by
+  `sharedOwnerPot`: a pot paid out whole, or the state of an owner pot the
+  contract shares, with `sharedOwnerPot.payout` (`'holding'`,
+  `'wholePotOrHolding'` or `'notEstablished'`) saying what the wait
+  established about the payout.
+- The Rust SDK asks the network for protocol version 16 and holds the item to
+  the protocol's rules before it takes a nonce, so a write that is refused
+  there was not sent (`ProtocolVersionNotActive`, or the consensus error with
+  its `code`). An error with `isResultUnconfirmed` set was sent, and nothing
+  proved what became of it: read the holding or the offer before sending
+  another.
 
 ### Transaction and witness bytes
 

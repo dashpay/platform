@@ -1,20 +1,25 @@
-//! Claim a data contract's fee pots on `IdentityWallet` (protocol version 14).
+//! Claim a data contract's fee pots on `IdentityWallet` (protocol version 14), and what a
+//! holding of a contract's fee shares earned (protocol version 16).
 
 use super::signing_key::SignerRef;
 use crate::WalletResult;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::contract_fee_shares::{
+    ContractFeeShareHoldingQuery, ContractFeeShareHoldingState,
+};
 use dash_sdk::platform::moderation_charters::ModerationTeam;
 use dash_sdk::platform::transition::contract_fee_claim::{
-    ClaimContractFeesWithMetadata, ClaimedContractFees,
+    ClaimContractFeesWithMetadata, ContractFeeClaimResult,
 };
 use dash_sdk::platform::transition::contract_user_moderation::signing_key_for_moderation;
 use dash_sdk::platform::Fetch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
@@ -49,9 +54,20 @@ pub enum ModeratorsPotTeam {
 pub struct ContractFeeClaimEligibility {
     /// The contract asked about.
     pub contract_id: Identifier,
-    /// The wallet's identities that may claim the owner pot: the contract owner, when this
-    /// wallet holds it.
+    /// The wallet's identities that may claim the owner pot.
+    ///
+    /// For a contract without fee shares that is the contract owner, when this wallet holds
+    /// it. For a contract that declares fee shares the owner pot belongs to the holders of the
+    /// shares ([`claims_fee_share_holding`](ContractFeePot::claims_fee_share_holding)), and
+    /// these are the wallet's identities that have a holding now: shares, or credits a holding
+    /// without shares has left to claim. Shares change hands, so neither the contract owner
+    /// nor the identities the declaration allocated them to are named unless they hold some.
     pub owner_pot_claimants: BTreeSet<Identifier>,
+    /// What a claim of the owner pot would pay each of `owner_pot_claimants` as the network
+    /// read when this was asked, for a contract that declares fee shares: empty for any other
+    /// contract, whose owner is paid the whole pot. A claimant owed 0 is named with 0:
+    /// Platform refuses its claim until a fee reaches the pot.
+    pub fee_share_owed: BTreeMap<Identifier, Credits>,
     /// The wallet's identities that may claim the moderators pot, for the whole team.
     pub moderators_pot_claimants: BTreeSet<Identifier>,
     /// Who the moderators pot belongs to.
@@ -59,21 +75,31 @@ pub struct ContractFeeClaimEligibility {
 }
 
 impl IdentityWallet {
-    /// Pay out `pot` of `contract_id`, signed by `claimant_identity_id`, an identity this
-    /// wallet holds, and return the claim as its proof shows it: the pot's last claim, the
-    /// credits left in it and the balances it paid.
+    /// Claim `pot` of `contract_id`, signed by `claimant_identity_id`, an identity this wallet
+    /// holds, and return what the wait of the claim proved ([`ContractFeeClaimResult`]): a
+    /// pot paid out whole, with its last claim, the credits left in it and the balances it
+    /// paid, or, for the owner pot of a contract that shares it among the holders of its fee
+    /// shares, the state of the claimant's holding and of the pot, with what the claim's
+    /// receipt and block establish about the payout it made
+    /// ([`SharedOwnerPotClaim::payout`](dash_sdk::platform::transition::contract_fee_claim::SharedOwnerPotClaim::payout)).
+    /// That result names no amount paid, which no proof gives for every order of a block's
+    /// transitions: [`ContractFeeClaimEligibility::fee_share_owed`] is what a holding is owed
+    /// before the claim. When the contract gained its fee shares in the claim's own block,
+    /// the result says whether the claim was the payout of the whole pot, when that is
+    /// established, and that it is open when it is not.
     ///
     /// rs-sdk picks the signing key (the claimant's first CRITICAL authentication key without
     /// contract bounds that `signer` can sign with), fetches the contract again for the proof
-    /// check, signs, broadcasts and waits for the proved pot and balances. The balance of
-    /// every identity of this wallet the proof shows, the claimant's included, is kept as the
-    /// proof's block confirms it. The signer is called with the wallet manager lock released.
+    /// check, signs, broadcasts and waits for the proved state. The balance of every identity
+    /// of this wallet the proof shows, the claimant's included, is kept as the proof's block
+    /// confirms it. The signer is called with the wallet manager lock released.
     ///
     /// The proof of a moderators pot claim by a member of an elected contract's seated team
-    /// shows the claimant's balance alone ([`ClaimedContractFees::balances`]): the contract
-    /// does not name that team, so the proof does not cover the others it paid. The other
-    /// team members this wallet holds keep the balances they had before the claim until
-    /// their balances are read again; this does not read them.
+    /// shows the claimant's balance alone
+    /// ([`ClaimedContractFees::balances`](dash_sdk::platform::transition::contract_fee_claim::ClaimedContractFees::balances)):
+    /// the contract does not name that team, so the proof does not cover the others it paid.
+    /// The other team members this wallet holds keep the balances they had before the claim
+    /// until their balances are read again; this does not read them.
     ///
     /// # Errors
     /// * [`PlatformWalletError::IdentityNotFound`] when this wallet holds no signing identity
@@ -82,17 +108,18 @@ impl IdentityWallet {
     ///   without contract bounds of the claimant, which eligibility does not check (see
     ///   [`contract_fee_claim_eligibility`]);
     /// * [`PlatformWalletError::Sdk`] for SDK and Platform failures. Platform's refusals keep
-    ///   their consensus error: a claimant that is not a recipient of the pot
-    ///   (`ContractFeeClaimNotAllowedError`), a pot already paid out in this epoch
-    ///   (`ContractFeesAlreadyClaimedThisEpochError`), a pot too small to pay everyone a
-    ///   credit (`ContractFeesNothingToClaimError`) and a contract that does not exist.
+    ///   their consensus error: a claimant that is not a recipient of the pot or holds no fee
+    ///   shares of the contract (`ContractFeeClaimNotAllowedError`), a pot already paid out in
+    ///   this epoch (`ContractFeesAlreadyClaimedThisEpochError`), a pot too small to pay
+    ///   everyone a credit or a holding owed nothing (`ContractFeesNothingToClaimError`) and a
+    ///   contract that does not exist.
     pub async fn claim_contract_fees_with_signer<S>(
         &self,
         claimant_identity_id: &Identifier,
         contract_id: &Identifier,
         pot: ContractFeePot,
         signer: &S,
-    ) -> WalletResult<ClaimedContractFees>
+    ) -> WalletResult<ContractFeeClaimResult>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -123,11 +150,11 @@ impl IdentityWallet {
 
     async fn persist_claimed_balances(
         &self,
-        claimed: &ClaimedContractFees,
+        claimed: &ContractFeeClaimResult,
         metadata: &ResponseMetadata,
     ) {
-        for (identity_id, balance) in &claimed.balances {
-            self.persist_proven_owner_balance(identity_id, Some(*balance), metadata.clone())
+        for (identity_id, balance) in claimed.balances() {
+            self.persist_proven_owner_balance(&identity_id, Some(balance), metadata.clone())
                 .await;
         }
     }
@@ -135,9 +162,12 @@ impl IdentityWallet {
     /// Which of this wallet's signing identities may claim which fee pot of `contract_id`.
     ///
     /// Reads the contract and, when it declares elected moderation, the team of its seated charter
-    /// (`Sdk::fetch_moderation_team`), then answers with [`contract_fee_claim_eligibility`]. A host
-    /// offers a claim only to the identities named here; Drive still checks the claim when it is
-    /// sent. Like that function, it names recipients, not keys.
+    /// (`Sdk::fetch_moderation_team`). When the contract declares fee shares it also reads, with a
+    /// proof, what each of this wallet's signing identities holds of them
+    /// (`getContractFeeShareHolding`), since the owner pot then belongs to whoever holds the
+    /// shares now. It answers with [`contract_fee_claim_eligibility`]. A host offers a claim only
+    /// to the identities named here; Drive still checks the claim when it is sent. Like that
+    /// function, it names recipients, not keys.
     ///
     /// # Errors
     /// * [`PlatformWalletError::ContractNotFound`] when Platform holds no such contract;
@@ -148,11 +178,39 @@ impl IdentityWallet {
     ) -> WalletResult<ContractFeeClaimEligibility> {
         let (contract, seated_team) = self.fetch_contract_and_seated_team(contract_id).await?;
         let wallet_identities = self.wallet_signing_identity_ids().await?;
-        Ok(contract_fee_claim_eligibility(
+        let fee_share_holdings = if ContractFeePot::Owner.claims_fee_share_holding(&contract) {
+            self.fetch_fee_share_holdings(&contract, &wallet_identities)
+                .await?
+        } else {
+            BTreeMap::new()
+        };
+        contract_fee_claim_eligibility(
             &contract,
             seated_team.as_ref(),
+            &fee_share_holdings,
             wallet_identities,
-        ))
+        )
+    }
+
+    /// What each of `identities` holds of the fee shares of `contract` now, with what says what
+    /// it is owed, read with a proof: one entry per identity that has a holding.
+    async fn fetch_fee_share_holdings(
+        &self,
+        contract: &DataContract,
+        identities: &[Identifier],
+    ) -> WalletResult<BTreeMap<Identifier, ContractFeeShareHoldingState>> {
+        let mut holdings = BTreeMap::new();
+        for identity_id in identities {
+            let query = ContractFeeShareHoldingQuery {
+                contract_id: contract.id(),
+                identity_id: *identity_id,
+            };
+            let state = ContractFeeShareHoldingState::fetch(&self.core.sdk, query).await?;
+            if let Some(state) = state.filter(|state| state.holding.is_some()) {
+                holdings.insert(*identity_id, state);
+            }
+        }
+        Ok(holdings)
     }
 
     /// The signing identity `identity_id` this wallet holds, as this handle's wallet generation
@@ -283,18 +341,49 @@ pub(super) fn declares_elected_moderation(contract: &DataContract) -> bool {
 
 /// Which of `candidates` may claim which fee pot of `contract`, given the team of the
 /// contract's seated charter (`seated_team`, read only for a contract that declares elected
-/// moderation; ignored for any other).
+/// moderation; ignored for any other) and, for a contract that declares fee shares, what the
+/// candidates hold of them now (`fee_share_holdings`, one state per candidate with a holding;
+/// ignored for any other contract).
+///
+/// The owner pot of a contract with fee shares belongs to the identities that hold the shares
+/// when the claim is made. The candidates named are the ones with a holding: shares, or
+/// credits a holding without shares has left to claim. What each is owed is computed by dpp's
+/// accounting, the arithmetic the claim is validated with.
+///
+/// # Errors
+/// * [`PlatformWalletError::Sdk`] when a holding state cannot be accounted for the contract:
+///   it was read for another contract, or holds what nothing writes.
 pub fn contract_fee_claim_eligibility(
     contract: &DataContract,
     seated_team: Option<&ModerationTeam>,
+    fee_share_holdings: &BTreeMap<Identifier, ContractFeeShareHoldingState>,
     candidates: impl IntoIterator<Item = Identifier>,
-) -> ContractFeeClaimEligibility {
+) -> WalletResult<ContractFeeClaimEligibility> {
     let candidates: BTreeSet<Identifier> = candidates.into_iter().collect();
-    let owner_recipients = ContractFeePot::Owner.recipients(contract);
-    let owner_pot_claimants = candidates
-        .intersection(&owner_recipients)
-        .copied()
-        .collect();
+    let mut fee_share_owed = BTreeMap::new();
+    let owner_pot_claimants = if ContractFeePot::Owner.claims_fee_share_holding(contract) {
+        for candidate in &candidates {
+            let Some(state) = fee_share_holdings
+                .get(candidate)
+                .filter(|state| state.holding.is_some())
+            else {
+                continue;
+            };
+            let owed = state.owed(contract).map_err(|error| {
+                PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
+                    "the fee share holding of identity {candidate} cannot be accounted: {error}"
+                )))
+            })?;
+            fee_share_owed.insert(*candidate, owed);
+        }
+        fee_share_owed.keys().copied().collect()
+    } else {
+        let owner_recipients = ContractFeePot::Owner.recipients(contract);
+        candidates
+            .intersection(&owner_recipients)
+            .copied()
+            .collect()
+    };
 
     let moderators_pot_team = moderators_team(contract, seated_team);
     let moderators_pot_claimants = match (moderators_pot_team, seated_team) {
@@ -309,12 +398,13 @@ pub fn contract_fee_claim_eligibility(
         }
     };
 
-    ContractFeeClaimEligibility {
+    Ok(ContractFeeClaimEligibility {
         contract_id: contract.id(),
         owner_pot_claimants,
+        fee_share_owed,
         moderators_pot_claimants,
         moderators_pot_team,
-    }
+    })
 }
 
 #[cfg(test)]

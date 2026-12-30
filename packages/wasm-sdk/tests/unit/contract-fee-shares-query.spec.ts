@@ -1,9 +1,10 @@
 /**
- * `getContractFeeShareHolding` and `getContractFeeShareHolders`: which queries each takes, and
- * which it refuses before sending anything. Nodes serve both from protocol version 16, so the
- * SDK asks the network for its version before it sends either: a query that was taken shows as
- * that question. The requests and the answers are checked in Rust, by the mock tests of
- * `dash-sdk` and by `packages/rs-drive-abci/tests/contract_fee_shares_proof.rs`.
+ * `getContractFeeShareHolding`, `getContractFeeShareHolders`, `getContractFeeShareOffers` and
+ * `getContractFeeShareOffer`: which queries each takes, and which it refuses before sending
+ * anything. Nodes serve them from protocol version 16, so the SDK asks the network for its
+ * version before it sends one: a query that was taken shows as that question. The requests and
+ * the answers are checked in Rust, by the mock tests of `dash-sdk` and by
+ * `packages/rs-drive-abci/tests/contract_fee_shares_proof.rs`.
  */
 import { expect } from './helpers/chai.ts';
 import init, * as sdk from '../../dist/sdk.compressed.js';
@@ -124,6 +125,66 @@ describe('contract fee share queries', () => {
           { limit: 10 },
           { contractId: CONTRACT_ID, startAfter: IDENTITY_ID.slice(1) },
           { contractId: CONTRACT_ID, limit: 65537 },
+        ];
+        for (const query of queries) {
+          expectRefused(await refusedBy((client) => client[method](query as never)));
+        }
+      });
+    });
+  }
+
+  for (const method of ['getContractFeeShareOffers', 'getContractFeeShareOffersWithProofInfo'] as const) {
+    describe(`${method}()`, () => {
+      for (const [form, as] of forms) {
+        it(`should take a query naming its ids by ${form}`, async () => {
+          expectTaken(await refusedBy((client) => client[method]({
+            contractId: as(CONTRACT_ID),
+            startAfter: as(IDENTITY_ID),
+            limit: 10,
+          })));
+        });
+      }
+
+      it('should take a query for the first page without a limit', async () => {
+        expectTaken(await refusedBy((client) => client[method]({ contractId: CONTRACT_ID })));
+      });
+
+      it('should refuse a query without a contract, with a malformed cursor or a limit no page can have', async () => {
+        const queries: unknown[] = [
+          { limit: 10 },
+          { contractId: CONTRACT_ID, startAfter: IDENTITY_ID.slice(1) },
+          { contractId: CONTRACT_ID, limit: 65537 },
+        ];
+        for (const query of queries) {
+          expectRefused(await refusedBy((client) => client[method](query as never)));
+        }
+      });
+    });
+  }
+
+  for (const method of ['getContractFeeShareOffer', 'getContractFeeShareOfferWithProofInfo'] as const) {
+    describe(`${method}()`, () => {
+      for (const [form, as] of forms) {
+        it(`should take a query naming its ids by ${form}`, async () => {
+          expectTaken(await refusedBy((client) => client[method]({
+            contractId: as(CONTRACT_ID),
+            sellerId: as(IDENTITY_ID),
+          })));
+        });
+      }
+
+      it('should take a query for the seller with the first id there is', async () => {
+        expectTaken(await refusedBy((client) => client[method]({
+          contractId: CONTRACT_ID,
+          sellerId: new Uint8Array(32),
+        })));
+      });
+
+      it('should refuse a query without a seller, with a malformed id or without anything', async () => {
+        const queries: unknown[] = [
+          { contractId: CONTRACT_ID },
+          { contractId: CONTRACT_ID, sellerId: IDENTITY_ID.slice(1) },
+          undefined,
         ];
         for (const query of queries) {
           expectRefused(await refusedBy((client) => client[method](query as never)));

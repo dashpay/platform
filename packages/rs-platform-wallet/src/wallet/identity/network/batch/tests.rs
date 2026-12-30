@@ -2435,3 +2435,37 @@ async fn should_replay_a_persisted_batch_under_its_signing_version() {
     );
     assert_eq!(sdk.mock().request_count(&request).await, 1);
 }
+
+/// A batch carrying a fee share item takes a CRITICAL key whose bounds cover the contract's
+/// fee shares, whatever stands beside the item.
+#[test]
+fn should_require_a_critical_key_covering_the_fee_shares_of_a_share_item() {
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let note = medium.document_type_for_name("note").unwrap();
+    let share = || {
+        BatchItem::Share(
+            dash_sdk::platform::transition::fee_shares::ShareTransition::new_transfer(
+                OTHER,
+                0,
+                Identifier::from([0x33; 32]),
+                5,
+            ),
+        )
+    };
+
+    let alone = [share(), share()];
+    let requirement = BatchKeyRequirement::of(&alone);
+    assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+    assert_eq!(
+        requirement.scopes,
+        vec![SigningScope::FeeShares { contract_id: OTHER }; 2]
+    );
+
+    let beside_a_document = [document_item(note), share()];
+    let requirement = BatchKeyRequirement::of(&beside_a_document);
+    assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+    assert_eq!(
+        requirement.scopes[1],
+        SigningScope::FeeShares { contract_id: OTHER }
+    );
+}

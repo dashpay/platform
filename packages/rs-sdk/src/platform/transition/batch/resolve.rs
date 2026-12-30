@@ -15,6 +15,7 @@ use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::data_contract::{GroupContractPosition, TokenContractPosition};
 use dpp::document::document_methods::DocumentMethodsV0;
@@ -24,6 +25,7 @@ use dpp::group::{GroupStateTransitionInfo, GroupStateTransitionInfoStatus};
 use dpp::platform_value::Value;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+use dpp::state_transition::batch_transition::batched_transition::ShareTransition;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
@@ -44,6 +46,7 @@ use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
 use super::{BatchError, BatchItem, BatchRefusal, DocumentAction};
 use crate::platform::tokens::builders::public_note_for_signer;
+use crate::platform::transition::fee_shares::fee_shares_requirement;
 use crate::platform::{ContextProvider, DocumentQuery, Fetch};
 use crate::{Error, Sdk};
 
@@ -197,6 +200,28 @@ pub enum BatchItemRequest {
         amount: TokenAmount,
         total_agreed_price: Credits,
     },
+    /// Hands fee shares of the contract from the signer to another identity.
+    FeeShareTransfer {
+        contract_id: Identifier,
+        recipient_id: Identifier,
+        shares: u32,
+    },
+    /// Offers some of the signer's fee shares of the contract for sale.
+    FeeShareSetPrice {
+        contract_id: Identifier,
+        /// The offer that takes the place of the one the signer has; `None` withdraws that
+        /// one.
+        offer: Option<ContractFeeShareOffer>,
+    },
+    /// Buys fee shares of the contract from the offer of another identity.
+    FeeSharePurchase {
+        contract_id: Identifier,
+        seller_id: Identifier,
+        shares: u32,
+        /// The most credits the signer agrees to pay for the shares in all: its own choice,
+        /// which nothing fills in.
+        total_agreed_price: Credits,
+    },
 }
 
 impl BatchItemRequest {
@@ -232,7 +257,10 @@ impl BatchItemRequest {
             | Self::TokenClaim { contract_id, .. }
             | Self::TokenEmergencyAction { contract_id, .. }
             | Self::TokenSetPrice { contract_id, .. }
-            | Self::TokenDirectPurchase { contract_id, .. } => *contract_id,
+            | Self::TokenDirectPurchase { contract_id, .. }
+            | Self::FeeShareTransfer { contract_id, .. }
+            | Self::FeeShareSetPrice { contract_id, .. }
+            | Self::FeeSharePurchase { contract_id, .. } => *contract_id,
         }
     }
 
@@ -435,8 +463,44 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Result<Option<TokenTra
         | BatchItemRequest::DocumentDelete { .. }
         | BatchItemRequest::DocumentTransfer { .. }
         | BatchItemRequest::DocumentUpdatePrice { .. }
-        | BatchItemRequest::DocumentPurchase { .. } => return Ok(None),
+        | BatchItemRequest::DocumentPurchase { .. }
+        | BatchItemRequest::FeeShareTransfer { .. }
+        | BatchItemRequest::FeeShareSetPrice { .. }
+        | BatchItemRequest::FeeSharePurchase { .. } => return Ok(None),
     }))
+}
+
+/// The fee share transition a fee share item describes, or `None` for any other item. Its
+/// nonce is left for the batch's range reservation.
+pub(super) fn share_transition(item: &BatchItemRequest) -> Option<ShareTransition> {
+    match *item {
+        BatchItemRequest::FeeShareTransfer {
+            contract_id,
+            recipient_id,
+            shares,
+        } => Some(ShareTransition::new_transfer(
+            contract_id,
+            0,
+            recipient_id,
+            shares,
+        )),
+        BatchItemRequest::FeeShareSetPrice { contract_id, offer } => {
+            Some(ShareTransition::new_set_price(contract_id, 0, offer))
+        }
+        BatchItemRequest::FeeSharePurchase {
+            contract_id,
+            seller_id,
+            shares,
+            total_agreed_price,
+        } => Some(ShareTransition::new_purchase(
+            contract_id,
+            0,
+            seller_id,
+            shares,
+            total_agreed_price,
+        )),
+        _ => None,
+    }
 }
 
 fn random_entropy() -> Result<[u8; 32], Error> {
@@ -457,6 +521,7 @@ enum ResolvedItem {
         options: StateTransitionCreationOptions,
     },
     Token(TokenTransition),
+    Share(ShareTransition),
 }
 
 /// The items of a batch, resolved against Platform, and the contracts they name. The
@@ -482,6 +547,15 @@ impl ResolvedBatch {
         owner_id: Identifier,
         requests: Vec<BatchItemRequest>,
     ) -> Result<Self, BatchError> {
+        // A fee share item is judged with the tables of protocol version 16: the network is
+        // asked for its version before this SDK's is read, as the builder asks.
+        if requests
+            .iter()
+            .any(|request| share_transition(request).is_some())
+        {
+            sdk.establish_protocol_requirement(fee_shares_requirement(), None)
+                .await?;
+        }
         let platform_version = sdk.version();
         // The count rule the builder checks on the V1 batch, applied before any read: a
         // batch above the active limit is refused with the same consensus error.
@@ -683,9 +757,12 @@ impl ResolvedBatch {
                         Default::default(),
                     )
                 }
-                token => ResolvedItem::Token(token_transition(token)?.ok_or_else(|| {
-                    Error::Generic(format!("batch item {index} is not a token item"))
-                })?),
+                other => match share_transition(&other) {
+                    Some(share) => ResolvedItem::Share(share),
+                    None => ResolvedItem::Token(token_transition(other)?.ok_or_else(|| {
+                        Error::Generic(format!("batch item {index} is not a token item"))
+                    })?),
+                },
             });
         }
         Ok(Self { contracts, items })
@@ -707,6 +784,7 @@ impl ResolvedBatch {
             .iter()
             .map(|item| match item {
                 ResolvedItem::Token(token) => Ok(BatchItem::Token(token.clone())),
+                ResolvedItem::Share(share) => Ok(BatchItem::Share(share.clone())),
                 ResolvedItem::Document {
                     contract_id,
                     document_type,

@@ -1523,3 +1523,5 @@ async fn should_scan_p2pqkh_addresses_with_an_sdk_pinned_below_their_version_onc
     assert_eq!(asked_for, held);
     assert!(platform.p2pqkh_balance().proven > 0);
 }
+
+mod discovery;

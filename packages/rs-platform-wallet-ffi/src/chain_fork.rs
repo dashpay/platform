@@ -127,6 +127,32 @@ pub extern "C" fn platform_wallet_shared_transaction_context(
     .into()
 }
 
+/// Whether a stored claim on a coin counts for the coin's wallet when the coin
+/// arrives ([`SharedTransaction::claim_counts`]). The facts are those of the
+/// transaction that makes the claim, as for
+/// [`platform_wallet_shared_transaction_context`]. The hold of a sweep is no
+/// such claim: it counts for the wallet that made the sweep, and for no other.
+///
+/// Takes no wallet lock, so a persistence callback can call it.
+#[no_mangle]
+pub extern "C" fn platform_wallet_shared_transaction_claim_counts(
+    own_claim: bool,
+    stored_context: u32,
+    wallet_has_part: bool,
+    has_instant_lock: bool,
+    funds_locked_asset_lock: bool,
+) -> bool {
+    SharedTransaction {
+        context: self::stored_context(stored_context),
+        has_part: wallet_has_part,
+        lock: StoredLock {
+            recorded: has_instant_lock,
+            by_asset_lock: funds_locked_asset_lock,
+        },
+    }
+    .claim_counts(own_claim)
+}
+
 /// Whether a shared row keeps its block after a fork at `fork_height` took one
 /// wallet's part out of it, while others still have theirs
 /// ([`shared_row_keeps_block`]).

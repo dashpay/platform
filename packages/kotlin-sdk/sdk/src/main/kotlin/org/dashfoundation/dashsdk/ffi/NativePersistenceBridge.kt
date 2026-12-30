@@ -109,6 +109,14 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_CORE_SWEEP_REMOVAL: Long = 0x800
 
         /**
+         * `PersistenceCapabilities::DASHPAY_PAYMENTS` (bit 12, `0x1000`): the
+         * store keeps the payments [onPersistDashpayPayment] hands it, in the
+         * round that carries them. The one Kotlin home of this bit, aliased by
+         * the public diagnostic mirror.
+         */
+        const val CAPABILITY_DASHPAY_PAYMENTS: Long = 1L shl 12
+
+        /**
          * `PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS` (bit 13,
          * `0x2000`): a tracked asset lock's operation id survives store and
          * load, on the terminal row too, and missing or malformed data fails
@@ -574,6 +582,81 @@ abstract class NativePersistenceBridge {
      * wrongly-freed claim.
      */
     open fun onWalletChangesetChainLockHeight(walletId: ByteArray, height: Int): Int = 0
+
+    /**
+     * `on_persist_wallet_changeset_instant_locks_fn`: the transactions whose
+     * InstantSend lock the round brings, as [count] packed 32-byte txids,
+     * after the round's changeset. A lock is a fact beside a transaction's
+     * context: a mined one keeps its block. The store remembers it, because a
+     * locked transaction whose block a chain fork drops is mined again.
+     * Wired only for a bridge that overrides it. Descriptor: `([B[BI)I`.
+     */
+    open fun onWalletChangesetInstantLocks(walletId: ByteArray, txids: ByteArray, count: Int): Int = 0
+
+    /**
+     * `on_persist_dashpay_payments_fn`: one DashPay payment of the wallet's
+     * identity [ownerId], as Rust records it. Keyed by [txid], the display hex,
+     * and written again when it changes. Fired after the identities of the
+     * round, so the owner's row is there. [direction] is 0 for sent and 1 for
+     * received, [status] 0 for pending, 1 for confirmed and 2 for failed.
+     *
+     * Wired only for a bridge that overrides it, and Rust hands the verdicts on
+     * sent payments only to a store that also declares
+     * [CAPABILITY_DASHPAY_PAYMENTS].
+     *
+     * Descriptor: `([B[B[BJIILjava/lang/String;Ljava/lang/String;)I`.
+     */
+    @Suppress("LongParameterList")
+    open fun onPersistDashpayPayment(
+        walletId: ByteArray,
+        ownerId: ByteArray,
+        counterpartyId: ByteArray,
+        amountDuffs: Long,
+        direction: Int,
+        status: Int,
+        txid: String,
+        memo: String?,
+    ): Int = 0
+
+    /**
+     * First half of `on_persist_chain_truncation_fn`: read the rows Rust plans
+     * a chain fork from. [height] is the last block the fork keeps, and
+     * [restoredOutpoints] the coins the wallet holds again, 36 bytes each.
+     *
+     * Rust plans the fork from them and calls [onFollowChainFork], both inside
+     * one round that carries nothing else. The slot is wired only for a bridge
+     * that overrides both, which is what tells Rust that the store follows
+     * forks. A read that fails throws, which fails the round.
+     *
+     * Descriptor: `([BI[B)Lorg/dashfoundation/dashsdk/ffi/ChainForkRowsData;`.
+     */
+    open fun onLoadChainForkRows(
+        walletId: ByteArray,
+        height: Int,
+        restoredOutpoints: ByteArray,
+    ): ChainForkRowsData = throw UnsupportedOperationException("this store does not follow chain forks")
+
+    /**
+     * Second half of `on_persist_chain_truncation_fn`: write Rust's plan. The
+     * contract is the one of `PersistChainTruncationFn` in
+     * `rs-platform-wallet-ffi/src/persistence.rs`.
+     *
+     * - [removed]: transactions that go, stored or not, 32 bytes each.
+     * - [unconfirmed]: transactions that stay without their block.
+     * - [unspent]: coins that become unspent, 36 bytes each. No other does.
+     *
+     * [PERSIST_RC_TRANSIENT] has the fork offered again every second, with
+     * every later wallet event waiting for it: only for a failure that passes.
+     *
+     * Descriptor: `([BI[B[B[B)I`.
+     */
+    open fun onFollowChainFork(
+        walletId: ByteArray,
+        height: Int,
+        removed: ByteArray,
+        unconfirmed: ByteArray,
+        unspent: ByteArray,
+    ): Int = 0
 
     /**
      * The wallet's DashPay coreHeight backfill record — the durable half of
@@ -2056,3 +2139,45 @@ class TrackedMasternodeData(
     /** Rust's snapshot document, as it was stored. */
     @JvmField val snapshotJson: String,
 )
+
+/**
+ * What [NativePersistenceBridge.onLoadChainForkRows] hands Rust: one entry per
+ * transaction in each column. Read by field name in `chain_fork.rs`.
+ *
+ * "Replaced" is every transaction the wallet has a part in above the fork.
+ * "Spender" is every stored transaction when the wallet has coins back, and
+ * none when it has none: which of them still spend one is for Rust to say.
+ */
+class ChainForkRowsData(
+    /** 32 bytes each. */
+    @JvmField val replacedTxids: ByteArray,
+    /** One byte each, [FLAG_INSTANT_LOCK] and [FLAG_LOCKED_ASSET_LOCK]. */
+    @JvmField val replacedFlags: ByteArray,
+    /** 32 bytes each. */
+    @JvmField val spenderTxids: ByteArray,
+    /** One byte each, with [FLAG_WALLET_HAS_PART] too. */
+    @JvmField val spenderFlags: ByteArray,
+    /** The raw context on each row. */
+    @JvmField val spenderContexts: IntArray,
+    /** The height on each row, 0 outside a block. */
+    @JvmField val spenderHeights: IntArray,
+    /** How many of [spenderCoins] each has. */
+    @JvmField val spenderCoinCounts: IntArray,
+    /** The restored coins the store links to each, 36 bytes a coin. */
+    @JvmField val spenderCoins: ByteArray,
+    /** How many of [spenderTxBytes] each has. */
+    @JvmField val spenderTxLengths: IntArray,
+    /** The stored bodies, one after the other. */
+    @JvmField val spenderTxBytes: ByteArray,
+) {
+    companion object {
+        /** The store holds an InstantSend lock of it, or a mark of one. */
+        const val FLAG_INSTANT_LOCK: Int = 1
+
+        /** It funds a stored asset lock that is InstantSend-locked or later. */
+        const val FLAG_LOCKED_ASSET_LOCK: Int = 2
+
+        /** The forking wallet has a part in it. */
+        const val FLAG_WALLET_HAS_PART: Int = 4
+    }
+}

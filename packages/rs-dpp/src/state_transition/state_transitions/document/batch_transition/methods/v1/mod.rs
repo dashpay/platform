@@ -18,6 +18,8 @@ use crate::prelude::{IdentityNonce, UserFeeIncrease};
 use crate::shielded::{OrchardBundleParams, TokenClaimToPoolBundle};
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 #[cfg(feature = "state-transition-signing")]
+use crate::state_transition::batch_transition::batched_transition::ShareTransition;
+#[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::StateTransition;
@@ -580,6 +582,38 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         total_agreed_price: Credits,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        platform_version: &PlatformVersion,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<StateTransition, ProtocolError>;
+
+    /// Creates a batch of the one fee share item `share`, a transfer, the setting of a price
+    /// or a purchase, signed by `owner_id`.
+    ///
+    /// The item carries the contract and the signer's nonce for it
+    /// ([`ShareTransition::new_transfer`], [`ShareTransition::new_set_price`],
+    /// [`ShareTransition::new_purchase`]). A batch carrying a fee share item takes a CRITICAL
+    /// key, of a purpose the item's action takes: the signing refuses any other.
+    ///
+    /// # Parameters
+    /// - `share`: The fee share item.
+    /// - `owner_id`: The identity that signs the batch.
+    /// - `identity_public_key`: The key the batch is signed with.
+    /// - `user_fee_increase`: Fee adjustment parameter.
+    /// - `signer`: Holds the private key of `identity_public_key`.
+    /// - `platform_version`: Selects the batch's format.
+    /// - `options`: Batch format and signing options.
+    ///
+    /// # Returns
+    /// The signed state transition, or the error of an unknown batch format or of a key the
+    /// batch does not take.
+    #[cfg(feature = "state-transition-signing")]
+    #[allow(clippy::too_many_arguments)]
+    async fn new_share_transition<S: Signer<IdentityPublicKey>>(
+        share: ShareTransition,
+        owner_id: Identifier,
+        identity_public_key: &IdentityPublicKey,
         user_fee_increase: UserFeeIncrease,
         signer: &S,
         platform_version: &PlatformVersion,

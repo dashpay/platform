@@ -359,7 +359,7 @@ pub const CONTRACT_LAST_MODERATORS_FEE_CLAIM_KEY: u8 = 96;
 /// many of the shares the contract's config declares (`config.feeShares`), what is offered for
 /// sale, and what the shareholders were paid out of the owner fee pot. Present only for a
 /// contract that declares fee shares, created with the contract or by the update that adds the
-/// declaration. No protocol version admits such a contract yet. Never read by a document
+/// declaration, from protocol version 16. Never read by a document
 /// transition (an action fee is charged into the pot without it), so it sits below `128`,
 /// between the version item at `64` and the last moderators claim at `96`. The banlist stays on
 /// top of the other tree where it is the median of the keys created together; beside the version

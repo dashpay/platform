@@ -40,6 +40,7 @@ pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
 mod contract_save;
+mod fee_shares;
 pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;
@@ -57,10 +58,18 @@ pub(crate) use document_erase::DocumentEraseGate;
 pub use document_erase::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
+mod credit_spend;
+pub(crate) use credit_spend::{
+    result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer, WaitedResult,
+};
 mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
+mod identity_nonce;
+#[cfg(test)]
+pub(crate) use identity_nonce::{signed_credit_transfer, UNADMITTED_SETTLE_TIME};
+pub(crate) use identity_nonce::{signed_identity_nonce, signed_withdrawal};
 mod identity_provisioning;
 pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
@@ -127,8 +136,6 @@ pub use withdrawal_amounts::IdentityWithdrawalAmounts;
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
-    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
-    SentWithdrawal, WaitedWithdrawal, WithdrawalAnswer,
 };
 
 // Asking for the pages of a private store's buckets together.

@@ -9,6 +9,8 @@ mod binding;
 #[cfg(feature = "shielded")]
 mod funding;
 mod identity_asset_lock;
+mod identity_credit_spend;
+mod identity_credit_transfer;
 mod identity_registration;
 pub(crate) mod identity_withdrawal;
 #[cfg(feature = "shielded")]
@@ -42,6 +44,7 @@ use dpp::prelude::CoreBlockHeight;
 use key_wallet::account::AccountType;
 #[cfg(feature = "shielded")]
 use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
@@ -519,6 +522,9 @@ pub struct PlatformWalletInfo {
     /// Outpoints of this wallet's coins that a ChainLocked transaction
     /// spent, kept for the records the ChainLock dropped.
     pub finalized_spends: std::collections::HashSet<OutPoint>,
+    /// The wallet's own records of each asset lock transaction the load replayed. The store may not
+    /// have them, and the wallet drops them with a ChainLock or a sweep.
+    pub(crate) replayed_lock_spends: BTreeMap<Txid, Vec<TransactionRecord>>,
     /// DPNS name states with sale price (username marketplace), one per
     /// wallet identity and domain document.
     pub dpns_name_states:
@@ -550,6 +556,7 @@ impl PlatformWalletInfo {
             tracked_asset_locks: BTreeMap::new(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
+            replayed_lock_spends: Default::default(),
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),

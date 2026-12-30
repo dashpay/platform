@@ -1,6 +1,7 @@
 use crate::types::contract_fee_shares::{
     holders_from_response, holders_query_from_request, holding_state_from_response,
-    ContractFeeShareHolders, ContractFeeShareHoldingState,
+    offers_from_response, offers_query_from_request, ContractFeeShareHolders,
+    ContractFeeShareHoldingState, ContractFeeShareOffers,
 };
 use crate::types::contract_groups::{
     contract_group_info_from_proto, members_page_from_response, members_query_from_request,
@@ -1480,6 +1481,52 @@ impl FromUnproved<platform::GetContractFeeShareHoldersRequest> for ContractFeeSh
         };
 
         Ok((holders, metadata))
+    }
+}
+
+impl FromUnproved<platform::GetContractFeeShareOffersRequest> for ContractFeeShareOffers {
+    type Request = platform::GetContractFeeShareOffersRequest;
+    type Response = platform::GetContractFeeShareOffersResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error>
+    where
+        Self: Sized,
+    {
+        use platform::get_contract_fee_share_offers_response::get_contract_fee_share_offers_response_v0::Result as V0Result;
+
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+
+        // The request bounds what the response may hold, so it is read back here too, under
+        // the same rules the node applied.
+        let platform::get_contract_fee_share_offers_request::Version::V0(request_v0) =
+            request.version.ok_or(Error::EmptyVersion)?;
+        let query = offers_query_from_request(
+            request_v0.start_after.as_deref(),
+            request_v0.limit,
+            platform_version,
+        )?;
+
+        let platform::get_contract_fee_share_offers_response::Version::V0(v0) =
+            response.version.ok_or(Error::EmptyVersion)?;
+        let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
+
+        let offers = match v0.result {
+            Some(V0Result::Offers(offers)) => Some(offers_from_response(offers.offers, &query)?),
+            Some(V0Result::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected unproved contract fee share offers, got a proof".to_string(),
+                })
+            }
+            None => None,
+        };
+
+        Ok((offers, metadata))
     }
 }
 

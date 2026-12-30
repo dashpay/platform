@@ -96,9 +96,9 @@ impl BatchTransition {
         let mut token_transitions: Vec<&TokenTransition> = vec![];
 
         // The fee share items. Edited in place in a shipped generation: decoding refuses a
-        // batch carrying one as not active on every protocol version that selects this
-        // generation (`StateTransition::check_active_version`), so no such batch reaches it
-        // there, and a batch without one is judged exactly as before.
+        // batch carrying one as not active on protocol versions up to 15, which are the ones
+        // that select this generation (`StateTransition::check_active_version`), so no such
+        // batch reaches it there, and a batch without one is judged exactly as before.
         let mut share_transitions: Vec<&ShareTransition> = vec![];
 
         self.transitions_iter()

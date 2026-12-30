@@ -553,7 +553,7 @@ pub enum TokenClaimToPoolErrorCodeWasm {
 }
 
 /// Consensus error codes of a contract's fee shares declaration
-/// (`config.feeShares`), which no protocol version selects yet.
+/// (`config.feeShares`), which exist from protocol version 16.
 ///
 /// Branch on an error's `code` against this instead of matching its message.
 #[wasm_bindgen(js_name = "ContractFeeSharesErrorCode")]
