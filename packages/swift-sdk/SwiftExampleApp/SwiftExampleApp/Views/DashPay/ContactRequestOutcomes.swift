@@ -142,7 +142,7 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// linked on chain already.
     static let publicRequestDeliveredMessage = "Your earlier public request to this contact did "
         + "arrive, so it is already public that you are connected. A private request cannot hide "
-        + "that. To send one as well, send again."
+        + "that. To send one as well, tap Send Request, then Send again."
 
     /// The notice shown while the wallet's private payments are not
     /// restored: why opening the shielded store failed, why the last
@@ -354,8 +354,33 @@ struct ContactRequestClosingNotice: Equatable {
     let title: String
     let message: String
 
+    /// The way another request would go out, where the notice offers one: for the
+    /// older types alone. Another one through a key exchange is sent from the
+    /// contact's page.
+    var sendsAgain: ContactRequestActivity.Submission.Way?
+
     static let alreadySent = ContactRequestClosingNotice(
         title: "Already sent", message: ContactRequestSubmissionOutcome.alreadySentMessage)
+
+    /// The contact has a request, and `submission`, one of an older type, was not
+    /// sent. Says what **Send again** is for and what it costs. After a request that
+    /// went privately (`sentPrivately`) the next one goes so too: the wallet refuses
+    /// a public one, which would show that the two are connected.
+    static func alreadySent(
+        offeringAgain submission: ContactRequestActivity.Submission, sentPrivately: Bool
+    ) -> Self {
+        let way = sentPrivately ? .privately : submission.way
+        let price = switch way {
+        case .privately: "It is paid from this wallet's shielded balance, about 0.002 DASH each time."
+        case .publicly: "Its fee is paid from this identity's credits each time."
+        }
+        return .init(
+            title: alreadySent.title,
+            message: "\(alreadySent.message)\n\nIf \(submission.contactName) cannot pay you, you can send the "
+                + "request again. \(price) It carries the same Dash addresses as before; only the shielded "
+                + "address in it is new.",
+            sendsAgain: way)
+    }
 
     /// The wallet was asked again about `submission` and found it. This app may have
     /// paid for it, so nothing is said of that.

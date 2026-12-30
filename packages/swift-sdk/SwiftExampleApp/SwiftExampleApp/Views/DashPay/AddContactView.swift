@@ -305,6 +305,13 @@ struct AddContactView: View {
                 closingNotice?.title ?? "",
                 isPresented: .constant(closingNotice != nil)
             ) {
+                if let recipient = resolvedRecipient, let way = closingNotice?.sendsAgain {
+                    Button("Send again") {
+                        closingNotice = nil
+                        send(to: recipient, again: way)
+                    }
+                    .accessibilityIdentifier("dashpay.addContact.sendAgain")
+                }
                 Button("Done") { dismiss() }
                     .accessibilityIdentifier("dashpay.addContact.submitted.done")
             } message: {
@@ -816,10 +823,15 @@ struct AddContactView: View {
     }
 
     /// `held` for a contact that is held already: its mark alone would not tell
-    /// the user what the wallet answered.
-    private func send(to recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil) {
+    /// the user what the wallet answered. `again` for another request of an older
+    /// type, the way the notice named with its price.
+    private func send(
+        to recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil,
+        again: ContactRequestActivity.Submission.Way? = nil
+    ) {
         // Fixed at the tap: the form can change while the route is read again.
-        let sendPrivately = self.sendPrivately
+        let sendPrivately = again.map { $0 == .privately } ?? self.sendPrivately
+        let intent: ContactRequestIntent = again == nil ? .first : .again
         guard let route = routeState.route else { return }
         let submission = held ?? submission(
             .request, route == .keyExchange || sendPrivately ? .privately : .publicly, to: recipient)
@@ -845,7 +857,7 @@ struct AddContactView: View {
                             resolver: MnemonicResolver(),
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
-                            intent: .first,
+                            intent: intent,
                             accountLabel: label,
                             signer: signer
                         )
@@ -853,14 +865,18 @@ struct AddContactView: View {
                         sent = try await wallet.sendContactRequest(
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
-                            intent: .first,
+                            intent: intent,
                             accountLabel: label,
                             signer: signer
                         )
                     }
                     if case .alreadySent = sent {
                         onSent(recipient, username)
-                        closingNotice = .alreadySent
+                        // Not known: as sent, and the wallet has the last word
+                        let known = try? wallet.managedIdentity(identityId: identity.identityId)
+                            .privateContact(contactId: recipient)
+                        closingNotice = .alreadySent(
+                            offeringAgain: submission, sentPrivately: known?.sentPrivately == true)
                         return
                     }
                 case .keyExchange:
