@@ -20,6 +20,8 @@ use dpp::data_contract::associated_token::token_distribution_rules::v1::TokenDis
 use dpp::data_contract::associated_token::token_distribution_rules::TokenDistributionRules;
 use dpp::data_contract::associated_token::token_pre_programmed_distribution::v0::TokenPreProgrammedDistributionV0;
 use dpp::data_contract::associated_token::token_pre_programmed_distribution::TokenPreProgrammedDistribution;
+use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
 use dpp::data_contract::config::moderation::{
     ContractModerationConfig, ContractModerationDocument, ContractModerationReason,
     ContractModerators, ElectedModerators, InterimModerators,
@@ -687,7 +689,7 @@ impl Parts {
                 },
             )) => {
                 match pot {
-                    ContractFeePot::Owner => {}
+                    ContractFeePot::Owner => self.count("pot", Constant::Address, 3),
                     // It pays a share to each. These take the place of the two of a payment.
                     ContractFeePot::Moderators => self.count("pot", Constant::Address, 31),
                 }
@@ -1235,8 +1237,20 @@ impl Parts {
             sized_integer_types: _,
             moderation,
             roles: _,
-            fee_shares: _,
+            fee_shares,
         } = config;
+        if let Some(ContractFeeShares::V0(ContractFeeSharesV0 {
+            total: _,
+            locked_until: _,
+            allocations,
+        })) = fee_shares
+        {
+            self.count(
+                "config.fee_shares.allocations",
+                Constant::Address,
+                allocations.len(),
+            );
+        }
         self.add("config.roles", Part::ContractKilobytes);
         self.add("contracts in config.roles", Part::Reads("the contracts"));
         let Some(ContractModerationConfig {
@@ -1978,6 +1992,17 @@ fn contract(count: usize) -> DataContractInSerializationFormat {
             suspensions: true,
             warnings: true,
         }),
+        fee_shares: Some(ContractFeeShares::V0(ContractFeeSharesV0 {
+            total: count as u32,
+            locked_until: None,
+            allocations: people()
+                .map(|identity| ContractFeeShareAllocation {
+                    identity,
+                    shares: 1,
+                    release: None,
+                })
+                .collect(),
+        })),
         ..Default::default()
     });
     let group = Group::V0(GroupV0 {
