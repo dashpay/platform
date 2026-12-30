@@ -18,7 +18,7 @@ use crate::wallet::asset_lock::catch_up::interrupted_locks;
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::unsettled_spends::replay_unsettled_lock_spends;
-use crate::wallet::core::{send, WalletGeneration};
+use crate::wallet::core::{send, WalletGeneration, WatchedSend};
 use crate::wallet::identity::network::{
     drop_replaced_accounts_of_broken_channels, widen_receive_window, DashPayView,
 };
@@ -47,6 +47,13 @@ use super::accessors::is_watch_only_contact;
 use super::{run_blocking_load, PlatformWalletManager};
 
 const RESEND_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(90);
+
+/// The sends of one loaded wallet that go to the network again.
+struct PendingResends {
+    ledger: Arc<WalletLedger>,
+    broadcaster: Arc<SpvBroadcaster>,
+    sends: Vec<(dashcore::Transaction, WatchedSend)>,
+}
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Load the full [`ClientStartState`] from the configured persister
@@ -126,11 +133,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // boundary with no Swift-side reset path, so transactional
         // semantics matter for this hydration API.
         let mut inserted_in_manager: Vec<WalletId> = Vec::new();
-        let mut pending_resends: Vec<(
-            Arc<WalletLedger>,
-            Arc<SpvBroadcaster>,
-            Vec<dashcore::Transaction>,
-        )> = Vec::new();
+        let mut pending_resends: Vec<PendingResends> = Vec::new();
         let mut inserted_in_wallets: Vec<(WalletId, Arc<crate::wallet::core::WalletGeneration>)> =
             Vec::new();
         let mut interrupted_by_wallet = Vec::new();
@@ -233,6 +236,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             let generation = Arc::new(WalletGeneration::with_fences(
                 self.in_broadcast_fences_for(&wallet_id),
             ));
+            // The replay above recorded them, and SPV sweeps as soon as the wallet is in the
+            // manager, long before the resend.
+            let resends: Vec<_> = unconfirmed_outgoing_txs
+                .into_iter()
+                .map(|tx| {
+                    let watched = generation.sends_in_flight().watch(&tx);
+                    (tx, watched)
+                })
+                .collect();
             // Mirror the inner `ManagedWalletInfo.balance` (already
             // recomputed from the freshly-loaded UTXO set on the FFI
             // side via `update_balance`) into the lock-free `Arc` the
@@ -445,12 +457,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // Replay accounting before returning sends to SPV's rebroadcast timer, or another
             // transaction could spend the same inputs. Registration is idempotent per txid. Do
             // not block loading on network acceptance.
-            if !unconfirmed_outgoing_txs.is_empty() {
-                pending_resends.push((
-                    Arc::clone(platform_wallet.core().ledger()),
-                    Arc::clone(&platform_wallet.core().broadcaster),
-                    unconfirmed_outgoing_txs,
-                ));
+            if !resends.is_empty() {
+                pending_resends.push(PendingResends {
+                    ledger: Arc::clone(platform_wallet.core().ledger()),
+                    broadcaster: Arc::clone(&platform_wallet.core().broadcaster),
+                    sends: resends,
+                });
             }
 
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
@@ -591,21 +603,26 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.backfill_history_accounting(wallet_id).await;
         }
 
-        for (ledger, broadcaster, txs) in pending_resends {
+        for resends in pending_resends {
+            let PendingResends {
+                ledger,
+                broadcaster,
+                sends,
+            } = resends;
             tokio::spawn(async move {
                 if !broadcaster
                     .wait_until_ready(RESEND_TRANSPORT_READY_WAIT)
                     .await
                 {
                     tracing::warn!(
-                        pending = txs.len(),
+                        pending = sends.len(),
                         "load: broadcast transport not ready; leaving unconfirmed \
                          sends for the next launch"
                     );
                     return;
                 }
-                let total = txs.len();
-                for (position, tx) in txs.into_iter().enumerate() {
+                let total = sends.len();
+                for (position, (tx, _watched)) in sends.into_iter().enumerate() {
                     let mut outcome = resend_one(&ledger, broadcaster.as_ref(), &tx).await;
 
                     if outcome == ResendOutcome::NotSent

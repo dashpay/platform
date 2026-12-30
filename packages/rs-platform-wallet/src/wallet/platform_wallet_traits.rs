@@ -217,6 +217,15 @@ impl WalletInfoInterface for PlatformWalletInfo {
             .map(|record| (record.account_type, record.context.clone()))
             .collect();
         let changed = self.core_wallet.mark_instant_send_utxos(txid, lock);
+        // The lock sweeps what it beats, and key-wallet does not say so.
+        if changed {
+            let accounts = self.core_wallet.accounts.all_accounts();
+            let locked = accounts.iter().find_map(|it| it.transactions().get(txid));
+            if let Some(locked) = locked {
+                let sends = self.generation.sends_in_flight();
+                sends.note_locked(&locked.transaction);
+            }
+        }
         if confirmed.is_empty() {
             return changed;
         }
@@ -307,6 +316,7 @@ impl WalletTransactionChecker for PlatformWalletInfo {
         update_state: bool,
         update_balance: bool,
     ) -> TransactionCheckResult {
+        let locked = matches!(context, TransactionContext::InstantSend(_));
         // TODO: some logic must here - restore
         let mut result = self
             .core_wallet
@@ -314,6 +324,13 @@ impl WalletTransactionChecker for PlatformWalletInfo {
             .await;
         if update_state {
             self.lock_arrived_tracked_collaterals(tx, &mut result);
+            let sends = self.generation.sends_in_flight();
+            if !result.swept_transactions.is_empty() {
+                sends.note_swept(&result.swept_transactions, tx.txid());
+            }
+            if locked {
+                sends.note_locked(tx);
+            }
         }
         if DROPS_FINALIZED_RECORDS && update_state && result.is_relevant {
             self.finalized_spends.extend(owned_spends(

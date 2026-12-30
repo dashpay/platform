@@ -20,6 +20,7 @@ use super::super::orchestration::verified_network_version;
 use crate::changeset::{AssetLockChangeSet, CoreChangeSet, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::mark_funding_addresses_paid_by;
+use crate::wallet::core::WatchedSend;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::{asset_lock::shielded_fee::shield_from_asset_lock_num_actions, PlatformWallet};
 
@@ -43,6 +44,8 @@ struct PendingDispatch<'a> {
     conflict: bool,
     proof: Option<AssetLockProof>,
     shield_amount_and_minimum: Option<(u64, Option<u64>)>,
+    /// From the read of the row on: a load or an earlier send already recorded the transaction.
+    watched: WatchedSend,
 }
 
 /// What a resume and its caller tell each other about the send.
@@ -784,6 +787,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             built,
             conflict,
             shield_amount_and_minimum,
+            watched,
             ..
         } = pending;
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
@@ -811,6 +815,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             send.handed_over = !delivery.as_ref().is_err_and(BroadcastError::frees_inputs);
             (timeout, ready, delivery)
         };
+        drop(watched);
         // No proof can come any more. The row stays until the sweep removes it.
         if let Err(lost @ BroadcastError::Superseded { .. }) = delivery {
             claim.release_on_drop();
@@ -955,6 +960,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         built: lock.status == AssetLockStatus::Built,
                         conflict: conflict.is_some(),
                         proof: lock.proof.clone(),
+                        watched: info.generation.sends_in_flight().watch(&lock.transaction),
                         shield_amount_and_minimum: (lock.funding_type
                             == AssetLockFundingType::AssetLockShieldedAddressTopUp
                             || lock.shielded_recipient.is_some())

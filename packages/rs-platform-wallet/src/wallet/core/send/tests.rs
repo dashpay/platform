@@ -1,15 +1,12 @@
 use crate::test_support::prelude::*;
 
-use arc_swap::ArcSwap;
-use dash_spv::EventHandler;
 use dashcore::{Address as DashAddress, BlockHash, InstantLock};
+use futures::FutureExt;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::WalletCoreBalance;
 
 use super::*;
-use crate::events::WalletEvent;
-use crate::test_support::{empty_manager, UnansweredBroadcaster, WalletSigner};
-use crate::wallet::core::{core_transaction_builder, SpendObservationHandler};
+use crate::test_support::{UnansweredBroadcaster, WalletSigner};
+use crate::wallet::core::core_transaction_builder;
 use crate::SignedCoreTransaction;
 
 const WINNER: Txid = Txid::from_byte_array([0xee; 32]);
@@ -65,8 +62,12 @@ fn locked() -> TransactionContext {
     TransactionContext::InstantSend(InstantLock::default())
 }
 
+fn block() -> BlockInfo {
+    BlockInfo::new(7, BlockHash::from([7; 32]), 1_700_000_000)
+}
+
 fn in_block() -> TransactionContext {
-    TransactionContext::InBlock(BlockInfo::new(7, BlockHash::from([7; 32]), 1_700_000_000))
+    TransactionContext::InBlock(block())
 }
 
 #[track_caller]
@@ -134,10 +135,12 @@ async fn should_not_send_a_transaction_that_already_lost() {
     }
 }
 
-/// A competitor in the mempool can still lose, and one in a block can be replaced with it.
+/// A competitor in the mempool can still lose, and one in a block can be replaced with it. The
+/// ChainLock mark goes by height alone, so on a restored record it can be about a replaced block.
 #[tokio::test]
 async fn should_keep_the_outcome_unknown_beside_a_competitor_that_can_still_lose() {
-    for context in [TransactionContext::Mempool, in_block()] {
+    let chain_locked = TransactionContext::InChainLockedBlock(block());
+    for context in [TransactionContext::Mempool, in_block(), chain_locked] {
         let payer = Payer::new().await;
         let payment = payer.pay().await.unwrap();
         payer.sees(competitor(payment.transaction()), context).await;
@@ -172,40 +175,78 @@ async fn should_not_call_a_settled_transaction_superseded() {
     );
 }
 
+/// An earlier send had the wallet record the payment, and the sweep comes before the next one: only
+/// a watch from before the record sees it.
 #[tokio::test]
-async fn should_keep_watching_a_transaction_until_its_last_send_ends() {
-    let sends = SendsInFlight::default();
-    let loser = Txid::from_byte_array([1; 32]);
-    let first = sends.watch(loser);
-    let second = sends.watch(loser);
-    drop(first);
+async fn should_count_a_sweep_between_the_record_and_the_send() {
+    let payer = Payer::new().await;
+    let payment = payer.pay().await.unwrap();
+    let transaction = payment.transaction();
+    let sends = payer.core.generation().sends_in_flight();
+    let _watched = sends.watch(transaction);
+    let winner = competitor(transaction);
+    let ledger = payer.core.ledger();
+    fixtures::observe(ledger, transaction, TransactionContext::Mempool).await;
+    fixtures::observe(ledger, &winner, in_block()).await;
 
-    sends.note_swept(&[loser], WINNER);
-    assert_eq!(second.superseded_by(), Some(WINNER));
+    let sent = payer.core.broadcast_finalized_transaction(&payment).await;
 
-    drop(second);
-    assert_eq!(sends.watch(loser).superseded_by(), None);
+    assert_superseded(sent, transaction, winner.txid());
+    assert_eq!(payer.core.broadcaster.sent(), 0);
+}
+
+/// key-wallet reports no sweep for a lock on a transaction it already holds, and drops the record
+/// of the winner once a ChainLock covers its block.
+#[tokio::test]
+async fn should_remember_a_locked_winner_whose_record_is_gone() {
+    let payer = Payer::new().await;
+    let payment = payer.pay().await.unwrap();
+    let core = payer.core.clone();
+    payer.core.broadcaster.meanwhile(move |sent| async move {
+        let winner = competitor(&sent);
+        fixtures::observe(core.ledger(), &winner, TransactionContext::Mempool).await;
+        let mut info = core.write_info().await.unwrap();
+        info.mark_instant_send_utxos(&winner.txid(), &InstantLock::default());
+        for mut account in info.core_wallet.accounts.all_accounts_mut() {
+            account.transactions_mut().remove(&winner.txid());
+        }
+    });
+
+    let sent = payer.core.broadcast_finalized_transaction(&payment).await;
+
+    let winner = competitor(payment.transaction()).txid();
+    assert_superseded(sent, payment.transaction(), winner);
 }
 
 #[tokio::test]
-async fn should_tell_only_the_wallet_that_swept_the_transaction() {
-    let manager = empty_manager();
-    let swept = manager.seeded_wallet(Network::Testnet, &[1; 64]).await;
-    let other = manager.seeded_wallet(Network::Testnet, &[2; 64]).await;
-    let wallets = [&swept, &other].map(|wallet| (wallet.wallet_id(), Arc::clone(wallet)));
-    let directory = Arc::new(ArcSwap::from_pointee(BTreeMap::from(wallets)));
-    let loser = Txid::from_byte_array([1; 32]);
-    let sends = [&swept, &other].map(|wallet| wallet.generation().sends_in_flight().watch(loser));
+async fn should_watch_a_transaction_until_its_last_watch_ends() {
+    let sends = Arc::<SendsInFlight>::default();
+    let loser = fixtures::transaction(2, Vec::new(), Vec::new());
+    let first = sends.watch(&loser);
+    let second = sends.watch(&loser);
+    drop(first);
 
-    SpendObservationHandler::new(&directory).on_wallet_event(&WalletEvent::TransactionsSwept {
-        wallet_id: swept.wallet_id(),
-        txids: vec![loser],
-        superseded_by: WINNER,
-        winner_block: None,
-        released_outpoints: Vec::new(),
-        balance: WalletCoreBalance::default(),
-        account_balances: BTreeMap::new(),
+    sends.note_swept(&[loser.txid()], WINNER);
+    assert_eq!(second.superseded_by(), Some(WINNER));
+
+    drop(second);
+    assert_eq!(sends.watch(&loser).superseded_by(), None);
+}
+
+#[tokio::test]
+async fn should_forget_a_send_that_is_cancelled_while_it_waits() {
+    let payer = Payer::new().await;
+    let payment = payer.pay().await.unwrap();
+    let sends = Arc::clone(payer.core.generation().sends_in_flight());
+    let during = Arc::clone(&sends);
+    payer.core.broadcaster.meanwhile(move |sent| async move {
+        assert!(during.lock().contains_key(&sent.txid()));
+        std::future::pending().await
     });
 
-    assert_eq!(sends.map(|send| send.superseded_by()), [Some(WINNER), None]);
+    let sending = payer.core.send(payment.transaction());
+    assert!(sending.now_or_never().is_none());
+
+    assert_eq!(payer.core.broadcaster.sent(), 1);
+    assert!(sends.lock().is_empty());
 }

@@ -1,10 +1,10 @@
 use crate::changeset::{UnaccountedHistory, WalletAccounting};
 use crate::test_support::prelude::*;
-use dashcore::{OutPoint, Transaction, Txid};
+use dashcore::{BlockHash, OutPoint, Transaction, Txid};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::{TransactionContext, TransactionType};
+use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
 use std::sync::Mutex;
 
 use super::rollback_targets;
@@ -235,24 +235,31 @@ async fn resend_reports_not_sent_when_the_broadcaster_refuses() {
     assert_eq!(outcome, super::ResendOutcome::NotSent);
 }
 
+/// The load records the send, and the wallet sweeps it while the resend still waits for a connection.
 #[tokio::test]
-async fn should_report_a_resend_that_was_superseded() {
-    let ctx = TestWalletContext::new_random();
+async fn should_not_resend_what_was_swept_since_the_load() {
+    let (ctx, funding) = TestWalletContext::new_random()
+        .with_mempool_funding(100_000)
+        .await;
     let wallet_id = ctx.wallet.compute_wallet_id();
-    let manager = make_manager(SingleWalletPersister {
+    let coin = OutPoint::new(funding.txid(), 0);
+    let spend = spend_to(coin, 74_000);
+    let manager = make_pending_manager(PendingSendPersister {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
+        pending: vec![spend.clone()],
     });
     manager.load_from_persistor().await.unwrap();
     let ledger = Arc::clone(manager.registered_wallet(&wallet_id).await.core().ledger());
-    let broadcaster = UnansweredBroadcaster::default();
-    let winner = Txid::from_byte_array([0xee; 32]);
-    broadcaster.sweep_meanwhile(ledger.registration().unwrap(), winner);
+    let block = BlockInfo::new(7, BlockHash::from([7; 32]), 1_700_000_000);
+    let winner = spend_to(coin, 50_000);
+    fixtures::observe(&ledger, &winner, TransactionContext::InBlock(block)).await;
 
-    let coin = OutPoint::new(Txid::from_byte_array([4; 32]), 0);
-    let outcome = super::resend_one(&ledger, &broadcaster, &spend_to(coin, 10_000)).await;
+    let broadcaster = UnansweredBroadcaster::default();
+    let outcome = super::resend_one(&ledger, &broadcaster, &spend).await;
 
     assert_eq!(outcome, super::ResendOutcome::Superseded);
+    assert_eq!(broadcaster.sent(), 0);
 }
 
 /// Broadcaster that refuses every send the way zero connected peers does.

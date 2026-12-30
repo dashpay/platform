@@ -266,6 +266,28 @@ async fn should_call_a_lock_contested_once_its_transaction_was_superseded() {
     assert_eq!(wallet.network.sent(), [out_point.txid]);
 }
 
+/// The load recorded the lock's transaction, so the wallet can sweep it before the resume sends it.
+#[tokio::test(start_paused = true)]
+async fn should_not_send_a_lock_superseded_while_the_resume_waits_for_a_connection() {
+    let wallet = Restarted::wallet().await;
+    let out_point = wallet.track(IdentityRegistration, Built, 1).await;
+    wallet.network.connected.send_replace(false);
+
+    let resume = wallet.manager.resume_asset_lock(&out_point, None);
+    let (resumed, ()) = tokio::join!(resume, async {
+        seconds(5).await;
+        let sends = wallet.manager.core.generation().sends_in_flight();
+        sends.note_swept(&[out_point.txid], Txid::from_byte_array([0xee; 32]));
+        wallet.network.connected.send_replace(true);
+    });
+
+    assert_matches!(
+        resumed,
+        Err(PlatformWalletError::TransactionSuperseded { .. })
+    );
+    assert!(wallet.network.sent().is_empty());
+}
+
 /// Its own flow sends it: a second send would turn a clean refusal of the first into an unknown
 /// outcome.
 #[tokio::test(start_paused = true)]
