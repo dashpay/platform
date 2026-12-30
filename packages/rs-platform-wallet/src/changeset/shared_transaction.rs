@@ -62,7 +62,8 @@ impl SharedTransaction {
     }
 }
 
-/// The transaction that beat the losers of a sweep, as one wallet finds it.
+/// The transaction that beat the losers of a sweep, as one wallet finds it, asked about one input
+/// of a loser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SweepWinner {
     /// The context on its row, if the store has one.
@@ -72,11 +73,13 @@ pub struct SweepWinner {
     pub lock: StoredLock,
     /// The sweep names a block for it. Without one it is InstantSend-locked: nothing else sweeps.
     pub mined: bool,
+    /// It took this input. False when the sweep lists the input as released.
+    pub took_coin: bool,
 }
 
 impl SweepWinner {
-    /// Whether what the winner took is gone for the wallet. `own_sweep`: the wallet swept the
-    /// losers itself.
+    /// Whether the input is gone for the wallet. `own_sweep`: the wallet swept the losers itself.
+    /// What that sweep releases is the store's to free.
     ///
     /// A sweep speaks for the wallet that made it. For any other only a fact that is true for all
     /// counts, or a block that wallet has recorded:
@@ -88,6 +91,10 @@ impl SweepWinner {
     /// | in a block the other wallet recorded too    | gone                | gone           |
     /// | in a block it did not record                | gone                | not yet        |
     /// | mined, with no row                          | gone                | not yet        |
+    /// | any, but it did not take this coin          | its release decides | not yet        |
+    ///
+    /// The winner is no reason to hold a coin it left. Nor is that coin free for the other wallet,
+    /// which can know another spender. Only its own round tells.
     ///
     /// A missing row is no permission. A winner that pays none of the wallets has none, and its
     /// block can still be ahead of the other wallet, or be replaced before that wallet gets there.
@@ -95,8 +102,11 @@ impl SweepWinner {
     /// only spends its coin is nothing to it but the reason for its own sweep. So what it needs to
     /// understand that sweep has to stay in the store until then.
     pub fn settles(self, own_sweep: bool) -> bool {
-        own_sweep
-            || !self.mined
+        own_sweep || self.took_coin && self.is_settled_for_wallet()
+    }
+
+    fn is_settled_for_wallet(self) -> bool {
+        !self.mined
             || self.lock.is_known()
             || self.row.is_some_and(|context| {
                 SharedTransaction {
@@ -204,9 +214,16 @@ mod tests {
                 has_part,
                 lock,
                 mined,
+                took_coin: true,
             };
             assert_eq!(winner.settles(false), settles, "{winner:?}");
             assert!(winner.settles(true), "{winner:?}");
+            let left_it = SweepWinner {
+                took_coin: false,
+                ..winner
+            };
+            assert!(!left_it.settles(false), "{left_it:?}");
+            assert!(left_it.settles(true), "{left_it:?}");
         }
     }
 

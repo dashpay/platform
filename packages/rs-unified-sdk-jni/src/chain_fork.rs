@@ -356,6 +356,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_StoreRulesNative_swee
     _class: JClass,
     own_sweep: jboolean,
     winner_is_mined: jboolean,
+    took_coin: jboolean,
     has_row: jboolean,
     stored_context: jint,
     wallet_has_part: jboolean,
@@ -366,6 +367,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_StoreRulesNative_swee
         platform_wallet_sweep_winner_settles(
             own_sweep != JNI_FALSE,
             winner_is_mined != JNI_FALSE,
+            took_coin != JNI_FALSE,
             has_row != JNI_FALSE,
             stored_context as u32,
             wallet_has_part != JNI_FALSE,

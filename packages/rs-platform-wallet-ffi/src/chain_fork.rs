@@ -127,7 +127,7 @@ pub extern "C" fn platform_wallet_shared_transaction_context(
     .into()
 }
 
-/// Whether what the winner of a sweep took is gone for one wallet
+/// Whether an input of a sweep's loser is gone for one wallet
 /// ([`SweepWinner::settles`], which has the table).
 ///
 /// A host that keeps several wallets asks it for every wallet that has a coin
@@ -137,6 +137,8 @@ pub extern "C" fn platform_wallet_shared_transaction_context(
 ///
 /// - `own_sweep`: the wallet made this sweep.
 /// - `winner_is_mined`: the batch has a `winner_mined_height`.
+/// - `took_coin`: the batch does not list the input in `released_outpoints`.
+///   True for a stored hold, which only a coin the winner took gets.
 /// - `has_row`, `stored_context`, `wallet_has_part`: the winner's row, as for
 ///   [`platform_wallet_shared_transaction_context`]. A missing one permits
 ///   nothing.
@@ -147,6 +149,7 @@ pub extern "C" fn platform_wallet_shared_transaction_context(
 pub extern "C" fn platform_wallet_sweep_winner_settles(
     own_sweep: bool,
     winner_is_mined: bool,
+    took_coin: bool,
     has_row: bool,
     stored_context: u32,
     wallet_has_part: bool,
@@ -161,6 +164,7 @@ pub extern "C" fn platform_wallet_sweep_winner_settles(
             by_asset_lock: funds_locked_asset_lock,
         },
         mined: winner_is_mined,
+        took_coin,
     }
     .settles(own_sweep)
 }

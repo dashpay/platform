@@ -51,8 +51,9 @@ internal interface StoreRules {
     ): Boolean
 
     /**
-     * Whether what the winner of a sweep took is gone for one wallet.
-     * [ownSweep]: that wallet made the sweep. [storedContext] and
+     * Whether an input of a sweep's loser is gone for one wallet.
+     * [ownSweep]: that wallet made the sweep. [tookCoin]: the sweep does not
+     * list the input as released. [storedContext] and
      * [walletHasPart] are of the winner's row, if it [hasRow]: a missing one
      * permits nothing.
      */
@@ -60,6 +61,7 @@ internal interface StoreRules {
     fun sweepWinnerSettles(
         ownSweep: Boolean,
         winnerIsMined: Boolean,
+        tookCoin: Boolean,
         hasRow: Boolean,
         storedContext: Int,
         walletHasPart: Boolean,
@@ -105,13 +107,15 @@ internal object NativeStoreRules : StoreRules {
     override fun sweepWinnerSettles(
         ownSweep: Boolean,
         winnerIsMined: Boolean,
+        tookCoin: Boolean,
         hasRow: Boolean,
         storedContext: Int,
         walletHasPart: Boolean,
         hasInstantLock: Boolean,
         fundsLockedAssetLock: Boolean,
     ): Boolean = StoreRulesNative.sweepWinnerSettles(
-        ownSweep, winnerIsMined, hasRow, storedContext, walletHasPart, hasInstantLock, fundsLockedAssetLock,
+        ownSweep, winnerIsMined, tookCoin, hasRow, storedContext, walletHasPart, hasInstantLock,
+        fundsLockedAssetLock,
     )
 
     override fun claimCounts(

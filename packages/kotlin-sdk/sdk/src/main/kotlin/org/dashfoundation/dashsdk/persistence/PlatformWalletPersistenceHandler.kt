@@ -3374,9 +3374,10 @@ class PlatformWalletPersistenceHandler internal constructor(
      * EVERY WALLET GETS THE VERDICT THE WINNER HAS FOR IT. The first callback
      * that sees the sweep deletes the loser's row unconditionally, so it also
      * decides what stays of the loser for the other wallets. Where the winner
-     * settles for them too (a lock, a chain-locked block, a block they
-     * recorded) their rows are held like this wallet's own. Otherwise they are
-     * left what they knew: no stamp, no spent mark, and a claim that outlives
+     * settles for them too (it took the coin, and there is a lock, a
+     * chain-locked block or a block they recorded) their rows are held like
+     * this wallet's own. Otherwise, so for every coin this sweep releases, they
+     * are left what they knew: no stamp, no spent mark, and a claim that outlives
      * the row ([PendingInputEntity.isDetached]) for their own callback to find
      * by the loser's txid. Each wallet's own callback applies ITS released set
      * to ITS rows: its pending rows on a released input are deleted outright
@@ -3459,13 +3460,17 @@ class PlatformWalletPersistenceHandler internal constructor(
         // Each wallet's coins and claims get the verdict the winner has for
         // that wallet ([SharedTransactionRows.winnerSettles]). This wallet's
         // sweep speaks for itself. For another one the winner's block can say
-        // nothing yet, and then that wallet keeps what it knew of the loser.
-        val settles = HashMap<String, Boolean>()
-        suspend fun settlesFor(wallet: ByteArray): Boolean = settles.getOrPut(wallet.toHex()) {
-            sharedRows.winnerSettles(
-                db, batch.supersededBy, mined = batch.winnerMinedHeight != null, wallet,
-                ownSweep = wallet.contentEquals(walletId),
-            )
+        // nothing yet, and a coin the winner did not take says nothing at all.
+        // Then that wallet keeps what it knew of the loser.
+        val settles = HashMap<Pair<String, Boolean>, Boolean>()
+        suspend fun settlesFor(wallet: ByteArray, outpoint: ByteArray): Boolean {
+            val tookCoin = outpoint.toHex() !in releasedKeys
+            return settles.getOrPut(wallet.toHex() to tookCoin) {
+                sharedRows.winnerSettles(
+                    db, batch.supersededBy, mined = batch.winnerMinedHeight != null, tookCoin, wallet,
+                    ownSweep = wallet.contentEquals(walletId),
+                )
+            }
         }
         suspend fun tombstone(claims: List<PendingInputEntity>) = chunked(claims.map { it.id }) { ids ->
             db.documentDao().tombstonePendingInputs(
@@ -3484,7 +3489,7 @@ class PlatformWalletPersistenceHandler internal constructor(
         val (heldTxos, releasedTxos) = listOf(held.map { it.outpoint }, released).map { outpoints ->
             chunkedFlatMap(outpoints) { db.txoDao().getByOutpoints(it) }
         }
-        val leftToTheirWallets = (heldTxos + releasedTxos).filterNot { settlesFor(it.walletId) }.flatMap { txo ->
+        val leftToTheirWallets = (heldTxos + releasedTxos).filterNot { settlesFor(it.walletId, it.outpoint) }.flatMap { txo ->
             val key = txo.outpoint.toHex()
             spenders[key].orEmpty().values.filter { db.chainForkDao().isRecordedBy(it, txo.walletId) }.map { loser ->
                 PendingInputEntity(
@@ -3497,17 +3502,27 @@ class PlatformWalletPersistenceHandler internal constructor(
         }
         if (leftToTheirWallets.isNotEmpty()) db.documentDao().insertPendingInputs(leftToTheirWallets)
 
+        // Released, per wallet: this wallet's claims on a released input are
+        // deleted outright. Another wallet's own callback carries its own
+        // verdict, so its claim is left to it. The `txos` rows are decided by
+        // the by-outpoint pass below.
+        val (ownReleasedClaims, foreignReleasedClaims) =
+            released.flatMap { claimsByOutpoint[it.toHex()].orEmpty() }
+                .partition { it.walletId.contentEquals(walletId) }
+        chunked(ownReleasedClaims.map { it.id }) { db.documentDao().deletePendingInputsByIds(it) }
+
         // Held: stamp the coins that are there, tombstone the claims, mint this
         // wallet's tombstone where nothing carries the claim. A block-context
         // winner stamps its mined height; an IS-locked, unmined winner leaves a
         // new tombstone unstamped and an existing stamp untouched. A detached
         // claim beside its coin has done its work once the coin is stamped.
         val heldTxoOwners = heldTxos.associate { it.outpoint.toHex() to it.walletId }
-        chunked(heldTxos.filter { settlesFor(it.walletId) }.map { it.outpoint }) {
+        chunked(heldTxos.filter { settlesFor(it.walletId, it.outpoint) }.map { it.outpoint }) {
             db.txoDao().holdByOutpoints(it, batch.supersededBy)
         }
         val (settledClaims, openClaims) =
-            held.flatMap { claimsByOutpoint[it.outpoint.toHex()].orEmpty() }.partition { settlesFor(it.walletId) }
+            (held.flatMap { claimsByOutpoint[it.outpoint.toHex()].orEmpty() } + foreignReleasedClaims)
+                .partition { settlesFor(it.walletId, it.outpoint) }
         val (spentClaims, heldClaims) = settledClaims.partition { claim ->
             claim.isDetached && heldTxoOwners[claim.outpoint.toHex()]?.contentEquals(claim.walletId) == true
         }
@@ -3529,21 +3544,7 @@ class PlatformWalletPersistenceHandler internal constructor(
             )
         }
         if (minted.isNotEmpty()) db.documentDao().insertPendingInputs(minted)
-
-        // Released, per wallet: this wallet's claims on a released input are
-        // deleted outright; another wallet's own callback carries its own
-        // verdict, so its claim is held where the winner settles for it, and
-        // otherwise left to it. The `txos` rows are decided by the by-outpoint
-        // pass below.
-        val (ownReleasedClaims, foreignReleasedClaims) =
-            released.flatMap { claimsByOutpoint[it.toHex()].orEmpty() }
-                .partition { it.walletId.contentEquals(walletId) }
-        chunked(ownReleasedClaims.map { it.id }) { db.documentDao().deletePendingInputsByIds(it) }
-        val (heldForeignClaims, openForeignClaims) = foreignReleasedClaims.partition { settlesFor(it.walletId) }
-        tombstone(heldForeignClaims)
-        chunked((openClaims + openForeignClaims).map { it.id }) {
-            db.documentDao().detachPendingInputs(it)
-        }
+        chunked(openClaims.map { it.id }) { db.documentDao().detachPendingInputs(it) }
 
         // Only now the dead links and the rows themselves: every hold above
         // is already in place, so the cascade can only take claims that were

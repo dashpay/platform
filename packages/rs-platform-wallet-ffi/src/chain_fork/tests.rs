@@ -427,15 +427,18 @@ fn should_judge_a_spenders_block_for_the_forking_wallet() {
 #[test]
 fn should_ask_whether_a_sweeps_winner_settles_with_every_fact_in_its_place() {
     let settles = platform_wallet_sweep_winner_settles;
-    assert!(!settles(false, true, true, 2, false, false, false));
-    assert!(settles(true, true, true, 2, false, false, false));
-    assert!(settles(false, false, true, 2, false, false, false));
-    assert!(settles(false, true, true, 3, false, false, false));
-    assert!(settles(false, true, true, 2, true, false, false));
-    assert!(settles(false, true, true, 2, false, true, false));
-    assert!(settles(false, true, true, 2, false, false, true));
+    assert!(!settles(false, true, true, true, 2, false, false, false));
+    assert!(settles(true, true, true, true, 2, false, false, false));
+    assert!(settles(false, false, true, true, 2, false, false, false));
+    assert!(settles(false, true, true, true, 3, false, false, false));
+    assert!(settles(false, true, true, true, 2, true, false, false));
+    assert!(settles(false, true, true, true, 2, false, true, false));
+    assert!(settles(false, true, true, true, 2, false, false, true));
     // Without a row its context says nothing.
-    assert!(!settles(false, true, false, 3, true, false, false));
+    assert!(!settles(false, true, true, false, 3, true, false, false));
+    // A coin it did not take is gone by none of them, and still the own sweep's.
+    assert!(!settles(false, false, false, true, 3, true, true, true));
+    assert!(settles(true, true, false, true, 2, false, false, false));
 }
 
 #[test]

@@ -2234,8 +2234,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// all of them. This wallet's rows get this sweep's verdict: held for the
     /// winner, or freed when `released` names the coin. Another wallet's rows
     /// are held only when the winner settles for that wallet as well
-    /// (`winnerSettles`): a lock, a chain-locked block, a block it recorded.
-    /// No fork of that wallet would undo a hold for a block it never saw.
+    /// (`winnerSettles`): it took the coin, and there is a lock, a chain-locked
+    /// block or a block that wallet recorded. No fork of it would undo a hold
+    /// for a block it never saw, and a coin this sweep releases was not taken.
     /// Otherwise its coin stays as it is, and the claim on it stays a claim
     /// that outlives the loser's row (`isDetached`), written here when the
     /// coin was there and its wallet recorded the loser. It is all the store
@@ -2341,15 +2342,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         var left: [PersistentPendingInput] = []
         var settled = Set<Data>()
         // This wallet's sweep speaks for itself. For another one the winner's
-        // block can say nothing yet.
-        var verdicts: [Data: Bool] = [:]
-        func settles(for other: Data) -> Bool {
-            if let known = verdicts[other] { return known }
+        // block can say nothing yet, and a coin the winner did not take says
+        // nothing at all.
+        var verdicts: [Bool: [Data: Bool]] = [:]
+        func settles(for other: Data, tookCoin: Bool) -> Bool {
+            if let known = verdicts[tookCoin]?[other] { return known }
             let verdict = winnerSettles(
                 supersededBy, row: fetchTransactionRow(txid: supersededBy),
-                mined: winnerMinedHeight != nil, for: other, ownSweep: other == walletId
+                mined: winnerMinedHeight != nil, tookCoin: tookCoin, for: other,
+                ownSweep: other == walletId
             )
-            verdicts[other] = verdict
+            verdicts[tookCoin, default: [:]][other] = verdict
             return verdict
         }
 
@@ -2439,8 +2442,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// the outpoint comes from the loser's stored inputs (a held input with
     /// no row of this wallet's gets one), false for the chained
     /// continuation, where the existing row is the claim. `settles` says
-    /// whether the winner settles for a wallet, and `recorders` are the wallets
-    /// that recorded the loser.
+    /// whether the winner settles for a wallet, given whether it took the coin,
+    /// and `recorders` are the wallets that recorded the loser.
     private func settleSweptInput(
         outpoint: Data,
         inputIndex: UInt32,
@@ -2449,7 +2452,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         supersededBy: Data,
         released: Set<Data>,
         winnerMinedHeight: UInt32?,
-        settles: (Data) -> Bool,
+        settles: (_ wallet: Data, _ tookCoin: Bool) -> Bool,
         recorders: Set<Data>,
         createTombstone: Bool,
         round: inout SweepRound
@@ -2495,7 +2498,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // Vetoed: the surviving claim that refused the release is
                 // the attribution — its link or stamp stays as it is.
                 txo.isSpent = true
-            } else if owner.map(settles) ?? true {
+            } else if owner.map({ settles($0, !releasedHere) }) ?? !releasedHere {
                 txo.isSpent = true
                 txo.supersededByTxid = supersededBy
             } else if let owner, recorders.contains(owner) {
@@ -2527,7 +2530,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     backgroundContext.delete(pending)
                     continue
                 }
-                guard settles(pending.walletId) else {
+                guard settles(pending.walletId, !releasedHere) else {
                     // The wallet's own sweep decides. An ordinary claim must
                     // outlive the loser's row until then.
                     pending.spendingTransaction = nil
@@ -3653,11 +3656,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // per (outpoint, winner, wallet): the tombstone tagged with the
             // delivering wallet is preferred, and failing that any
             // tombstone on the outpoint still holds, as long as its winner
-            // settles for this wallet.
+            // settles for this wallet. Only a coin the winner took gets one.
             let tombstones = try pendingRows.filter(\.isSweptTombstone).filter {
                 winnerSettles(
                     $0.spendingTxid, row: try resolveSpender($0), mined: $0.winnerMinedHeight != nil,
-                    for: resolvedWalletId, ownSweep: $0.walletId == resolvedWalletId
+                    tookCoin: true, for: resolvedWalletId, ownSweep: $0.walletId == resolvedWalletId
                 )
             }
             if let tombstone = tombstones.first(where: { $0.walletId == resolvedWalletId })
@@ -10978,24 +10981,32 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         spentUnlessRead { try context(of: row, for: walletId).settled }
     }
 
-    /// Whether what `winner` took from the losers of a sweep is gone for
-    /// `walletId`. `row` is the winner's, if the store has one. `mined`: the
-    /// sweep names its block. `ownSweep`: it is this wallet's sweep. A failed
-    /// read answers yes, as in `isSettled`.
+    /// Whether an input of a loser that `winner` beat is gone for `walletId`.
+    /// `row` is the winner's, if the store has one. `mined`: the sweep names its
+    /// block. `tookCoin`: the sweep does not list the input as released.
+    /// `ownSweep`: it is this wallet's sweep. A failed read answers yes, as in
+    /// `isSettled`.
     private func winnerSettles(
-        _ winner: Data, row: PersistentTransaction?, mined: Bool, for walletId: Data, ownSweep: Bool
+        _ winner: Data, row: PersistentTransaction?, mined: Bool, tookCoin: Bool, for walletId: Data,
+        ownSweep: Bool
     ) -> Bool {
         // What the store knows of the winner can only add to what the sweep
-        // says, so it is read for nothing else.
-        platform_wallet_sweep_winner_settles(ownSweep, mined, false, 0, false, false, false)
-            || spentUnlessRead {
-                try platform_wallet_sweep_winner_settles(
-                    ownSweep, mined, row != nil, row?.context ?? 0,
-                    row.map { Self.hasRecord(of: $0, by: walletId) } ?? false,
-                    row.map(Self.hasInstantLock) ?? false,
-                    fundsFinalizedAssetLock(txid: winner)
-                )
-            }
+        // says, so it is read only where it can turn the answer.
+        if platform_wallet_sweep_winner_settles(
+            ownSweep, mined, tookCoin, false, 0, false, false, false
+        ) { return true }
+        guard platform_wallet_sweep_winner_settles(
+            ownSweep, mined, tookCoin, true, TransactionContextType.inChainLockedBlock.rawValue,
+            true, true, true
+        ) else { return false }
+        return spentUnlessRead {
+            try platform_wallet_sweep_winner_settles(
+                ownSweep, mined, tookCoin, row != nil, row?.context ?? 0,
+                row.map { Self.hasRecord(of: $0, by: walletId) } ?? false,
+                row.map(Self.hasInstantLock) ?? false,
+                fundsFinalizedAssetLock(txid: winner)
+            )
+        }
     }
 
     /// Whether a claim of `spender` counts for `walletId`'s coin when the coin

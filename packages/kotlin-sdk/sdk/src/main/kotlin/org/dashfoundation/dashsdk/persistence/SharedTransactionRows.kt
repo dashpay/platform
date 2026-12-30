@@ -51,7 +51,10 @@ internal class SharedTransactionRows(
         if (claim.isDetached) return false
         val own = claim.walletId.contentEquals(walletId)
         if (claim.isSweptTombstone) {
-            return winnerSettles(db, claim.spendingTxid, claim.winnerMinedHeight != null, walletId, own)
+            // Only a coin the winner took gets a tombstone.
+            return winnerSettles(
+                db, claim.spendingTxid, claim.winnerMinedHeight != null, tookCoin = true, walletId, own,
+            )
         }
         val spender = factsOf(db, claim.spendingTxid, walletId)
         return rules.claimCounts(
@@ -60,19 +63,22 @@ internal class SharedTransactionRows(
     }
 
     /**
-     * Whether what [winner] took is gone for [walletId]. [mined]: the sweep
-     * names its block. [ownSweep]: it is this wallet's sweep.
+     * Whether an input of a loser that [winner] beat is gone for [walletId].
+     * [mined]: the sweep names its block. [tookCoin]: the sweep does not list
+     * the input as released. [ownSweep]: it is this wallet's sweep.
      */
+    @Suppress("LongParameterList")
     suspend fun winnerSettles(
         db: DashDatabase,
         winner: ByteArray,
         mined: Boolean,
+        tookCoin: Boolean,
         walletId: ByteArray,
         ownSweep: Boolean,
     ): Boolean {
         val facts = factsOf(db, winner, walletId)
         return rules.sweepWinnerSettles(
-            ownSweep, mined, facts.hasRow, facts.context, facts.recorded, facts.instantLocked,
+            ownSweep, mined, tookCoin, facts.hasRow, facts.context, facts.recorded, facts.instantLocked,
             facts.fundsLockedAssetLock,
         )
     }

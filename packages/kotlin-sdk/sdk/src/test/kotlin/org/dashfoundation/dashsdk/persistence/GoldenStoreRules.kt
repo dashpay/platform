@@ -37,13 +37,15 @@ internal object GoldenStoreRules : StoreRules {
     override fun sweepWinnerSettles(
         ownSweep: Boolean,
         winnerIsMined: Boolean,
+        tookCoin: Boolean,
         hasRow: Boolean,
         storedContext: Int,
         walletHasPart: Boolean,
         hasInstantLock: Boolean,
         fundsLockedAssetLock: Boolean,
     ): Boolean = answer(
-        "winner $ownSweep $winnerIsMined $hasRow $storedContext $walletHasPart $hasInstantLock $fundsLockedAssetLock",
+        "winner $ownSweep $winnerIsMined $tookCoin $hasRow $storedContext $walletHasPart $hasInstantLock " +
+            "$fundsLockedAssetLock",
     ).toBooleanStrict()
 
     override fun claimCounts(

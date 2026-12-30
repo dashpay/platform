@@ -34,6 +34,7 @@ internal object StoreRulesNative {
     external fun sweepWinnerSettles(
         ownSweep: Boolean,
         winnerIsMined: Boolean,
+        tookCoin: Boolean,
         hasRow: Boolean,
         storedContext: Int,
         walletHasPart: Boolean,
