@@ -1066,8 +1066,11 @@ Not every wallet write has the form yet:
 - `claimInvitation`: neither SDK returns the evidence of a claim.
 - `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
   does not yet, so this package offers it on neither platform.
-- The names, proposals, moderation, masternode and fee share writes: their
-  forms are not bridged in the Kotlin SDK yet.
+- The identity key updates, the name writes (registration, marketplace,
+  give-up), creating and editing a proposal, entering a choice, the
+  masternode vote the wallet casts and the masternode withdrawals: the Swift
+  SDK has their forms and this package does not bridge them yet. The three
+  votes listed above are separate calls and have theirs.
 
 The Swift SDK's app transition submit has the form too; this package has no
 call for app transitions.
