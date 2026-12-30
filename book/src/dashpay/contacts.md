@@ -186,7 +186,7 @@ the call sent nothing because it found an earlier request.
 | Built without shielded | The library has no shielded support | No |
 | Shielded not set up | The wallet's shielded side was not bound when the request was sent. A request sent again after it is can carry the address | Yes |
 | Identity not proved | The wallet's seed derives none of the identity's master keys at the index the wallet holds it at. Finding the identity again helps where that index is wrong | Yes |
-| Identity changed | The identity changed in the wallet while the address was derived. A request sent again carries the address | Yes |
+| Identity changed | The identity moved to another index in the wallet while the address was derived. A request sent again carries the address | Yes |
 | No shielded account | The identity's index is past the ones that have a shielded account | Yes |
 
 Rust decides the last column and gives it with the reason (`is_expected`, `isExpected`): do not

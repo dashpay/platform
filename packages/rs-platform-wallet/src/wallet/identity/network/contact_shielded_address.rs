@@ -47,7 +47,8 @@ pub enum MissingShieldedAddress {
     /// identity's MASTER keys at the index the wallet holds it at. Finding the identity again helps
     /// where that index is wrong, and then another request carries the address.
     IdentityNotProved,
-    /// The identity changed in the wallet while the address was derived. Another request carries it.
+    /// The identity moved to another index in the wallet while the address was derived. Another
+    /// request carries it.
     IdentityChanged,
     /// The identity's index is past the ones that have a shielded account.
     NoShieldedAccount,
@@ -210,11 +211,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // across another read: a queued writer can deadlock it.
             {
                 let state = self.core.ledger().read().await;
-                if self
-                    .proved_identity(state.as_deref().ok(), owner_id, held, &master_keys)
-                    .is_err()
+                if let Err(reason) =
+                    self.proved_identity(state.as_deref().ok(), owner_id, held, &master_keys)
                 {
-                    return Ok(Err(MissingShieldedAddress::IdentityChanged));
+                    return Ok(Err(reason));
                 }
             }
             self.contact_shielded_address_of_account(

@@ -341,7 +341,7 @@ pub const MISSING_SHIELDED_ADDRESS_BUILT_WITHOUT_SHIELDED: u8 = 2;
 pub const MISSING_SHIELDED_ADDRESS_SHIELDED_NOT_SET_UP: u8 = 3;
 /// The wallet could not prove that the identity is its own.
 pub const MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED: u8 = 4;
-/// The identity changed in the wallet while the address was derived.
+/// The identity moved to another index in the wallet while the address was derived.
 pub const MISSING_SHIELDED_ADDRESS_IDENTITY_CHANGED: u8 = 5;
 /// The identity's index is past the ones that have a shielded account.
 pub const MISSING_SHIELDED_ADDRESS_NO_SHIELDED_ACCOUNT: u8 = 6;

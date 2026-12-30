@@ -338,8 +338,14 @@ enum ViewingKeys {
     AfterABindOf(PlatformWallet, Arc<NetworkShieldedCoordinator>, [u8; 64]),
     /// Not at all, and the wallet was bound again in the same wait.
     MissingAfterABindOf(PlatformWallet, Arc<NetworkShieldedCoordinator>, [u8; 64]),
-    /// Once the identity was added back at its slot with the key of another one, in the same wait.
-    AfterReplacing(PlatformWallet, Identifier, [u8; 64], u32),
+    /// Once the identity was added back at `slot` with the key of `key_slot`, in the same wait.
+    AfterReplacing {
+        wallet: PlatformWallet,
+        id: Identifier,
+        seed: [u8; 64],
+        slot: u32,
+        key_slot: u32,
+    },
     /// Once the wallet was removed, in the same wait.
     AfterTheRemovalOf(PlatformWallet, Arc<NetworkShieldedCoordinator>),
 }
@@ -456,7 +462,13 @@ impl ContactCryptoProvider for SlotProvider {
                 wallet.bind_shielded(seed, &[0], coordinator).await.unwrap();
                 return Err(seed_missing());
             }
-            ViewingKeys::AfterReplacing(wallet, id, seed, slot) => {
+            ViewingKeys::AfterReplacing {
+                wallet,
+                id,
+                seed,
+                slot,
+                key_slot,
+            } => {
                 let (manager, wallet_id) = (wallet.wallet_manager(), wallet.wallet_id());
                 add_back(
                     manager,
@@ -465,7 +477,7 @@ impl ContactCryptoProvider for SlotProvider {
                     *id,
                     seed,
                     *slot,
-                    slot + 5,
+                    *key_slot,
                 )
                 .await;
             }
@@ -1315,20 +1327,31 @@ async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_de
 }
 
 /// The slot was proved, and the wait for its account's key lets the identity be replaced. The proof is
-/// of the one before, so no address is given, and the reason is the change.
+/// of the one before, so no address is given, and the reason is what is so of the one held now.
 #[tokio::test]
 async fn should_send_no_address_for_an_identity_replaced_while_its_account_is_bound() {
-    let bound = bound_fixture(15).await;
     let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
-    bound.register(new, slot, slot).await;
-    let replacing = SlotProvider::giving(
-        &bound.seed,
-        ViewingKeys::AfterReplacing(bound.wallet.clone(), new, bound.seed, slot),
-    );
-    assert_eq!(
-        bound.send_address(&new, &replacing).await.unwrap(),
-        Err(MissingShieldedAddress::IdentityChanged)
-    );
+    for (moved_to, key_slot, reason) in [
+        (slot, slot + 5, MissingShieldedAddress::IdentityNotProved),
+        (slot + 5, slot + 5, MissingShieldedAddress::IdentityChanged),
+    ] {
+        let bound = bound_fixture(15).await;
+        bound.register(new, slot, slot).await;
+        let replacing = SlotProvider::giving(
+            &bound.seed,
+            ViewingKeys::AfterReplacing {
+                wallet: bound.wallet.clone(),
+                id: new,
+                seed: bound.seed,
+                slot: moved_to,
+                key_slot,
+            },
+        );
+        assert_eq!(
+            bound.send_address(&new, &replacing).await.unwrap(),
+            Err(reason)
+        );
+    }
 }
 
 #[tokio::test]

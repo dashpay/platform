@@ -3069,6 +3069,49 @@ async fn should_return_the_unconfirmed_request_a_retry_finds_on_platform() {
     .await;
 }
 
+/// The end of a public send, once its document is proved: the request is recorded, and the result says
+/// why it carries no shielded address, or nothing where it carries one. The mock network answers no
+/// wait, so the send is taken up here after it.
+#[tokio::test]
+async fn should_give_why_a_public_request_that_was_sent_carries_no_shielded_address() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    for missing in [Some(NO_ADDRESS), None] {
+        let (_manager, wallet) = alice_with(&alice, &bob).await;
+        let view = wallet.test_dashpay();
+        let xpub = view
+            .receiving_xpub_for(&alice.id(), &bob.id(), 0, &alice_crypto)
+            .await
+            .unwrap();
+        let outcome = view
+            .record_confirmed_public_request(
+                (&alice.id(), &bob.id()),
+                (ENCRYPTION_KEY_ID, DECRYPTION_KEY_ID),
+                7,
+                &sent_request_document(&alice, &bob, 7),
+                (0, xpub),
+                missing,
+            )
+            .await
+            .unwrap();
+        let ContactRequestOutcome::Sent {
+            request,
+            missing_shielded_address,
+        } = outcome
+        else {
+            panic!("this call sent it: {outcome:?}");
+        };
+        assert_eq!(missing_shielded_address, missing);
+        managed(&wallet, ALICE, |managed| {
+            assert_eq!(
+                managed.dashpay().outgoing_request(&bob.id()),
+                Some(&request)
+            );
+        })
+        .await;
+    }
+}
+
 /// A private request asked for while a public one to the contact had no proved outcome: the read
 /// the send starts with finds the public request on Platform. The wallet records it as sent and
 /// refuses the private send, nothing signed or paid, saying the relationship is public already.

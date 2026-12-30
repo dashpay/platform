@@ -81,7 +81,7 @@ data class MissingShieldedAddress(val reason: Reason, val isExpected: Boolean) {
         IDENTITY_NOT_PROVED(4),
 
         /**
-         * The identity changed in the wallet while the address was derived. Another request carries it.
+         * The identity moved to another index in the wallet while the address was derived. Another request carries it.
          */
         IDENTITY_CHANGED(5),
 

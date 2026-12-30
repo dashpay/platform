@@ -1101,6 +1101,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
         let document = confirmed.map_err(|error| PlatformWalletError::Sdk(unconfirmed(error)))?;
 
+        let outcome = self
+            .record_confirmed_public_request(
+                (sender_identity_id, recipient_identity_id),
+                (sender_key_index, recipient_key_index),
+                account_reference,
+                &document,
+                (account_index, contact_xpub_ext),
+                missing_shielded_address,
+            )
+            .await?;
+        claim.settled();
+        Ok(outcome)
+    }
+
+    /// Records the request that `document`, as the wait for it proved it on Platform, holds, and
+    /// gives what the send of it came to. `receiving` is the account the sender gave the contact, by
+    /// its index and its key, and `missing_shielded_address` why the request carries no shielded one.
+    pub(super) async fn record_confirmed_public_request(
+        &self,
+        (sender_identity_id, recipient_identity_id): (&Identifier, &Identifier),
+        (sender_key_index, recipient_key_index): (u32, u32),
+        account_reference: u32,
+        document: &Document,
+        (account_index, contact_xpub_ext): (u32, ExtendedPubKey),
+        missing_shielded_address: Option<MissingShieldedAddress>,
+    ) -> WalletResult<ContactRequestOutcome> {
         let encrypted_public_key = document
             .properties()
             .get("encryptedPublicKey")
@@ -1149,7 +1175,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 contact_xpub_ext,
             )
             .await?;
-        claim.settled();
         Ok(ContactRequestOutcome::Sent {
             request: recorded,
             missing_shielded_address,
@@ -4241,7 +4266,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(())
     }
 
-    async fn receiving_xpub_for<C: ContactCryptoProvider + Sync>(
+    pub(super) async fn receiving_xpub_for<C: ContactCryptoProvider + Sync>(
         &self,
         our_identity_id: &Identifier,
         contact_id: &Identifier,

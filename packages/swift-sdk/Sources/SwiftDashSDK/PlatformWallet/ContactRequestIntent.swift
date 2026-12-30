@@ -98,7 +98,7 @@ public struct MissingShieldedAddress: Sendable, Equatable {
         /// identity again helps where the wallet holds it at a wrong index, and then
         /// another request carries the address.
         case identityNotProved
-        /// The identity changed in the wallet while the address was derived. Another
+        /// The identity moved to another index in the wallet while the address was derived. Another
         /// request carries it.
         case identityChanged
         /// The identity's index is past the ones that have a shielded account.
