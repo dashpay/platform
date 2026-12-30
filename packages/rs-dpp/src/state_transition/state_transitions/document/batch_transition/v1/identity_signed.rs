@@ -83,13 +83,19 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
         // shipped body did (`should_keep_v1_purpose_requirement_as_shipped_for_every_batch`).
         let lone_token_action = match (self.transitions_len(), self.first_transition()) {
             (1, Some(BatchedTransitionRef::Token(token))) => Some(token.action_type()),
-            // A lone transfer of fee shares takes the keys a lone token transfer takes. Also
+            // A lone fee share item takes the keys the lone token item of its kind takes: a
+            // transfer those of a token transfer, the setting of a price those of a token's
+            // price for direct purchase, a purchase those of a token direct purchase. Also
             // edited in place: decoding refuses a batch carrying a fee share item as not active
             // on every protocol version (`StateTransition::check_active_version`), so no batch
             // a network takes reaches this arm.
-            (1, Some(BatchedTransitionRef::Share(ShareTransition::Transfer(_)))) => {
-                Some(TokenTransitionActionType::Transfer)
-            }
+            (1, Some(BatchedTransitionRef::Share(share))) => Some(match share {
+                ShareTransition::Transfer(_) => TokenTransitionActionType::Transfer,
+                ShareTransition::SetPrice(_) => {
+                    TokenTransitionActionType::SetPriceForDirectPurchase
+                }
+                ShareTransition::Purchase(_) => TokenTransitionActionType::DirectPurchase,
+            }),
             _ => None,
         };
         Self::signing_key_purposes(lone_token_action).to_vec()

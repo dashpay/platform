@@ -10,6 +10,10 @@ use crate::serialization::ValueConvertible;
 use crate::state_transition::batch_transition::share_base_transition::share_base_transition_accessors::ShareBaseTransitionAccessors;
 use crate::state_transition::batch_transition::share_base_transition::v0::v0_methods::ShareBaseTransitionV0Methods;
 use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+use crate::state_transition::batch_transition::share_purchase_transition::validate_structure::SharePurchaseTransitionStructureValidation;
+use crate::state_transition::batch_transition::share_purchase_transition::SharePurchaseTransition;
+use crate::state_transition::batch_transition::share_set_price_transition::validate_structure::ShareSetPriceTransitionStructureValidation;
+use crate::state_transition::batch_transition::share_set_price_transition::ShareSetPriceTransition;
 use crate::state_transition::batch_transition::share_transfer_transition::validate_structure::ShareTransferTransitionStructureValidation;
 use crate::state_transition::batch_transition::share_transfer_transition::ShareTransferTransition;
 use crate::validation::SimpleConsensusValidationResult;
@@ -22,8 +26,8 @@ use platform_version::version::PlatformVersion;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 
-/// A fee share transition. `Transfer` is the first; setting a price and purchasing are appended
-/// after it, so no encoding moves when they arrive.
+/// A fee share transition. `Transfer` is the first; `SetPrice` and `Purchase` are appended
+/// after it, so the encoding of a transfer did not move when they arrived.
 #[derive(Debug, Clone, Encode, Decode, From, PartialEq, Display, DecodeUntrusted)]
 #[cfg_attr(
     feature = "serde-conversion",
@@ -38,6 +42,14 @@ pub enum ShareTransition {
     #[display("ShareTransferTransition({})", "_0")]
     #[platform_split(whole)]
     Transfer(ShareTransferTransition),
+    /// Offers some of the signer's shares for sale at a price, or withdraws its offer.
+    #[display("ShareSetPriceTransition({})", "_0")]
+    #[platform_split(whole)]
+    SetPrice(ShareSetPriceTransition),
+    /// Buys shares from the offer of another identity.
+    #[display("SharePurchaseTransition({})", "_0")]
+    #[platform_split(whole)]
+    Purchase(SharePurchaseTransition),
 }
 
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -83,12 +95,16 @@ impl ShareTransitionV0Methods for ShareTransition {
     fn base(&self) -> &ShareBaseTransition {
         match self {
             ShareTransition::Transfer(transfer) => transfer.base(),
+            ShareTransition::SetPrice(set_price) => set_price.base(),
+            ShareTransition::Purchase(purchase) => purchase.base(),
         }
     }
 
     fn base_mut(&mut self) -> &mut ShareBaseTransition {
         match self {
             ShareTransition::Transfer(transfer) => transfer.base_mut(),
+            ShareTransition::SetPrice(set_price) => set_price.base_mut(),
+            ShareTransition::Purchase(purchase) => purchase.base_mut(),
         }
     }
 
@@ -111,6 +127,8 @@ impl ShareTransitionV0Methods for ShareTransition {
     fn action_name(&self) -> &'static str {
         match self {
             ShareTransition::Transfer(_) => "transfer",
+            ShareTransition::SetPrice(_) => "setPrice",
+            ShareTransition::Purchase(_) => "purchase",
         }
     }
 
@@ -122,6 +140,12 @@ impl ShareTransitionV0Methods for ShareTransition {
         match self {
             ShareTransition::Transfer(transfer) => {
                 transfer.validate_structure(owner_id, platform_version)
+            }
+            ShareTransition::SetPrice(set_price) => {
+                set_price.validate_structure(owner_id, platform_version)
+            }
+            ShareTransition::Purchase(purchase) => {
+                purchase.validate_structure(owner_id, platform_version)
             }
         }
     }
@@ -135,30 +159,56 @@ impl ShareTransitionV0Methods for ShareTransition {
 ))]
 pub(crate) mod json_convertible_tests {
     use super::*;
-    use crate::state_transition::batch_transition::batched_transition::share_transfer_transition;
+    use crate::state_transition::batch_transition::batched_transition::{
+        share_purchase_transition, share_set_price_transition, share_transfer_transition,
+    };
 
     #[test]
     fn should_round_trip_a_share_transition_tagged_with_its_action() {
-        let transition =
-            ShareTransition::Transfer(share_transfer_transition::json_convertible_tests::fixture());
+        for (transition, action) in [
+            (
+                ShareTransition::Transfer(
+                    share_transfer_transition::json_convertible_tests::fixture(),
+                ),
+                "transfer",
+            ),
+            (
+                ShareTransition::SetPrice(
+                    share_set_price_transition::json_convertible_tests::fixture(),
+                ),
+                "setPrice",
+            ),
+            (
+                ShareTransition::SetPrice(
+                    share_set_price_transition::json_convertible_tests::withdrawal(),
+                ),
+                "setPrice",
+            ),
+            (
+                ShareTransition::Purchase(
+                    share_purchase_transition::json_convertible_tests::fixture(),
+                ),
+                "purchase",
+            ),
+        ] {
+            let json = transition.to_json().expect("to_json");
+            assert_eq!(
+                json.as_object()
+                    .and_then(|object| object.get("$action"))
+                    .and_then(|action| action.as_str()),
+                Some(action)
+            );
+            assert_eq!(
+                ShareTransition::from_json(json).expect("from_json"),
+                transition
+            );
 
-        let json = transition.to_json().expect("to_json");
-        assert_eq!(
-            json.as_object()
-                .and_then(|object| object.get("$action"))
-                .and_then(|action| action.as_str()),
-            Some("transfer")
-        );
-        assert_eq!(
-            ShareTransition::from_json(json).expect("from_json"),
-            transition
-        );
-
-        let value = transition.to_object().expect("to_object");
-        assert_eq!(
-            ShareTransition::from_object(value).expect("from_object"),
-            transition
-        );
-        assert_eq!(transition.action_name(), "transfer");
+            let value = transition.to_object().expect("to_object");
+            assert_eq!(
+                ShareTransition::from_object(value).expect("from_object"),
+                transition
+            );
+            assert_eq!(transition.action_name(), action);
+        }
     }
 }

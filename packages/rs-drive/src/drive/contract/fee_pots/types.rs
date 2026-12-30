@@ -4,7 +4,8 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
 use dpp::data_contract::config::fee_shares::accounting::fee_shares_index;
 pub use dpp::data_contract::config::fee_shares::{
-    ContractFeeShareHolding, FeeSharesAccountingError, FeeSharesIndex, FeeSharesPaidOut,
+    ContractFeeShareHolding, ContractFeeShareOffer, FeeSharesAccountingError, FeeSharesIndex,
+    FeeSharesPaidOut,
 };
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::action_fees::{ContractFeePot, ContractFeePotLastClaim};
@@ -289,9 +290,83 @@ pub fn decode_fee_shares_paid_out(value: &[u8]) -> Result<FeeSharesPaidOut, Stri
     Ok(FeeSharesPaidOut::from_be_bytes(bytes))
 }
 
+/// The stored size of an offer of fee shares for sale: the shares (4 bytes) and the price of
+/// one share (8 bytes). Every offer has this size, so an offer that replaces the one before it
+/// never changes the size of the item.
+pub const CONTRACT_FEE_SHARE_OFFER_SIZE: usize = 4 + 8;
+
+/// The stored form of an offer of fee shares for sale: the shares, four bytes big endian, and
+/// the price of one share in credits, eight bytes big endian.
+pub fn encode_fee_share_offer(offer: &ContractFeeShareOffer) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(CONTRACT_FEE_SHARE_OFFER_SIZE);
+    bytes.extend_from_slice(&offer.shares.to_be_bytes());
+    bytes.extend_from_slice(&offer.price_per_share.to_be_bytes());
+    bytes
+}
+
+/// Reads a stored offer of fee shares for sale.
+pub fn decode_fee_share_offer(value: &[u8]) -> Result<ContractFeeShareOffer, String> {
+    let bytes: &[u8; CONTRACT_FEE_SHARE_OFFER_SIZE] = value.try_into().map_err(|_| {
+        format!(
+            "expected {} bytes, got {}",
+            CONTRACT_FEE_SHARE_OFFER_SIZE,
+            value.len()
+        )
+    })?;
+    let (shares, price_per_share) = bytes.split_at(4);
+    let malformed = |what: &str| format!("the {what} of a fee share offer has the wrong length");
+    Ok(ContractFeeShareOffer {
+        shares: u32::from_be_bytes(shares.try_into().map_err(|_| malformed("shares"))?),
+        price_per_share: Credits::from_be_bytes(
+            price_per_share
+                .try_into()
+                .map_err(|_| malformed("price of one share"))?,
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_round_trip_a_fee_share_offer_through_its_stored_form() {
+        let offer = ContractFeeShareOffer {
+            shares: 0x0102_0304,
+            price_per_share: 0x0506_0708_090a_0b0c,
+        };
+        let stored = encode_fee_share_offer(&offer);
+        assert_eq!(stored, (1..=12).collect::<Vec<u8>>());
+        assert_eq!(stored.len(), CONTRACT_FEE_SHARE_OFFER_SIZE);
+        assert_eq!(decode_fee_share_offer(&stored), Ok(offer));
+
+        // The largest and the smallest values of each part come back as they went in.
+        for offer in [
+            ContractFeeShareOffer {
+                shares: u32::MAX,
+                price_per_share: Credits::MAX,
+            },
+            ContractFeeShareOffer {
+                shares: 1,
+                price_per_share: 1,
+            },
+        ] {
+            assert_eq!(
+                decode_fee_share_offer(&encode_fee_share_offer(&offer)),
+                Ok(offer)
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_stored_fee_share_offer_of_another_size() {
+        // 28 bytes is a holding, which must never be read as an offer.
+        for stored in [vec![], vec![0; 4], vec![0; 11], vec![0; 13], vec![0; 28]] {
+            let err =
+                decode_fee_share_offer(&stored).expect_err("expected the value to be refused");
+            assert!(err.contains("expected 12 bytes"), "{err}");
+        }
+    }
 
     #[test]
     fn should_round_trip_a_last_claim_through_its_stored_form() {

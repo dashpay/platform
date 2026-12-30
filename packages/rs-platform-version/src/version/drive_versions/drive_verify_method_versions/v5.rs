@@ -44,6 +44,8 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// `verify_contract_fee_share_holders` are `Some(0)` (`None` in every earlier table): they
 /// verify the answers of the fee share queries. On a network those prove that a contract
 /// declares no fee shares.
+/// `state_transition.verify_fee_share_item` is `Some(0)` (`None` in every earlier table): it
+/// verifies the proof of a batch of one fee share item, which no network takes.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
@@ -67,6 +69,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 2,
         verify_state_transition_prior_state_with_proof: Some(0),
+        verify_fee_share_item: Some(0),
     },
     token: DriveVerifyTokenMethodVersions {
         verify_token_pre_programmed_distributions: 1,
@@ -76,6 +79,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
         verify_contract_fee_share_holding: Some(0),
         verify_contract_fee_share_holding_state: Some(0),
         verify_contract_fee_share_holders: Some(0),
+        verify_contract_fee_share_offer: Some(0),
         ..DRIVE_VERIFY_METHOD_VERSIONS_V4.contract_moderation
     },
     ..DRIVE_VERIFY_METHOD_VERSIONS_V4

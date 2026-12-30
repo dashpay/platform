@@ -8,19 +8,22 @@ use crate::util::batch::drive_op_batch::ContractFeePotOperationType;
 use crate::util::batch::DriveOperation::{ContractFeePotOperation, IdentityOperation};
 use crate::util::batch::{DriveOperation, IdentityOperationType};
 use dpp::block::epoch::Epoch;
-use dpp::data_contract::config::fee_shares::FeeShareHoldingAfterTransfer;
+use dpp::data_contract::config::fee_shares::{FeeShareHoldingAfterTransfer, FeeShareOfferChange};
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 
 impl DriveHighLevelBatchOperationConverter for ShareTransferTransitionAction {
     /// The operations of a transfer of fee shares: the signer's contract nonce, then the two
-    /// holdings as the transfer leaves them. No credits move.
+    /// holdings as the transfer leaves them, and the signer's offer of shares for sale where
+    /// the transfer leaves it with fewer shares than it offers. No credits move.
     ///
     /// * With the holdings read and settled, the sender's holding is written, or removed when
-    ///   it has no shares left and nothing unclaimed, and the recipient's is written.
+    ///   it has no shares left and nothing unclaimed, and the recipient's is written. The
+    ///   sender's offer is written lowered, or removed, when the action says so.
     /// * Built without reading the state, the action holds no holdings to write. Its
-    ///   operations describe a write of each holding for an estimate, and are an error when
-    ///   applied (`EstimateFeeShareHoldingWrite`).
+    ///   operations describe a write of each holding and of the sender's offer for an
+    ///   estimate, and are an error when applied (`EstimateFeeShareHoldingWrite`,
+    ///   `EstimateFeeShareOfferWrite`).
     ///
     /// The two holdings are of different identities: a transfer to the signer is refused
     /// before an action is built.
@@ -73,6 +76,26 @@ impl DriveHighLevelBatchOperationConverter for ShareTransferTransitionAction {
                                 holding: settlement.recipient,
                             },
                         ));
+                        match self.sender_offer_change() {
+                            Some(FeeShareOfferChange::Updated(offer)) => {
+                                ops.push(ContractFeePotOperation(
+                                    ContractFeePotOperationType::SetFeeShareOffer {
+                                        contract_id,
+                                        seller_id: owner_id,
+                                        offer,
+                                    },
+                                ))
+                            }
+                            Some(FeeShareOfferChange::Removed) => {
+                                ops.push(ContractFeePotOperation(
+                                    ContractFeePotOperationType::RemoveFeeShareOffer {
+                                        contract_id,
+                                        seller_id: owner_id,
+                                    },
+                                ))
+                            }
+                            None => {}
+                        }
                     }
                     None => {
                         for identity_id in [owner_id, recipient_id] {
@@ -83,6 +106,15 @@ impl DriveHighLevelBatchOperationConverter for ShareTransferTransitionAction {
                                 },
                             ));
                         }
+                        // Whether the sender has an offer the transfer lowers is not known:
+                        // the write of one is the most a block can make
+                        ops.push(ContractFeePotOperation(
+                            ContractFeePotOperationType::EstimateFeeShareOfferWrite {
+                                contract_id,
+                                seller_id: owner_id,
+                                removal: false,
+                            },
+                        ));
                     }
                 }
 

@@ -402,12 +402,48 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// Versions the state rules of a transfer of fee shares, which run while its action is
     /// built, and the reads they make: the signer's holding, the credits of the owner pot,
     /// what the shareholders were paid out, the recipient's holding and whether the recipient
-    /// is an identity. Check tx makes none of them and reserves what a block bills for them
-    /// (`share_transfer_reservation`), which follows this generation.
+    /// is an identity, and the signer's offer of shares for sale, which the transfer lowers to
+    /// the shares it leaves the signer with. Check tx makes none of them and reserves what a
+    /// block bills for them (`share_transition_reservation`), which follows this generation.
     ///
     /// - `None` (protocol version 15 and below): the kind does not exist.
     /// - `Some(0)` (protocol version 16+), reached only where fee shares are selected.
     pub share_transfer_transition_state_validation: OptionalFeatureVersion,
+    /// Versions the pure-data rules of an offer of fee shares for sale, a `share` item of a
+    /// batch (`ShareSetPriceTransition::validate_structure`): 1 to
+    /// `SystemLimits::max_contract_fee_shares` shares, at 1 credit or more each, costing as a
+    /// whole no more credits than there are. A withdrawal has none.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
+    ///   contract tables' `validate_fee_shares` is `None`, which is every protocol version.
+    pub share_set_price_transition_structure_validation: OptionalFeatureVersion,
+    /// Versions the state rules of an offer of fee shares for sale, which run while its
+    /// action is built, and the reads they make: the signer's holding for an offer, the
+    /// signer's offer for a withdrawal. Check tx makes neither and reserves what a block
+    /// bills for them (`share_transition_reservation`), which follows this generation.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+), reached only where fee shares are selected.
+    pub share_set_price_transition_state_validation: OptionalFeatureVersion,
+    /// Versions the pure-data rules of a purchase of fee shares, a `share` item of a batch
+    /// (`SharePurchaseTransition::validate_structure`): 1 to
+    /// `SystemLimits::max_contract_fee_shares` shares, not from the signer, for an agreed
+    /// total between 1 credit a share and the most credits there are.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
+    ///   contract tables' `validate_fee_shares` is `None`, which is every protocol version.
+    pub share_purchase_transition_structure_validation: OptionalFeatureVersion,
+    /// Versions the state rules of a purchase of fee shares, which run while its action is
+    /// built, and the reads they make: the seller's offer and holding, the credits of the
+    /// owner pot, what the shareholders were paid out and the buyer's holding. Check tx makes
+    /// none of them and reserves what a block bills for them
+    /// (`share_transition_reservation`), which follows this generation.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+), reached only where fee shares are selected.
+    pub share_purchase_transition_state_validation: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,
     pub token_transfer_transition_structure_validation: FeatureVersion,

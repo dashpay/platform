@@ -12,7 +12,8 @@
 //!     ├── [80] fee shares, only for a contract that declares them (`config.feeShares`)
 //!     │   ├── [H] holdings -> <identity id> -> Item(shares u32 BE | settled index u128 BE |
 //!     │   │                                         unclaimed credits u64 BE), 28 bytes
-//!     │   ├── [O] offers   (empty tree)
+//!     │   ├── [O] offers   -> <seller id> -> Item(shares u32 BE | price of one share in
+//!     │   │                                       credits u64 BE), 12 bytes
 //!     │   └── [P] paid out Item(credits u128 BE), 16 bytes
 //!     └── [96] last claim of the moderators pot  Item(epoch u16 BE | time u64 BE | claimant id)
 //! ```
@@ -36,7 +37,17 @@
 //! claim at `[32]` is neither read nor written for such a contract: each holder claims for
 //! itself, whenever it is owed something. The arithmetic is dpp's
 //! (`data_contract::config::fee_shares::accounting`). No protocol version admits a contract
-//! that declares fee shares yet, and nothing moves a share.
+//! that declares fee shares yet.
+//!
+//! A holder hands shares on with a transfer, and sells them through an offer: how many of
+//! its shares are for sale and the price of each, stored under its id. An offer holds no
+//! credits and no shares: the offered shares stay in the seller's holding and keep earning.
+//! A purchase settles both holdings, moves the shares, moves the price from the buyer's
+//! balance to the seller's, and lowers the offer by what was bought. An offer never covers
+//! more shares than its seller has free (what it holds less what its release rule locks): a
+//! transfer or a purchase that leaves the seller with fewer lowers the offer to them, and
+//! removes it at 0. No other record of the open
+//! offers is kept. The arithmetic is dpp's (`data_contract::config::fee_shares::sale`).
 //!
 //! What was paid out and a holding's settled index are 128 bits wide, where every amount of
 //! credits is 64. They count what the pot took in over the contract's whole life, and the same
@@ -58,6 +69,8 @@ mod deduct_from_contract_fee_pot;
 #[cfg(feature = "server")]
 mod estimated_costs;
 #[cfg(feature = "server")]
+mod fee_share_offers_estimated_costs;
+#[cfg(feature = "server")]
 mod fee_shares_estimated_costs;
 #[cfg(feature = "server")]
 mod fetch_action_fee_multiplier;
@@ -69,6 +82,8 @@ mod fetch_contract_fee_pot_credits;
 mod fetch_contract_fee_share_holders;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_share_holding;
+#[cfg(feature = "server")]
+mod fetch_contract_fee_share_offer;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_shares_paid_out;
 #[cfg(feature = "server")]
@@ -85,7 +100,11 @@ mod queries;
 #[cfg(feature = "server")]
 mod remove_contract_fee_share_holding;
 #[cfg(feature = "server")]
+mod remove_contract_fee_share_offer;
+#[cfg(feature = "server")]
 mod set_contract_fee_share_holding;
+#[cfg(feature = "server")]
+mod set_contract_fee_share_offer;
 #[cfg(feature = "server")]
 mod set_contract_last_fee_claim;
 /// Result types shared by the fetch and verify sides.
@@ -97,6 +116,9 @@ mod fee_share_claim_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_share_query_tests;
+#[cfg(test)]
+#[cfg(feature = "server")]
+mod fee_share_sale_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_share_transfer_tests;
