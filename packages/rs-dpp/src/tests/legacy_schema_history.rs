@@ -42,13 +42,24 @@
 //! passes its own checks; one in a refused batch, which may have failed them, is tallied apart
 //! (`refused delete`).
 //!
-//! Not replayed: a moderator's change to a document's fields, which the node also checks
-//! against the type's schema; the fetch script collects no moderation transitions.
+//! A moderator's change to a document's fields is judged on the document as the history last
+//! wrote it with the change made, as the node judges it but for the rules reading state
+//! (`moderator change`, and `refused change` for one the network refused, which may have
+//! failed a check before this one).
+//!
+//! What the checks decide here is also held to what the network did: no input of a transition
+//! that succeeded may be refused, and a transition its nodes refused for breaking a JSON
+//! Schema must hold an input refused for it here.
 //!
 //! Beside the comparison, the replay counts what the history holds of the three shapes
 //! Platform's own code reads by a rule of its own, where the crate's outcome was not set by
 //! the schema or the value ([`Shape`]): a history holding none of them holds nothing the two
 //! rules could tell apart.
+//!
+//! In the same run it counts, per network, protocol version and status, the JSON Schema
+//! keywords the history's document types hold where a validator reads them, the document types
+//! the validator of protocol version 15 cannot be built of, and the verdicts the rules of that
+//! version give the same registrations and documents ([`keyword_census`]).
 
 use base64::Engine;
 use crate::block::block_info::BlockInfo;
@@ -67,6 +78,7 @@ use crate::data_contract::document_type::schema::allowed_top_level_properties::s
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::DataContract;
+use crate::document::INITIAL_REVISION;
 use crate::fee::Credits;
 use crate::identifier::Identifier;
 use crate::platform_value::Value;
@@ -81,6 +93,8 @@ use crate::state_transition::batch_transition::batched_transition::BatchedTransi
 use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use crate::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use crate::state_transition::batch_transition::document_replace_transition::v0::v0_methods::DocumentReplaceTransitionV0Methods;
+use crate::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use crate::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use crate::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use crate::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use crate::state_transition::{StateTransition, StateTransitionOwned};
@@ -95,6 +109,9 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+mod keyword_census;
+use keyword_census::Census;
 
 /// The system contracts a document can name.
 const SYSTEM_CONTRACTS: [SystemDataContract; 10] = [
@@ -113,6 +130,9 @@ const SYSTEM_CONTRACTS: [SystemDataContract; 10] = [
 /// The last protocol version that checked schemas and documents through the `jsonschema`
 /// crate.
 const LAST_CRATE_PROTOCOL_VERSION: u32 = 14;
+
+/// The code of the error reporting what broke a JSON Schema.
+const JSON_SCHEMA_ERROR_CODE: u32 = 10101;
 
 /// The protocol version whose upgrade rewrote every contract stored in format version 0 or 1
 /// without the top-level document schema keys meta-schema v1 does not know
@@ -301,6 +321,8 @@ struct Transaction {
     kind: String,
     data: Option<String>,
     status: String,
+    /// Why the network refused it, as the explorer words it
+    error: Option<String>,
     timestamp: Option<String>,
 }
 
@@ -457,6 +479,18 @@ struct Report {
     /// each ([`Shape`]).
     read_for_shapes: BTreeMap<String, (u64, u64)>,
     shapes: BTreeMap<(String, Shape), u64>,
+    /// The keywords the history's schemas hold, and what protocol version 15 makes of it.
+    census: Census,
+    /// The checks that refused an input of a transition that succeeded: the replay did not
+    /// give it what its node did.
+    refused_though_succeeded: Vec<String>,
+    /// Whether an input of the transition being replayed broke a JSON Schema.
+    schema_refusal: bool,
+    /// Per network and protocol version, the transitions the network refused for breaking a
+    /// JSON Schema, and how many of them hold an input refused for it here too.
+    refused_by_the_node: BTreeMap<(String, u32), (u64, u64)>,
+    /// Those that hold none.
+    accepted_though_refused: Vec<String>,
 }
 
 impl Report {
@@ -476,6 +510,59 @@ impl Report {
             self.divergences.push(check);
         }
         true
+    }
+
+    /// Notes an input the checks refused, if they refused it.
+    fn note_refusal(
+        &mut self,
+        network: &str,
+        transaction: &Transaction,
+        kind: &str,
+        what: &str,
+        outcome: &Outcome,
+    ) {
+        let Verdict::Refused(code) = outcome.verdict else {
+            return;
+        };
+        self.schema_refusal |= code == JSON_SCHEMA_ERROR_CODE;
+        if transaction.status == "SUCCESS" {
+            self.refused_though_succeeded.push(format!(
+                "{network} {} ({kind}): {what}, refused {code}",
+                transaction.hash
+            ));
+        }
+    }
+
+    /// Holds what the checks gave `transaction` to why its network refused it, once every
+    /// input of it is checked.
+    fn compare_with_the_node(
+        &mut self,
+        network: &str,
+        protocol_version: u32,
+        transaction: &Transaction,
+    ) {
+        let refused_here = std::mem::take(&mut self.schema_refusal);
+        let refused_by_the_node = protocol_version <= LAST_CRATE_PROTOCOL_VERSION
+            && transaction
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("JsonSchemaError"));
+        if !refused_by_the_node {
+            return;
+        }
+        let (refused, agreed) = self
+            .refused_by_the_node
+            .entry((network.to_owned(), protocol_version))
+            .or_default();
+        *refused += 1;
+        *agreed += u64::from(refused_here);
+        if !refused_here {
+            self.accepted_though_refused.push(format!(
+                "{network} {} at {protocol_version}: {}",
+                transaction.hash,
+                transaction.error.as_deref().unwrap_or_default()
+            ));
+        }
     }
 
     fn shape(&mut self, network: &str, shape: Shape, held: bool) {
@@ -599,6 +686,7 @@ enum Written {
 
 fn replay(network: &Network, report: &mut Report) {
     let mut contracts = Contracts::default();
+    let mut moderated = documents_moderated(network);
     for transaction in &network.transactions {
         let height = transaction.height();
         let protocol_version = network.protocol_version_at(height);
@@ -700,6 +788,10 @@ fn replay(network: &Network, report: &mut Report) {
                             continue;
                         }
                     }
+                    let replaced_revision = match written {
+                        Written::Replace(revision) => Some(revision),
+                        _ => None,
+                    };
                     let (kind, system) = match written {
                         // The node judges the values without `$createdAt`, with no system
                         // value known, as a client judges a document. It judges them only once
@@ -716,10 +808,6 @@ fn replay(network: &Network, report: &mut Report) {
                             (kind, DocumentSystemValues::default())
                         }
                         Written::Create | Written::Replace(_) => {
-                            let replaced_revision = match written {
-                                Written::Replace(revision) => Some(revision),
-                                _ => None,
-                            };
                             let kind = match (replaced_revision.is_none(), with_rules) {
                                 (true, false) => "document create",
                                 (false, false) => "document replace",
@@ -740,41 +828,203 @@ fn replay(network: &Network, report: &mut Report) {
                             (kind, system)
                         }
                     };
-                    let properties = Value::from(data);
-                    let crate_outcome = {
-                        let _crate = crate_reference::select();
-                        document_outcome(&contract.validate_document_properties(
-                            &type_name,
-                            properties.clone(),
-                            &system,
-                            platform_version,
-                        ))
-                    };
-                    let candidate_outcome =
-                        document_outcome(&contract.validate_document_properties(
-                            &type_name,
-                            properties,
-                            &system,
-                            platform_version,
-                        ));
-                    let compared = report.record(Check {
-                        network: network.name.clone(),
-                        transaction: transaction.hash.clone(),
-                        protocol_version,
-                        kind,
-                        what: format!("{type_name} of {}", base.data_contract_id()),
-                        crate_outcome,
-                        candidate_outcome,
-                    });
-                    if compared && succeeded {
-                        report
-                            .documents_compared
-                            .insert((network.name.clone(), protocol_version));
+                    if let Some(moderated) = moderated.get_mut(&base.id()) {
+                        if succeeded && !matches!(kind, "delete by value") {
+                            *moderated = Some(Moderated {
+                                owner_id,
+                                properties: data.clone(),
+                                revision: replaced_revision.unwrap_or(INITIAL_REVISION),
+                            });
+                        }
+                    }
+                    judge(
+                        network,
+                        transaction,
+                        &mut contracts,
+                        Judged {
+                            contract_id: base.data_contract_id(),
+                            type_name,
+                            kind,
+                            properties: Value::from(data),
+                            system,
+                        },
+                        platform_version,
+                        report,
+                    );
+                }
+            }
+            StateTransition::ContractUserModeration(moderation)
+                if protocol_version <= LAST_CRATE_PROTOCOL_VERSION =>
+            {
+                let ContractUserModerationAction::ChangeDocumentFields {
+                    document_type_name,
+                    document_id,
+                    fields,
+                    ..
+                } = moderation.action()
+                else {
+                    continue;
+                };
+                // The document as the history last wrote it, with the change made as the node
+                // makes it: a `null` removes a field, any other value takes its place
+                let Some(Some(document)) = moderated.get_mut(document_id) else {
+                    report.skip(
+                        &network.name,
+                        "moderator change of a document not in history",
+                    );
+                    continue;
+                };
+                let mut properties = document.properties.clone();
+                for (field, value) in fields {
+                    if value.is_null() {
+                        properties.remove(field);
+                    } else {
+                        properties.insert(field.clone(), value.clone());
                     }
                 }
+                let revision = document.revision + 1;
+                let owner_id = document.owner_id;
+                if succeeded {
+                    document.properties = properties.clone();
+                    document.revision = revision;
+                }
+                judge(
+                    network,
+                    transaction,
+                    &mut contracts,
+                    Judged {
+                        contract_id: moderation.data_contract_id(),
+                        type_name: document_type_name.clone(),
+                        // Only a change that passes its own checks reaches the schema check
+                        kind: if succeeded {
+                            "moderator change"
+                        } else {
+                            "refused change"
+                        },
+                        properties: Value::from(properties),
+                        // The rules a change is held to read state, so none is judged
+                        system: document_system_values(
+                            owner_id,
+                            height,
+                            transaction.block_time_ms(),
+                            Some(revision),
+                            false,
+                        ),
+                    },
+                    platform_version,
+                    report,
+                );
             }
             _ => {}
         }
+        report.compare_with_the_node(&network.name, protocol_version, transaction);
+    }
+}
+
+/// A document a moderator changed later, as the history last wrote it.
+struct Moderated {
+    owner_id: Identifier,
+    properties: BTreeMap<String, Value>,
+    revision: Revision,
+}
+
+/// The documents a moderator's change to a document's fields names, none written yet.
+fn documents_moderated(network: &Network) -> HashMap<Identifier, Option<Moderated>> {
+    network
+        .transactions
+        .iter()
+        .filter(|transaction| transaction.kind == "CONTRACT_USER_MODERATION")
+        .filter_map(|transaction| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(transaction.data.as_ref()?)
+                .ok()?;
+            match StateTransition::deserialize_from_bytes_untrusted(&bytes).ok()? {
+                StateTransition::ContractUserModeration(moderation) => match moderation.action() {
+                    ContractUserModerationAction::ChangeDocumentFields { document_id, .. } => {
+                        Some((*document_id, None))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// A document's properties to hold to its type's schema.
+struct Judged {
+    contract_id: Identifier,
+    type_name: String,
+    kind: &'static str,
+    properties: Value,
+    system: DocumentSystemValues,
+}
+
+/// Holds a document to its type's schema both ways, at the protocol version of its block, and
+/// counts it.
+fn judge(
+    network: &Network,
+    transaction: &Transaction,
+    contracts: &mut Contracts,
+    judged: Judged,
+    platform_version: &PlatformVersion,
+    report: &mut Report,
+) {
+    let Judged {
+        contract_id,
+        type_name,
+        kind,
+        properties,
+        system,
+    } = judged;
+    let protocol_version = platform_version.protocol_version;
+    let succeeded = transaction.status == "SUCCESS";
+    let contract = match contracts.get(contract_id, platform_version) {
+        Ok(contract) => contract,
+        Err(reason) => {
+            report.skip(&network.name, reason);
+            return;
+        }
+    };
+    report.census.document(
+        &network.name,
+        &transaction.hash,
+        contract,
+        &type_name,
+        succeeded,
+        &properties,
+        platform_version,
+    );
+    let crate_outcome = {
+        let _crate = crate_reference::select();
+        document_outcome(&contract.validate_document_properties(
+            &type_name,
+            properties.clone(),
+            &system,
+            platform_version,
+        ))
+    };
+    let candidate_outcome = document_outcome(&contract.validate_document_properties(
+        &type_name,
+        properties,
+        &system,
+        platform_version,
+    ));
+    let what = format!("{type_name} of {contract_id}");
+    report.note_refusal(&network.name, transaction, kind, &what, &crate_outcome);
+    let compared = report.record(Check {
+        network: network.name.clone(),
+        transaction: transaction.hash.clone(),
+        protocol_version,
+        kind,
+        what,
+        crate_outcome,
+        candidate_outcome,
+    });
+    if compared && succeeded {
+        report
+            .documents_compared
+            .insert((network.name.clone(), protocol_version));
     }
 }
 
@@ -866,13 +1116,30 @@ fn registration(
             Shape::UnevaluatedProperties,
             schemas().any(|schema| holds_key(schema, "unevaluatedProperties")),
         );
+        let crate_outcome = registration_outcome(format, true, platform_version);
+        let what = format!("contract {}", format.id());
+        report.note_refusal(
+            &network.name,
+            transaction,
+            "registration",
+            &what,
+            &crate_outcome,
+        );
+        report.census.contract_write(
+            &network.name,
+            &transaction.hash,
+            format,
+            succeeded,
+            &crate_outcome,
+            platform_version,
+        );
         report.record(Check {
             network: network.name.clone(),
             transaction: transaction.hash.clone(),
             protocol_version,
             kind: "registration",
-            what: format!("contract {}", format.id()),
-            crate_outcome: registration_outcome(format, true, platform_version),
+            what,
+            crate_outcome,
             candidate_outcome: registration_outcome(format, false, platform_version),
         });
     }
@@ -932,6 +1199,23 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
     for ((network, reason), count) in &report.skipped {
         eprintln!("skipped on {network}: {count} x {reason}");
     }
+    report.census.print();
+    eprintln!(
+        "\n{} inputs of transitions that succeeded are refused here",
+        report.refused_though_succeeded.len()
+    );
+    for input in report.refused_though_succeeded.iter().take(50) {
+        eprintln!("REFUSED THOUGH SUCCEEDED {input}");
+    }
+    for ((network, version), (refused, agreed)) in &report.refused_by_the_node {
+        eprintln!(
+            "{network} {version}: {refused} transitions its nodes refused for breaking a JSON \
+             Schema, {agreed} of them refused for it here"
+        );
+    }
+    for transaction in report.accepted_though_refused.iter().take(50) {
+        eprintln!("ACCEPTED THOUGH REFUSED {transaction}");
+    }
     for failure in report.failures.iter().take(200) {
         eprintln!("NO VERDICT {failure}");
     }
@@ -958,6 +1242,15 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
     assert!(
         !report.tallies.is_empty(),
         "expected the history to hold an input both ways check"
+    );
+    assert!(
+        report.refused_though_succeeded.is_empty() && report.accepted_though_refused.is_empty(),
+        "the replay did not give {} inputs what their nodes did",
+        report.refused_though_succeeded.len() + report.accepted_though_refused.len()
+    );
+    assert!(
+        report.census.read_both(),
+        "expected the history to hold contracts and documents"
     );
     assert!(
         report.divergences.is_empty(),
