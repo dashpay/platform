@@ -375,6 +375,20 @@ Not all transitions need state validation. `IdentityTopUp`, `IdentityCreditWithd
 `AddressFundsTransfer`, and several others skip it -- their validation is fully covered
 by the earlier stages.
 
+Such a transition is transformed here, and the transform can still refuse it. For an
+`IdentityCreditWithdrawal` that leaves the output script out, the transform reads the
+identity's TRANSFER keys to find where to pay. Through protocol version 15 a withdrawal those
+keys refuse (none, none enabled, or one that names no address) is refused without a fee. From
+protocol version 16 it is refused with a fee and uses its nonce, as is one whose identity
+holds more than 256 TRANSFER keys (`max_transfer_keys_read_for_withdrawal`); `check_tx` and a
+recheck give the same refusal without charging. See
+[Masternode Identities](../architecture/masternode-identities.md). From protocol version 16
+an `IdentityCreditWithdrawal` above the floor of the Core-anchored limit while Platform holds
+too few credits is refused without a fee.
+
+`IdentityCreditTransfer` does have state validation, and that validation refuses without a
+fee: a transfer to a recipient that does not exist is unpaid.
+
 ## ConsensusValidationResult: How Errors Accumulate
 
 Throughout the pipeline, errors are communicated through `ConsensusValidationResult`,
@@ -437,6 +451,14 @@ resources for free. From protocol version 15 an `IdentityUpdate` whose added key
 possession fails is the exception: the identity did not sign that proof, so the update is
 refused unpaid, like a failed signature (see Stage 8).
 
+That is the usual outcome, not the whole rule. Where the line between a paid and an unpaid
+refusal runs for a new check, and which existing refusals sit on the other side of it, is in
+[Paid and unpaid refusals](../contributing/coding-conventions.md#paid-and-unpaid-refusals).
+In short: a refusal decided by the transition and its contract alone, whatever update the
+contract gets, is unpaid, because `check_tx` gives it and no honest proposer holds such a
+transition; a refusal that depends on stored data that can change before the block, the
+contract included, is paid, because an honest proposer can hold it.
+
 ## Rules and Guidelines
 
 **Do:**
@@ -448,6 +470,9 @@ refused unpaid, like a failed signature (see Stage 8).
   such as an added key's on an `IdentityUpdate` from protocol version 15, where key data that
   does not decode fails the proof too although the signer signed it: it is refused unpaid,
   like a failed signature.
+- Decide whether a new refusal is paid from
+  [Paid and unpaid refusals](../contributing/coding-conventions.md#paid-and-unpaid-refusals),
+  not from the nearest example: several existing refusals do not follow the line.
 - Use `ConsensusValidationResult` everywhere -- do not use `Result<(), Error>` for
   validation outcomes, because a validation failure is not a system error.
 
