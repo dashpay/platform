@@ -27,6 +27,7 @@ use std::os::raw::c_char;
 use std::ptr;
 
 mod documents_tokens_contracts;
+mod keys_names_teams;
 
 fn metadata(height: u64) -> ResponseMetadata {
     ResponseMetadata {

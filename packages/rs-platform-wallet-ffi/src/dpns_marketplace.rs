@@ -58,7 +58,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 // ---------------------------------------------------------------------------
 // Flat result structs
@@ -710,6 +712,64 @@ pub unsafe extern "C" fn platform_wallet_dpns_set_name_price(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
+    dpns_set_name_price(
+        wallet_handle,
+        owner_identity_id,
+        name,
+        price_credits,
+        signer_handle,
+        out_state,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_dpns_set_name_price`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_dpns_set_name_price_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    price_credits: u64,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        dpns_set_name_price(
+            wallet_handle,
+            owner_identity_id,
+            name,
+            price_credits,
+            signer_handle,
+            out_state,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_dpns_set_name_price`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn dpns_set_name_price(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    price_credits: u64,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(name);
     check_ptr!(out_state);
     unsafe { *out_state = ptr::null_mut() };
@@ -733,7 +793,7 @@ pub unsafe extern "C" fn platform_wallet_dpns_set_name_price(
             .set_dpns_name_price(&owner_id, &name_str, price_credits, signer)
             .await
     });
-    let state = unwrap_result_or_return!(result);
+    let state = keep(evidence, unwrap_result_or_return!(result));
     unsafe { *out_state = Box::into_raw(Box::new(DpnsMarketplaceNameFFI::from_state(&state))) };
     PlatformWalletFFIResult::ok()
 }
@@ -757,6 +817,60 @@ pub unsafe extern "C" fn platform_wallet_dpns_delist_name(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
+    dpns_delist_name(
+        wallet_handle,
+        owner_identity_id,
+        name,
+        signer_handle,
+        out_state,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_dpns_delist_name`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_dpns_delist_name_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        dpns_delist_name(
+            wallet_handle,
+            owner_identity_id,
+            name,
+            signer_handle,
+            out_state,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_dpns_delist_name`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn dpns_delist_name(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(name);
     check_ptr!(out_state);
     unsafe { *out_state = ptr::null_mut() };
@@ -776,7 +890,7 @@ pub unsafe extern "C" fn platform_wallet_dpns_delist_name(
             .delist_dpns_name(&owner_id, &name_str, signer)
             .await
     });
-    let state = unwrap_result_or_return!(result);
+    let state = keep(evidence, unwrap_result_or_return!(result));
     unsafe { *out_state = Box::into_raw(Box::new(DpnsMarketplaceNameFFI::from_state(&state))) };
     PlatformWalletFFIResult::ok()
 }
@@ -802,6 +916,64 @@ pub unsafe extern "C" fn platform_wallet_dpns_transfer_name(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
+    dpns_transfer_name(
+        wallet_handle,
+        owner_identity_id,
+        name,
+        recipient_id,
+        signer_handle,
+        out_state,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_dpns_transfer_name`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_dpns_transfer_name_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    recipient_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        dpns_transfer_name(
+            wallet_handle,
+            owner_identity_id,
+            name,
+            recipient_id,
+            signer_handle,
+            out_state,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_dpns_transfer_name`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn dpns_transfer_name(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    recipient_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(name);
     check_ptr!(out_state);
     unsafe { *out_state = ptr::null_mut() };
@@ -822,7 +994,7 @@ pub unsafe extern "C" fn platform_wallet_dpns_transfer_name(
             .transfer_dpns_name(&owner_id, &name_str, &recipient, signer)
             .await
     });
-    let state = unwrap_result_or_return!(result);
+    let state = keep(evidence, unwrap_result_or_return!(result));
     unsafe { *out_state = Box::into_raw(Box::new(DpnsMarketplaceNameFFI::from_state(&state))) };
     PlatformWalletFFIResult::ok()
 }
@@ -853,6 +1025,64 @@ pub unsafe extern "C" fn platform_wallet_dpns_purchase_name(
     signer_handle: *mut SignerHandle,
     out_state: *mut *mut DpnsMarketplaceNameFFI,
 ) -> PlatformWalletFFIResult {
+    dpns_purchase_name(
+        wallet_handle,
+        purchaser_identity_id,
+        name,
+        expected_price_credits,
+        signer_handle,
+        out_state,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_dpns_purchase_name`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_dpns_purchase_name_with_wait_result(
+    wallet_handle: Handle,
+    purchaser_identity_id: *const u8,
+    name: *const c_char,
+    expected_price_credits: u64,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        dpns_purchase_name(
+            wallet_handle,
+            purchaser_identity_id,
+            name,
+            expected_price_credits,
+            signer_handle,
+            out_state,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_dpns_purchase_name`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn dpns_purchase_name(
+    wallet_handle: Handle,
+    purchaser_identity_id: *const u8,
+    name: *const c_char,
+    expected_price_credits: u64,
+    signer_handle: *mut SignerHandle,
+    out_state: *mut *mut DpnsMarketplaceNameFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(name);
     check_ptr!(out_state);
     unsafe { *out_state = ptr::null_mut() };
@@ -872,7 +1102,7 @@ pub unsafe extern "C" fn platform_wallet_dpns_purchase_name(
             .purchase_dpns_name(&purchaser_id, &name_str, expected_price_credits, signer)
             .await
     });
-    let state = unwrap_result_or_return!(result);
+    let state = keep(evidence, unwrap_result_or_return!(result));
     unsafe { *out_state = Box::into_raw(Box::new(DpnsMarketplaceNameFFI::from_state(&state))) };
     PlatformWalletFFIResult::ok()
 }
@@ -985,6 +1215,70 @@ pub unsafe extern "C" fn platform_wallet_dpns_give_up_name(
     signer_handle: *mut SignerHandle,
     out_given_up: *mut DpnsNameGivenUpFFI,
 ) -> PlatformWalletFFIResult {
+    dpns_give_up_name(
+        wallet_handle,
+        owner_identity_id,
+        name,
+        expected_document_id,
+        method,
+        signer_handle,
+        out_given_up,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_dpns_give_up_name`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_dpns_give_up_name_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    expected_document_id: *const u8,
+    method: u8,
+    signer_handle: *mut SignerHandle,
+    out_given_up: *mut DpnsNameGivenUpFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        dpns_give_up_name(
+            wallet_handle,
+            owner_identity_id,
+            name,
+            expected_document_id,
+            method,
+            signer_handle,
+            out_given_up,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_dpns_give_up_name`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn dpns_give_up_name(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    name: *const c_char,
+    expected_document_id: *const u8,
+    method: u8,
+    signer_handle: *mut SignerHandle,
+    out_given_up: *mut DpnsNameGivenUpFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_given_up);
     unsafe { *out_given_up = DpnsNameGivenUpFFI::default() };
     check_ptr!(name);
@@ -1015,7 +1309,7 @@ pub unsafe extern "C" fn platform_wallet_dpns_give_up_name(
             .give_up_dpns_name(&owner_id, &name_str, &expected_id, give_up_method, signer)
             .await
     });
-    let given_up = unwrap_result_or_return!(result);
+    let given_up = keep(evidence, unwrap_result_or_return!(result));
     unsafe { *out_given_up = DpnsNameGivenUpFFI::from_given_up(&given_up) };
     PlatformWalletFFIResult::ok()
 }

@@ -17,7 +17,9 @@ use crate::core_wallet_types::{masternode_entry_v2_ffi, MasternodeEntryV2FFI};
 use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::keep;
 use crate::{check_ptr, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 pub(crate) fn invalid_handle() -> PlatformWalletFFIResult {
     PlatformWalletFFIResult::err(
@@ -303,6 +305,70 @@ pub unsafe extern "C" fn platform_wallet_manager_tracked_masternode_withdraw(
     destination: *const c_char,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
+    tracked_masternode_withdraw(
+        manager_handle,
+        pro_tx_hash,
+        amount_credits,
+        role,
+        key_text,
+        destination,
+        out_new_balance,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_manager_tracked_masternode_withdraw`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_tracked_masternode_withdraw_with_wait_result(
+    manager_handle: Handle,
+    pro_tx_hash: *const u8,
+    amount_credits: u64,
+    role: u8,
+    key_text: *const c_char,
+    destination: *const c_char,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        tracked_masternode_withdraw(
+            manager_handle,
+            pro_tx_hash,
+            amount_credits,
+            role,
+            key_text,
+            destination,
+            out_new_balance,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_manager_tracked_masternode_withdraw`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn tracked_masternode_withdraw(
+    manager_handle: Handle,
+    pro_tx_hash: *const u8,
+    amount_credits: u64,
+    role: u8,
+    key_text: *const c_char,
+    destination: *const c_char,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     if !out_new_balance.is_null() {
         *out_new_balance = 0;
     }
@@ -331,7 +397,7 @@ pub unsafe extern "C" fn platform_wallet_manager_tracked_masternode_withdraw(
             )
             .await
     }));
-    *out_new_balance = new_balance;
+    *out_new_balance = keep(evidence, new_balance);
     PlatformWalletFFIResult::ok()
 }
 

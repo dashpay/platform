@@ -17,6 +17,7 @@ use dpp::platform_value::{Bytes32, Value};
 use dpp::version::PlatformVersion;
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 use super::document::DocumentPut;
@@ -44,7 +45,7 @@ impl IdentityWallet {
         document: &Document,
         put: ProposalsPut,
         attempts: &SigningAttempts<'_, S>,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -74,8 +75,6 @@ impl IdentityWallet {
             PlatformWalletError::from,
         )
         .await
-        // The proposal writes do not hand out the evidence of this wait yet.
-        .map(|written| written.value)
     }
 
     pub(super) async fn decision_proposals_contract(&self) -> WalletResult<Arc<DataContract>> {

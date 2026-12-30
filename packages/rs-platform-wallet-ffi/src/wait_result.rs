@@ -43,6 +43,12 @@
 //! - `{"type": "proved_by_later_read", "tag": 1}`: this call sent the transition and its wait
 //!   returned no verified result; proved reads made afterwards showed that it executed.
 //!
+//! A write of several transitions lists them all. A DPNS name registration lists
+//! `dpns_preorder`, then `dpns_domain`, and `dpns_expiring_preorder_delete` before them when a
+//! pending preorder about to expire was deleted first. Its `dpns_preorder` step carries
+//! `earlier_result_adopted` when a pending preorder an earlier registration left was revealed
+//! again.
+//!
 //! A call can succeed and hold no result of a write: an erase that was not submitted
 //! (`platform_wallet_document_erase_and_observe`), or an app transition whose outcome is not
 //! `CONFIRMED` (`platform_wallet_submit_app_transition`). Its value says which, and its

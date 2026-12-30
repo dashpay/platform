@@ -366,13 +366,15 @@ async fn run_flow(
     println!("== registering test name {label:?} on seller ==");
     let full_name = idw
         .register_name_with_external_signer(&seller_id, &label, None, &signer)
-        .await?;
+        .await?
+        .value;
     check("register", full_name.ends_with(".dash"), &full_name);
 
     // 1. List.
     let listed = idw
         .set_dpns_name_price(&seller_id, &label, PRICE_INITIAL, &signer)
-        .await?;
+        .await?
+        .value;
     check(
         "list",
         listed.price == Some(PRICE_INITIAL),
@@ -391,7 +393,8 @@ async fn run_flow(
     // 2. Re-price.
     let repriced = idw
         .set_dpns_name_price(&seller_id, &label, PRICE_FINAL, &signer)
-        .await?;
+        .await?
+        .value;
     check(
         "re-price",
         repriced.price == Some(PRICE_FINAL),
@@ -416,7 +419,8 @@ async fn run_flow(
     idw.refresh_identity(&buyer_id, None).await?;
     let bought = idw
         .purchase_dpns_name(&buyer_id, &label, PRICE_FINAL, &signer)
-        .await?;
+        .await?
+        .value;
     check(
         "purchase-owner",
         bought.owner_id == buyer_id,
@@ -505,7 +509,10 @@ async fn run_flow(
     //    method itself verifies the confirmed document cleared $price.
     idw.set_dpns_name_price(&buyer_id, &label, PRICE_RELIST, &signer)
         .await?;
-    let delisted = idw.delist_dpns_name(&buyer_id, &label, &signer).await?;
+    let delisted = idw
+        .delist_dpns_name(&buyer_id, &label, &signer)
+        .await?
+        .value;
     check(
         "delist-clears-price",
         delisted.price.is_none() && delisted.owner_id == buyer_id,

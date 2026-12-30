@@ -5,8 +5,9 @@ use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::moderation_charters::ModerationTeam;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::contract_user_moderation::{
-    ModerateContractUser, ModeratedUserStatus,
+    ModerateContractUserWithWaitResult, ModeratedUserStatus,
 };
 use dash_sdk::platform::{DocumentQuery, Fetch};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -29,6 +30,7 @@ use dpp::state_transition::contract_user_moderation_transition::ContractUserMode
 use std::sync::Arc;
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 use super::contract_fee_claim::moderators_team;
 use super::signing_key::SigningAttempts;
@@ -233,6 +235,14 @@ pub struct ContractDocumentRestore {
     pub kept_values: BTreeMap<String, Value>,
 }
 
+/// What a moderation's wait returned, beside what that wait established. Every write here
+/// (a moderation of a user, a deletion, a restore, a change of fields, a proposal or an
+/// approval of a team's action) is one contract user moderation transition, so they share one
+/// step.
+fn moderated<T>(waited: TypedWaitResult<T>) -> Written<T> {
+    Written::waited(WriteStep::ContractUserModeration, waited)
+}
+
 impl IdentityWallet {
     /// Which of this wallet's signing identities may moderate `contract_id`, and what each
     /// may do.
@@ -278,6 +288,9 @@ impl IdentityWallet {
     ///   status the moderation does not fit (already banned, not suspended, the most warnings
     ///   reached, a suspension end not in the future), a seated team's reason its proposal
     ///   does not list.
+    ///
+    /// What the wait for the moderation established comes back beside the result
+    /// ([`WriteStep::ContractUserModeration`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn moderate_contract_user_with_signer<S>(
         &self,
@@ -288,7 +301,7 @@ impl IdentityWallet {
         suspend_until: Option<TimestampMillis>,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> WalletResult<ModeratedUserStatus>
+    ) -> WalletResult<Written<ModeratedUserStatus>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -300,7 +313,7 @@ impl IdentityWallet {
             attempts,
             |moderator, key| async move {
                 Ok(moderator
-                    .moderate_contract_user(
+                    .moderate_contract_user_with_wait_result(
                         &self.core.sdk,
                         *contract_id,
                         action.clone(),
@@ -312,6 +325,7 @@ impl IdentityWallet {
             },
         )
         .await
+        .map(moderated)
     }
 
     /// Delete document `document_id` of `document_type_name` on `contract_id` as a moderator,
@@ -340,6 +354,9 @@ impl IdentityWallet {
     ///   their consensus error: a type moderators may not delete from, a signer that does not
     ///   moderate the contract, a protected owner, a document gone since the read, one past
     ///   the type's window (`DocumentModerationWindowElapsedError`).
+    ///
+    /// What the wait for the moderation established comes back beside the result
+    /// ([`WriteStep::ContractUserModeration`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn delete_contract_document_with_signer<S>(
         &self,
@@ -349,7 +366,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> WalletResult<ContractDocumentDeletion>
+    ) -> WalletResult<Written<ContractDocumentDeletion>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -376,13 +393,13 @@ impl IdentityWallet {
 
         let attempts = SigningAttempts::new(signer);
         let (attempts, reason) = (&attempts, &reason);
-        let removal = self
+        let waited = self
             .sign_with_a_moderation_key(
                 moderator_identity_id,
                 attempts,
                 |moderator_ref, key| async move {
                     Ok(moderator_ref
-                        .delete_contract_document(
+                        .delete_contract_document_with_wait_result(
                             &self.core.sdk,
                             *contract_id,
                             document_type_name.to_string(),
@@ -396,6 +413,7 @@ impl IdentityWallet {
                 },
             )
             .await?;
+        let (removal, wait) = split_typed_wait(waited);
         let removal = match removal {
             Some(removal) => {
                 let kept_values = removal
@@ -405,10 +423,13 @@ impl IdentityWallet {
             }
             None => None,
         };
-        Ok(ContractDocumentDeletion {
-            document_id: *document_id,
-            removal,
-            document_bytes,
+        Ok(Written {
+            value: ContractDocumentDeletion {
+                document_id: *document_id,
+                removal,
+                document_bytes,
+            },
+            evidence: WriteEvidence::waited(WriteStep::ContractUserModeration, wait),
         })
     }
 
@@ -431,6 +452,9 @@ impl IdentityWallet {
     ///   their consensus error: no removal record, one already restored, a restore past the
     ///   week, a document that is not the one deleted, a deletion the seated team approved
     ///   together (`SettledDeletionNotRestorableError`), a unique value taken meanwhile.
+    ///
+    /// What the wait for the moderation established comes back beside the result
+    /// ([`WriteStep::ContractUserModeration`]).
     pub async fn restore_contract_document_with_signer<S>(
         &self,
         moderator_identity_id: &Identifier,
@@ -438,7 +462,7 @@ impl IdentityWallet {
         document_type_name: &str,
         document_bytes: &[u8],
         signer: &S,
-    ) -> WalletResult<ContractDocumentRestore>
+    ) -> WalletResult<Written<ContractDocumentRestore>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -454,13 +478,13 @@ impl IdentityWallet {
         let document_id = document.id();
         let attempts = SigningAttempts::new(signer);
         let (attempts, contract_ref, document_ref) = (&attempts, &contract, &document);
-        let removal = self
+        let waited = self
             .sign_with_a_moderation_key(
                 moderator_identity_id,
                 attempts,
                 |moderator_ref, key| async move {
                     Ok(moderator_ref
-                        .restore_contract_document(
+                        .restore_contract_document_with_wait_result(
                             &self.core.sdk,
                             contract_ref,
                             document_type_name.to_string(),
@@ -473,13 +497,17 @@ impl IdentityWallet {
                 },
             )
             .await?;
+        let (removal, wait) = split_typed_wait(waited);
         let kept_values = removal
             .kept_values_with_default_budget(document_type)
             .map_err(dash_sdk::Error::from)?;
-        Ok(ContractDocumentRestore {
-            document_id,
-            removal,
-            kept_values,
+        Ok(Written {
+            value: ContractDocumentRestore {
+                document_id,
+                removal,
+                kept_values,
+            },
+            evidence: WriteEvidence::waited(WriteStep::ContractUserModeration, wait),
         })
     }
 
@@ -501,6 +529,9 @@ impl IdentityWallet {
     ///   their consensus error: a field the type does not keep for its moderators, a signer
     ///   that does not moderate the contract, a seated team without `changeDocumentFields`, a
     ///   change that leaves the document outside its schema.
+    ///
+    /// What the wait for the moderation established comes back beside the result
+    /// ([`WriteStep::ContractUserModeration`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn change_contract_document_fields_with_signer<S>(
         &self,
@@ -511,7 +542,7 @@ impl IdentityWallet {
         fields_json: &str,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -534,7 +565,7 @@ impl IdentityWallet {
             attempts,
             |moderator, key| async move {
                 Ok(moderator
-                    .change_contract_document_fields(
+                    .change_contract_document_fields_with_wait_result(
                         &self.core.sdk,
                         *contract_id,
                         document_type_name.to_string(),
@@ -549,6 +580,7 @@ impl IdentityWallet {
             },
         )
         .await
+        .map(moderated)
     }
 
     /// Propose, as a member of the seated team of `contract_id`, the deletion of settled
@@ -564,6 +596,9 @@ impl IdentityWallet {
     ///   their consensus error: a type without `deleteSettled`, no seated team, a signer not on
     ///   it, a reason the team's proposal does not list, a document not settled yet, one
     ///   created before a member the leader added (`ContractTeamMemberAddedAfterDocumentError`).
+    ///
+    /// What the wait for the moderation established comes back beside the result
+    /// ([`WriteStep::ContractUserModeration`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn propose_settled_contract_document_deletion_with_signer<S>(
         &self,
@@ -573,7 +608,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> WalletResult<(Identifier, GroupActionStatus)>
+    ) -> WalletResult<Written<(Identifier, GroupActionStatus)>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -584,7 +619,7 @@ impl IdentityWallet {
             attempts,
             |moderator, key| async move {
                 Ok(moderator
-                    .delete_settled_contract_document(
+                    .delete_settled_contract_document_with_wait_result(
                         &self.core.sdk,
                         *contract_id,
                         document_type_name.to_string(),
@@ -598,6 +633,7 @@ impl IdentityWallet {
             },
         )
         .await
+        .map(moderated)
     }
 
     /// Approve, as a member of the seated team of `contract_id`, team action `action_id`
@@ -611,13 +647,16 @@ impl IdentityWallet {
     /// * [`PlatformWalletError::Sdk`] for SDK and Platform failures, Platform's refusals with
     ///   their consensus error: no such action, one this member already approved, one already
     ///   closed, a document changed since the proposal, a member added after the document.
+    ///
+    /// What the wait for the moderation established comes back beside the result
+    /// ([`WriteStep::ContractUserModeration`]).
     pub async fn approve_contract_team_action_with_signer<S>(
         &self,
         moderator_identity_id: &Identifier,
         contract_id: &Identifier,
         action_id: &Identifier,
         signer: &S,
-    ) -> WalletResult<GroupActionStatus>
+    ) -> WalletResult<Written<GroupActionStatus>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -628,7 +667,7 @@ impl IdentityWallet {
             attempts,
             |moderator, key| async move {
                 Ok(moderator
-                    .approve_contract_team_action(
+                    .approve_contract_team_action_with_wait_result(
                         &self.core.sdk,
                         *contract_id,
                         *action_id,
@@ -640,6 +679,7 @@ impl IdentityWallet {
             },
         )
         .await
+        .map(moderated)
     }
 
     async fn fetch_moderated_contract(

@@ -12,9 +12,11 @@ pub use give_up::DpnsNameGiveUpOptions;
 pub use queries::DpnsUsername;
 
 use crate::platform::documents::document_query::DocumentQuery;
-use crate::platform::documents::transitions::DocumentDeleteTransitionBuilder;
+use crate::platform::documents::transitions::{
+    DocumentDeleteResult, DocumentDeleteTransitionBuilder,
+};
 use crate::platform::transition::broadcast::TypedWaitResult;
-use crate::platform::transition::put_document::{PutDocument, PutDocumentWithWaitResult};
+use crate::platform::transition::put_document::PutDocumentWithWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::{DataContract, Document, Fetch, FetchMany};
 use crate::{Error, Sdk};
@@ -243,6 +245,30 @@ pub struct RegisterDpnsNameResult {
     pub domain_document: Document,
     /// The full domain name (e.g., "alice.dash")
     pub full_domain_name: String,
+}
+
+/// What the waits of a DPNS registration established: one per state transition it sent, in the
+/// order they were sent ([`Sdk::submit_dpns_name_registration_with_every_wait_result`]).
+#[derive(Debug)]
+pub struct DpnsRegistrationWaits {
+    /// The delete of a pending preorder that was about to expire, sent before the new
+    /// preorder. `None` when there was none to delete.
+    pub expiring_preorder_delete: Option<TypedWaitResult<DocumentDeleteResult>>,
+    /// The preorder.
+    pub preorder: DpnsPreorderWait,
+    /// The domain, the registration's last write: its result with what its wait established.
+    pub domain: TypedWaitResult<RegisterDpnsNameResult>,
+}
+
+/// What a DPNS registration knows of the wait for its preorder.
+#[derive(Debug)]
+pub enum DpnsPreorderWait {
+    /// A new preorder was submitted, and its wait established this. The document is
+    /// [`RegisterDpnsNameResult::preorder_document`].
+    Submitted(TypedWaitResult<()>),
+    /// A pending preorder an earlier registration left was revealed again. It was found with
+    /// a proved read: nothing was sent for it and nothing was waited for.
+    Revealed,
 }
 
 /// The documents a DPNS registration submits, built against one DPNS contract.
@@ -703,6 +729,32 @@ impl Sdk {
         preorder_callback: Option<PreorderCallback>,
         contest_fund: Option<Credits>,
     ) -> Result<TypedWaitResult<RegisterDpnsNameResult>, Error> {
+        self.submit_dpns_name_registration_with_every_wait_result(
+            registration,
+            identity_public_key,
+            signer,
+            preorder_callback,
+            contest_fund,
+        )
+        .await
+        .map(|waits| waits.domain)
+    }
+
+    /// [`Sdk::submit_dpns_name_registration`] that returns what the wait for each state
+    /// transition of the registration established, in the order they were sent
+    /// ([`DpnsRegistrationWaits`]): the delete of an expiring pending preorder when there was
+    /// one, the preorder unless a pending one was revealed again, and the domain. Every other
+    /// form of the registration shares it and keeps the domain's.
+    pub async fn submit_dpns_name_registration_with_every_wait_result<
+        S: Signer<IdentityPublicKey>,
+    >(
+        &self,
+        registration: DpnsNameRegistration,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        preorder_callback: Option<PreorderCallback>,
+        contest_fund: Option<Credits>,
+    ) -> Result<DpnsRegistrationWaits, Error> {
         let DpnsNameRegistration {
             identity_id,
             documents:
@@ -725,33 +777,36 @@ impl Sdk {
         let pending_preorder = self
             .pending_dpns_preorder(&dpns_contract, identity_id, &preorder_document)
             .await?;
-        let platform_preorder_document = if let Some(PendingDpnsPreorder::Revealable(
+        let mut expiring_preorder_delete = None;
+        let (platform_preorder_document, preorder) = if let Some(PendingDpnsPreorder::Revealable(
             pending_preorder,
         )) = pending_preorder
         {
             debug!(%identity_id, document_id = %pending_preorder.id(), stage = "preorder", "DPNS registration: revealing a pending preorder");
-            pending_preorder
+            (pending_preorder, DpnsPreorderWait::Revealed)
         } else {
             if let Some(PendingDpnsPreorder::Expiring(expiring)) = pending_preorder {
                 debug!(%identity_id, document_id = %expiring.id(), stage = "preorder", "DPNS registration: deleting an expiring preorder");
-                self.document_delete(
-                    DocumentDeleteTransitionBuilder::from_document(
-                        Arc::new(dpns_contract),
-                        "preorder".to_string(),
-                        &expiring,
-                    ),
-                    &identity_public_key,
-                    signer,
-                )
-                .await
-                .inspect_err(|error| {
-                    warn!(%identity_id, stage = "preorder", %error, "DPNS registration: deleting the expiring preorder failed");
-                })?;
+                let deleted = self
+                    .document_delete_with_wait_result(
+                        DocumentDeleteTransitionBuilder::from_document(
+                            Arc::new(dpns_contract),
+                            "preorder".to_string(),
+                            &expiring,
+                        ),
+                        &identity_public_key,
+                        signer,
+                    )
+                    .await
+                    .inspect_err(|error| {
+                        warn!(%identity_id, stage = "preorder", %error, "DPNS registration: deleting the expiring preorder failed");
+                    })?;
+                expiring_preorder_delete = Some(deleted);
             }
             // Submit preorder document first
             debug!(%identity_id, stage = "preorder", "DPNS registration: submitting document");
-            let platform_preorder_document = preorder_document
-                .put_to_platform_and_wait_for_response(
+            let waited_preorder = preorder_document
+                .put_to_platform_and_wait_for_response_with_wait_result(
                     self,
                     preorder_document_type,
                     None, // entropy: generated together with the id once the nonce is known
@@ -764,8 +819,12 @@ impl Sdk {
                 .inspect_err(|error| {
                     warn!(%identity_id, stage = "preorder", %error, "DPNS registration: document failed");
                 })?;
-            debug!(%identity_id, document_id = %platform_preorder_document.id(), stage = "preorder", "DPNS registration: document confirmed");
-            platform_preorder_document
+            debug!(%identity_id, document_id = %waited_preorder.value.id(), stage = "preorder", "DPNS registration: document confirmed");
+            let platform_preorder_document = waited_preorder.value.clone();
+            (
+                platform_preorder_document,
+                DpnsPreorderWait::Submitted(waited_preorder.map(|_| ())),
+            )
         };
 
         // Call the preorder callback if provided
@@ -798,13 +857,15 @@ impl Sdk {
             })?;
         debug!(%identity_id, document_id = %waited_domain.value.id(), stage = "domain", "DPNS registration: document confirmed");
 
-        Ok(
-            waited_domain.map(|platform_domain_document| RegisterDpnsNameResult {
+        Ok(DpnsRegistrationWaits {
+            expiring_preorder_delete,
+            preorder,
+            domain: waited_domain.map(|platform_domain_document| RegisterDpnsNameResult {
                 preorder_document: platform_preorder_document,
                 domain_document: platform_domain_document,
                 full_domain_name: format!("{}.dash", normalized_label),
             }),
-        )
+        })
     }
 
     /// The preorder `owner_id` already holds of the name `preorder_document` commits to,

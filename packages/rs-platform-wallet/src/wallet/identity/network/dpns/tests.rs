@@ -331,3 +331,153 @@ async fn should_reveal_a_pending_preorder_with_the_next_key_the_signer_holds() {
     assert!(!sent.contains(&listed(b"preorder")), "{sent}");
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
 }
+
+/// A registration's result as the SDK hands it back, with `full_wait` for the domain.
+fn registration_waits(
+    expiring_preorder_delete: bool,
+    preorder: DpnsPreorderWait,
+) -> DpnsRegistrationWaits {
+    use crate::write_evidence::test_waits::{full_wait, metadata, waited_at};
+    use dash_sdk::platform::documents::transitions::DocumentDeleteResult;
+    use dpp::document::{Document, DocumentV0};
+
+    DpnsRegistrationWaits {
+        expiring_preorder_delete: expiring_preorder_delete.then(|| {
+            waited_at(metadata(40)).map(|()| DocumentDeleteResult::Deleted(Identifier::default()))
+        }),
+        preorder,
+        domain: full_wait(RegisterDpnsNameResult {
+            preorder_document: Document::V0(DocumentV0::default()),
+            domain_document: Document::V0(DocumentV0::default()),
+            full_domain_name: "alice.dash".to_string(),
+        }),
+    }
+}
+
+/// A registration is two state transitions, the preorder and the domain, and each wait's
+/// evidence reaches the caller under its own step, in the order they were sent.
+#[test]
+fn should_return_the_evidence_of_the_preorders_wait_and_of_the_domains_in_that_order() {
+    use crate::write_evidence::test_waits::{full_wait, metadata, waited_at};
+
+    let written = dpns_registration_written(registration_waits(
+        false,
+        DpnsPreorderWait::Submitted(waited_at(metadata(41))),
+    ));
+
+    assert_eq!(written.value.full_domain_name, "alice.dash");
+    assert_eq!(
+        written.evidence.steps(),
+        [
+            StepEvidence {
+                step: WriteStep::DpnsPreorder,
+                wait: StepWait::Waited(waited_at(metadata(41))),
+            },
+            StepEvidence {
+                step: WriteStep::DpnsDomain,
+                wait: StepWait::Waited(full_wait(())),
+            },
+        ]
+    );
+}
+
+/// A pending preorder an earlier registration left is revealed again: this call sent no
+/// preorder and waited for none, and says so instead of handing out a wait it did not make.
+#[test]
+fn should_say_a_revealed_preorder_was_adopted_from_an_earlier_registration() {
+    use crate::write_evidence::test_waits::full_wait;
+
+    let written = dpns_registration_written(registration_waits(false, DpnsPreorderWait::Revealed));
+
+    assert_eq!(
+        written.evidence.steps(),
+        [
+            StepEvidence {
+                step: WriteStep::DpnsPreorder,
+                wait: StepWait::Absent(AbsentWait::EarlierResultAdopted),
+            },
+            StepEvidence {
+                step: WriteStep::DpnsDomain,
+                wait: StepWait::Waited(full_wait(())),
+            },
+        ]
+    );
+}
+
+/// A pending preorder about to expire is deleted before the name is preordered anew: a third
+/// transition, sent first, whose wait is the first step.
+#[test]
+fn should_put_the_delete_of_an_expiring_preorder_before_the_preorder_and_the_domain() {
+    use crate::write_evidence::test_waits::{full_wait, metadata, waited_at};
+
+    let written = dpns_registration_written(registration_waits(
+        true,
+        DpnsPreorderWait::Submitted(waited_at(metadata(41))),
+    ));
+
+    assert_eq!(
+        written.evidence.steps(),
+        [
+            StepEvidence {
+                step: WriteStep::DpnsExpiringPreorderDelete,
+                wait: StepWait::Waited(waited_at(metadata(40))),
+            },
+            StepEvidence {
+                step: WriteStep::DpnsPreorder,
+                wait: StepWait::Waited(waited_at(metadata(41))),
+            },
+            StepEvidence {
+                step: WriteStep::DpnsDomain,
+                wait: StepWait::Waited(full_wait(())),
+            },
+        ]
+    );
+}
+
+/// The settle step keeps the balance the domain's wait proved and records the name, and
+/// returns the name with the evidence of both waits.
+#[tokio::test]
+async fn should_store_the_domains_proved_balance_and_record_the_registered_name() {
+    use crate::test_support::signing::wallet_with_signing_keys_on;
+    use crate::write_evidence::test_waits::{metadata, waited_at};
+
+    let owner = Identifier::default();
+    let wallet = wallet_with_signing_keys_on(
+        registration_sdk(false).await,
+        Arc::new(NoPlatformPersistence),
+    )
+    .await;
+    let identity = wallet.identity();
+    let registration = identity
+        .core
+        .sdk
+        .prepare_dpns_name_registration("abc2025", owner)
+        .await
+        .unwrap();
+
+    let written = identity
+        .settle_dpns_registration(
+            &owner,
+            "abc2025",
+            &registration,
+            registration_waits(false, DpnsPreorderWait::Submitted(waited_at(metadata(41)))),
+        )
+        .await;
+
+    assert_eq!(written.value, "alice.dash");
+    assert_eq!(written.evidence.steps().len(), 2);
+    // `full_wait`, the domain's, proves the owner 1,000 credits.
+    assert_eq!(wallet.managed_balance(&owner).await, 1_000);
+    let wm = identity.core.wallet_manager.read().await;
+    let names: Vec<String> = wm
+        .get_wallet_info(&identity.core.wallet_id)
+        .unwrap()
+        .identity_manager
+        .identity(&owner)
+        .unwrap()
+        .dpns_names
+        .iter()
+        .map(|name| name.label.clone())
+        .collect();
+    assert_eq!(names, ["abc2025"]);
+}

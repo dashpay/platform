@@ -68,7 +68,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 fn base58(id: &Identifier) -> String {
     id.to_string(Encoding::Base58)
@@ -248,9 +250,56 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_transfer(
                 shares,
                 signer_handle,
                 out_json,
+                &mut WaitEvidence::discard(),
             )
         },
     )
+}
+
+/// [`platform_wallet_contract_fee_share_transfer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_fee_share_transfer_with_wait_result(
+    wallet_handle: Handle,
+    sender_identity_id: *const u8,
+    contract_id: *const u8,
+    recipient_identity_id: *const u8,
+    shares: u32,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // `block_on_worker` re-raises a worker's panic here, inside the
+        // `extern "C"` frame, where it would abort the host.
+        catch_panic_to_code(
+            "platform_wallet_contract_fee_share_transfer",
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+            // The write may be broadcast before the panic: maybe sent, never retried.
+            Some(panicked_payment_class()),
+            WRITE_PANIC_GUIDANCE,
+            || unsafe {
+                fee_share_transfer_inner(
+                    wallet_handle,
+                    sender_identity_id,
+                    contract_id,
+                    recipient_identity_id,
+                    shares,
+                    signer_handle,
+                    out_json,
+                    evidence,
+                )
+            },
+        )
+    })
 }
 
 /// The body of [`platform_wallet_contract_fee_share_transfer`], run inside
@@ -258,6 +307,7 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_transfer(
 ///
 /// # Safety
 /// As [`platform_wallet_contract_fee_share_transfer`].
+#[allow(clippy::too_many_arguments)]
 unsafe fn fee_share_transfer_inner(
     wallet_handle: Handle,
     sender_identity_id: *const u8,
@@ -266,6 +316,7 @@ unsafe fn fee_share_transfer_inner(
     shares: u32,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can return,
     // so every error leaves it null.
@@ -295,9 +346,9 @@ unsafe fn fee_share_transfer_inner(
                 signer,
             )
             .await?;
-        Ok::<_, PlatformWalletError>(fee_share_transfer_json(&state))
+        Ok::<_, PlatformWalletError>(state.map(|state| fee_share_transfer_json(&state)))
     });
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
@@ -358,9 +409,58 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_offer(
                 },
                 signer_handle,
                 out_json,
+                &mut WaitEvidence::discard(),
             )
         },
     )
+}
+
+/// [`platform_wallet_contract_fee_share_offer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_fee_share_offer_with_wait_result(
+    wallet_handle: Handle,
+    seller_identity_id: *const u8,
+    contract_id: *const u8,
+    shares: u32,
+    price_per_share: u64,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // `block_on_worker` re-raises a worker's panic here, inside the
+        // `extern "C"` frame, where it would abort the host.
+        catch_panic_to_code(
+            "platform_wallet_contract_fee_share_offer",
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+            // The write may be broadcast before the panic: maybe sent, never retried.
+            Some(panicked_payment_class()),
+            WRITE_PANIC_GUIDANCE,
+            || unsafe {
+                fee_share_offer_inner(
+                    wallet_handle,
+                    seller_identity_id,
+                    contract_id,
+                    OfferAction::Set {
+                        shares,
+                        price_per_share,
+                    },
+                    signer_handle,
+                    out_json,
+                    evidence,
+                )
+            },
+        )
+    })
 }
 
 /// Withdraw the offer `seller_identity_id` has of the fee shares of
@@ -406,9 +506,52 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_withdraw_offer(
                 OfferAction::Withdraw,
                 signer_handle,
                 out_json,
+                &mut WaitEvidence::discard(),
             )
         },
     )
+}
+
+/// [`platform_wallet_contract_fee_share_withdraw_offer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_contract_fee_share_withdraw_offer_with_wait_result(
+    wallet_handle: Handle,
+    seller_identity_id: *const u8,
+    contract_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // `block_on_worker` re-raises a worker's panic here, inside the
+        // `extern "C"` frame, where it would abort the host.
+        catch_panic_to_code(
+            "platform_wallet_contract_fee_share_withdraw_offer",
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+            // The write may be broadcast before the panic: maybe sent, never retried.
+            Some(panicked_payment_class()),
+            WRITE_PANIC_GUIDANCE,
+            || unsafe {
+                fee_share_offer_inner(
+                    wallet_handle,
+                    seller_identity_id,
+                    contract_id,
+                    OfferAction::Withdraw,
+                    signer_handle,
+                    out_json,
+                    evidence,
+                )
+            },
+        )
+    })
 }
 
 /// The body of [`platform_wallet_contract_fee_share_offer`]
@@ -427,6 +570,7 @@ unsafe fn fee_share_offer_inner(
     action: OfferAction,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_json);
     *out_json = ptr::null_mut();
@@ -467,9 +611,9 @@ unsafe fn fee_share_offer_inner(
                     .await?
             }
         };
-        Ok::<_, PlatformWalletError>(fee_share_offer_json(&state))
+        Ok::<_, PlatformWalletError>(state.map(|state| fee_share_offer_json(&state)))
     });
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
@@ -543,9 +687,58 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_purchase(
                 total_agreed_price,
                 signer_handle,
                 out_json,
+                &mut WaitEvidence::discard(),
             )
         },
     )
+}
+
+/// [`platform_wallet_contract_fee_share_purchase`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_contract_fee_share_purchase_with_wait_result(
+    wallet_handle: Handle,
+    buyer_identity_id: *const u8,
+    contract_id: *const u8,
+    seller_identity_id: *const u8,
+    shares: u32,
+    total_agreed_price: u64,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // `block_on_worker` re-raises a worker's panic here, inside the
+        // `extern "C"` frame, where it would abort the host.
+        catch_panic_to_code(
+            "platform_wallet_contract_fee_share_purchase",
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+            // The purchase may be broadcast before the panic: maybe sent, never retried.
+            Some(panicked_payment_class()),
+            PURCHASE_PANIC_GUIDANCE,
+            || unsafe {
+                fee_share_purchase_inner(
+                    wallet_handle,
+                    buyer_identity_id,
+                    contract_id,
+                    seller_identity_id,
+                    shares,
+                    total_agreed_price,
+                    signer_handle,
+                    out_json,
+                    evidence,
+                )
+            },
+        )
+    })
 }
 
 /// The body of [`platform_wallet_contract_fee_share_purchase`], run inside
@@ -563,6 +756,7 @@ unsafe fn fee_share_purchase_inner(
     total_agreed_price: u64,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_json);
     *out_json = ptr::null_mut();
@@ -591,9 +785,9 @@ unsafe fn fee_share_purchase_inner(
                 signer,
             )
             .await?;
-        Ok::<_, PlatformWalletError>(fee_share_purchase_json(&state))
+        Ok::<_, PlatformWalletError>(state.map(|state| fee_share_purchase_json(&state)))
     });
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
