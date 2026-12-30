@@ -592,6 +592,7 @@ internal object IdentityNative {
         label: String,
         maxContestFund: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**

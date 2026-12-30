@@ -2,6 +2,7 @@
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::ptr;
 
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
@@ -11,9 +12,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Freeze the entire balance of `frozen_identity_id` for the token at
 /// `token_position` on `token_contract_id`.
@@ -33,20 +34,27 @@ pub unsafe extern "C" fn platform_wallet_token_freeze(
     _signing_key_id: u32,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
-    token_freeze(
-        wallet_handle,
-        identity_id,
-        token_contract_id,
-        token_position,
-        frozen_identity_id,
-        public_note,
-        group_info_kind,
-        group_info_position,
-        group_info_action_id,
-        group_info_action_is_proposer,
-        _signing_key_id,
-        signer_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_token_freeze",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            token_freeze(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                frozen_identity_id,
+                public_note,
+                group_info_kind,
+                group_info_position,
+                group_info_action_id,
+                group_info_action_is_proposer,
+                _signing_key_id,
+                signer_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -76,23 +84,28 @@ pub unsafe extern "C" fn platform_wallet_token_freeze_with_wait_result(
     signer_handle: *mut SignerHandle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        token_freeze(
-            wallet_handle,
-            identity_id,
-            token_contract_id,
-            token_position,
-            frozen_identity_id,
-            public_note,
-            group_info_kind,
-            group_info_position,
-            group_info_action_id,
-            group_info_action_is_proposer,
-            _signing_key_id,
-            signer_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_token_freeze",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            token_freeze(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                frozen_identity_id,
+                public_note,
+                group_info_kind,
+                group_info_position,
+                group_info_action_id,
+                group_info_action_is_proposer,
+                _signing_key_id,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

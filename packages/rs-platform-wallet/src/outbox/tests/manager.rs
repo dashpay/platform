@@ -77,6 +77,20 @@ async fn should_refuse_the_removal_with_nothing_torn_down_when_the_purge_fails()
     assert_eq!(store.get(id).expect("get"), None);
 }
 
+/// The list serves only to forget what was noted of the operations, so one
+/// that fails does not keep the wallet.
+#[tokio::test]
+async fn should_remove_a_wallet_whose_operations_cannot_be_listed() {
+    let (manager, wallet_id, store) = manager_over_a_store().await;
+    let id = dispatched(&*store, wallet_id, probe(Attribution::Unknown));
+    store.fail("open_operations");
+
+    manager.remove_wallet(&wallet_id).await.expect("remove");
+
+    assert_eq!(store.get(id).expect("get"), None);
+    assert!(manager.get_wallet(&wallet_id).await.is_none());
+}
+
 #[tokio::test]
 async fn should_build_with_an_in_memory_store_by_default() {
     let (manager, wallet_id) =

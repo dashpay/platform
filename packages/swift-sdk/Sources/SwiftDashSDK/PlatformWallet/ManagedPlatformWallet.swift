@@ -3618,13 +3618,54 @@ extension ManagedPlatformWallet {
         signer: KeychainSigner,
         maxContestFund: UInt64? = nil
     ) async throws -> String {
+        try await registerDpnsName(
+            identityId: identityId, name: name, signer: signer, maxContestFund: maxContestFund,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``registerDpnsName(identityId:name:signer:maxContestFund:)`` with the
+    /// evidence of its waits (``WalletWriteEvidence``) beside the full
+    /// domain name. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// A registration sends up to three transitions, and its evidence lists
+    /// them in the order they were sent:
+    /// ``WalletWriteStep/dpnsExpiringPreorderDelete``, only when a pending
+    /// preorder about to expire was deleted first;
+    /// ``WalletWriteStep/dpnsPreorder``; and ``WalletWriteStep/dpnsDomain``.
+    /// The preorder step is ``WalletWriteAbsentWait/earlierResultAdopted``
+    /// when a pending preorder an earlier registration left was revealed
+    /// again: this call sent no preorder and waited for none. Every other
+    /// step holds what its wait established, and no step gives another
+    /// absent reason. Read a step with
+    /// ``WalletWriteEvidence/waitEvidence(for:)`` or by its name, not by its
+    /// position.
+    public func registerDpnsNameWithWaitResult(
+        identityId: Identifier,
+        name: String,
+        signer: KeychainSigner,
+        maxContestFund: UInt64? = nil
+    ) async throws -> WalletWriteResult<String> {
+        let (value, evidence) = try await registerDpnsName(
+            identityId: identityId, name: name, signer: signer, maxContestFund: maxContestFund,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func registerDpnsName<Evidence>(
+        identityId: Identifier,
+        name: String,
+        signer: KeychainSigner,
+        maxContestFund: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: String, evidence: Evidence) {
         let handle = self.handle
         // Take the raw signer handle outside the Task. `KeychainSigner`
-        // uses `passUnretained` for its FFI ctx, so the pointer is
-        // only safe while the Swift `signer` object is alive. The
-        // explicit `_ = signer` inside the Task keeps it alive for
-        // the duration of the detached work — see the "Lifetime
-        // contract" note on `KeychainSigner`.
+        // uses `passUnretained` for its FFI ctx, so the pointer is only
+        // safe while the Swift `signer` object is alive: the task pins it
+        // with `withExtendedLifetime` across the call (see the "Lifetime
+        // contract" note on `KeychainSigner`).
         let signerHandle = signer.handle
         // Capture the 32-byte payload by value into a Sendable
         // `[UInt8]` so the detached Task can hand a fresh pointer
@@ -3634,30 +3675,38 @@ extension ManagedPlatformWallet {
         }
         // `0` asks the Rust side for the current fund to join.
         let contestFund = maxContestFund ?? 0
-        return try await Task.detached(priority: .userInitiated) { () -> String in
-            _ = signer
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: String, evidence: Evidence) in
             var outPtr: UnsafeMutablePointer<CChar>? = nil
-            let result = idBytes.withUnsafeBufferPointer { idBp in
-                name.withCString { namePtr in
-                    platform_wallet_register_dpns_name_with_signer(
-                        handle,
-                        idBp.baseAddress!,
-                        namePtr,
-                        contestFund,
-                        signerHandle,
-                        &outPtr
+            defer { if let p = outPtr { platform_wallet_string_free(p) } }
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    idBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        name.withCString { namePtr in
+                            platform_wallet_register_dpns_name_with_signer_with_wait_result(
+                                handle,
+                                idBp.baseAddress!,
+                                namePtr,
+                                contestFund,
+                                signerHandle,
+                                &outPtr,
+                                waitResultOut
+                            )
+                        }
+                    }
+                }
+            }, value: {
+                guard let p = outPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "register_dpns_name_with_signer returned a null full-domain-name pointer",
+                        payment: .handbackFailure
                     )
                 }
-            }
-            try result.check()
-            defer { if let p = outPtr { platform_wallet_string_free(p) } }
-            guard let p = outPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "register_dpns_name_with_signer returned a null full-domain-name pointer",
-                    payment: .handbackFailure
-                )
-            }
-            return String(cString: p)
+                return String(cString: p)
+            })
         }.value
     }
 
@@ -5755,6 +5804,39 @@ extension ManagedPlatformWallet {
         disablePublicKeyIds: [UInt32] = [],
         signer: KeychainSigner
     ) async throws {
+        try await updateIdentity(
+            identityId: identityId, addPublicKeys: addPublicKeys, externalKeyIds: externalKeyIds,
+            disablePublicKeyIds: disablePublicKeyIds, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``updateIdentity(identityId:addPublicKeys:externalKeyIds:disablePublicKeyIds:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the update succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityUpdate``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func updateIdentityWithWaitResult(
+        identityId: Identifier,
+        addPublicKeys: [ManagedPlatformWallet.IdentityPubkey] = [],
+        externalKeyIds: [UInt32] = [],
+        disablePublicKeyIds: [UInt32] = [],
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await updateIdentity(
+            identityId: identityId, addPublicKeys: addPublicKeys, externalKeyIds: externalKeyIds,
+            disablePublicKeyIds: disablePublicKeyIds, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func updateIdentity<Evidence>(
+        identityId: Identifier,
+        addPublicKeys: [ManagedPlatformWallet.IdentityPubkey],
+        externalKeyIds: [UInt32],
+        disablePublicKeyIds: [UInt32],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
         let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
@@ -5765,53 +5847,58 @@ extension ManagedPlatformWallet {
         let disableIds = disablePublicKeyIds
         // The signer's own store: the seed must be the one its keys come from.
         let resolver = MnemonicResolver(storage: signer.mnemonicStorage)
-        try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
             // Mirror the registration FFI's pubkey-pinning pattern via
             // `withPubkeyFFIArray` so each `pubkey_bytes` pointer the
             // FFI sees stays valid for the call duration.
             let pubkeyBuffers: [Data] = addPubkeys.map { $0.pubkeyBytes }
-            // Both are called back through raw pointers for the whole call.
-            let result = try withExtendedLifetime((signer, resolver)) {
-                try idBytes.withUnsafeBufferPointer {
-                    idBp -> PlatformWalletFFIResult in
-                    try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
-                        try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
-                            if addPubkeys.isEmpty {
-                                return platform_wallet_update_identity_with_signer(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    nil,
-                                    0,
-                                    externalIds.isEmpty ? nil : externalBp.baseAddress,
-                                    UInt(externalIds.count),
-                                    disableIds.isEmpty ? nil : disableBp.baseAddress,
-                                    UInt(disableIds.count),
-                                    signerHandle,
-                                    resolver.handle
-                                )
-                            }
-                            return try ManagedPlatformWallet.withPubkeyFFIArray(
-                                addPubkeys,
-                                buffers: pubkeyBuffers
-                            ) { ffiRowsPtr, ffiRowsCount in
-                                platform_wallet_update_identity_with_signer(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    ffiRowsPtr,
-                                    UInt(ffiRowsCount),
-                                    externalIds.isEmpty ? nil : externalBp.baseAddress,
-                                    UInt(externalIds.count),
-                                    disableIds.isEmpty ? nil : disableBp.baseAddress,
-                                    UInt(disableIds.count),
-                                    signerHandle,
-                                    resolver.handle
-                                )
+            // The signer and the resolver are called back through raw
+            // pointers for the whole call, and the wallet's `deinit` destroys
+            // `handle`.
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer, resolver)) {
+                    try idBytes.withUnsafeBufferPointer {
+                        idBp -> PlatformWalletFFIResult in
+                        try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
+                            try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
+                                if addPubkeys.isEmpty {
+                                    return platform_wallet_update_identity_with_signer_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        nil,
+                                        0,
+                                        externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                        UInt(externalIds.count),
+                                        disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                        UInt(disableIds.count),
+                                        signerHandle,
+                                        resolver.handle,
+                                        waitResultOut
+                                    )
+                                }
+                                return try ManagedPlatformWallet.withPubkeyFFIArray(
+                                    addPubkeys,
+                                    buffers: pubkeyBuffers
+                                ) { ffiRowsPtr, ffiRowsCount in
+                                    platform_wallet_update_identity_with_signer_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        ffiRowsPtr,
+                                        UInt(ffiRowsCount),
+                                        externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                        UInt(externalIds.count),
+                                        disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                        UInt(disableIds.count),
+                                        signerHandle,
+                                        resolver.handle,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            try result.check()
+            }, value: {}).evidence
         }.value
     }
 
@@ -5870,6 +5957,39 @@ extension ManagedPlatformWallet {
         expiresAt: UInt64? = nil,
         signer: KeychainSigner
     ) async throws {
+        try await updateIdentityKeyLimits(
+            identityId: identityId, keyId: keyId, addBudget: addBudget, expiresAt: expiresAt,
+            signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``updateIdentityKeyLimits(identityId:keyId:addBudget:expiresAt:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the update succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityKeyLimitsUpdate``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func updateIdentityKeyLimitsWithWaitResult(
+        identityId: Identifier,
+        keyId: UInt32,
+        addBudget: UInt64? = nil,
+        expiresAt: UInt64? = nil,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await updateIdentityKeyLimits(
+            identityId: identityId, keyId: keyId, addBudget: addBudget, expiresAt: expiresAt,
+            signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func updateIdentityKeyLimits<Evidence>(
+        identityId: Identifier,
+        keyId: UInt32,
+        addBudget: UInt64?,
+        expiresAt: UInt64?,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
@@ -5881,25 +6001,27 @@ extension ManagedPlatformWallet {
         let idBytes = [UInt8](identityId)
         let budgetToAdd = addBudget
         let newExpiresAt = expiresAt
-        try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
             // Pin the wallet and the signer through the synchronous FFI call:
             // Rust calls back into the signer from a worker, and each object
             // destroys its native handle in `deinit`.
             try withExtendedLifetime((self, signer)) {
-                let result = idBytes.withUnsafeBufferPointer {
-                    idBp -> PlatformWalletFFIResult in
-                    platform_wallet_update_identity_key_limits_with_signer(
-                        handle,
-                        idBp.baseAddress!,
-                        keyId,
-                        budgetToAdd != nil,
-                        budgetToAdd ?? 0,
-                        newExpiresAt != nil,
-                        newExpiresAt ?? 0,
-                        signer.handle
-                    )
-                }
-                try result.check()
+                try waitEvidence.walletCall({ waitResultOut in
+                    idBytes.withUnsafeBufferPointer {
+                        idBp -> PlatformWalletFFIResult in
+                        platform_wallet_update_identity_key_limits_with_signer_with_wait_result(
+                            handle,
+                            idBp.baseAddress!,
+                            keyId,
+                            budgetToAdd != nil,
+                            budgetToAdd ?? 0,
+                            newExpiresAt != nil,
+                            newExpiresAt ?? 0,
+                            signer.handle,
+                            waitResultOut
+                        )
+                    }
+                }, value: {}).evidence
             }
         }.value
     }
@@ -5916,20 +6038,47 @@ extension ManagedPlatformWallet {
         asReviewed reviewed: IdentityKeyLimitsUpdatePreview,
         signer: KeychainSigner
     ) async throws {
+        try await updateIdentityKeyLimits(
+            asReviewed: reviewed, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``updateIdentityKeyLimits(asReviewed:signer:)`` with the evidence of
+    /// its wait (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the update
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityKeyLimitsUpdate``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func updateIdentityKeyLimitsWithWaitResult(
+        asReviewed reviewed: IdentityKeyLimitsUpdatePreview,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await updateIdentityKeyLimits(
+            asReviewed: reviewed, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func updateIdentityKeyLimits<Evidence>(
+        asReviewed reviewed: IdentityKeyLimitsUpdatePreview,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard reviewed.identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
         let reviewedFFI = IdentityKeyLimitsUpdatePreviewFFI(reviewed)
-        try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
             // Pinned as in `updateIdentityKeyLimits(identityId:keyId:addBudget:expiresAt:signer:)`.
             try withExtendedLifetime((self, signer)) {
                 var preview = reviewedFFI
-                let result = platform_wallet_update_identity_key_limits_as_reviewed_with_signer(
-                    handle,
-                    &preview,
-                    signer.handle
-                )
-                try result.check()
+                return try waitEvidence.walletCall({ waitResultOut in
+                    platform_wallet_update_identity_key_limits_as_reviewed_with_signer_with_wait_result(
+                        handle,
+                        &preview,
+                        signer.handle,
+                        waitResultOut
+                    )
+                }, value: {}).evidence
             }
         }.value
     }

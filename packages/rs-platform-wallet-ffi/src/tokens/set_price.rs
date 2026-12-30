@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::ptr;
 use std::slice;
 
 use dpp::balances::credits::TokenAmount;
@@ -20,9 +21,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Set the direct-purchase price for a token. `price_per_token == 0` clears
 /// the schedule (disabling direct purchase).
@@ -42,20 +43,27 @@ pub unsafe extern "C" fn platform_wallet_token_set_price(
     _signing_key_id: u32,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
-    token_set_price(
-        wallet_handle,
-        identity_id,
-        token_contract_id,
-        token_position,
-        price_per_token,
-        public_note,
-        group_info_kind,
-        group_info_position,
-        group_info_action_id,
-        group_info_action_is_proposer,
-        _signing_key_id,
-        signer_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_token_set_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            token_set_price(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                price_per_token,
+                public_note,
+                group_info_kind,
+                group_info_position,
+                group_info_action_id,
+                group_info_action_is_proposer,
+                _signing_key_id,
+                signer_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -85,23 +93,28 @@ pub unsafe extern "C" fn platform_wallet_token_set_price_with_wait_result(
     signer_handle: *mut SignerHandle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        token_set_price(
-            wallet_handle,
-            identity_id,
-            token_contract_id,
-            token_position,
-            price_per_token,
-            public_note,
-            group_info_kind,
-            group_info_position,
-            group_info_action_id,
-            group_info_action_is_proposer,
-            _signing_key_id,
-            signer_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_token_set_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            token_set_price(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                price_per_token,
+                public_note,
+                group_info_kind,
+                group_info_position,
+                group_info_action_id,
+                group_info_action_is_proposer,
+                _signing_key_id,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -267,20 +280,27 @@ pub unsafe extern "C" fn platform_wallet_token_set_price_tiers(
     group_info_action_is_proposer: bool,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
-    token_set_price_tiers(
-        wallet_handle,
-        identity_id,
-        token_contract_id,
-        token_position,
-        tiers,
-        tiers_count,
-        public_note,
-        group_info_kind,
-        group_info_position,
-        group_info_action_id,
-        group_info_action_is_proposer,
-        signer_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_token_set_price_tiers",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            token_set_price_tiers(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                tiers,
+                tiers_count,
+                public_note,
+                group_info_kind,
+                group_info_position,
+                group_info_action_id,
+                group_info_action_is_proposer,
+                signer_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -310,23 +330,28 @@ pub unsafe extern "C" fn platform_wallet_token_set_price_tiers_with_wait_result(
     signer_handle: *mut SignerHandle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        token_set_price_tiers(
-            wallet_handle,
-            identity_id,
-            token_contract_id,
-            token_position,
-            tiers,
-            tiers_count,
-            public_note,
-            group_info_kind,
-            group_info_position,
-            group_info_action_id,
-            group_info_action_is_proposer,
-            signer_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_token_set_price_tiers",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            token_set_price_tiers(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                tiers,
+                tiers_count,
+                public_note,
+                group_info_kind,
+                group_info_position,
+                group_info_action_id,
+                group_info_action_is_proposer,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

@@ -1,6 +1,13 @@
 package org.dashfoundation.dashsdk.ffi
 
-/** Thin JNI surface over `platform-wallet-ffi`'s DPNS marketplace APIs. */
+/**
+ * Thin JNI surface over `platform-wallet-ffi`'s DPNS marketplace APIs.
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
+ */
 internal object DpnsMarketplaceNative {
     init { NativeLoader.ensureLoaded() }
 
@@ -21,6 +28,7 @@ internal object DpnsMarketplaceNative {
         name: String,
         priceCredits: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     external fun delist(
@@ -28,6 +36,7 @@ internal object DpnsMarketplaceNative {
         ownerIdentityId: ByteArray,
         name: String,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     external fun transfer(
@@ -36,6 +45,7 @@ internal object DpnsMarketplaceNative {
         name: String,
         recipientIdentityId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     external fun purchase(
@@ -44,6 +54,7 @@ internal object DpnsMarketplaceNative {
         name: String,
         expectedPriceCredits: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     external fun sync(walletHandle: Long): String

@@ -211,6 +211,35 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
     case contractFeeClaim
     /// The signed transition an app built, of whatever kind it is.
     case appTransition
+    /// The update of an identity's keys.
+    case identityUpdate
+    /// The raise of the limits of one of an identity's keys.
+    case identityKeyLimitsUpdate
+    /// The delete of a pending DPNS preorder about to expire, before the
+    /// name is preordered anew.
+    case dpnsExpiringPreorderDelete
+    /// The preorder of a DPNS name.
+    case dpnsPreorder
+    /// The create of a DPNS name's domain, which registers the name.
+    case dpnsDomain
+    /// The delete of a DPNS name's domain, which gives the name up and frees
+    /// it.
+    case dpnsNameDelete
+    /// The tombstone of a DPNS name, which gives the name up for good.
+    case dpnsNameTombstone
+    /// A moderation of a contract's user or document, or a step of a team's
+    /// action on one.
+    case contractUserModeration
+    /// The vote of a masternode.
+    case masternodeVote
+    /// The transfer of fee shares of a contract to another identity.
+    case feeShareTransfer
+    /// The offer of fee shares of a contract for sale.
+    case feeShareOffer
+    /// The withdrawal of an offer of fee shares.
+    case feeShareOfferWithdrawal
+    /// The purchase of fee shares another identity offers.
+    case feeSharePurchase
     /// A step this SDK version does not know, by the name Rust wrote.
     /// ``init(name:)`` never puts a known name here.
     case other(String)
@@ -247,6 +276,19 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         .dataContractUpdate,
         .contractFeeClaim,
         .appTransition,
+        .identityUpdate,
+        .identityKeyLimitsUpdate,
+        .dpnsExpiringPreorderDelete,
+        .dpnsPreorder,
+        .dpnsDomain,
+        .dpnsNameDelete,
+        .dpnsNameTombstone,
+        .contractUserModeration,
+        .masternodeVote,
+        .feeShareTransfer,
+        .feeShareOffer,
+        .feeShareOfferWithdrawal,
+        .feeSharePurchase,
     ]
 
     /// The step Rust names `name`: its case when this SDK version knows it,
@@ -288,6 +330,19 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         case .dataContractUpdate: return "data_contract_update"
         case .contractFeeClaim: return "contract_fee_claim"
         case .appTransition: return "app_transition"
+        case .identityUpdate: return "identity_update"
+        case .identityKeyLimitsUpdate: return "identity_key_limits_update"
+        case .dpnsExpiringPreorderDelete: return "dpns_expiring_preorder_delete"
+        case .dpnsPreorder: return "dpns_preorder"
+        case .dpnsDomain: return "dpns_domain"
+        case .dpnsNameDelete: return "dpns_name_delete"
+        case .dpnsNameTombstone: return "dpns_name_tombstone"
+        case .contractUserModeration: return "contract_user_moderation"
+        case .masternodeVote: return "masternode_vote"
+        case .feeShareTransfer: return "fee_share_transfer"
+        case .feeShareOffer: return "fee_share_offer"
+        case .feeShareOfferWithdrawal: return "fee_share_offer_withdrawal"
+        case .feeSharePurchase: return "fee_share_purchase"
         case .other(let name): return name
         }
     }

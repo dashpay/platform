@@ -90,21 +90,30 @@ receipt and, from protocol version 16, the state before the block.
   its one wait, `WaitEvidence`), or the `WaitEvidence` alone when the plain
   call returns nothing.
 - These writes of `ManagedPlatformWallet`: the identity credit writes
-  (registration, top-up, credit transfer, withdrawal); the document writes
-  (create, replace, delete by id or by values, erase, transfer, set price,
-  purchase); the token writes (claim, mint, burn, freeze, unfreeze, destroy
-  frozen funds, pause, resume, direct purchase, set price or price tiers,
-  transfer, configuration update); data contract create and update; the
-  contract fee claim; and submitting an app's signed transition. The twin
-  returns `WalletWriteResult` (the value and its `evidence`), or the evidence
-  alone when the plain call returns nothing, as for
-  `transferCreditsWithWaitResult` or `tokenFreezeWithWaitResult`. The two
-  deprecated address top-ups have no twin, and the wallet's other writes, such
-  as a DPNS registration or a DashPay contact request, have none yet.
+  (registration, top-up, credit transfer, withdrawal); the identity update and
+  the raise of a key's limits; the document writes (create, replace, delete by
+  id or by values, erase, transfer, set price, purchase); the token writes
+  (claim, mint, burn, freeze, unfreeze, destroy frozen funds, pause, resume,
+  direct purchase, set price or price tiers, transfer, configuration update);
+  data contract create and update; the contract fee claim; the fee share
+  writes (transfer, offer, withdraw an offer, purchase); a contract's user and
+  document moderation; DPNS registration, and a name's sale, delist, transfer,
+  purchase and give-up; decision and multiple choice proposals (create, edit,
+  enter a choice); and submitting an app's signed transition. Of
+  `PlatformWalletManager`: a masternode's vote and its withdrawals, the
+  tracked masternodes' included. The twin returns `WalletWriteResult` (the
+  value and its `evidence`), or the evidence alone when the plain call returns
+  nothing, as for `transferCreditsWithWaitResult` or
+  `updateIdentityWithWaitResult`. The two deprecated address top-ups have no
+  twin, and the wallet's other writes, such as a DashPay contact request, have
+  none yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. A
-call that returns a value and no result of a write has evidence with no steps:
+DPNS registration has up to three: `dpnsExpiringPreorderDelete` (only when a
+pending preorder about to expire was deleted first), `dpnsPreorder` and
+`dpnsDomain`; look a step up by its name (`waitEvidence(for:)`), not by its
+position. A call that returns a value and no result of a write has evidence with no steps:
 an erase that submitted nothing, or an app transition whose outcome is not
 confirmed. No steps means this call holds no result of a wait. It does not mean
 that nothing was sent: an app transition that is `pending` may have reached a

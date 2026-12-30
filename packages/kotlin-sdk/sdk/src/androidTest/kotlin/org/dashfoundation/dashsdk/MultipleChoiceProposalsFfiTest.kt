@@ -207,6 +207,7 @@ class MultipleChoiceProposalsFfiTest {
             true,
             0L,
             outProposalId,
+            null,
         )
     }
 
@@ -231,6 +232,7 @@ class MultipleChoiceProposalsFfiTest {
             url,
             removeUrl,
             0L,
+            null,
         )
     }
 
@@ -242,6 +244,7 @@ class MultipleChoiceProposalsFfiTest {
     ) {
         MultipleChoiceProposalsNative.enterChoice(
             0L, ownerId, proposalId, "title", null, 0L, outChoiceId,
+            null,
         )
     }
 

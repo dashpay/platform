@@ -368,6 +368,10 @@ pub(crate) struct Outbox {
     /// The open operations whose identity nonce this process offered to the
     /// identity's next transition. Forgotten in a restart, as the offer is.
     nonce_offered: Mutex<BTreeSet<OperationId>>,
+    /// When this process first found the inputs of an open operation consumed
+    /// with nothing to show by what, in seconds since the Unix epoch
+    /// ([`resolve::ATTRIBUTION_RECHECK_GAP`]).
+    first_found_consumed: Mutex<HashMap<OperationId, u64>>,
 }
 
 impl Outbox {
@@ -382,6 +386,7 @@ impl Outbox {
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
             nonce_offered: Mutex::default(),
+            first_found_consumed: Mutex::default(),
         }
     }
 
@@ -480,7 +485,7 @@ impl Outbox {
             self.store.abandon(wallet_id, id, at)?;
             before
         };
-        self.nonce_offered().remove(&id);
+        self.forget_notes(id);
         if let (Some(summary), Some(observer)) = (closed, &self.observer) {
             observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
         }
@@ -514,11 +519,37 @@ impl Outbox {
                 },
             })
         };
-        self.nonce_offered().remove(&id);
+        self.forget_notes(id);
         if let Some(record) = closed {
             self.announce(&OperationSummary::of(&record));
         }
         Ok(())
+    }
+
+    /// Drop what this process noted of the operation `id`, which is closed.
+    fn forget_notes(&self, id: OperationId) {
+        self.nonce_offered().remove(&id);
+        self.first_found_consumed().remove(&id);
+    }
+
+    fn first_found_consumed(&self) -> MutexGuard<'_, HashMap<OperationId, u64>> {
+        self.first_found_consumed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note that a look at `at` found the inputs of the open operation `id`
+    /// consumed with nothing to show by what. Returns when the first such
+    /// look of this process was.
+    fn note_found_consumed(&self, id: OperationId, at: u64) -> u64 {
+        *self.first_found_consumed().entry(id).or_insert(at)
+    }
+
+    /// Leave the operation `id` as a look `age` seconds ago that found its
+    /// inputs consumed, with nothing to show by what, would have.
+    #[cfg(test)]
+    pub(crate) fn found_consumed_ago(&self, id: OperationId, age: u64) {
+        self.first_found_consumed().insert(id, now() - age);
     }
 
     fn nonce_offered(&self) -> MutexGuard<'_, BTreeSet<OperationId>> {
@@ -761,10 +792,18 @@ impl Outbox {
         id
     }
 
-    /// Remove every record of the wallet. The caller holds the wallet's
-    /// teardown gate, so none of its operations is being sent.
+    /// Remove every record of the wallet, and what this process noted of
+    /// them. The caller holds the wallet's teardown gate, so none of its
+    /// operations is being sent.
     pub(crate) fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
-        self.store.purge_wallet(wallet_id)
+        // Only an open operation has notes. A store that cannot list them
+        // does not stop the removal: it leaves a few bytes in memory.
+        let open = self.store.open_operations(wallet_id).unwrap_or_default();
+        let purged = self.store.purge_wallet(wallet_id)?;
+        for operation in open {
+            self.forget_notes(operation.id);
+        }
+        Ok(purged)
     }
 
     /// Send the signed transition of a reserved operation.
