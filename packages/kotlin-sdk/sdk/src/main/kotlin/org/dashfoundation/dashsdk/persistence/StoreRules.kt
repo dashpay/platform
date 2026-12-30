@@ -3,7 +3,7 @@ package org.dashfoundation.dashsdk.persistence
 import org.dashfoundation.dashsdk.ffi.StoreRulesNative
 
 /** What a stored transaction says to one of the wallets that share its row. */
-class SharedTransactionContext(
+internal class SharedTransactionContext(
     /** 0=mempool, 1=InstantSend, 2=in a block, 3=in a chain-locked block. */
     val context: Int,
     /** The stored block is one the wallet can believe. */
@@ -11,7 +11,7 @@ class SharedTransactionContext(
     /** What the transaction spends is gone for good. */
     val settled: Boolean,
 ) {
-    internal companion object {
+    companion object {
         /** The `Int` of `StoreRulesNative.sharedTransactionContext`. */
         fun unpack(packed: Int) = SharedTransactionContext(
             context = packed and 0xFF,
@@ -26,7 +26,7 @@ class SharedTransactionContext(
  * They are Rust's ([NativeStoreRules]). The seam is there for JVM tests, which
  * cannot load the native library.
  */
-interface StoreRules {
+internal interface StoreRules {
     /**
      * The context a stored transaction has for one wallet: a chain fork can
      * have taken its block from this wallet while the row keeps it for another.
@@ -50,12 +50,38 @@ interface StoreRules {
         othersSyncedHeight: Int,
     ): Boolean
 
+    /**
+     * Whether what the winner of a sweep took is gone for one wallet.
+     * [ownSweep]: that wallet made the sweep. [storedContext] and
+     * [walletHasPart] are of the winner's row, if it [hasRow]: a missing one
+     * permits nothing.
+     */
+    @Suppress("LongParameterList")
+    fun sweepWinnerSettles(
+        ownSweep: Boolean,
+        winnerIsMined: Boolean,
+        hasRow: Boolean,
+        storedContext: Int,
+        walletHasPart: Boolean,
+        hasInstantLock: Boolean,
+        fundsLockedAssetLock: Boolean,
+    ): Boolean
+
+    /** Whether a claim counts for the coin's wallet when the coin arrives, by the facts of its spender. */
+    fun claimCounts(
+        ownClaim: Boolean,
+        storedContext: Int,
+        walletHasPart: Boolean,
+        hasInstantLock: Boolean,
+        fundsLockedAssetLock: Boolean,
+    ): Boolean
+
     /** The status of a DashPay payment whose transaction a fork removed. */
     fun dashpayPaymentStatusAfterFork(direction: Int, status: Int): Int
 }
 
 /** Production [StoreRules]. */
-object NativeStoreRules : StoreRules {
+internal object NativeStoreRules : StoreRules {
     override fun sharedTransactionContext(
         storedContext: Int,
         walletHasPart: Boolean,
@@ -74,6 +100,28 @@ object NativeStoreRules : StoreRules {
         othersSyncedHeight: Int,
     ): Boolean = StoreRulesNative.sharedTransactionKeepsBlock(
         storedContext, blockHeight, forkHeight, othersSyncedHeight,
+    )
+
+    override fun sweepWinnerSettles(
+        ownSweep: Boolean,
+        winnerIsMined: Boolean,
+        hasRow: Boolean,
+        storedContext: Int,
+        walletHasPart: Boolean,
+        hasInstantLock: Boolean,
+        fundsLockedAssetLock: Boolean,
+    ): Boolean = StoreRulesNative.sweepWinnerSettles(
+        ownSweep, winnerIsMined, hasRow, storedContext, walletHasPart, hasInstantLock, fundsLockedAssetLock,
+    )
+
+    override fun claimCounts(
+        ownClaim: Boolean,
+        storedContext: Int,
+        walletHasPart: Boolean,
+        hasInstantLock: Boolean,
+        fundsLockedAssetLock: Boolean,
+    ): Boolean = StoreRulesNative.claimCounts(
+        ownClaim, storedContext, walletHasPart, hasInstantLock, fundsLockedAssetLock,
     )
 
     override fun dashpayPaymentStatusAfterFork(direction: Int, status: Int): Int =

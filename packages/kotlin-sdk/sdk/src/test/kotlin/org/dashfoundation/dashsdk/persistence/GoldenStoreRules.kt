@@ -34,6 +34,28 @@ internal object GoldenStoreRules : StoreRules {
         return answer("keeps $storedContext $block $others").toBooleanStrict()
     }
 
+    override fun sweepWinnerSettles(
+        ownSweep: Boolean,
+        winnerIsMined: Boolean,
+        hasRow: Boolean,
+        storedContext: Int,
+        walletHasPart: Boolean,
+        hasInstantLock: Boolean,
+        fundsLockedAssetLock: Boolean,
+    ): Boolean = answer(
+        "winner $ownSweep $winnerIsMined $hasRow $storedContext $walletHasPart $hasInstantLock $fundsLockedAssetLock",
+    ).toBooleanStrict()
+
+    override fun claimCounts(
+        ownClaim: Boolean,
+        storedContext: Int,
+        walletHasPart: Boolean,
+        hasInstantLock: Boolean,
+        fundsLockedAssetLock: Boolean,
+    ): Boolean = answer(
+        "claim $ownClaim $storedContext $walletHasPart $hasInstantLock $fundsLockedAssetLock",
+    ).toBooleanStrict()
+
     override fun dashpayPaymentStatusAfterFork(direction: Int, status: Int): Int =
         answer("payment $direction $status").toInt()
 }
