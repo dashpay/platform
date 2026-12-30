@@ -2904,11 +2904,14 @@ public class PlatformWalletManager: ObservableObject {
     /// mnemonic is untouched, so a wallet whose mnemonic is in the Keychain
     /// keeps signing. A call already reading the phrase finishes with its
     /// copy. A search for the wallet's post-quantum addresses
-    /// (`discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`) keeps the
-    /// seed for minutes, so this manager's are ended: each returns `.stopped`,
-    /// with its copy wiped, after the balance pass under way, which this does
-    /// not wait for. The held phrase is per process and wallet id, so this locks the
-    /// wallet for every manager that has loaded it.
+    /// (`discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`) can hold
+    /// the seed for minutes, so this manager's are told to stop. This does not
+    /// wait for them: a step under way, such as a balance pass, is finished
+    /// first and can still end or fail the search in its own way. Rust wipes
+    /// the seed when the search returns. One called later runs if the mnemonic
+    /// can still be read, as every call that needs it does. The held phrase is
+    /// per process and wallet id, so this locks the wallet for every manager
+    /// that has loaded it.
     ///
     /// The key exchange wrapping key Rust holds for a wallet this manager has
     /// loaded is dropped too, so the next key exchange sync or send asks the
