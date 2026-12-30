@@ -2,18 +2,19 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use dash_sdk::platform::address_sync::{AddressSyncConfig, AddressSyncResult};
 use dpp::identity::KeyType;
 use key_wallet::PlatformP2PKHAddress;
+use tokio::time::{sleep, Instant};
 
-use crate::wallet::platform_addresses::p2pqkh::P2pqkhDiscoveryPass;
+use crate::wallet::platform_addresses::p2pqkh::{P2pqkhDiscoveryEnds, P2pqkhDiscoveryPass};
 use crate::wallet::{
-    P2pqkhDiscovery, P2pqkhDiscoveryStop, P2pqkhSeedResolver, PlatformAddressTag,
-    P2PQKH_DISCOVERY_PASS_LIMIT,
+    P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhDiscoveryStop, P2pqkhSeedResolver,
+    PlatformAddressTag, P2PQKH_DISCOVERY_PASS_LIMIT,
 };
 
 use dash_async::ThreadRegistry;
@@ -100,7 +101,79 @@ pub struct PlatformAddressSyncManager {
     /// The id of the last pass admitted; `0` before the first. See
     /// [`PlatformAddressSyncSummary::pass_id`].
     last_pass_id: AtomicU64,
+    /// The searches for `P2pqkh` addresses under way ([`Self::discover_p2pqkh_addresses`]).
+    discoveries: DiscoveryGate,
 }
+
+/// The searches for `P2pqkh` addresses a manager has under way. A search reads a seed, derives
+/// and stores addresses between its balance passes, where it holds no pass's turn, so a
+/// shutdown that only waited for passes could end while a search still wrote through the
+/// manager's store. This lets a shutdown refuse new searches, end the running ones and wait
+/// for them.
+#[derive(Default)]
+struct DiscoveryGate {
+    state: Mutex<DiscoveriesUnderWay>,
+    /// Stopped once the manager shuts down.
+    closed: P2pqkhDiscoveryStop,
+}
+
+#[derive(Default)]
+struct DiscoveriesUnderWay {
+    running: usize,
+    sealed: bool,
+}
+
+/// One search under way; it is counted out when this is dropped.
+struct RunningDiscovery<'a>(&'a DiscoveryGate);
+
+impl Drop for RunningDiscovery<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.running = state.running.saturating_sub(1);
+    }
+}
+
+impl DiscoveryGate {
+    /// Counts a search in, or refuses it once the manager shuts down.
+    fn enter(&self) -> Option<RunningDiscovery<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.sealed {
+            return None;
+        }
+        state.running += 1;
+        Some(RunningDiscovery(self))
+    }
+
+    /// Refuses every later search and ends the running ones before their next step.
+    fn seal(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sealed = true;
+        self.closed.stop();
+    }
+
+    fn running(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .running
+    }
+
+    /// Whether every search ended by `deadline`.
+    async fn drained_by(&self, deadline: Instant) -> bool {
+        while self.running() > 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            sleep(DISCOVERY_DRAIN_POLL).await;
+        }
+        true
+    }
+}
+
+/// How often a shutdown looks whether the searches under way ended.
+const DISCOVERY_DRAIN_POLL: Duration = Duration::from_millis(20);
 
 impl PlatformAddressSyncManager {
     pub fn new(
@@ -118,6 +191,7 @@ impl PlatformAddressSyncManager {
             ),
             config: ArcSwapOption::empty(),
             last_pass_id: AtomicU64::new(0),
+            discoveries: DiscoveryGate::default(),
         }
     }
 
@@ -157,8 +231,15 @@ impl PlatformAddressSyncManager {
 
     /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
     /// admission never reopens on this coordinator instance.
+    ///
+    /// It also refuses every later search for `P2pqkh` addresses, ends the running ones and
+    /// waits for them within the same budget: a search writes to the store between its passes.
     pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-        self.sync.drain_sealed(|| self.stop(), budget).await
+        let deadline = Instant::now() + budget;
+        self.discoveries.seal();
+        let passes_drained = self.sync.drain_sealed(|| self.stop(), budget).await;
+        let discoveries_drained = self.discoveries.drained_by(deadline).await;
+        passes_drained && discoveries_drained
     }
 
     /// Run one sync pass across every registered wallet.
@@ -290,7 +371,9 @@ impl PlatformAddressSyncManager {
     /// first. `stop` ends it early, between two of its steps: the host makes the
     /// [`P2pqkhDiscoveryStop`] before it calls this, so a stop at any time after that is seen. A
     /// reset of the wallet's platform address sync state ends it too, as
-    /// [`P2pqkhDiscoveryEnd::SyncClosed`], and it runs no pass after the reset.
+    /// [`P2pqkhDiscoveryEnd::SyncClosed`], and it runs no pass after the reset. So does a
+    /// shutdown of the manager, which waits for the search to end: a manager that shuts down
+    /// starts none, and reads no seed for it.
     ///
     /// On a network that does not have the address type yet the addresses the wallet lacks are
     /// derived, no pass runs, and the search ends as
@@ -313,8 +396,11 @@ impl PlatformAddressSyncManager {
     ///   other errors of [`PlatformAddressWallet::derive_p2pqkh_addresses`].
     /// - The error of a balance pass that failed ([`PlatformAddressWallet::sync_balances`]),
     ///   and the SDK's error when the network's protocol version could not be asked.
-    /// - [`PlatformWalletError::AddressSync`] when other passes kept the turn for two minutes
-    ///   and the search found nothing new meanwhile.
+    /// - [`PlatformWalletError::AddressSync`] when other passes kept the search waiting for
+    ///   two minutes, for their turn or for the wallet, and it found nothing new meanwhile.
+    /// - [`PlatformWalletError::Persistence`] when every address was found and the store did
+    ///   not take what a pass found for some of them. The wallet holds it until it restarts,
+    ///   and the next balance pass stores it.
     ///
     /// [`PlatformAddressWallet::p2pqkh_addresses_to_derive`]: crate::wallet::PlatformAddressWallet::p2pqkh_addresses_to_derive
     /// [`PlatformAddressWallet::derive_p2pqkh_addresses`]: crate::wallet::PlatformAddressWallet::derive_p2pqkh_addresses
@@ -329,29 +415,47 @@ impl PlatformAddressSyncManager {
         seed: P2pqkhSeedResolver<'_>,
         stop: &P2pqkhDiscoveryStop,
     ) -> Result<P2pqkhDiscovery, PlatformWalletError> {
+        // Before the wallet is looked up, the seed read or anything stored: a manager that
+        // shuts down takes no search, and waits for the ones it took.
+        let Some(_under_way) = self.discoveries.enter() else {
+            return Ok(P2pqkhDiscovery {
+                end: P2pqkhDiscoveryEnd::SyncClosed,
+                derived: 0,
+                passes: 0,
+            });
+        };
         let wallet = {
             let wallets = self.wallets.load();
             wallets.get(wallet_id).cloned()
         };
         let wallet =
             wallet.ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
-        let pass = async || {
+        let pass = async |resets| {
             let _turn = match self.sync.admit() {
                 Admission::Admitted(turn) => turn,
                 Admission::Busy => return Ok(P2pqkhDiscoveryPass::Busy),
                 Admission::Closed => return Ok(P2pqkhDiscoveryPass::Closed),
             };
-            // A reset waits for the turn before it marks the search, so with the turn held
-            // this says whether one ended before the turn was taken.
-            if wallet.platform().p2pqkh_discovery_was_reset() {
-                return Ok(P2pqkhDiscoveryPass::Closed);
-            }
-            self.pass_over(&wallet).await?;
-            Ok(P2pqkhDiscoveryPass::Ran)
+            let config = self.current_config();
+            let ran = wallet
+                .platform()
+                .sync_balances_for_p2pqkh_discovery(config, resets)
+                .await;
+            // As after a pass of the loop, which may not be running.
+            wallet.settle_open_operations().await;
+            Ok(if ran? {
+                P2pqkhDiscoveryPass::Ran
+            } else {
+                P2pqkhDiscoveryPass::Closed
+            })
+        };
+        let ends = P2pqkhDiscoveryEnds {
+            stop,
+            closed: &self.discoveries.closed,
         };
         wallet
             .platform()
-            .discover_p2pqkh_addresses_with(key_type, seed, stop, P2PQKH_DISCOVERY_PASS_LIMIT, pass)
+            .discover_p2pqkh_addresses_with(key_type, seed, ends, P2PQKH_DISCOVERY_PASS_LIMIT, pass)
             .await
     }
 }

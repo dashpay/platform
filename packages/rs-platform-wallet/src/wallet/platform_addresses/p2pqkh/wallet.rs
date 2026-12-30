@@ -1085,8 +1085,19 @@ impl PlatformAddressWallet {
         Ok((wallet.network, accounts))
     }
 
-    pub(super) fn p2pqkh_branches(
+    fn p2pqkh_branches(
         &self,
+        key_type: KeyType,
+        accounts: &[(u32, ExtendedPubKey)],
+    ) -> Vec<P2pqkhAddressBranch> {
+        Self::p2pqkh_branches_of(&self.p2pqkh_book(), key_type, accounts)
+    }
+
+    /// The branches of `accounts` the wallet holds addresses in or should: the one of
+    /// `key_type` in each account, and every branch `book` holds an address of. For a caller
+    /// that reads more of `book` under the same hold.
+    pub(super) fn p2pqkh_branches_of(
+        book: &P2pqkhAddressBook,
         key_type: KeyType,
         accounts: &[(u32, ExtendedPubKey)],
     ) -> Vec<P2pqkhAddressBranch> {
@@ -1094,7 +1105,7 @@ impl PlatformAddressWallet {
             .iter()
             .map(|(account_index, _)| P2pqkhAddressBranch::new(*account_index, key_type))
             .collect();
-        branches.extend(self.p2pqkh_book().branches().filter(|branch| {
+        branches.extend(book.branches().filter(|branch| {
             accounts
                 .iter()
                 .any(|(account_index, _)| *account_index == branch.account_index)

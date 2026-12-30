@@ -22,6 +22,6 @@ pub use discovery::{
     P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhDiscoveryStop, P2pqkhSeedResolver,
     P2PQKH_DISCOVERY_PASS_LIMIT,
 };
-pub(crate) use discovery::{P2pqkhDiscoveryControl, P2pqkhDiscoveryPass};
+pub(crate) use discovery::{P2pqkhDiscoveryControl, P2pqkhDiscoveryEnds, P2pqkhDiscoveryPass};
 pub use signer::{P2pqkhSeedSigner, WithP2pqkhSigner};
 pub(crate) use wallet::p2pqkh_addresses_since;

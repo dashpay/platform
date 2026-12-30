@@ -6,7 +6,7 @@
 //! The search takes the manager's handle, not the platform address
 //! wallet's: each of its passes is one of the manager's balance sync passes.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use dpp::identity::KeyType;
 use once_cell::sync::Lazy;
@@ -194,13 +194,18 @@ pub extern "C" fn platform_wallet_p2pqkh_discovery_stop_destroy(stop_handle: Han
 /// address may use. Fails with the resolver's own result when it gives no
 /// seed. Fails when the seed is another wallet's, when the store refuses
 /// the derived addresses, when a balance pass fails, and when other balance
-/// passes keep the turn for two minutes while the search finds nothing new.
+/// passes keep the search waiting for two minutes while it finds nothing
+/// new, and when the store did not take what a pass found.
 ///
 /// # Safety
 /// `wallet_id` must point to 32 readable bytes. `mnemonic_resolver_handle`
-/// must be non-null, come from
-/// `rs_sdk_ffi::dash_sdk_mnemonic_resolver_create`, and stay valid for the
-/// call. `out_discovery` must be valid for writes.
+/// must be non-null and come from
+/// `rs_sdk_ffi::dash_sdk_mnemonic_resolver_create` or, for a wallet whose
+/// recovery phrase has a passphrase,
+/// `rs_sdk_ffi::dash_sdk_mnemonic_resolver_create_with_passphrase`. The
+/// handle and the context its callbacks take must stay valid until the call
+/// returns: the callbacks run on another thread than the caller's, during
+/// the call. `out_discovery` must be valid for writes.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_discover_p2pqkh_addresses(
     handle: Handle,
@@ -238,42 +243,58 @@ pub unsafe extern "C" fn platform_wallet_manager_discover_p2pqkh_addresses(
             resolve_seed_from_resolver(resolver_addr as *mut MnemonicResolverHandle, &wallet_id)
         };
         resolved.map_err(|failure| {
-            if let Ok(mut kept) = resolver_failure.lock() {
-                *kept = Some(ResolverFailure(failure));
-            }
+            *resolver_failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(ResolverFailure(failure));
             PlatformWalletError::KeyDerivation(
                 "the mnemonic resolver gave no seed for the wallet".to_string(),
             )
         })
     };
     let seed: P2pqkhSeedResolver<'_> = &resolve;
-    // On a big-stack thread: a pass verifies proofs, which recurses past the
-    // stacks of the threads a host calls from. Not `block_on_worker`, whose
-    // `Send + 'static` bounds this future trips rustc's implied-lifetime-bound
-    // limitation against (rust-lang/rust issue #100013), as the sync pass of
-    // `platform_wallet_manager_platform_address_sync_sync_now_with_pass_id`
-    // does.
-    let searched = run_on_big_stack_thread(|| {
-        runtime().block_on(sync.discover_p2pqkh_addresses(&wallet_id, key_type, seed, &stop))
-    });
-    let result = match searched {
-        Ok(result) => result,
-        Err(error) => return big_stack_spawn_failed("the search for P2PQKH addresses", error),
-    };
-    let discovery = match result {
-        Ok(discovery) => discovery,
-        Err(error) => {
-            // The resolver's own result says why no seed was read; the
-            // wallet's error for it says only that none was.
-            let kept = resolver_failure.into_inner().ok().flatten();
-            return match kept {
-                Some(ResolverFailure(result)) => result,
-                None => error.into(),
+    // A panic in the search, or in a pass it runs, comes back as a result where panics
+    // unwind (Android and host builds): the thread below hands it on when it is joined.
+    catch_panic_to_code(
+        "the search for P2PQKH addresses",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "The wallet keeps what the search derived and found before it.",
+        || {
+            // On a big-stack thread: a pass verifies proofs, which recurses past the
+            // stacks of the threads a host calls from. Not `block_on_worker`, whose
+            // `Send + 'static` bounds this future trips rustc's implied-lifetime-bound
+            // limitation against (rust-lang/rust issue #100013), as the sync pass of
+            // `platform_wallet_manager_platform_address_sync_sync_now_with_pass_id` does.
+            let searched = run_on_big_stack_thread(|| {
+                runtime()
+                    .block_on(sync.discover_p2pqkh_addresses(&wallet_id, key_type, seed, &stop))
+            });
+            let result = match searched {
+                Ok(result) => result,
+                Err(error) => {
+                    return big_stack_spawn_failed("the search for P2PQKH addresses", error)
+                }
             };
-        }
-    };
-    *out_discovery = discovery.into();
-    PlatformWalletFFIResult::ok()
+            let discovery = match result {
+                Ok(discovery) => discovery,
+                Err(error) => {
+                    // The resolver's own result says why no seed was read; the wallet's
+                    // error for it says only that none was.
+                    let kept = resolver_failure
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    return match kept {
+                        Some(ResolverFailure(result)) => result,
+                        None => error.into(),
+                    };
+                }
+            };
+            // SAFETY: checked non-null above, and valid for writes by the caller's contract.
+            unsafe { *out_discovery = discovery.into() };
+            PlatformWalletFFIResult::ok()
+        },
+    )
 }
 
 #[cfg(test)]

@@ -822,7 +822,7 @@ impl PlatformAddressWallet {
         // (`reconcile_address_infos_with_persistence`).
         // A search for the wallet's `P2pqkh` addresses runs passes of its own. It is told
         // before the reset waits for the provider lock, so it begins none after the reset.
-        self.end_p2pqkh_discovery_for_a_reset();
+        self.end_p2pqkh_discoveries_for_a_reset();
         let mut guard = self.provider.write().await;
         let mut state = self.ledger.write().await?;
         self.store_registered(&state, |persister| persister.reset_platform_address_state())
