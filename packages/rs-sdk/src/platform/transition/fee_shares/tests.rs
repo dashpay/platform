@@ -65,6 +65,7 @@ async fn sdk_with_nonce(stored_nonce: u64) -> Sdk {
         .build()
         .expect("expected a mock sdk");
     verify_receipts_of_test_quorum(&sdk);
+    expect_contract(&mut sdk).await;
     sdk.mock()
         .expect_fetch(
             (id(SIGNER), contract().id()),
@@ -73,6 +74,15 @@ async fn sdk_with_nonce(stored_nonce: u64) -> Sdk {
         .await
         .expect("expected the nonce fetch to be mocked");
     sdk
+}
+
+/// The network holds the contract of the items: an SDK whose context provider does not
+/// resolve it fetches it before it signs one.
+async fn expect_contract(sdk: &mut Sdk) {
+    sdk.mock()
+        .expect_fetch(contract().id(), Some(contract()))
+        .await
+        .expect("expected the contract fetch to be mocked");
 }
 
 fn transfer() -> FeeShareTransferTransitionBuilder {
@@ -316,6 +326,7 @@ async fn sdk_starting_at_15(pinned: bool) -> Sdk {
     if !pinned {
         expect_epoch_refresh(&mut sdk).await;
     }
+    expect_contract(&mut sdk).await;
     sdk.mock()
         .expect_fetch(
             (id(SIGNER), contract().id()),
@@ -404,11 +415,8 @@ async fn should_ask_the_network_for_its_version_before_building_a_batch_with_a_f
         .expect("expected the batch to be built");
     assert_eq!(intent.protocol_version(), version().protocol_version);
 
-    let mut sdk = sdk_starting_at_15(false).await;
-    sdk.mock()
-        .expect_fetch(contract().id(), Some(contract()))
-        .await
-        .expect("expected the contract fetch to be mocked");
+    // The helper mocks the contract's fetch, which resolving the batch reads as well.
+    let sdk = sdk_starting_at_15(false).await;
     let resolved = ResolvedBatch::resolve(
         &sdk,
         id(SIGNER),
@@ -501,6 +509,41 @@ async fn should_name_protocol_version_16_for_every_transition_that_carries_fee_s
         .await
         .expect("expected the transfer to be signed");
     assert_eq!(requirement(&batch), Some(fee_shares_requirement()));
+}
+
+/// The proof of an item is checked through the contract the context provider resolves. So
+/// before a nonce is taken the contract is fetched for a provider that does not hold it, and
+/// an item of a contract that does not exist is refused there: nothing is signed, and the
+/// next item is at the signer's next nonce.
+#[tokio::test]
+async fn should_refuse_an_item_of_a_contract_that_does_not_exist_before_taking_a_nonce() {
+    let key = critical_key();
+    let signer = CountingSigner::default();
+    let missing = id([0x77; 32]);
+    let mut sdk = sdk_with_nonce(4).await;
+    sdk.mock()
+        .expect_fetch(missing, None as Option<DataContract>)
+        .await
+        .expect("expected the missing contract's fetch to be mocked");
+
+    let error = FeeShareTransferTransitionBuilder::new(missing, id(SIGNER), id(OTHER), 1)
+        .sign(&sdk, &key, &signer)
+        .await
+        .expect_err("expected an item of a missing contract to be refused");
+    assert!(
+        error.to_string().contains("does not exist"),
+        "expected the missing contract to be named, got {error:?}"
+    );
+    assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let signed = transfer()
+        .sign(&sdk, &key, &signer)
+        .await
+        .expect("expected the transfer to be signed");
+    assert_eq!(
+        items_of(&signed),
+        [BatchedTransition::Share(transfer().item(5))]
+    );
 }
 
 fn holding(shares: u32) -> ContractFeeShareHolding {
@@ -745,12 +788,9 @@ async fn should_number_fee_share_items_of_a_batch_of_several_in_wire_order() {
 /// resolved into the items the builders make, with the price of a purchase as it was given.
 #[tokio::test]
 async fn should_resolve_fee_share_items_described_by_their_inputs() {
-    let mut sdk = sdk_with_nonce(4).await;
+    // The helper mocks the contract's fetch, which resolving the batch reads as well.
+    let sdk = sdk_with_nonce(4).await;
     let contract = contract();
-    sdk.mock()
-        .expect_fetch(contract.id(), Some(contract.clone()))
-        .await
-        .expect("expected the contract fetch to be mocked");
 
     let resolved = ResolvedBatch::resolve(
         &sdk,

@@ -55,6 +55,7 @@
 use crate::platform::transition::broadcast::{
     BroadcastStateTransition, TypedWaitResult, BROADCAST_STATE_TRANSITION_METHOD,
 };
+use crate::platform::transition::contract_user_moderation::ensure_provider_resolves_contract;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::platform::ProtocolRequirement;
@@ -148,6 +149,10 @@ impl FeeShareItemSettings {
     /// shares, the price, the parties. The rules do not depend on the nonce, so they are
     /// asked before one is taken, and an item they refuse takes no nonce and is not signed.
     /// The refusal is dpp's consensus error, the one Platform would give without a fee.
+    ///
+    /// Last, the SDK's context provider has to resolve the contract, which the proof of the
+    /// item is checked through: one that does not hold it is given the contract, fetched
+    /// with a proof. A contract that does not exist is refused before a nonce is taken.
     async fn sign(
         self,
         sdk: &Sdk,
@@ -173,6 +178,13 @@ impl FeeShareItemSettings {
         if !rules.is_valid() {
             return Err(rules.into());
         }
+        // The proof of the item is checked through the contract the context provider
+        // resolves, although nothing is read from it. A provider that does not hold the
+        // contract would leave an item the network executed, and its signer paid for,
+        // unconfirmed. So the contract is resolved before a nonce is taken; a copy the
+        // provider already holds will do. A contract that does not exist is refused here,
+        // where Platform would refuse the item with a fee.
+        ensure_provider_resolves_contract(sdk, contract_id, false).await?;
         sdk.sign_with_identity_contract_nonce(
             owner_id,
             contract_id,
