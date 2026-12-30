@@ -839,6 +839,40 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         identitySigner: KeychainSigner,
         addressSigner: KeychainSigner
     ) async throws -> CreatedIdentity {
+        try await registerIdentityFromAddresses(
+            inputs: inputs, output: output, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, identitySigner: identitySigner,
+            addressSigner: addressSigner, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``registerIdentityFromAddresses(inputs:output:identityIndex:identityPubkeys:identitySigner:addressSigner:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// identity. Refuses, fails and succeeds exactly as the plain call does.
+    public func registerIdentityFromAddressesWithWaitResult(
+        inputs: [IdentityAddressInput],
+        output: IdentityAddressOutput?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        let (value, evidence) = try await registerIdentityFromAddresses(
+            inputs: inputs, output: output, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, identitySigner: identitySigner,
+            addressSigner: addressSigner, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func registerIdentityFromAddresses<Evidence>(
+        inputs: [IdentityAddressInput],
+        output: IdentityAddressOutput?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: CreatedIdentity, evidence: Evidence) {
         guard !inputs.isEmpty else {
             throw PlatformWalletError.invalidParameter("inputs is empty")
         }
@@ -867,7 +901,8 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             identityIndex: identityIndex,
             identityPubkeys: identityPubkeys,
             identitySigner: identitySigner,
-            addressSigner: addressSigner
+            addressSigner: addressSigner,
+            waitEvidence: waitEvidence
         )
     }
 
@@ -893,6 +928,40 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         identitySigner: KeychainSigner,
         addressSigner: KeychainSigner
     ) async throws -> CreatedIdentity {
+        try await registerIdentityFromAddresses(
+            inputs: inputs, outputDestination: outputDestination, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, identitySigner: identitySigner,
+            addressSigner: addressSigner, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``registerIdentityFromAddresses(inputs:outputDestination:identityIndex:identityPubkeys:identitySigner:addressSigner:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// identity. Refuses, fails and succeeds exactly as the plain call does.
+    public func registerIdentityFromAddressesWithWaitResult(
+        inputs: [IdentityAddressInput],
+        outputDestination: PlatformAddressDestinationCredit?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        let (value, evidence) = try await registerIdentityFromAddresses(
+            inputs: inputs, outputDestination: outputDestination, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, identitySigner: identitySigner,
+            addressSigner: addressSigner, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func registerIdentityFromAddresses<Evidence>(
+        inputs: [IdentityAddressInput],
+        outputDestination: PlatformAddressDestinationCredit?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: CreatedIdentity, evidence: Evidence) {
         guard !inputs.isEmpty else {
             throw PlatformWalletError.invalidParameter("inputs is empty")
         }
@@ -915,7 +984,8 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             identityIndex: identityIndex,
             identityPubkeys: identityPubkeys,
             identitySigner: identitySigner,
-            addressSigner: addressSigner
+            addressSigner: addressSigner,
+            waitEvidence: waitEvidence
         )
     }
 
@@ -945,6 +1015,40 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         identitySigner: KeychainSigner,
         addressSigner: KeychainSigner
     ) async throws -> CreatedIdentity {
+        try await registerIdentityFromAddresses(
+            accountIndex: accountIndex, amountCredits: amountCredits, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, identitySigner: identitySigner,
+            addressSigner: addressSigner, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``registerIdentityFromAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:identitySigner:addressSigner:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// identity. Refuses, fails and succeeds exactly as the plain call does.
+    public func registerIdentityFromAddressesWithWaitResult(
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        let (value, evidence) = try await registerIdentityFromAddresses(
+            accountIndex: accountIndex, amountCredits: amountCredits, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, identitySigner: identitySigner,
+            addressSigner: addressSigner, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func registerIdentityFromAddresses<Evidence>(
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: CreatedIdentity, evidence: Evidence) {
         guard !identityPubkeys.isEmpty else {
             throw PlatformWalletError.invalidParameter("identityPubkeys is empty")
         }
@@ -954,7 +1058,8 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             identityIndex: identityIndex,
             identityPubkeys: identityPubkeys,
             identitySigner: identitySigner,
-            addressSigner: addressSigner
+            addressSigner: addressSigner,
+            waitEvidence: waitEvidence
         )
     }
 
@@ -969,6 +1074,24 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         signer: KeychainSigner
     ) async throws -> CreatedIdentity {
         try await registerIdentityFromAddresses(
+            accountIndex: accountIndex,
+            amountCredits: amountCredits,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: signer,
+            addressSigner: signer
+        )
+    }
+
+    /// The one-signer convenience overload with the evidence of its waits.
+    public func registerIdentityFromAddressesWithWaitResult(
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        try await registerIdentityFromAddressesWithWaitResult(
             accountIndex: accountIndex,
             amountCredits: amountCredits,
             identityIndex: identityIndex,
@@ -995,21 +1118,22 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
     /// Shared body of the registration wrappers, after their validation.
     /// `inputs` is empty for `.auto`, which takes none.
-    private func registerIdentityFromAddresses(
+    private func registerIdentityFromAddresses<Evidence>(
         inputs: [IdentityAddressInput],
         changeOutput: RegistrationChangeOutput,
         identityIndex: UInt32,
         identityPubkeys: [IdentityPubkey],
         identitySigner: KeychainSigner,
-        addressSigner: KeychainSigner
-    ) async throws -> CreatedIdentity {
+        addressSigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: CreatedIdentity, evidence: Evidence) {
         let handle = self.handle
         let identitySignerHandle = identitySigner.handle
         let addressSignerHandle = addressSigner.handle
 
-        let (idData, identityHandle): (Data, Handle) = try await Task.detached(
+        return try await Task.detached(
             priority: .userInitiated
-        ) { () -> (Data, Handle) in
+        ) { () -> (value: CreatedIdentity, evidence: Evidence) in
             let ffiInputs = inputs.map { input -> IdentityFundingInputFFI in
                 var hashTuple = hashTupleInit()
                 withUnsafeMutableBytes(of: &hashTuple) { raw in
@@ -1081,85 +1205,85 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             // synchronous FFI call (either entry point, signing, broadcast
             // and wait), and the wallet with them: its `deinit` destroys
             // `handle`.
-            let result = try withExtendedLifetime((self, identitySigner, addressSigner)) {
-                try ffiInputs.withUnsafeBufferPointer { inputsBuf in
-                    try withUnsafePointer(to: &outputFFI) { outputPtr in
-                        try pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
-                            // For each row, withUnsafeBytes pins ONE Data
-                            // at a time, so we have to assemble the FFI
-                            // row array under nested pinning. We use a
-                            // recursive helper-via-fold by building the
-                            // array of FFI rows lazily through nested
-                            // `withUnsafeBytes` calls.
-                            return try Self.withPubkeyFFIArray(
-                                identityPubkeys,
-                                buffers: pubkeyBuffers
-                            ) { ffiRowsPtr, ffiRowsCount in
-                                switch changeOutput {
-                                case .fixed:
-                                    return platform_wallet_register_identity_with_signer(
-                                        handle,
-                                        identityIndex,
-                                        ffiRowsPtr,
-                                        UInt(ffiRowsCount),
-                                        identitySignerHandle,
-                                        addressSignerHandle,
-                                        inputsBuf.baseAddress,
-                                        UInt(inputsBuf.count),
-                                        outputPtr,
-                                        &outIdentityId,
-                                        &outIdentityHandle
-                                    )
-                                case .typed(let destination):
-                                    return PlatformAddressDestinationMarshalling
-                                        .withOptionalCreditRow(destination) { destinationPtr in
-                                            platform_wallet_register_identity_with_signer_typed(
-                                                handle,
-                                                identityIndex,
-                                                ffiRowsPtr,
-                                                UInt(ffiRowsCount),
-                                                identitySignerHandle,
-                                                addressSignerHandle,
-                                                inputsBuf.baseAddress,
-                                                UInt(inputsBuf.count),
-                                                destinationPtr,
-                                                &outIdentityId,
-                                                &outIdentityHandle
-                                            )
-                                        }
-                                case .auto(let accountIndex, let amountCredits):
-                                    return platform_wallet_register_identity_with_signer_auto(
-                                        handle,
-                                        identityIndex,
-                                        ffiRowsPtr,
-                                        UInt(ffiRowsCount),
-                                        identitySignerHandle,
-                                        addressSignerHandle,
-                                        accountIndex,
-                                        amountCredits,
-                                        &outIdentityId,
-                                        &outIdentityHandle
-                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, identitySigner, addressSigner)) {
+                    try ffiInputs.withUnsafeBufferPointer { inputsBuf in
+                        try withUnsafePointer(to: &outputFFI) { outputPtr in
+                            try pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
+                                // For each row, withUnsafeBytes pins ONE Data
+                                // at a time, so we have to assemble the FFI
+                                // row array under nested pinning. We use a
+                                // recursive helper-via-fold by building the
+                                // array of FFI rows lazily through nested
+                                // `withUnsafeBytes` calls.
+                                return try Self.withPubkeyFFIArray(
+                                    identityPubkeys,
+                                    buffers: pubkeyBuffers
+                                ) { ffiRowsPtr, ffiRowsCount in
+                                    switch changeOutput {
+                                    case .fixed:
+                                        return platform_wallet_register_identity_with_signer_with_wait_result(
+                                            handle,
+                                            identityIndex,
+                                            ffiRowsPtr,
+                                            UInt(ffiRowsCount),
+                                            identitySignerHandle,
+                                            addressSignerHandle,
+                                            inputsBuf.baseAddress,
+                                            UInt(inputsBuf.count),
+                                            outputPtr,
+                                            &outIdentityId,
+                                            &outIdentityHandle,
+                                            waitResultOut
+                                        )
+                                    case .typed(let destination):
+                                        return PlatformAddressDestinationMarshalling
+                                            .withOptionalCreditRow(destination) { destinationPtr in
+                                                platform_wallet_register_identity_with_signer_typed_with_wait_result(
+                                                    handle,
+                                                    identityIndex,
+                                                    ffiRowsPtr,
+                                                    UInt(ffiRowsCount),
+                                                    identitySignerHandle,
+                                                    addressSignerHandle,
+                                                    inputsBuf.baseAddress,
+                                                    UInt(inputsBuf.count),
+                                                    destinationPtr,
+                                                    &outIdentityId,
+                                                    &outIdentityHandle,
+                                                    waitResultOut
+                                                )
+                                            }
+                                    case .auto(let accountIndex, let amountCredits):
+                                        return platform_wallet_register_identity_with_signer_auto_with_wait_result(
+                                            handle,
+                                            identityIndex,
+                                            ffiRowsPtr,
+                                            UInt(ffiRowsCount),
+                                            identitySignerHandle,
+                                            addressSignerHandle,
+                                            accountIndex,
+                                            amountCredits,
+                                            &outIdentityId,
+                                            &outIdentityHandle,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            guard outIdentityHandle != NULL_HANDLE else {
-                throw PlatformWalletError.walletOperation("identity handle not returned", payment: .handbackFailure)
-            }
-
-            let idData = withUnsafeBytes(of: outIdentityId) { Data($0) }
-            return (idData, outIdentityHandle)
+            }, value: {
+                guard outIdentityHandle != NULL_HANDLE else {
+                    throw PlatformWalletError.walletOperation("identity handle not returned", payment: .handbackFailure)
+                }
+                return CreatedIdentity(
+                    identityId: withUnsafeBytes(of: outIdentityId) { Data($0) },
+                    identity: ManagedIdentity(handle: outIdentityHandle)
+                )
+            })
         }.value
-
-        return CreatedIdentity(
-            identityId: idData,
-            identity: ManagedIdentity(handle: identityHandle)
-        )
     }
 
     /// Convenience overload — uses the same `KeychainSigner` for both
@@ -1187,6 +1311,24 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         )
     }
 
+    /// The one-signer convenience overload with the evidence of its waits.
+    public func registerIdentityFromAddressesWithWaitResult(
+        inputs: [IdentityAddressInput],
+        output: IdentityAddressOutput?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        try await registerIdentityFromAddressesWithWaitResult(
+            inputs: inputs,
+            output: output,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: signer,
+            addressSigner: signer
+        )
+    }
+
     /// Convenience overload of the typed registration: one `KeychainSigner`
     /// for both signing roles, as the fixed-size convenience overload does.
     public func registerIdentityFromAddresses(
@@ -1197,6 +1339,24 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         signer: KeychainSigner
     ) async throws -> CreatedIdentity {
         try await registerIdentityFromAddresses(
+            inputs: inputs,
+            outputDestination: outputDestination,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: signer,
+            addressSigner: signer
+        )
+    }
+
+    /// The one-signer convenience overload with the evidence of its waits.
+    public func registerIdentityFromAddressesWithWaitResult(
+        inputs: [IdentityAddressInput],
+        outputDestination: PlatformAddressDestinationCredit?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        try await registerIdentityFromAddressesWithWaitResult(
             inputs: inputs,
             outputDestination: outputDestination,
             identityIndex: identityIndex,
@@ -1245,8 +1405,27 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             identityId: identityId,
             inputs: inputs,
             addressSigner: addressSigner,
+            waitEvidence: .discard,
+            call: addressTopUpExports.any
+        ).value
+    }
+
+    /// ``topUpIdentityFromAddresses(identityId:inputs:addressSigner:)`` with
+    /// the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// balance. Refuses, fails and succeeds exactly as the plain call does.
+    public func topUpIdentityFromAddressesWithWaitResult(
+        identityId: Data,
+        inputs: [IdentityAddressInput],
+        addressSigner: KeychainSigner
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await topUpFromAddresses(
+            identityId: identityId,
+            inputs: inputs,
+            addressSigner: addressSigner,
+            waitEvidence: .keepWalletWrite,
             call: addressTopUpExports.any
         )
+        return WalletWriteResult(value: value, evidence: evidence)
     }
 
     /// Top up an identity this wallet manages from one or more Platform
@@ -1271,8 +1450,9 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             identityId: identityId,
             inputs: inputs,
             addressSigner: addressSigner,
+            waitEvidence: .discard,
             call: addressTopUpExports.managed
-        )
+        ).value
     }
 
     /// Top up an identity this wallet does **not** manage (someone
@@ -1300,30 +1480,35 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             identityId: identityId,
             inputs: inputs,
             addressSigner: addressSigner,
+            waitEvidence: .discard,
             call: addressTopUpExports.external
-        )
+        ).value
     }
 
     /// The address-funded top-up exports each public wrapper hands its
-    /// arguments to. A stored property so tests can swap in fakes and see
-    /// which export a wrapper dispatches to.
+    /// arguments to: their `_with_wait_result` forms, which a null
+    /// `wait_result_json_out` turns into the plain form. A stored property so
+    /// tests can swap in fakes and see which export a wrapper dispatches to.
     struct AddressTopUpExports {
-        var any: AddressTopUpCall = platform_wallet_top_up_identity_from_addresses_with_signer
-        var managed: AddressTopUpCall = platform_wallet_top_up_from_addresses_with_signer
+        var any: AddressTopUpCall =
+            platform_wallet_top_up_identity_from_addresses_with_signer_with_wait_result
+        var managed: AddressTopUpCall = platform_wallet_top_up_from_addresses_with_signer_with_wait_result
         var external: AddressTopUpCall =
-            platform_wallet_top_up_external_identity_from_addresses_with_signer
+            platform_wallet_top_up_external_identity_from_addresses_with_signer_with_wait_result
     }
 
     var addressTopUpExports = AddressTopUpExports()
 
-    /// Signature shared by the address-funded top-up exports.
+    /// Signature shared by the address-funded top-up exports, the last
+    /// argument being `wait_result_json_out`.
     typealias AddressTopUpCall = @Sendable (
         Handle,
         UnsafePointer<IdentityIdBytes>?,
         UnsafePointer<IdentityFundingInputFFI>?,
         UInt,
         OpaquePointer?,
-        UnsafeMutablePointer<UInt64>?
+        UnsafeMutablePointer<UInt64>?,
+        UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
     ) -> PlatformWalletFFIResult
 
     typealias IdentityIdBytes = (
@@ -1333,15 +1518,16 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8
     )
 
-    /// Guards and marshalling shared by the address-funded top-ups;
-    /// `call` is the export to hand the marshalled arguments to.
-    /// `internal` so tests can observe the marshalling.
-    func topUpFromAddresses(
+    /// Guards and marshalling shared by the address-funded top-ups and their
+    /// `...WithWaitResult` forms; `call` is the export to hand the marshalled
+    /// arguments to. `internal` so tests can observe the marshalling.
+    func topUpFromAddresses<Evidence>(
         identityId: Data,
         inputs: [IdentityAddressInput],
         addressSigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>,
         call: @escaping AddressTopUpCall
-    ) async throws -> UInt64 {
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "identityId must be 32 bytes, got \(identityId.count)"
@@ -1364,7 +1550,8 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         let handle = self.handle
         let addressSignerHandle = addressSigner.handle
 
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt64, evidence: Evidence) in
             var idTuple: IdentityIdBytes = (
                 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0,
@@ -1401,25 +1588,25 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             // it across the whole synchronous FFI call (lookup, signing,
             // broadcast and wait) and its buffer pinning. The wallet is
             // pinned with it: its `deinit` destroys `handle`.
-            let result = withExtendedLifetime((self, addressSigner)) {
-                ffiInputs.withUnsafeBufferPointer { inputsBuf in
-                    withUnsafePointer(to: &idTuple) { idPtr in
-                        // An empty list goes over as `(NULL, 0)`; Rust
-                        // refuses it as an invalid parameter.
-                        call(
-                            handle,
-                            idPtr,
-                            inputsBuf.isEmpty ? nil : inputsBuf.baseAddress,
-                            UInt(inputsBuf.count),
-                            addressSignerHandle,
-                            &newBalance
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, addressSigner)) {
+                    ffiInputs.withUnsafeBufferPointer { inputsBuf in
+                        withUnsafePointer(to: &idTuple) { idPtr in
+                            // An empty list goes over as `(NULL, 0)`; Rust
+                            // refuses it as an invalid parameter.
+                            call(
+                                handle,
+                                idPtr,
+                                inputsBuf.isEmpty ? nil : inputsBuf.baseAddress,
+                                UInt(inputsBuf.count),
+                                addressSignerHandle,
+                                &newBalance,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-
-            try result.check()
-            return newBalance
+            }, value: { newBalance })
         }.value
     }
 
@@ -5181,6 +5368,40 @@ extension ManagedPlatformWallet {
         amount: UInt64,
         signer: KeychainSigner
     ) async throws {
+        try await transferCredits(
+            fromIdentityId: fromIdentityId, toIdentityId: toIdentityId, amount: amount,
+            signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``transferCredits(fromIdentityId:toIdentityId:amount:signer:)`` with
+    /// the evidence of its waits (``WalletWriteEvidence``), or why the call
+    /// handed out none (``WalletWriteEvidenceError``): returning at all means
+    /// the transfer succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, pending operation included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the transfer executed.
+    public func transferCreditsWithWaitResult(
+        fromIdentityId: Identifier,
+        toIdentityId: Identifier,
+        amount: UInt64,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await transferCredits(
+            fromIdentityId: fromIdentityId, toIdentityId: toIdentityId, amount: amount,
+            signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func transferCredits<Evidence>(
+        fromIdentityId: Identifier,
+        toIdentityId: Identifier,
+        amount: UInt64,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
         let fromBytes: [UInt8] = try fromIdentityId.withFFIBytes { ptr in
@@ -5189,20 +5410,27 @@ extension ManagedPlatformWallet {
         let toBytes: [UInt8] = try toIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            let result = fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
-                toBytes.withUnsafeBufferPointer { toBp in
-                    platform_wallet_transfer_credits_with_signer(
-                        handle,
-                        fromBp.baseAddress!,
-                        toBp.baseAddress!,
-                        amount,
-                        signerHandle
-                    )
+        return try await Task.detached(priority: .userInitiated) { () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call; a bare `_ = signer` is
+            // no fence.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
+                        toBytes.withUnsafeBufferPointer { toBp in
+                            platform_wallet_transfer_credits_with_signer_with_wait_result(
+                                handle,
+                                fromBp.baseAddress!,
+                                toBp.baseAddress!,
+                                amount,
+                                signerHandle,
+                                waitResultOut
+                            )
+                        }
+                    }
                 }
-            }
-            try result.check()
+            }, value: {}).evidence
         }.value
     }
 
@@ -5216,6 +5444,33 @@ extension ManagedPlatformWallet {
         recipients: [PlatformAddressCreditOutput],
         signer: KeychainSigner
     ) async throws -> UInt64 {
+        try await transferCreditsToAddresses(
+            fromIdentityId: fromIdentityId, recipients: recipients, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferCreditsToAddresses(fromIdentityId:recipients:signer:)`` with
+    /// the evidence of its waits (``WalletWriteEvidence``) beside the sender's
+    /// remaining balance. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    public func transferCreditsToAddressesWithWaitResult(
+        fromIdentityId: Identifier,
+        recipients: [PlatformAddressCreditOutput],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await transferCreditsToAddresses(
+            fromIdentityId: fromIdentityId, recipients: recipients, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transferCreditsToAddresses<Evidence>(
+        fromIdentityId: Identifier,
+        recipients: [PlatformAddressCreditOutput],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard !recipients.isEmpty else {
             throw PlatformWalletError.invalidParameter("recipients is empty")
         }
@@ -5253,24 +5508,31 @@ extension ManagedPlatformWallet {
             )
         }
         let rows = ffiRows
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
-            _ = signer
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt64, evidence: Evidence) in
             var newBalance: UInt64 = 0
-            let result = fromBytes.withUnsafeBufferPointer {
-                fromBp -> PlatformWalletFFIResult in
-                rows.withUnsafeBufferPointer { rowsBp in
-                    platform_wallet_transfer_credits_to_addresses_with_signer(
-                        handle,
-                        fromBp.baseAddress!,
-                        rowsBp.baseAddress,
-                        UInt(rowsBp.count),
-                        signerHandle,
-                        &newBalance
-                    )
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call; a bare `_ = signer` is
+            // no fence.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    fromBytes.withUnsafeBufferPointer {
+                        fromBp -> PlatformWalletFFIResult in
+                        rows.withUnsafeBufferPointer { rowsBp in
+                            platform_wallet_transfer_credits_to_addresses_with_signer_with_wait_result(
+                                handle,
+                                fromBp.baseAddress!,
+                                rowsBp.baseAddress,
+                                UInt(rowsBp.count),
+                                signerHandle,
+                                &newBalance,
+                                waitResultOut
+                            )
+                        }
+                    }
                 }
-            }
-            try result.check()
-            return newBalance
+            }, value: { newBalance })
         }.value
     }
 
@@ -5296,33 +5558,62 @@ extension ManagedPlatformWallet {
         destinations: [PlatformAddressDestinationCredit],
         signer: KeychainSigner
     ) async throws -> UInt64 {
+        try await transferCreditsToAddresses(
+            fromIdentityId: fromIdentityId, destinations: destinations, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferCreditsToAddresses(fromIdentityId:destinations:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// sender's remaining balance. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    public func transferCreditsToAddressesWithWaitResult(
+        fromIdentityId: Identifier,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await transferCreditsToAddresses(
+            fromIdentityId: fromIdentityId, destinations: destinations, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transferCreditsToAddresses<Evidence>(
+        fromIdentityId: Identifier,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let fromBytes: [UInt8] = try fromIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let rows = destinations
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt64, evidence: Evidence) in
             var newBalance: UInt64 = 0
             // Pins the signer (a `passUnretained` ctx, destroyed in its
             // `deinit`) and the wallet (whose `deinit` destroys `handle`)
             // across the whole synchronous FFI call.
-            let result = withExtendedLifetime((self, signer)) {
-                fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
-                    PlatformAddressDestinationMarshalling.withCreditRows(rows) { rowsBp in
-                        platform_wallet_transfer_credits_to_addresses_with_signer_typed(
-                            handle,
-                            fromBp.baseAddress,
-                            rowsBp.baseAddress,
-                            UInt(rowsBp.count),
-                            signerHandle,
-                            &newBalance
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
+                        PlatformAddressDestinationMarshalling.withCreditRows(rows) { rowsBp in
+                            platform_wallet_transfer_credits_to_addresses_with_signer_typed_with_wait_result(
+                                handle,
+                                fromBp.baseAddress,
+                                rowsBp.baseAddress,
+                                UInt(rowsBp.count),
+                                signerHandle,
+                                &newBalance,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-            return newBalance
+            }, value: { newBalance })
         }.value
     }
 
@@ -5359,26 +5650,66 @@ extension ManagedPlatformWallet {
         toAddress: String,
         signer: KeychainSigner
     ) async throws {
+        try await withdrawCredits(
+            identityId: identityId, amount: amount, toAddress: toAddress, signer: signer,
+            waitEvidence: .discard)
+    }
+
+    /// ``withdrawCredits(identityId:amount:toAddress:signer:)`` with the
+    /// evidence of its waits (``WalletWriteEvidence``), or why the call handed
+    /// out none (``WalletWriteEvidenceError``): returning at all means the
+    /// withdrawal succeeded. Refuses, fails and succeeds exactly as the plain
+    /// call does, pending operation included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result and proved reads then showed
+    /// that the withdrawal executed.
+    public func withdrawCreditsWithWaitResult(
+        identityId: Identifier,
+        amount: UInt64,
+        toAddress: String,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await withdrawCredits(
+            identityId: identityId, amount: amount, toAddress: toAddress, signer: signer,
+            waitEvidence: .keepWalletWrite)
+    }
+
+    private func withdrawCredits<Evidence>(
+        identityId: Identifier,
+        amount: UInt64,
+        toAddress: String,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
         let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            let result = idBytes.withUnsafeBufferPointer {
-                idBp -> PlatformWalletFFIResult in
-                toAddress.withCString { addrPtr in
-                    platform_wallet_withdraw_credits_with_signer(
-                        handle,
-                        idBp.baseAddress!,
-                        amount,
-                        addrPtr,
-                        signerHandle
-                    )
+        return try await Task.detached(priority: .userInitiated) { () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call; a bare `_ = signer` is
+            // no fence.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    idBytes.withUnsafeBufferPointer {
+                        idBp -> PlatformWalletFFIResult in
+                        toAddress.withCString { addrPtr in
+                            platform_wallet_withdraw_credits_with_signer_with_wait_result(
+                                handle,
+                                idBp.baseAddress!,
+                                amount,
+                                addrPtr,
+                                signerHandle,
+                                waitResultOut
+                            )
+                        }
+                    }
                 }
-            }
-            try result.check()
+            }, value: {}).evidence
         }.value
     }
 
@@ -7355,6 +7686,36 @@ extension ManagedPlatformWallet {
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
         signer: KeychainSigner
     ) async throws -> (Identifier, ManagedIdentity) {
+        try await registerIdentityWithFunding(
+            amountDuffs: amountDuffs, accountIndex: accountIndex, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// identity. Refuses, fails and succeeds exactly as the plain call does.
+    public func registerIdentityWithFundingWithWaitResult(
+        amountDuffs: UInt64,
+        accountIndex: UInt32,
+        identityIndex: UInt32,
+        identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, ManagedIdentity)> {
+        let (value, evidence) = try await registerIdentityWithFunding(
+            amountDuffs: amountDuffs, accountIndex: accountIndex, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func registerIdentityWithFunding<Evidence>(
+        amountDuffs: UInt64,
+        accountIndex: UInt32,
+        identityIndex: UInt32,
+        identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, ManagedIdentity), evidence: Evidence) {
         guard !identityPubkeys.isEmpty else {
             throw PlatformWalletError.invalidParameter("identityPubkeys is empty")
         }
@@ -7378,7 +7739,7 @@ extension ManagedPlatformWallet {
         // below, so `withExtendedLifetime` covers them.
         let coreSigner = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) {
-            () -> (Identifier, ManagedIdentity) in
+            () -> (value: (Identifier, ManagedIdentity), evidence: Evidence) in
             var idTuple: (
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
@@ -7399,41 +7760,44 @@ extension ManagedPlatformWallet {
             // the discard in -O builds, releasing the resolver mid-
             // FFI-call → use-after-free in the vtable callback.
             let pubkeyBuffers: [Data] = pubkeys.map { $0.pubkeyBytes }
-            let result = try withExtendedLifetime((signer, coreSigner)) {
-                try ManagedPlatformWallet.withPubkeyFFIArray(
-                    pubkeys,
-                    buffers: pubkeyBuffers
-                ) { ffiRowsPtr, ffiRowsCount in
-                    platform_wallet_register_identity_with_funding_signer(
-                        handle,
-                        amountDuffs,
-                        accountIndex,
-                        identityIndex,
-                        ffiRowsPtr,
-                        UInt(ffiRowsCount),
-                        signerHandle,
-                        coreSigner.handle,
-                        &idTuple,
-                        &outManagedHandle
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer, coreSigner)) {
+                    try ManagedPlatformWallet.withPubkeyFFIArray(
+                        pubkeys,
+                        buffers: pubkeyBuffers
+                    ) { ffiRowsPtr, ffiRowsCount in
+                        platform_wallet_register_identity_with_funding_signer_with_wait_result(
+                            handle,
+                            amountDuffs,
+                            accountIndex,
+                            identityIndex,
+                            ffiRowsPtr,
+                            UInt(ffiRowsCount),
+                            signerHandle,
+                            coreSigner.handle,
+                            &idTuple,
+                            &outManagedHandle,
+                            waitResultOut
+                        )
+                    }
+                }
+            }, value: {
+                // Defend against an FFI contract violation: on Success
+                // `outManagedHandle` must be non-NULL. Wrapping
+                // `NULL_HANDLE` would push the failure to a later, harder-
+                // to-debug point (`ManagedIdentity.deinit` calling
+                // `managed_identity_destroy(NULL)` or any downstream FFI
+                // accessor crashing on a NULL slot).
+                guard outManagedHandle != NULL_HANDLE else {
+                    throw PlatformWalletError.walletOperation(
+                        "FFI returned success but managed-identity handle was NULL",
+                        payment: .handbackFailure
                     )
                 }
-            }
-            try result.check()
-            // Defend against an FFI contract violation: on Success
-            // `outManagedHandle` must be non-NULL. Wrapping
-            // `NULL_HANDLE` would push the failure to a later, harder-
-            // to-debug point (`ManagedIdentity.deinit` calling
-            // `managed_identity_destroy(NULL)` or any downstream FFI
-            // accessor crashing on a NULL slot).
-            guard outManagedHandle != NULL_HANDLE else {
-                throw PlatformWalletError.walletOperation(
-                    "FFI returned success but managed-identity handle was NULL",
-                    payment: .handbackFailure
-                )
-            }
-            // Copy the 32-byte tuple into a Data via withUnsafeBytes.
-            let identityId = Swift.withUnsafeBytes(of: idTuple) { Data($0) }
-            return (identityId, ManagedIdentity(handle: outManagedHandle))
+                // Copy the 32-byte tuple into a Data via withUnsafeBytes.
+                let identityId = Swift.withUnsafeBytes(of: idTuple) { Data($0) }
+                return (identityId, ManagedIdentity(handle: outManagedHandle))
+            })
         }.value
     }
 
@@ -7503,6 +7867,42 @@ extension ManagedPlatformWallet {
         signer: KeychainSigner,
         consumeInvitationVoucher: Bool = false
     ) async throws -> (Identifier, ManagedIdentity) {
+        try await resumeIdentityWithAssetLock(
+            outPointTxid: outPointTxid, outPointVout: outPointVout, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, signer: signer,
+            consumeInvitationVoucher: consumeInvitationVoucher, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// identity: a resume that took over the result of an earlier call says so
+    /// (``WalletWriteAbsentWait/earlierResultAdopted``). Refuses, fails and
+    /// succeeds exactly as the plain call does.
+    public func resumeIdentityWithAssetLockWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        identityIndex: UInt32,
+        identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
+        signer: KeychainSigner,
+        consumeInvitationVoucher: Bool = false
+    ) async throws -> WalletWriteResult<(Identifier, ManagedIdentity)> {
+        let (value, evidence) = try await resumeIdentityWithAssetLock(
+            outPointTxid: outPointTxid, outPointVout: outPointVout, identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys, signer: signer,
+            consumeInvitationVoucher: consumeInvitationVoucher, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeIdentityWithAssetLock<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        identityIndex: UInt32,
+        identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
+        signer: KeychainSigner,
+        consumeInvitationVoucher: Bool,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, ManagedIdentity), evidence: Evidence) {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -7522,7 +7922,7 @@ extension ManagedPlatformWallet {
         // synchronous call, to check the keys against the lock's slot.
         let coreSigner = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) {
-            () -> (Identifier, ManagedIdentity) in
+            () -> (value: (Identifier, ManagedIdentity), evidence: Evidence) in
             var idTuple: (
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
@@ -7557,36 +7957,39 @@ extension ManagedPlatformWallet {
             // this to spawn an unawaited Task inside, the resolver
             // could be dropped mid-flight and Rust would see a
             // dangling pointer; keep the FFI call inline.
-            let result = try withExtendedLifetime((signer, coreSigner)) {
-                try ManagedPlatformWallet.withPubkeyFFIArray(
-                    pubkeys,
-                    buffers: pubkeyBuffers
-                ) { ffiRowsPtr, ffiRowsCount in
-                    platform_wallet_resume_identity_with_existing_asset_lock_signer(
-                        handle,
-                        &outPoint,
-                        identityIndex,
-                        ffiRowsPtr,
-                        UInt(ffiRowsCount),
-                        signerHandle,
-                        coreSigner.handle,
-                        consumeInvitationVoucher,
-                        &idTuple,
-                        &outManagedHandle
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer, coreSigner)) {
+                    try ManagedPlatformWallet.withPubkeyFFIArray(
+                        pubkeys,
+                        buffers: pubkeyBuffers
+                    ) { ffiRowsPtr, ffiRowsCount in
+                        platform_wallet_resume_identity_with_existing_asset_lock_signer_with_wait_result(
+                            handle,
+                            &outPoint,
+                            identityIndex,
+                            ffiRowsPtr,
+                            UInt(ffiRowsCount),
+                            signerHandle,
+                            coreSigner.handle,
+                            consumeInvitationVoucher,
+                            &idTuple,
+                            &outManagedHandle,
+                            waitResultOut
+                        )
+                    }
+                }
+            }, value: {
+                // FFI contract: on Success `outManagedHandle` is non-NULL.
+                // Same defense as `registerIdentityWithFunding`.
+                guard outManagedHandle != NULL_HANDLE else {
+                    throw PlatformWalletError.walletOperation(
+                        "FFI returned success but managed-identity handle was NULL",
+                        payment: .handbackFailure
                     )
                 }
-            }
-            try result.check()
-            // FFI contract: on Success `outManagedHandle` is non-NULL.
-            // Same defense as `registerIdentityWithFunding`.
-            guard outManagedHandle != NULL_HANDLE else {
-                throw PlatformWalletError.walletOperation(
-                    "FFI returned success but managed-identity handle was NULL",
-                    payment: .handbackFailure
-                )
-            }
-            let identityId = Swift.withUnsafeBytes(of: idTuple) { Data($0) }
-            return (identityId, ManagedIdentity(handle: outManagedHandle))
+                let identityId = Swift.withUnsafeBytes(of: idTuple) { Data($0) }
+                return (identityId, ManagedIdentity(handle: outManagedHandle))
+            })
         }.value
     }
 
@@ -7623,6 +8026,32 @@ extension ManagedPlatformWallet {
         amountDuffs: UInt64,
         accountIndex: UInt32
     ) async throws -> UInt64 {
+        try await topUpIdentityWithFunding(
+            identityId: identityId, amountDuffs: amountDuffs, accountIndex: accountIndex,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``topUpIdentityWithFunding(identityId:amountDuffs:accountIndex:)`` with
+    /// the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// balance. Refuses, fails and succeeds exactly as the plain call does.
+    public func topUpIdentityWithFundingWithWaitResult(
+        identityId: Data,
+        amountDuffs: UInt64,
+        accountIndex: UInt32
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await topUpIdentityWithFunding(
+            identityId: identityId, amountDuffs: amountDuffs, accountIndex: accountIndex,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func topUpIdentityWithFunding<Evidence>(
+        identityId: Data,
+        amountDuffs: UInt64,
+        accountIndex: UInt32,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "identityId must be 32 bytes, got \(identityId.count)"
@@ -7635,7 +8064,8 @@ extension ManagedPlatformWallet {
         // signed, and zeroed — no private key ever lives in Rust memory
         // across operations.
         let coreSigner = MnemonicResolver()
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt64, evidence: Evidence) in
             var idTuple: (
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
@@ -7656,20 +8086,21 @@ extension ManagedPlatformWallet {
             // synchronous FFI call (Rust uses `block_on_worker`). Keep the
             // call inline — an unawaited Task inside would let the resolver
             // drop mid-flight and dangle its trampoline ctx pointer.
-            let result = withExtendedLifetime(coreSigner) {
-                withUnsafePointer(to: &idTuple) { idPtr in
-                    platform_wallet_top_up_identity_with_funding_signer(
-                        handle,
-                        idPtr,
-                        amountDuffs,
-                        accountIndex,
-                        coreSigner.handle,
-                        &newBalance
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, coreSigner)) {
+                    withUnsafePointer(to: &idTuple) { idPtr in
+                        platform_wallet_top_up_identity_with_funding_signer_with_wait_result(
+                            handle,
+                            idPtr,
+                            amountDuffs,
+                            accountIndex,
+                            coreSigner.handle,
+                            &newBalance,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-            return newBalance
+            }, value: { newBalance })
         }.value
     }
 
@@ -7704,6 +8135,34 @@ extension ManagedPlatformWallet {
         outPointVout: UInt32,
         consumeInvitationVoucher: Bool = false
     ) async throws -> UInt64 {
+        try await resumeTopUpWithAssetLock(
+            identityId: identityId, outPointTxid: outPointTxid, outPointVout: outPointVout,
+            consumeInvitationVoucher: consumeInvitationVoucher, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeTopUpWithAssetLock(identityId:outPointTxid:outPointVout:consumeInvitationVoucher:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// balance. Refuses, fails and succeeds exactly as the plain call does.
+    public func resumeTopUpWithAssetLockWithWaitResult(
+        identityId: Data,
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        consumeInvitationVoucher: Bool = false
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await resumeTopUpWithAssetLock(
+            identityId: identityId, outPointTxid: outPointTxid, outPointVout: outPointVout,
+            consumeInvitationVoucher: consumeInvitationVoucher, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeTopUpWithAssetLock<Evidence>(
+        identityId: Data,
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        consumeInvitationVoucher: Bool,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "identityId must be 32 bytes, got \(identityId.count)"
@@ -7717,7 +8176,8 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         // Same `MnemonicResolver` rationale as `topUpIdentityWithFunding`.
         let coreSigner = MnemonicResolver()
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt64, evidence: Evidence) in
             var idTuple: (
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
@@ -7749,20 +8209,21 @@ extension ManagedPlatformWallet {
             var outPoint = OutPointFFI(txid: txidTuple, vout: outPointVout)
 
             var newBalance: UInt64 = 0
-            let result = withExtendedLifetime(coreSigner) {
-                withUnsafePointer(to: &idTuple) { idPtr in
-                    platform_wallet_topup_identity_with_existing_asset_lock_signer(
-                        handle,
-                        &outPoint,
-                        idPtr,
-                        coreSigner.handle,
-                        consumeInvitationVoucher,
-                        &newBalance
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, coreSigner)) {
+                    withUnsafePointer(to: &idTuple) { idPtr in
+                        platform_wallet_topup_identity_with_existing_asset_lock_signer_with_wait_result(
+                            handle,
+                            &outPoint,
+                            idPtr,
+                            coreSigner.handle,
+                            consumeInvitationVoucher,
+                            &newBalance,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-            return newBalance
+            }, value: { newBalance })
         }.value
     }
 
@@ -7870,6 +8331,37 @@ extension ManagedPlatformWallet {
         maxFeeDuffs: UInt64? = nil,
         onAssetLockBuilt: @escaping AssetLockBuiltHandler
     ) async throws -> UInt64 {
+        try await topUpExternalIdentityWithFunding(
+            identityId: identityId, amountDuffs: amountDuffs, accountIndex: accountIndex,
+            maxFeeDuffs: maxFeeDuffs, onAssetLockBuilt: onAssetLockBuilt, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``topUpExternalIdentityWithFunding(identityId:amountDuffs:accountIndex:maxFeeDuffs:onAssetLockBuilt:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// balance. Refuses, fails, reports the built lock and succeeds exactly as
+    /// the plain call does.
+    public func topUpExternalIdentityWithFundingWithWaitResult(
+        identityId: Data,
+        amountDuffs: UInt64,
+        accountIndex: UInt32,
+        maxFeeDuffs: UInt64? = nil,
+        onAssetLockBuilt: @escaping AssetLockBuiltHandler
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await topUpExternalIdentityWithFunding(
+            identityId: identityId, amountDuffs: amountDuffs, accountIndex: accountIndex,
+            maxFeeDuffs: maxFeeDuffs, onAssetLockBuilt: onAssetLockBuilt, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func topUpExternalIdentityWithFunding<Evidence>(
+        identityId: Data,
+        amountDuffs: UInt64,
+        accountIndex: UInt32,
+        maxFeeDuffs: UInt64?,
+        onAssetLockBuilt: @escaping AssetLockBuiltHandler,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "identityId must be 32 bytes, got \(identityId.count)"
@@ -7880,35 +8372,36 @@ extension ManagedPlatformWallet {
         let coreSigner = MnemonicResolver()
         let report = AssetLockBuiltOnce(onAssetLockBuilt)
         let (outcome, built) = await Task.detached(priority: .userInitiated) {
-            () -> (Result<UInt64, Error>, AssetLockBuiltOutPoint?) in
+            () -> (Result<(value: UInt64, evidence: Evidence), Error>, AssetLockBuiltOutPoint?) in
             var idTuple = ManagedPlatformWallet.byteTuple32(identityId)
             var newBalance: UInt64 = 0
             var outPoint = OutPointFFI()
-            // `withExtendedLifetime` pins `coreSigner` across the synchronous
-            // FFI call; keep the call inline.
-            let result = withExtendedLifetime(coreSigner) {
-                withAssetLockBuiltCallback(report.deliver) { onBuilt, onBuiltContext in
-                    platform_wallet_top_up_external_identity_with_funding_signer(
-                        handle,
-                        &idTuple,
-                        amountDuffs,
-                        maxFeeDuffs ?? .max,
-                        accountIndex,
-                        coreSigner.handle,
-                        &newBalance,
-                        &outPoint,
-                        onBuilt,
-                        onBuiltContext
-                    )
-                }
+            // `withExtendedLifetime` pins `coreSigner`, and the wallet whose
+            // `deinit` destroys `handle`, across the synchronous FFI call;
+            // keep the call inline. The outcome, with its evidence, is held
+            // until the outpoint was handed over.
+            let outcome = Result {
+                try waitEvidence.walletCall({ waitResultOut in
+                    withExtendedLifetime((self, coreSigner)) {
+                        withAssetLockBuiltCallback(report.deliver) { onBuilt, onBuiltContext in
+                            platform_wallet_top_up_external_identity_with_funding_signer_with_wait_result(
+                                handle,
+                                &idTuple,
+                                amountDuffs,
+                                maxFeeDuffs ?? .max,
+                                accountIndex,
+                                coreSigner.handle,
+                                &newBalance,
+                                &outPoint,
+                                onBuilt,
+                                onBuiltContext,
+                                waitResultOut
+                            )
+                        }
+                    }
+                }, value: { newBalance })
             }
-            let built = AssetLockBuiltOutPoint(reported: outPoint)
-            do {
-                try result.check()
-                return (.success(newBalance), built)
-            } catch {
-                return (.failure(error), built)
-            }
+            return (outcome, AssetLockBuiltOutPoint(reported: outPoint))
         }.value
         return try Self.deliverTopUpOutcome(outcome, built: built, to: report.deliver)
     }
@@ -7950,6 +8443,30 @@ extension ManagedPlatformWallet {
         outPointTxid: Data,
         outPointVout: UInt32
     ) async throws -> IdentityTopUpResult {
+        try await resumeTopUpToRecordedRecipient(
+            outPointTxid: outPointTxid, outPointVout: outPointVout, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeTopUpToRecordedRecipient(outPointTxid:outPointVout:)`` with the
+    /// evidence of its waits (``WalletWriteEvidence``) beside the paid
+    /// identity and its balance: a resume that took over the result of an
+    /// earlier call says so (``WalletWriteAbsentWait/earlierResultAdopted``).
+    /// Refuses, fails and succeeds exactly as the plain call does.
+    public func resumeTopUpToRecordedRecipientWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32
+    ) async throws -> WalletWriteResult<IdentityTopUpResult> {
+        let (value, evidence) = try await resumeTopUpToRecordedRecipient(
+            outPointTxid: outPointTxid, outPointVout: outPointVout, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeTopUpToRecordedRecipient<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: IdentityTopUpResult, evidence: Evidence) {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -7958,26 +8475,31 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         // Same `MnemonicResolver` rationale as `topUpIdentityWithFunding`.
         let coreSigner = MnemonicResolver()
-        return try await Task.detached(priority: .userInitiated) { () -> IdentityTopUpResult in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: IdentityTopUpResult, evidence: Evidence) in
             var outPoint = ManagedPlatformWallet.outPointFFI(txid: outPointTxid, vout: outPointVout)
             var paidIdentity = ManagedPlatformWallet.byteTuple32(Data(count: 32))
             var newBalance: UInt64 = 0
-            // `withExtendedLifetime` pins `coreSigner` across the synchronous
-            // FFI call; keep the call inline.
-            let result = withExtendedLifetime(coreSigner) {
-                platform_wallet_resume_identity_top_up_to_recorded_recipient_signer(
-                    handle,
-                    &outPoint,
-                    coreSigner.handle,
-                    &paidIdentity,
-                    &newBalance
+            // `withExtendedLifetime` pins `coreSigner`, and the wallet whose
+            // `deinit` destroys `handle`, across the synchronous FFI call;
+            // keep the call inline.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, coreSigner)) {
+                    platform_wallet_resume_identity_top_up_to_recorded_recipient_signer_with_wait_result(
+                        handle,
+                        &outPoint,
+                        coreSigner.handle,
+                        &paidIdentity,
+                        &newBalance,
+                        waitResultOut
+                    )
+                }
+            }, value: {
+                IdentityTopUpResult(
+                    identityId: Swift.withUnsafeBytes(of: paidIdentity) { Data($0) },
+                    newBalance: newBalance
                 )
-            }
-            try result.check()
-            return IdentityTopUpResult(
-                identityId: Swift.withUnsafeBytes(of: paidIdentity) { Data($0) },
-                newBalance: newBalance
-            )
+            })
         }.value
     }
 
