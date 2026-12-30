@@ -58,6 +58,11 @@
 //! executed. The value says which for the first two; the refund returns an empty changeset
 //! either way, and the empty steps are what tells that this call sent nothing.
 //!
+//! An identity create paid from the shielded pool
+//! (`platform_wallet_manager_shielded_identity_create_from_pool`) whose wait returned no
+//! result, and whose identity proved reads then found at the id the create derives, carries
+//! `proved_by_later_read` on its one step.
+//!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
 //! # A panic

@@ -69,6 +69,8 @@ use super::{CachedOrchardProver, NetworkShieldedCoordinator, ShieldedNote, Subwa
 use crate::error::PlatformWalletError;
 use crate::test_support::mock_testnet;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
+use crate::write_evidence::{WriteEvidence, WriteStep};
+use crate::AbsentWait;
 
 const SEED: [u8; 64] = [0x42; 64];
 const OTHER_SEED: [u8; 64] = [0x43; 64];
@@ -356,6 +358,13 @@ where
     without_writes_holding(wallet, coordinator, spend, context, true).await
 }
 
+/// `spend` without the evidence of its wait: these tests look at its refusal.
+async fn unit<T>(
+    spend: impl Future<Output = Result<T, PlatformWalletError>>,
+) -> Result<(), PlatformWalletError> {
+    spend.await.map(drop)
+}
+
 /// [`without_writes`], holding `wallet`'s funding lock only if `shield`.
 async fn without_writes_holding<F>(
     wallet: &PlatformWallet,
@@ -531,31 +540,29 @@ async fn spend_with_keyset(
             )
             .await
             .map(drop),
-        Kind::Withdraw => {
-            wallet
-                .shielded_withdraw_to_with_keyset(
-                    coordinator,
-                    keys,
-                    account,
-                    &core_address(),
-                    AMOUNT,
-                    CORE_FEE_PER_BYTE,
-                    &prover,
-                )
-                .await
-        }
-        Kind::Unshield => {
-            wallet
-                .shielded_unshield_to_with_keyset(
-                    coordinator,
-                    keys,
-                    account,
-                    &platform_recipient_bech32m(),
-                    AMOUNT,
-                    &prover,
-                )
-                .await
-        }
+        Kind::Withdraw => wallet
+            .shielded_withdraw_to_with_keyset(
+                coordinator,
+                keys,
+                account,
+                &core_address(),
+                AMOUNT,
+                CORE_FEE_PER_BYTE,
+                &prover,
+            )
+            .await
+            .map(drop),
+        Kind::Unshield => wallet
+            .shielded_unshield_to_with_keyset(
+                coordinator,
+                keys,
+                account,
+                &platform_recipient_bech32m(),
+                AMOUNT,
+                &prover,
+            )
+            .await
+            .map(drop),
         Kind::TopUp => wallet
             .shielded_identity_top_up_from_pool_with_keyset(
                 coordinator,
@@ -592,44 +599,41 @@ async fn spend_with_seed(
 ) -> Result<(), PlatformWalletError> {
     let prover = CachedOrchardProver::new();
     match kind {
-        Kind::Transfer => {
-            wallet
-                .shielded_transfer_to(
-                    coordinator,
-                    seed,
-                    ACCOUNT,
-                    &recipient(),
-                    AMOUNT,
-                    MEMO,
-                    &prover,
-                )
-                .await
-        }
-        Kind::Withdraw => {
-            wallet
-                .shielded_withdraw_to(
-                    coordinator,
-                    seed,
-                    ACCOUNT,
-                    &core_address(),
-                    AMOUNT,
-                    CORE_FEE_PER_BYTE,
-                    &prover,
-                )
-                .await
-        }
-        Kind::Unshield => {
-            wallet
-                .shielded_unshield_to(
-                    coordinator,
-                    seed,
-                    ACCOUNT,
-                    &platform_recipient_bech32m(),
-                    AMOUNT,
-                    &prover,
-                )
-                .await
-        }
+        Kind::Transfer => wallet
+            .shielded_transfer_to(
+                coordinator,
+                seed,
+                ACCOUNT,
+                &recipient(),
+                AMOUNT,
+                MEMO,
+                &prover,
+            )
+            .await
+            .map(drop),
+        Kind::Withdraw => wallet
+            .shielded_withdraw_to(
+                coordinator,
+                seed,
+                ACCOUNT,
+                &core_address(),
+                AMOUNT,
+                CORE_FEE_PER_BYTE,
+                &prover,
+            )
+            .await
+            .map(drop),
+        Kind::Unshield => wallet
+            .shielded_unshield_to(
+                coordinator,
+                seed,
+                ACCOUNT,
+                &platform_recipient_bech32m(),
+                AMOUNT,
+                &prover,
+            )
+            .await
+            .map(drop),
         Kind::TopUp => wallet
             .shielded_identity_top_up_from_pool(
                 coordinator,
@@ -881,7 +885,7 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
     let withdraw = without_writes(
         &wallet,
         &coordinator,
-        wallet.shielded_withdraw_to_with_keyset(
+        unit(wallet.shielded_withdraw_to_with_keyset(
             &coordinator,
             &other,
             ACCOUNT,
@@ -889,21 +893,21 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
             AMOUNT,
             CORE_FEE_PER_BYTE,
             &prover,
-        ),
+        )),
         "unparsable recipient, withdraw",
     )
     .await;
     let unshield = without_writes(
         &wallet,
         &coordinator,
-        wallet.shielded_unshield_to_with_keyset(
+        unit(wallet.shielded_unshield_to_with_keyset(
             &coordinator,
             &other,
             ACCOUNT,
             "not a platform address",
             AMOUNT,
             &prover,
-        ),
+        )),
         "unparsable recipient, unshield",
     )
     .await;
@@ -969,7 +973,8 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
             CORE_FEE_PER_BYTE,
             &prover,
         )
-        .await;
+        .await
+        .map(drop);
     let unshield = wallet
         .shielded_unshield_to_with_keyset(
             &coordinator,
@@ -979,7 +984,8 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
             AMOUNT,
             &prover,
         )
-        .await;
+        .await
+        .map(drop);
     let create = wallet
         .shielded_identity_create_from_pool_with_keyset(
             &coordinator,
@@ -1665,7 +1671,7 @@ async fn a_confirmed_create_registers_the_identity_at_its_slot(by_seed: bool) {
     }
 
     let prover = CachedOrchardProver::new();
-    let identity_id = if by_seed {
+    let created = if by_seed {
         wallet
             .shielded_identity_create_from_pool(
                 &coordinator,
@@ -1695,6 +1701,17 @@ async fn a_confirmed_create_registers_the_identity_at_its_slot(by_seed: bool) {
             .await
     }
     .expect("the create is confirmed");
+    // The node of this test answers the read of the identity and no wait: the create is
+    // confirmed by that read, and its evidence says so instead of naming a wait.
+    assert_eq!(
+        created.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreateFromShieldedPool,
+            AbsentWait::ProvedByLaterRead
+        ),
+        "one transition, confirmed by a read made after its wait returned nothing"
+    );
+    let identity_id = created.value;
 
     assert_eq!(identity_id, expected_id, "the id the nullifiers derive");
     let seen = hook.seen();
