@@ -94,13 +94,14 @@ impl CompilerProcess {
 /// machine code in `directory`.
 pub fn run(directory: &Path) -> Result<(), String> {
     #[cfg(unix)]
-    for (resource, limit) in [
-        #[cfg(not(target_os = "macos"))]
-        (Resource::RLIMIT_AS, ADDRESS_SPACE_BYTES),
-        (Resource::RLIMIT_CORE, 0),
-    ] {
-        setrlimit(resource, limit, limit).map_err(|error| error.to_string())?;
-    }
+    setrlimit(Resource::RLIMIT_CORE, 0, 0).map_err(|error| error.to_string())?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    setrlimit(
+        Resource::RLIMIT_AS,
+        ADDRESS_SPACE_BYTES,
+        ADDRESS_SPACE_BYTES,
+    )
+    .map_err(|error| error.to_string())?;
     let mut wasm = vec![];
     std::io::stdin()
         .read_to_end(&mut wasm)
