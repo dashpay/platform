@@ -42,9 +42,12 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    update may not change the range of a declared property, nor add one to an existing type.
 ///    A create prepays the draw (`prepay_random_document_draw` 0): the bytes the values add and
 ///    the entries the indexes holding them take, at Drive's estimate without reading state, and
-///    the draw's work and the seed at the fees of `random_draw` (`FEE_VERSION6`). A change of a
+///    the draw's work at the fee of `random_draw` (`FEE_VERSION6`). A change of a
 ///    document that still waits prepays what its entries then take more
-///    (`prepay_random_document_draw_change` 0). The compiled
+///    (`prepay_random_document_draw_change` 0). The batch pays the flat price of the seed for
+///    each such create as a fixed fee, as it does that of a multiple choice proposal: it is
+///    processing, no user fee increase raises it, a budgeted signing key has to hold it when the
+///    signer pays the gas, and a batch that is refused does not pay it. The compiled
 ///    form of a contract (format version 2) stores the range with the declaration, and reading
 ///    one back refuses a range upside down or of more than 2^64 values.
 ///

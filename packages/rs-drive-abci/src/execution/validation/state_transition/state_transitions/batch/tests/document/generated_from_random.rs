@@ -13,6 +13,7 @@ mod generated_from_random_tests {
     use super::*;
     use crate::execution::check_tx::{CheckTxInput, CheckTxLevel, CheckTxResult};
     use crate::execution::engine::consensus_params_update::activation_consensus_params;
+    use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
     use crate::platform_types::block_proposal::BlockTransactions;
     use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -1613,5 +1614,302 @@ mod generated_from_random_tests {
         let draw = u64::from(work) * schedule.draw_processing_per_work + schedule.seed_price;
         assert!(fees[1] - fees[0] >= count * draw, "{fees:?}");
         assert!(fees[1] - fees[0] < (count + 1) * draw, "{fees:?}");
+    }
+
+    /// What `identity` holds in `transaction`.
+    fn balance_in(fixture: &CardFixture, transaction: &Transaction) -> Credits {
+        fixture
+            .platform
+            .drive
+            .fetch_identity_balance(
+                fixture.identity.id().to_buffer(),
+                Some(transaction),
+                PlatformVersion::latest(),
+            )
+            .expect("expected to read the balance")
+            .expect("expected the identity")
+    }
+
+    /// A batch refused at an item pays the draw work of the creates before it, which is part of
+    /// their inserts, and for no seed, since it asks the next block for none.
+    #[tokio::test]
+    async fn should_charge_a_refused_batch_for_draw_work_and_for_no_seed() {
+        let schedule = &PlatformVersion::latest().fee_version.random_draw;
+        let mut plain_schema = card_schema();
+        plain_schema["properties"]["rarity"]
+            .remove("generatedFrom")
+            .expect("expected to remove the function");
+        for refused in 0..3 {
+            let mut paid = vec![];
+            for (schema, proposing) in [
+                (&plain_schema, false),
+                (&card_schema(), false),
+                (&card_schema(), true),
+            ] {
+                let mut fixture = CardFixture::with_card(schema.clone());
+                let mut items = vec![];
+                for number in 0..3 {
+                    let mut card = CardFixture::card_data(None, None);
+                    if number == refused {
+                        // Longer than the schema of either type allows
+                        card.insert("name".to_string(), Value::Text("a".repeat(33)));
+                    }
+                    items.push(fixture.create_transition(card, 900 + number).await);
+                }
+                let batch = in_one_batch(&fixture, items).await;
+                let state = fixture.platform.state.load().as_ref().clone();
+                let transaction = fixture.platform.drive.grove.start_transaction();
+                let before = balance_in(&fixture, &transaction);
+                let processed =
+                    fixture.run_block(&[&batch], &state, &blocks()[1], &transaction, proposing);
+                assert!(processed.random_requests().is_empty());
+                let [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::JsonSchemaError(_)),
+                    actual_fees,
+                    item_index,
+                    ..
+                }] = processed.execution_results().as_slice()
+                else {
+                    panic!(
+                        "expected a paid refusal: {:?}",
+                        processed.execution_results()
+                    );
+                };
+                assert_eq!(*item_index, Some(refused as u32));
+                assert_eq!(
+                    before - balance_in(&fixture, &transaction),
+                    actual_fees.total_base_fee()
+                );
+                paid.push(actual_fees.clone());
+            }
+            let [plain, drawing, proposed] = paid.as_slice() else {
+                panic!("expected three refusals");
+            };
+            assert_eq!(drawing, proposed);
+            let work = CardFixture::new()
+                .contract
+                .document_type_for_name("card")
+                .expect("expected the card document type")
+                .random_draw_work();
+            let draws = refused * u64::from(work) * schedule.draw_processing_per_work;
+            let more = drawing.processing_fee - plain.processing_fee;
+            assert!(more >= draws, "{refused}: {drawing:?} over {plain:?}");
+            assert!(
+                more < schedule.seed_price,
+                "{refused}: {drawing:?} over {plain:?}"
+            );
+            assert_eq!(drawing.storage_fee, plain.storage_fee, "{refused}");
+        }
+    }
+
+    /// The budget of the signing key has to hold the seed of every create of a batch: one that
+    /// holds one seed refuses a second create, and is debited with no seed then.
+    #[tokio::test]
+    async fn should_count_the_seeds_of_a_batch_against_the_budget_of_the_signing_key() {
+        let platform_version = PlatformVersion::latest();
+        let seed_price = platform_version.fee_version.random_draw.seed_price;
+        let budget = seed_price + seed_price / 2;
+        for (count, refused) in [(1, false), (2, true)] {
+            let mut fixture = CardFixture::new();
+            let (mut identity, signer, key) =
+                setup_identity_without_adding_it(960, dash_to_credits!(1));
+            identity.add_public_key(key.clone().with_limits(Some(budget), None));
+            fixture
+                .platform
+                .drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add the identity");
+            fixture.sign_as((identity, signer, key));
+            let batch = batch_of(&mut fixture, count, 940).await;
+            let state = fixture.platform.state.load().as_ref().clone();
+            let transaction = fixture.platform.drive.grove.start_transaction();
+            let before = balance_in(&fixture, &transaction);
+            let processed = fixture.run_block(&[&batch], &state, &blocks()[1], &transaction, false);
+            let paid = before - balance_in(&fixture, &transaction);
+            let result = &processed.execution_results()[0];
+            if refused {
+                assert_matches!(
+                    result,
+                    StateTransitionExecutionResult::PaidConsensusError {
+                        error: ConsensusError::StateError(
+                            StateError::IdentityPublicKeyBudgetExceededError(_)
+                        ),
+                        item_index: Some(1),
+                        ..
+                    }
+                );
+            } else {
+                assert_success(result);
+            }
+            assert_eq!(paid < seed_price, refused, "{count}: {paid}");
+            let left = fixture
+                .platform
+                .drive
+                .fetch_identity_key_remaining_budget(
+                    fixture.identity.id().to_buffer(),
+                    fixture.key.id(),
+                    Some(&transaction),
+                    platform_version,
+                )
+                .expect("expected to read the budget");
+            assert_eq!(left, Some(budget - paid), "{count}");
+        }
+    }
+
+    /// An identity that can pay for one create and its seed, and for no second one: a single
+    /// create is taken, and a batch of two is refused at its second item and pays for no seed.
+    /// One that cannot pay for the seed creates nothing and pays nothing.
+    #[tokio::test]
+    async fn should_need_the_seed_price_before_a_create_is_executed() {
+        let seed_price = PlatformVersion::latest().fee_version.random_draw.seed_price;
+        for (credits, count, item_index) in [
+            (seed_price + seed_price / 2, 1, None),
+            (seed_price + seed_price / 2, 2, Some(1)),
+            (seed_price - 1, 1, None),
+            (seed_price - 1, 2, None),
+        ] {
+            let case = format!("{count} creates with {credits} credits");
+            let mut fixture = CardFixture::new();
+            let payer = setup_identity(&mut fixture.platform, 959, credits);
+            fixture.sign_as(payer);
+            let batch = batch_of(&mut fixture, count, 910).await;
+            let state = fixture.platform.state.load().as_ref().clone();
+            let transaction = fixture.platform.drive.grove.start_transaction();
+            let processed = fixture.run_block(&[&batch], &state, &blocks()[1], &transaction, false);
+            let left = balance_in(&fixture, &transaction);
+            let checked = fixture.check_tx_results(&batch).await;
+            let admitted = checked.iter().all(|(_, errors)| errors.is_empty());
+            let result = &processed.execution_results()[0];
+            if credits < seed_price {
+                assert_matches!(
+                    result,
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(_))
+                    ),
+                    "{case}"
+                );
+                assert_eq!(left, credits, "{case}");
+            } else if item_index.is_none() {
+                assert_success(result);
+                assert!(credits - left > seed_price, "{case}");
+            } else {
+                let StateTransitionExecutionResult::PaidConsensusError {
+                    error:
+                        ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(_)),
+                    actual_fees,
+                    item_index: refused,
+                    ..
+                } = result
+                else {
+                    panic!("{case}: {result:?}");
+                };
+                assert_eq!(*refused, item_index, "{case}");
+                assert_eq!(credits - left, actual_fees.total_base_fee(), "{case}");
+                assert!(credits - left < seed_price, "{case}");
+            }
+            assert_eq!(
+                admitted,
+                matches!(
+                    result,
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                ),
+                "{case}: {checked:?}"
+            );
+        }
+    }
+
+    /// The estimate, which is what the signer has to hold, covers what is charged, the seeds
+    /// included.
+    #[tokio::test]
+    async fn should_estimate_at_least_what_creates_that_draw_are_charged() {
+        let seed_price = PlatformVersion::latest().fee_version.random_draw.seed_price;
+        for count in [1, 2, 5] {
+            let mut fixture = CardFixture::new();
+            let transition = batch_of(&mut fixture, count, 920).await;
+            let state = fixture.platform.state.load().as_ref().clone();
+            let transaction = fixture.platform.drive.grove.start_transaction();
+            let before = balance_in(&fixture, &transaction);
+            let processed =
+                fixture.run_block(&[&transition], &state, &blocks()[1], &transaction, false);
+            let [StateTransitionExecutionResult::SuccessfulExecution {
+                estimated_fees: Some(estimated),
+                fee_result: charged,
+                ..
+            }] = processed.execution_results().as_slice()
+            else {
+                panic!("{count}: {:?}", processed.execution_results());
+            };
+            assert_eq!(
+                before - balance_in(&fixture, &transaction),
+                charged.total_base_fee()
+            );
+            assert!(charged.processing_fee > count * seed_price, "{charged:?}");
+            assert!(
+                charged.processing_fee < (count + 1) * seed_price,
+                "{charged:?}"
+            );
+            assert!(
+                estimated.total_base_fee() >= charged.total_base_fee(),
+                "{count}: {estimated:?} for {charged:?}"
+            );
+            for (result, errors) in fixture.check_tx_results(&transition).await {
+                assert!(errors.is_empty(), "{count}: {errors:?}");
+                if let Some(estimated) = result.fee_result {
+                    assert!(
+                        estimated.total_base_fee() >= charged.total_base_fee(),
+                        "{count}: {estimated:?} for {charged:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The user fee increase raises what is metered and leaves the price of the seed as it is.
+    #[tokio::test]
+    async fn should_not_raise_the_seed_price_with_the_user_fee_increase() {
+        let seed_price = PlatformVersion::latest().fee_version.random_draw.seed_price;
+        for count in [1, 3] {
+            let processing = {
+                let mut fees = vec![];
+                for increase in [0, 100] {
+                    let mut fixture = CardFixture::new();
+                    let mut transition = batch_of(&mut fixture, count, 930).await;
+                    transition.set_user_fee_increase(increase);
+                    transition
+                        .sign_external(
+                            &fixture.key,
+                            &fixture.signer,
+                            Some(|_, _| Ok(SecurityLevel::HIGH)),
+                        )
+                        .await
+                        .expect("expected to sign the batch again");
+                    let state = fixture.platform.state.load().as_ref().clone();
+                    let transaction = fixture.platform.drive.grove.start_transaction();
+                    let processed = fixture.run_block(
+                        &[&transition],
+                        &state,
+                        &blocks()[1],
+                        &transaction,
+                        false,
+                    );
+                    assert_success(&processed.execution_results()[0]);
+                    fees.push(processed.aggregated_fees().processing_fee);
+                }
+                fees
+            };
+            let metered = processing[0] - count * seed_price;
+            assert_eq!(
+                processing[1],
+                2 * metered + count * seed_price,
+                "{count}: {processing:?}"
+            );
+        }
     }
 }

@@ -51,13 +51,16 @@ use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, TimestampMillis};
+use dpp::identity::{
+    Identity, IdentityPublicKey, PartialIdentity, SecurityLevel, TimestampMillis,
+};
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::{platform_value, Bytes32, Identifier, Value};
 use dpp::prelude::IdentityNonce;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
-use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::StateTransition;
@@ -2709,5 +2712,152 @@ async fn should_hold_a_proposal_signer_to_the_processing_fee_in_the_minimum_bala
         );
         assert!(!passes_pre_check(floor_at_14 - 1, protocol_version_14));
         assert!(passes_pre_check(floor_at_14, protocol_version_14));
+    }
+}
+
+/// A batch that creates a document whose value the next block draws, and a multiple choice
+/// proposal, pays the flat price of each once. Refused at the proposal it pays neither.
+#[tokio::test]
+async fn should_charge_the_seed_price_and_the_proposal_fee_of_one_batch_once_each() {
+    let (mut platform, platform_version, contract, mut rng) = setup();
+    let proposal_fee = multiple_choice_proposal_processing_fee(platform_version);
+    let seed_price = platform_version.fee_version.random_draw.seed_price;
+    let mut proposer = writer(&mut platform, &mut rng);
+    let mut dice =
+        get_data_contract_fixture(Some(proposer.id()), 0, platform_version.protocol_version)
+            .data_contract_owned();
+    dice.set_document_schema(
+        "roll",
+        platform_value!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "maxLength": 32, "position": 0 },
+                "value": {
+                    "type": "u8", "minimum": 1, "maximum": 6, "position": 1,
+                    "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+                }
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+        true,
+        &mut vec![],
+        platform_version,
+    )
+    .expect("expected to add the roll");
+    platform
+        .drive
+        .apply_contract(
+            &dice,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            platform_version,
+        )
+        .expect("expected to apply the contract");
+
+    for refused in [true, false] {
+        let mut properties = BTreeMap::from([
+            (
+                multiple_choice_proposal::properties::TITLE.to_string(),
+                Value::Text("Which mascot?".to_string()),
+            ),
+            (
+                multiple_choice_proposal::properties::OPEN.to_string(),
+                Value::Bool(true),
+            ),
+        ]);
+        if !refused {
+            properties.insert(
+                multiple_choice_proposal::properties::URL.to_string(),
+                Value::Text("https://example.org/proposals/mascot".to_string()),
+            );
+        }
+        let nonces = proposer.next_nonce;
+        let roll = BTreeMap::from([("name".to_string(), Value::Text("d6".to_string()))]);
+        let (roll, _) = create_transition(
+            &dice,
+            &mut proposer,
+            "roll",
+            roll,
+            &mut rng,
+            platform_version,
+        )
+        .await;
+        proposer.next_nonce = nonces;
+        let (proposal, _) = create_transition(
+            &contract,
+            &mut proposer,
+            multiple_choice_proposal::NAME,
+            properties,
+            &mut rng,
+            platform_version,
+        )
+        .await;
+        let items = [roll, proposal]
+            .iter()
+            .flat_map(|bytes| {
+                let transition = StateTransition::deserialize_from_bytes_trusted(bytes)
+                    .expect("expected the transition");
+                let StateTransition::Batch(batch) = transition else {
+                    panic!("expected a batch");
+                };
+                batch
+                    .transitions_iter()
+                    .map(|item| item.to_owned_transition())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut batch: StateTransition = BatchTransition::V1(BatchTransitionV1 {
+            owner_id: proposer.id(),
+            transitions: items,
+            ..Default::default()
+        })
+        .into();
+        let (_, signer, key) = &proposer.info;
+        batch
+            .sign_external(key, signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
+            .await
+            .expect("expected to sign the batch");
+        let batch = batch.serialize_to_bytes().expect("expected the bytes");
+
+        let transaction = platform.drive.grove.start_transaction();
+        let before = balance(&platform, proposer.id(), platform_version);
+        let result = platform
+            .platform
+            .process_raw_state_transitions(
+                &[batch],
+                &platform.state.load(),
+                // The genesis block takes no batch of several items
+                &block(20_000, 2),
+                &transaction,
+                platform_version,
+                false,
+                None,
+            )
+            .expect("expected to process the batch")
+            .into_execution_results()
+            .remove(0);
+        match (refused, &result) {
+            (true, StateTransitionExecutionResult::PaidConsensusError { item_index, .. }) => {
+                assert_eq!(*item_index, Some(1))
+            }
+            (false, StateTransitionExecutionResult::SuccessfulExecution { .. }) => {}
+            _ => panic!("refused {refused}: {result:?}"),
+        }
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the transaction");
+        let paid = before - balance(&platform, proposer.id(), platform_version);
+        if refused {
+            assert!(paid > 0 && paid < seed_price, "{paid}");
+        } else {
+            let flat = proposal_fee + seed_price;
+            assert!(paid > flat && paid < flat + seed_price, "{paid}");
+        }
     }
 }

@@ -648,9 +648,9 @@ mod tests {
     /// lengths beside it may grow by.
     const GROWTH_STORAGE_FEE: u64 = 3 * 27_000;
 
-    /// The processing of writing those bytes, of `work` units of draw work and of the seed.
+    /// The processing of writing those bytes and of `work` units of draw work.
     fn draw_processing_fee(work: u64) -> u64 {
         let fees = &PlatformVersion::latest().fee_version.random_draw;
-        3 * 400 + work * fees.draw_processing_per_work + fees.seed_price
+        3 * 400 + work * fees.draw_processing_per_work
     }
 }
