@@ -5,6 +5,7 @@
 use std::sync::Mutex;
 
 use dash_sdk::dapi_client::transport::BoxFuture;
+use dashcore::{InstantLock, Transaction};
 use dpp::address_funds::AddressWitness;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::consensus::state::identity::duplicated_identity_public_key_state_error::DuplicatedIdentityPublicKeyStateError;
@@ -12,6 +13,7 @@ use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::platform_value::Bytes32;
 use dpp::serialization::Signable;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -300,6 +302,24 @@ impl Fixture {
             .expect("listed");
     }
 
+    /// The lock has an InstantSend proof, and its transaction, which is returned, is in no block
+    /// yet.
+    async fn instant_send_lock(&self) -> Transaction {
+        let mut info = self.wallet.core().write_info().await.unwrap();
+        let lock = info.tracked_asset_locks.get_mut(&self.out_point).unwrap();
+        lock.status = AssetLockStatus::InstantSendLocked;
+        lock.proof = Some(AssetLockProof::Instant(InstantAssetLockProof::new(
+            InstantLock {
+                inputs: InstantLock::lock_inputs(&lock.transaction),
+                txid: self.out_point.txid,
+                ..Default::default()
+            },
+            lock.transaction.clone(),
+            self.out_point.vout,
+        )));
+        lock.transaction.clone()
+    }
+
     async fn lock_status(&self) -> AssetLockStatus {
         let info = self.wallet.core().read_info().await.unwrap();
         info.tracked_asset_locks[&self.out_point].status.clone()
@@ -344,6 +364,32 @@ async fn lock_for(
     )
     .await
     .0
+}
+
+/// The wallet of `info` sees `transaction` in a chain-locked block from here on.
+fn chain_lock(info: &mut PlatformWalletInfo, transaction: Transaction) {
+    let txid = transaction.txid();
+    let record = TransactionRecord::new(
+        transaction,
+        fixtures::BIP44,
+        TransactionContext::InChainLockedBlock(BlockInfo::new(
+            120,
+            dashcore::BlockHash::all_zeros(),
+            0,
+        )),
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        vec![],
+        vec![],
+        0,
+    );
+    info.core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .unwrap()
+        .transactions_mut()
+        .insert(txid, record);
 }
 
 fn signed(record: &PendingOperation) -> StateTransition {
@@ -1049,27 +1095,7 @@ impl Watched {
                 .find(|lock| lock.status == AssetLockStatus::Broadcast)
                 .cloned();
             let Some(sent) = sent else { continue };
-            let record = TransactionRecord::new(
-                sent.transaction,
-                fixtures::BIP44,
-                TransactionContext::InChainLockedBlock(BlockInfo::new(
-                    120,
-                    dashcore::BlockHash::all_zeros(),
-                    0,
-                )),
-                TransactionType::Standard,
-                TransactionDirection::Outgoing,
-                vec![],
-                vec![],
-                0,
-            );
-            info.core_wallet
-                .accounts
-                .standard_bip44_accounts
-                .get_mut(&ChildIndex::ZERO)
-                .unwrap()
-                .transactions_mut()
-                .insert(sent.out_point.txid, record);
+            chain_lock(&mut info, sent.transaction);
             return sent.out_point;
         }
     }
@@ -1223,6 +1249,51 @@ async fn should_register_from_the_lock_again_after_the_user_gave_up_on_the_first
     assert_eq!(signed(&again).user_fee_increase(), 1);
 }
 
+/// Platform refuses an InstantSend proof for good once the quorum that signed it is gone. A lock
+/// charged for a failed registration shows that the proof was taken, so the lock keeps it; once the
+/// user gave up on a registration with no outcome, the next one waits for a ChainLock proof.
+#[tokio::test(start_paused = true)]
+async fn should_not_sign_over_an_instant_send_proof_again_once_the_user_gave_up_on_it() {
+    let has_instant_send_proof = |record: &PendingOperation| {
+        matches!(
+            signed(record).optional_asset_lock_proof(),
+            Some(AssetLockProof::Instant(_))
+        )
+    };
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    let failed = fixture
+        .register_from(
+            &ScriptedReads::in_block(40207, EXECUTED_AT),
+            &MismatchedStoredKeys::holding_every_key(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_holds(&failed, fixture.out_point);
+
+    let given_up = fixture.sent().await;
+
+    assert!(has_instant_send_proof(&given_up));
+    fixture
+        .wallet
+        .outbox()
+        .store()
+        .abandon(fixture.wallet.wallet_id(), given_up.id, now())
+        .unwrap();
+
+    let (again, ()) = tokio::join!(fixture.sent(), async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(fixture.wallet.open_operations().is_empty());
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        chain_lock(&mut info, transaction);
+    });
+
+    assert!(!has_instant_send_proof(&again));
+    assert_eq!(signed(&again).user_fee_increase(), 2);
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
+}
+
 #[test]
 fn should_take_a_chain_lock_proof_for_a_lock_transaction_too_large_to_be_carried() {
     let version = PlatformVersion::latest();
@@ -1254,7 +1325,7 @@ fn should_take_a_chain_lock_proof_for_a_lock_transaction_too_large_to_be_carried
             ),
         );
         let proof = AssetLockProof::Instant(InstantAssetLockProof::new(
-            dashcore::InstantLock::default(),
+            InstantLock::default(),
             transaction,
             0,
         ));

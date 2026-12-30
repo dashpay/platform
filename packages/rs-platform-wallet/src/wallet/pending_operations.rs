@@ -13,7 +13,8 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos, IdentityBalance};
 use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
-use dpp::prelude::{Identifier, UserFeeIncrease};
+use dpp::identity::state_transition::OptionallyAssetLockProved;
+use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::split_form::RawStateTransition;
@@ -60,6 +61,16 @@ pub(crate) struct LandedOperation {
     pub(crate) kind: OperationKind,
     /// The height it is shown at.
     pub(crate) height: u64,
+}
+
+/// What this wallet signed over an asset lock before, in the operations the store still holds,
+/// closed ones included.
+#[derive(Debug, Default)]
+pub(crate) struct SignedOverLock {
+    /// The highest user fee increase, `None` when nothing was signed.
+    pub(crate) highest_fee_increase: Option<UserFeeIncrease>,
+    /// Whether a transition with an InstantSend proof was given up on, its outcome never proved.
+    pub(crate) gave_up_on_an_instant_send_proof: bool,
 }
 
 impl PlatformWallet {
@@ -227,27 +238,32 @@ impl PlatformWallet {
             .collect())
     }
 
-    /// The highest user fee increase this wallet signed a transition over the asset lock at
-    /// `out_point` with, in an operation the store still holds, closed ones included. `None` when
-    /// it holds none.
-    pub(crate) fn highest_fee_increase_signed_over(
+    /// What this wallet signed over the asset lock at `out_point` before.
+    pub(crate) fn signed_over_lock(
         &self,
         out_point: &OutPoint,
-    ) -> Result<Option<UserFeeIncrease>, PlatformWalletError> {
-        let mut highest = None;
+    ) -> Result<SignedOverLock, PlatformWalletError> {
+        let mut before = SignedOverLock::default();
         for (_, summary) in self.operations_of_lock(out_point)? {
             let Some(record) = self.outbox().store().get(summary.id).map_err(store_error)? else {
                 continue;
             };
-            let signed = record
-                .attempts
-                .iter()
-                .filter_map(Attempt::transition)
-                .map(|transition| transition.user_fee_increase())
-                .max();
-            highest = highest.max(signed);
+            let given_up_on = matches!(
+                record.state,
+                OperationState::Abandoned | OperationState::Unattributed { .. }
+            );
+            for signed in record.attempts.iter().filter_map(Attempt::transition) {
+                before.highest_fee_increase = before
+                    .highest_fee_increase
+                    .max(Some(signed.user_fee_increase()));
+                before.gave_up_on_an_instant_send_proof |= given_up_on
+                    && matches!(
+                        signed.optional_asset_lock_proof(),
+                        Some(AssetLockProof::Instant(_))
+                    );
+            }
         }
-        Ok(highest)
+        Ok(before)
     }
 
     /// Send the signed transition `raw` of a recorded operation

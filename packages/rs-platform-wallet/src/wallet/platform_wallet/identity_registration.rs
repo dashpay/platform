@@ -117,10 +117,10 @@ impl PlatformWallet {
     ///    ChainLock without a bound, since a broadcast lock is pending and never failed.
     /// 8. The keys are checked again, as the wait may have taken the network across an upgrade, and
     ///    what is signed is settled: a ChainLock proof when the InstantSend one costs more to
-    ///    archive than the lock can pay for or does not fit in a state transition; a wait, up to
-    ///    210 seconds, until Platform knows the Core height of a ChainLock proof; and a user fee
-    ///    increase that differs from every earlier attempt on the lock, starting at the one in
-    ///    `settings`.
+    ///    archive than the lock can pay for, does not fit in a state transition, or was in a
+    ///    registration the user gave up on; a wait, up to 210 seconds, until Platform knows the
+    ///    Core height of a ChainLock proof; and a user fee increase that differs from every earlier
+    ///    attempt on the lock, starting at the one in `settings`.
     /// 9. The operation is recorded, signed, sent and waited for, and its outcome is read from
     ///    proved state.
     ///
@@ -485,7 +485,8 @@ impl PlatformWallet {
             }
         })?;
         let version = self.sdk().version();
-        let lowest_fee_increase = match self.highest_fee_increase_signed_over(out_point)? {
+        let before = self.signed_over_lock(out_point)?;
+        let lowest_fee_increase = match before.highest_fee_increase {
             Some(signed) => signed
                 .checked_add(1)
                 .ok_or_else(|| no_fee_increase_left(out_point))?
@@ -517,7 +518,11 @@ impl PlatformWallet {
                 network_version,
             )
             .await?;
-        if !fits_in_a_transition(&proof, keys, lowest_fee_increase, version)? {
+        // A node refuses an InstantSend proof for good once the quorum that signed it is gone, and
+        // the lock's row still holds it when the user gives up on what was signed over it.
+        let may_be_outdated =
+            before.gave_up_on_an_instant_send_proof && matches!(proof, AssetLockProof::Instant(_));
+        if may_be_outdated || !fits_in_a_transition(&proof, keys, lowest_fee_increase, version)? {
             proof = self
                 .asset_locks()
                 .upgrade_to_persisted_chain_lock_proof(out_point, None)
