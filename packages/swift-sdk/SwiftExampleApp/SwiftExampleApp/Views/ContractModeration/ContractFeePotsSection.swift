@@ -29,6 +29,9 @@ struct ContractFeePotsSection: View {
     /// What the loaded wallets answered, merged: every identity some wallet
     /// named for a pot, with the wallet that named it.
     @State private var claimants: [FeePotClaimant] = []
+    /// What Rust says a claim of the owner pot would pay each claimant of a
+    /// contract with fee shares, by claimant id; empty for any other.
+    @State private var feeShareOwed: [String: UInt64] = [:]
     /// Who the moderators pot belongs to, as the first wallet answered.
     @State private var moderatorsPotTeam: ContractModeratorsPotTeam?
     @State private var eligibilityError: String?
@@ -108,6 +111,7 @@ struct ContractFeePotsSection: View {
         .onChange(of: appState.sdkGeneration) { _, _ in
             loader.clear()
             claimants = []
+            feeShareOwed = [:]
             moderatorsPotTeam = nil
             eligibilityError = nil
             clearClaim()
@@ -151,6 +155,13 @@ struct ContractFeePotsSection: View {
             .buttonStyle(.borderedProminent)
             .disabled(claimingPot != nil)
             .accessibilityIdentifier("contractModeration.feePots.claim.\(pot.rawValue)")
+            // A contract with fee shares: the claim pays the claimant's own
+            // holding, and Rust says how much that is now.
+            if pot == .owner, let claimant = chosenClaimant(for: pot, among: potClaimants),
+               let owed = feeShareOwed[claimant.id] {
+                ModerationFieldRow(label: "The claimant's holding is owed (credits)", value: "\(owed)")
+                    .accessibilityIdentifier("contractModeration.feePots.feeShareOwed")
+            }
         }
     }
 
@@ -235,6 +246,7 @@ struct ContractFeePotsSection: View {
         guard appState.moderationConnection(in: scope) != nil,
               let contractIdBytes = Data.identifier(fromBase58: contractId) else {
             claimants = []
+            feeShareOwed = [:]
             moderatorsPotTeam = nil
             return
         }
@@ -245,6 +257,7 @@ struct ContractFeePotsSection: View {
                 .compactMap { $0.wallet?.walletId }
         )
         var named: [FeePotClaimant] = []
+        var owed: [String: UInt64] = [:]
         var team: ContractModeratorsPotTeam?
         var failures: [String] = []
         for walletId in walletIds.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
@@ -270,11 +283,17 @@ struct ContractFeePotsSection: View {
                         FeePotClaimant(pot: pot, identityIdBase58: $0, walletId: walletId)
                     }
                 }
+                for entry in eligibility.feeShareOwed {
+                    let claimant = FeePotClaimant(
+                        pot: .owner, identityIdBase58: entry.identityId, walletId: walletId)
+                    owed[claimant.id] = entry.owed
+                }
             } catch {
                 failures.append(error.localizedDescription)
             }
         }
         claimants = named
+        feeShareOwed = owed
         moderatorsPotTeam = team
         if !failures.isEmpty {
             eligibilityError = Array(Set(failures)).sorted().joined(separator: "; ")
@@ -313,7 +332,7 @@ struct ContractFeePotsSection: View {
                 claimError = error.localizedDescription
             }
             claimingPot = nil
-            await reload()
+            await reloadAll()
         }
     }
 }
@@ -386,7 +405,12 @@ private struct FeeClaimResultView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("\(result.pot.title) claimed", systemImage: "checkmark.seal.fill")
+            // A shared owner pot: the proof shows the state, and `payout`
+            // below says what the wait established about a payment.
+            Label(
+                result.sharedOwnerPot == nil ? "\(result.pot.title) claimed" : "Claim proved",
+                systemImage: "checkmark.seal.fill"
+            )
                 .foregroundColor(.green)
                 .font(.headline)
             ModerationFieldRow(label: "Left in the pot (credits)", value: "\(result.potAfterClaim.credits)")
@@ -402,6 +426,17 @@ private struct FeeClaimResultView: View {
                     value: "\(entry.balance)",
                     monospaced: true
                 )
+            }
+            // The owner pot of a contract with fee shares: the claim paid the
+            // claimant's holding, and the proof names no amount paid.
+            if let shared = result.sharedOwnerPot {
+                ModerationFieldRow(label: "Payout", value: shared.payout.title)
+                if let holding = shared.holding {
+                    ModerationFieldRow(label: "Claimant's shares", value: "\(holding.shares)")
+                } else {
+                    ModerationFieldRow(label: "Claimant's holding", value: "none")
+                }
+                ModerationFieldRow(label: "Owed now (credits)", value: "\(shared.owed)")
             }
         }
         .padding(.vertical, 2)
