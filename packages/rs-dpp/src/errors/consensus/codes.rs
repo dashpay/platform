@@ -306,6 +306,7 @@ impl ErrorWithCode for BasicError {
             Self::ContractModerationReasonTooLongError(_) => 10903,
             Self::InvalidContractModerationReasonDocumentsError(_) => 10904,
             Self::InvalidContractModerationDocumentFieldsError(_) => 10905,
+            Self::InvalidContractFeeSharesError(_) => 10906,
 
             // Moderation Team Errors: 11000-11099
             Self::ModerationCharterMalformedFieldError(_) => 11000,

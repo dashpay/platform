@@ -167,4 +167,6 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_random_draw_work_per_block: None, // no type draws a value before protocol version 17
     max_random_draw_work_per_document: None, // no type draws a value before protocol version 17
     max_referenced_contracts_per_document: None, // read only from protocol version 16
+    max_contract_fee_shares: 1_000_000, // read only by validate_fee_shares 0
+    max_contract_fee_share_allocations: 64, // read only by validate_fee_shares 0
 };

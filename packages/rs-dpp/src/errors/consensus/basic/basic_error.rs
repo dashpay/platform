@@ -13,8 +13,9 @@ use crate::consensus::basic::contract_group::{
 };
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, ContractModerationSelfTargetError,
-    DocumentActionFeesWithoutModerationError, InvalidContractModerationConfigError,
-    InvalidContractModerationDocumentFieldsError, InvalidContractModerationReasonDocumentsError,
+    DocumentActionFeesWithoutModerationError, InvalidContractFeeSharesError,
+    InvalidContractModerationConfigError, InvalidContractModerationDocumentFieldsError,
+    InvalidContractModerationReasonDocumentsError,
 };
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
@@ -982,6 +983,11 @@ pub enum BasicError {
     #[error(transparent)]
     IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
 
+    // A contract's fee shares declaration (`config.feeShares`) breaking one of its pure-data
+    // rules. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    InvalidContractFeeSharesError(InvalidContractFeeSharesError),
+
     // The documents of one state transition ask for more draw work than a block may (protocol
     // version 17).
     #[error(transparent)]
@@ -1386,33 +1392,40 @@ mod tests {
             )),
             228
         );
+        // A contract's fee shares declaration breaking one of its rules.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidContractFeeSharesError(
+                InvalidContractFeeSharesError::new("reason".to_string())
+            )),
+            229
+        );
         // Documents that ask for more draw work than a block may (protocol version 17).
         assert_eq!(
             discriminant_of(BasicError::RandomDrawWorkExceededError(
                 RandomDrawWorkExceededError::new(2, 1)
             )),
-            229
+            230
         );
         // One that no block has time for (protocol version 18).
         assert_eq!(
             discriminant_of(BasicError::StateTransitionTakesTooLongError(
                 StateTransitionTakesTooLongError::new(2, 1)
             )),
-            230
+            231
         );
         // One that creates more trees than blocks can remove (protocol version 18).
         assert_eq!(
             discriminant_of(BasicError::StateTransitionMaxExpiringTreesExceededError(
                 StateTransitionMaxExpiringTreesExceededError::new(2, 1)
             )),
-            231
+            232
         );
         // One whose documents expire faster than blocks delete them (protocol version 18).
         assert_eq!(
             discriminant_of(BasicError::StateTransitionMaxExpiringWeightExceededError(
                 StateTransitionMaxExpiringWeightExceededError::new(2, 1)
             )),
-            232
+            233
         );
     }
 

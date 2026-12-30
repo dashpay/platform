@@ -134,6 +134,9 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
     // Config V3 carries the shared roles of document permissions. The default stays 2, so a
     // contract carries a V3 config only where it declares one, and a chain born at this
     // version stores its system contracts as a chain upgraded to it does
+    // Config V3 also has a place for a contract's fee shares, which this version does not
+    // select (`validate_fee_shares` is `None`): a contract declaring them is refused as not
+    // active
     config: FeatureVersionBounds {
         min_version: 1,
         max_version: 3,
@@ -144,6 +147,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_gained_requirements: Some(1),
         validate_distinct_index_properties: Some(0), // registration and update (note 50)
         validate_added_tokens: Some(0), // an update holds the tokens it adds to the rules of a new token (note 56)
+        validate_fee_shares: None,      // no protocol version selects fee shares yet
         validate_other_contracts_named: Some(0), // registration and update (note 57)
         validate_compiled_size: 1,
         validate_document: 3,
