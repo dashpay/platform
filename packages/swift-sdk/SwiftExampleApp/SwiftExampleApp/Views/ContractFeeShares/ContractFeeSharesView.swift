@@ -307,7 +307,7 @@ func feeShareWriteErrorText(_ error: Error, what: String) -> String {
     }
     if case .maybeSent? = PaymentFailure.paymentClass(of: error)?.delivery {
         return PlatformRefusalText.maybeSentMessage(
-            "The \(what) may have gone through. Read the holding and the offers again before sending another.",
+            "The \(what) may have gone through. Do not send it again by itself: the holding and the offers read again show their state, not whether this one executed.",
             for: error
         )
     }

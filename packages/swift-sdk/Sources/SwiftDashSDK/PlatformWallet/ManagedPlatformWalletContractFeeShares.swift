@@ -25,8 +25,10 @@ import DashSDKFFI
 // names, at the proof's block. That is the affected state, not evidence that
 // the transition executed. A failure after a transition was signed leaves
 // its result open, and the error's payment class says so
-// (`PlatformWalletError.delivery`): read the holding again before sending
-// another, and never decide from a balance that a purchase did not happen.
+// (`PlatformWalletError.delivery`): send no second one by itself. The holding
+// and the balance read again show the state they are in, not whether this
+// transition executed, so never decide from them that a purchase did not
+// happen.
 
 extension ManagedPlatformWallet {
     /// Hand `shares` of the fee shares `senderIdentityId` holds of
