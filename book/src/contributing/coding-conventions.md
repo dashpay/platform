@@ -426,10 +426,16 @@ A refusal reaches a block in one of two forms:
 - **Unpaid**: errors and no action (`ConsensusValidationResult::new_with_errors`),
   reported as `UnpaidConsensusError`. Nobody is charged and no nonce moves. A
   proposer drops the transition and validators reject a block that holds it.
-- **Paid**: errors and a nonce bump action
+- **Paid**: errors and an action that settles a fee
   (`ConsensusValidationResult::new_with_data_and_errors`), reported as
-  `PaidConsensusError`. The transition stays in the block, its payer pays a
-  fee, and its nonce is used.
+  `PaidConsensusError`. The transition stays in the block and its payer pays.
+  For a transition an identity signs, the action also uses its nonce: the
+  identity nonce (`BumpIdentityNonceAction`) or, for a `Batch` and other
+  transitions that carry one, the identity's nonce for the contract
+  (`BumpIdentityDataContractNonceAction`). An identity created from addresses
+  uses the nonces of its inputs (`BumpAddressInputNoncesAction`). A transition
+  funded by an asset lock has no nonce, and pays from the lock
+  (`PartiallyUseAssetLockAction`).
 
 The checks up to the balance pre-checks (is allowed, signature, emergency
 switches, witnesses, nonces, basic structure and the balance pre-checks) are
