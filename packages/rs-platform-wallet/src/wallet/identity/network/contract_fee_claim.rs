@@ -11,8 +11,9 @@ use dash_sdk::platform::contract_fee_shares::{
     ContractFeeShareHoldingQuery, ContractFeeShareHoldingState,
 };
 use dash_sdk::platform::moderation_charters::ModerationTeam;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::contract_fee_claim::{
-    ClaimContractFeesWithMetadata, ContractFeeClaimResult,
+    ClaimContractFeesWithWaitResult, ContractFeeClaimResult,
 };
 use dash_sdk::platform::transition::contract_user_moderation::signing_key_for_moderation;
 use dash_sdk::platform::Fetch;
@@ -26,6 +27,7 @@ use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{DataContract, Identifier};
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 use super::signing_key::SigningAttempts;
 use super::*;
@@ -86,7 +88,8 @@ impl IdentityWallet {
     /// transitions: [`ContractFeeClaimEligibility::fee_share_owed`] is what a holding is owed
     /// before the claim. When the contract gained its fee shares in the claim's own block,
     /// the result says whether the claim was the payout of the whole pot, when that is
-    /// established, and that it is open when it is not.
+    /// established, and that it is open when it is not. What the wait for the claim established comes back
+    /// beside it ([`WriteStep::ContractFeeClaim`]): a claim is one transition, whoever claims.
     ///
     /// rs-sdk picks the signing key (the claimant's first CRITICAL authentication key without
     /// contract bounds that `signer` can sign with), fetches the contract again for the proof
@@ -119,19 +122,19 @@ impl IdentityWallet {
         contract_id: &Identifier,
         pot: ContractFeePot,
         signer: &S,
-    ) -> WalletResult<ContractFeeClaimResult>
+    ) -> WalletResult<Written<ContractFeeClaimResult>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let attempts = SigningAttempts::new(signer);
         let attempts = &attempts;
-        let (claimed, metadata) = self
+        let waited = self
             .sign_with_a_moderation_key(
                 claimant_identity_id,
                 attempts,
                 |claimant, key| async move {
                     Ok(claimant
-                        .claim_contract_fees_with_metadata(
+                        .claim_contract_fees_with_wait_result(
                             &self.core.sdk,
                             *contract_id,
                             pot,
@@ -144,8 +147,22 @@ impl IdentityWallet {
             )
             .await?;
 
-        self.persist_claimed_balances(&claimed, &metadata).await;
-        Ok(claimed)
+        Ok(self.settle_contract_fee_claim(waited).await)
+    }
+
+    /// Keeps the balances the wait of a claim proved, and hands back the claim with what
+    /// that wait established.
+    pub(super) async fn settle_contract_fee_claim(
+        &self,
+        waited: TypedWaitResult<ContractFeeClaimResult>,
+    ) -> Written<ContractFeeClaimResult> {
+        let (claimed, wait) = split_typed_wait(waited);
+        self.persist_claimed_balances(&claimed, &wait.metadata)
+            .await;
+        Written {
+            value: claimed,
+            evidence: WriteEvidence::waited(WriteStep::ContractFeeClaim, wait),
+        }
     }
 
     async fn persist_claimed_balances(

@@ -4,6 +4,7 @@ use crate::test_support::prelude::*;
 use crate::test_support::signing::wallet_with_identity_on;
 use crate::test_support::test_platform_wallet_manager;
 use crate::wallet::identity::network::StateTransitionSummaryKind;
+use crate::write_evidence::test_waits::{full_wait, metadata, waited_at, EXECUTED_AT};
 use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::error::{ContextProviderError, StateTransitionBroadcastError};
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
@@ -991,21 +992,52 @@ fn grpc(code: Code) -> dash_sdk::Error {
     )))
 }
 
+/// What a result wait that proves the execution established: it holds the receipt.
+fn proving_wait() -> WaitResult {
+    full_wait(())
+}
+
+/// What a result wait that proves only the state afterwards established.
+fn snapshot_wait() -> WaitResult {
+    waited_at(metadata(EXECUTED_AT))
+}
+
 /// The outcome, and how far the search for a result went: 0 when nothing was asked, 1 after
-/// the wait, 2 after the lookup of the block.
+/// the wait, 2 after the lookup of the block. `result` is whether the wait's answer proves the
+/// execution.
 async fn settled(
     broadcast: Result<(), dash_sdk::Error>,
     may_have_been_sent: bool,
     result: Result<bool, dash_sdk::Error>,
     proved_code: Option<u32>,
 ) -> (AppTransitionOutcome, u8) {
+    let (settled, asked) =
+        settled_with_evidence(broadcast, may_have_been_sent, result, proved_code).await;
+    (settled.value, asked)
+}
+
+/// [`settled`], with the evidence the submission hands back beside its outcome.
+async fn settled_with_evidence(
+    broadcast: Result<(), dash_sdk::Error>,
+    may_have_been_sent: bool,
+    result: Result<bool, dash_sdk::Error>,
+    proved_code: Option<u32>,
+) -> (Written<AppTransitionOutcome>, u8) {
     let asked = Cell::new(0);
-    let outcome = settle(
+    let settled = settle(
         broadcast,
         may_have_been_sent,
         || {
             asked.set(1);
-            async { result }
+            async {
+                result.map(|proved| {
+                    if proved {
+                        proving_wait()
+                    } else {
+                        snapshot_wait()
+                    }
+                })
+            }
         },
         || {
             asked.set(2);
@@ -1013,7 +1045,76 @@ async fn settled(
         },
     )
     .await;
-    (outcome, asked.get())
+    (settled, asked.get())
+}
+
+/// A confirmed transition comes with what its result wait established, or says that its block
+/// alone proved it. No other outcome has a step, whatever the wait returned.
+#[tokio::test]
+async fn should_return_what_the_result_wait_established_beside_a_confirmed_outcome() {
+    use AppTransitionOutcome::{Confirmed, NotSent, Pending, Rejected};
+
+    let step = WriteStep::AppTransition;
+
+    // The wait proves the execution.
+    let (settled, _) = settled_with_evidence(Ok(()), false, Ok(true), None).await;
+    assert_eq!(
+        settled,
+        Written {
+            value: Confirmed,
+            evidence: WriteEvidence::waited(step, proving_wait()),
+        }
+    );
+
+    // The wait proves only the state afterwards and the block proves the execution: what
+    // the wait established still comes back.
+    let (settled, _) = settled_with_evidence(Ok(()), false, Ok(false), Some(0)).await;
+    assert_eq!(
+        settled,
+        Written {
+            value: Confirmed,
+            evidence: WriteEvidence::waited(step, snapshot_wait()),
+        }
+    );
+
+    // The wait returned nothing verified and the block proves the execution.
+    let (settled, _) = settled_with_evidence(Ok(()), false, Err(no_answer()), Some(0)).await;
+    assert_eq!(
+        settled,
+        Written {
+            value: Confirmed,
+            evidence: WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead),
+        }
+    );
+
+    // Not known to have executed: no step, with a result of the wait or without one.
+    for result in [|| Ok(false), || Err(no_answer())] {
+        let (settled, _) = settled_with_evidence(Ok(()), false, result(), None).await;
+        assert_eq!(
+            settled,
+            Written {
+                value: Pending,
+                evidence: WriteEvidence::none(),
+            }
+        );
+        let (settled, _) = settled_with_evidence(Ok(()), false, result(), Some(40100)).await;
+        assert_matches!(settled.value, Rejected { .. });
+        assert_eq!(settled.evidence, WriteEvidence::none());
+    }
+
+    // Nothing was sent: the wait is not asked.
+    let (settled, asked) =
+        settled_with_evidence(Err(grpc(Code::Unavailable)), false, Ok(true), Some(0)).await;
+    assert_eq!(
+        (settled, asked),
+        (
+            Written {
+                value: NotSent,
+                evidence: WriteEvidence::none(),
+            },
+            0
+        )
+    );
 }
 
 #[tokio::test]
@@ -1319,7 +1420,7 @@ async fn should_report_a_submission_no_node_could_be_reached_for_as_not_sent() {
             .identity()
             .submit_app_transition(&signed_vector(), may_have_been_sent)
             .await;
-        assert_eq!(settled.unwrap(), outcome);
+        assert_eq!(settled.unwrap().value, outcome);
     }
 }
 

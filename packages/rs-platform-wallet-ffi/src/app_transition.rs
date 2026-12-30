@@ -31,7 +31,9 @@ use crate::parse_state_transition::{
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::utils::platform_wallet_bytes_free;
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 /// `AppTransitionRefusalFFI::status`: not refused.
 pub const APP_TRANSITION_STATUS_OK: u8 = 0;
@@ -387,6 +389,60 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition(
     may_have_been_sent: bool,
     out_outcome: *mut AppTransitionOutcomeFFI,
 ) -> PlatformWalletFFIResult {
+    submit_app_transition(
+        wallet_handle,
+        signed_bytes,
+        signed_len,
+        may_have_been_sent,
+        out_outcome,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_submit_app_transition`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_submit_app_transition_with_wait_result(
+    wallet_handle: Handle,
+    signed_bytes: *const u8,
+    signed_len: usize,
+    may_have_been_sent: bool,
+    out_outcome: *mut AppTransitionOutcomeFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        submit_app_transition(
+            wallet_handle,
+            signed_bytes,
+            signed_len,
+            may_have_been_sent,
+            out_outcome,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_submit_app_transition`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn submit_app_transition(
+    wallet_handle: Handle,
+    signed_bytes: *const u8,
+    signed_len: usize,
+    may_have_been_sent: bool,
+    out_outcome: *mut AppTransitionOutcomeFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_outcome);
     ptr::write(out_outcome, AppTransitionOutcomeFFI::default());
     unwrap_result_or_return!(ensure_not_on_runtime("app transition submission"));
@@ -401,7 +457,10 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition(
             .submit_app_transition(&bytes, may_have_been_sent)
             .await
     });
-    let outcome = unwrap_result_or_return!(result.map_err(submit_error));
+    let outcome = keep(
+        evidence,
+        unwrap_result_or_return!(result.map_err(submit_error)),
+    );
     *out_outcome = outcome.into();
     PlatformWalletFFIResult::ok()
 }

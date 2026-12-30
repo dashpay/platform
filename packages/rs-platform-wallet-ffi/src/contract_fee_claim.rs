@@ -47,7 +47,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 /// The `pot` byte of the owner pot.
 pub const CONTRACT_FEE_POT_OWNER: u8 = 0;
@@ -313,15 +315,40 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_claim(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
-        "platform_wallet_contract_fee_claim",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        CLAIM_PANIC_GUIDANCE,
-        || unsafe {
+    catch_claim_panic(|| unsafe {
+        contract_fee_claim_inner(
+            wallet_handle,
+            claimant_identity_id,
+            contract_id,
+            pot,
+            signer_handle,
+            out_json,
+            &mut WaitEvidence::discard(),
+        )
+    })
+}
+
+/// [`platform_wallet_contract_fee_claim`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_contract_fee_claim_with_wait_result(
+    wallet_handle: Handle,
+    claimant_identity_id: *const u8,
+    contract_id: *const u8,
+    pot: u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        catch_claim_panic(|| unsafe {
             contract_fee_claim_inner(
                 wallet_handle,
                 claimant_identity_id,
@@ -329,16 +356,31 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_claim(
                 pot,
                 signer_handle,
                 out_json,
+                evidence,
             )
-        },
+        })
+    })
+}
+
+/// [`catch_panic_to_code`] for the claim exports: `block_on_worker` re-raises a
+/// worker's panic inside the `extern "C"` frame, where it would abort the host.
+fn catch_claim_panic(body: impl FnOnce() -> PlatformWalletFFIResult) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_contract_fee_claim",
+        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
+        CLAIM_PANIC_GUIDANCE,
+        body,
     )
 }
 
-/// The body of [`platform_wallet_contract_fee_claim`], run inside its panic
-/// guard.
+/// The body of [`platform_wallet_contract_fee_claim`] and of its
+/// `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside their panic guard.
 ///
 /// # Safety
-/// As [`platform_wallet_contract_fee_claim`].
+/// The contract of the exports that call it.
 unsafe fn contract_fee_claim_inner(
     wallet_handle: Handle,
     claimant_identity_id: *const u8,
@@ -346,6 +388,7 @@ unsafe fn contract_fee_claim_inner(
     pot: u8,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can return,
     // so every error leaves it null.
@@ -367,11 +410,13 @@ unsafe fn contract_fee_claim_inner(
             let claimed = identity_wallet
                 .claim_contract_fees_with_signer(&claimant_id, &contract_id, pot, signer)
                 .await?;
-            Ok::<_, PlatformWalletError>(claimed_contract_fees_json(&claimed))
+            Ok::<_, PlatformWalletError>(
+                claimed.map(|claimed| claimed_contract_fees_json(&claimed)),
+            )
         })
     });
     let result = unwrap_option_or_return!(option);
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
