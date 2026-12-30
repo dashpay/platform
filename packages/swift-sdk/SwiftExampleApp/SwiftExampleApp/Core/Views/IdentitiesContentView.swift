@@ -31,6 +31,9 @@ struct IdentitiesContentView: View {
     /// an id so the dialog can show the display name / truncated id
     /// without a second fetch.
     @State private var identityPendingRemoval: PersistentIdentity?
+    /// A confirmed removal waits for a search for post-quantum addresses to
+    /// stop, which can take a balance pass.
+    @State private var isRemovingIdentity = false
     /// The interrupted registration the user tapped Resume on. Drives the
     /// `.sheet(item:)` presentation of a pre-configured
     /// `CreateIdentityView`. Cleared when the sheet dismisses (SwiftUI nils
@@ -147,7 +150,16 @@ struct IdentitiesContentView: View {
                                     Label("Remove", systemImage: "trash")
                                 }
                                 .tint(.red)
+                                .disabled(isRemovingIdentity)
                             }
+                    }
+                    if isRemovingIdentity {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Removing identity…")
+                                .foregroundColor(.secondary)
+                        }
+                        .accessibilityIdentifier("identities.removing")
                     }
                 }
             }
@@ -168,9 +180,12 @@ struct IdentitiesContentView: View {
         ) { identity in
             Button("Remove from Device", role: .destructive) {
                 identityPendingRemoval = nil
+                guard !isRemovingIdentity else { return }
+                isRemovingIdentity = true
                 // The manager refuses it while a search for post-quantum
                 // addresses runs.
                 Task {
+                    defer { isRemovingIdentity = false }
                     await walletManager.p2pqkhDiscoveryCoordinator.withSearchesPaused {
                         removeIdentityLocally(identity)
                     }

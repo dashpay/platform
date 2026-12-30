@@ -355,12 +355,23 @@ extension PlatformWalletManager {
     /// after a restart. Of the network's `PersistentPlatformP2pqkhAddress`
     /// rows it clears the proven state (`clearProvenState()`) and keeps the
     /// rows, which hold the addresses and which of them were used.
+    ///
+    /// Ends every `discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`
+    /// called before this returns, as `.syncClosed` or `.stopped`: none writes
+    /// after the reset. Throws, with nothing reset, when one does not end
+    /// within half a minute; call it again then.
     public func resetPlatformAddressSyncState() async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
             )
         }
+
+        // Rust ends the searches it runs. One that still waits for its thread
+        // has not reached Rust, which would take it for one started later.
+        platformAddressResetsUnderWay += 1
+        defer { platformAddressResetsUnderWay -= 1 }
+        runningP2pqkhDiscoveryStops.values.forEach { $0.stop() }
 
         let handle = self.handle
         try await Task.detached(priority: .userInitiated) {

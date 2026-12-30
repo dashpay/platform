@@ -339,4 +339,46 @@ final class P2pqkhDiscoveryTests: XCTestCase {
                 return message.contains("shutdown is in progress; discoverP2pqkhAddresses rejected")
             })
     }
+
+    /// A search that was called but waits for its thread is not in Rust yet,
+    /// so the reset there cannot see it. It must write nothing after the
+    /// reset all the same.
+    func testShouldEndASearchThatHadNotReachedRustWhenTheSyncStateWasReset() async throws {
+        let fixture = try await makeFixture()
+        let manager = fixture.manager
+        let held = HeldSearch()
+        manager.nativeDiscoverP2pqkhCall = held.call
+        let keyType = otherKeyType
+        let search = Task {
+            try await manager.discoverP2pqkhAddresses(
+                walletId: fixture.wallet.walletId, keyType: keyType, storage: fixture.storage)
+        }
+        await waitUntil("the search") { held.begun == 1 }
+
+        try await manager.resetPlatformAddressSyncState()
+        held.release()
+        let found = try await search.value
+        XCTAssertEqual(found, P2pqkhDiscovery(
+            end: .stopped, derived: 0, passes: 0, showsEveryCredit: false))
+        XCTAssertEqual(fixture.storage.requests, 0)
+        XCTAssertFalse(
+            try fixture.wallet.platformAddressWallet().p2pqkhAddresses().contains { $0.keyType == keyType },
+            "nothing was derived after the reset")
+
+        // One called while a reset runs ends as well, and one after it runs.
+        XCTAssertEqual(manager.platformAddressResetsUnderWay, 0)
+        manager.nativeDiscoverP2pqkhCall = platform_wallet_manager_discover_p2pqkh_addresses
+        manager.platformAddressResetsUnderWay = 1
+        let meanwhile = try await manager.discoverP2pqkhAddresses(
+            walletId: fixture.wallet.walletId, keyType: keyType, storage: fixture.storage)
+        XCTAssertEqual(meanwhile.end, .stopped)
+        manager.platformAddressResetsUnderWay = 0
+        await assertThrows(
+            {
+                try await manager.discoverP2pqkhAddresses(
+                    walletId: fixture.wallet.walletId, keyType: keyType, storage: fixture.storage)
+            }, { _ in true })
+        XCTAssertEqual(fixture.storage.requests, 1, "it got as far as deriving")
+        await manager.shutdown()
+    }
 }

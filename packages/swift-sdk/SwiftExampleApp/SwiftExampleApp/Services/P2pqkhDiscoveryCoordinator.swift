@@ -33,6 +33,8 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         let stop: P2pqkhDiscoveryStop
         /// Stopped by a pause, so it is due again after it.
         var isPaused = false
+        /// What made it fail may be over by now, so a failure is due again.
+        var isRetriedOnFailure = false
     }
 
     private let search: Search
@@ -86,11 +88,28 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         }
     }
 
+    /// Search the wallets whose last search failed again. For when Core SPV
+    /// has synced: with SPV as the only quorum source no proof verifies
+    /// before that, so the search at launch fails.
+    func searchFailedAgain() {
+        for id in runs.keys { runs[id]?.isRetriedOnFailure = true }
+        for (walletId, state) in states {
+            if case .failed = state { startSearch(walletId: walletId) }
+        }
+    }
+
     private func finish(_ id: UUID, _ state: State) {
         guard let run = runs.removeValue(forKey: id), newestRun[run.walletId] == id else { return }
         newestRun[run.walletId] = nil
         states[run.walletId] = state
-        if run.isPaused, case .ended(let discovery) = state, discovery.end == .stopped {
+        let isDueAgain =
+            switch state {
+            case .ended(let discovery): run.isPaused && discovery.end == .stopped
+            // A pass can fail before the search sees its stop.
+            case .failed: run.isPaused || run.isRetriedOnFailure
+            case .searching: false
+            }
+        if isDueAgain {
             due.insert(run.walletId)
             startDueSearches()
         }

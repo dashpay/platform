@@ -106,6 +106,37 @@ final class P2pqkhDiscoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(searches.begun.count, 1)
     }
 
+    func testShouldStartAPausedSearchAgainThatFailedBeforeItsStopWasSeen() async {
+        let (coordinator, searches) = make()
+        coordinator.startSearch(walletId: first)
+        await waitUntil("the search") { searches.begun.count == 1 }
+        coordinator.setInBackground(true)
+        searches.results = [.failure(Searches.Failure())]
+        await waitUntil("its failure") { coordinator.states[first] == .failed("no node answered") }
+        XCTAssertEqual(searches.begun.count, 1, "nothing starts in the background")
+        searches.results = [.success(complete)]
+        coordinator.setInBackground(false)
+        await waitUntil("its end") { coordinator.states[first] == .ended(complete) }
+        XCTAssertEqual(searches.begun.count, 2)
+    }
+
+    func testShouldSearchOnlyTheFailedWalletsAgainOnceSpvHasSynced() async {
+        let (coordinator, searches) = make()
+        coordinator.searchOnce(walletIds: [first, second])
+        searches.results = [.failure(Searches.Failure()), .success(complete)]
+        await waitUntil("both ends") { coordinator.states[second] == .ended(complete) }
+        XCTAssertEqual(coordinator.states[first], .failed("no node answered"))
+
+        coordinator.searchFailedAgain()
+        await waitUntil("the search") { searches.begun == [first, second, first] }
+        // Synced while a search that began before still runs.
+        coordinator.searchFailedAgain()
+        searches.results = [.failure(Searches.Failure()), .failure(Searches.Failure())]
+        await waitUntil("the last failure") { searches.begun.count == 4 && searches.running == 0 }
+        await waitUntil("its state") { coordinator.states[first] == .failed("no node answered") }
+        XCTAssertEqual(searches.begun, [first, second, first, first], "one retry, not a loop")
+    }
+
     func testShouldDeleteAWalletWithNoSearchRunningAndForgetIt() async {
         let (coordinator, searches) = make()
         coordinator.searchOnce(walletIds: [first, second])
