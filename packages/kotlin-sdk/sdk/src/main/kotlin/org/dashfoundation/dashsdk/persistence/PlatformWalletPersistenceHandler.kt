@@ -710,24 +710,6 @@ class PlatformWalletPersistenceHandler internal constructor(
      */
     private var committedRoundGeneration = 0L
 
-    /**
-     * Drop the detached claims ([PendingInputEntity.isDetached]) of an earlier
-     * session. The wallets about to be loaded do not know the transactions
-     * these name, whose rows are gone, so no sweep will ever name them. A coin
-     * such a claim is on is handed back unspent, and then its spender is one
-     * the wallet records. Without this the claims on inputs that are no coin of
-     * the wallet would pile up.
-     *
-     * Only before this handler stored anything: a claim from then on is of a
-     * wallet that runs. A failure is left for the next launch, as a claim
-     * nobody sweeps says nothing.
-     */
-    private suspend fun dropDetachedClaims() {
-        if (committedRoundGeneration > 0L || buffers.isNotEmpty()) return
-        runCatching { database.documentDao().deleteDetachedClaims(network?.ffiValue) }
-            .onFailure { Log.w(TAG, "load: detached claims left for the next launch", it) }
-    }
-
     /** The open round for [walletId], or null on the standalone-callback path. */
     private fun openRound(walletId: ByteArray): ChangesetBuffer? = buffers[walletId.toHex()]
 
@@ -5352,7 +5334,6 @@ class PlatformWalletPersistenceHandler internal constructor(
     override fun onLoadWalletList(): Array<WalletRestoreData> = loadOrThrow {
         runBlockingResult {
             healIdentityIsLocalFlags()
-            dropDetachedClaims()
             // Restorable = wallet with ≥1 account carrying an xpub,
             // scoped to the manager's network (see the constructor doc).
             val wallets = network

@@ -124,9 +124,11 @@ data class PendingInputEntity(
      * says nothing about its coin, which can be there beside it: it neither
      * links nor spends it.
      *
-     * It stands for what the running wallet still knows of a transaction the
-     * store has lost, so it is of no use to a wallet loaded again
-     * (`DocumentDao.deleteDetachedClaims`).
+     * It also goes when the wallet records a spender of the coin or follows a
+     * fork that takes the loser. A wallet loaded again no longer knows the
+     * loser and records the winner instead. A claim on an input that is no coin
+     * of the wallet can stay for good, as an unstamped tombstone can: it does
+     * no harm, and is not worth a rule for when evidence may be thrown away.
      */
     val isDetached: Boolean get() = !isSweptTombstone && spendingTransactionTxid == null
 }

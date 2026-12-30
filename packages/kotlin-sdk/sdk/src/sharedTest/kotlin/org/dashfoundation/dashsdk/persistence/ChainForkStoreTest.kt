@@ -4,7 +4,6 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.ffi.ChainForkTestHook
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
@@ -65,11 +64,11 @@ abstract class ChainForkStoreTest {
     }
 
     /** A new process over the same store. */
-    private fun restart(network: Network? = null) {
+    private fun restart() {
         // The txids here are no hashes of their transactions, which the native
         // decoder would refuse.
         handler = PlatformWalletPersistenceHandler(
-            db, Dispatchers.Unconfined, null, network, { _, body -> inputsOf(body) }, null, null,
+            db, Dispatchers.Unconfined, null, null, { _, body -> inputsOf(body) }, null, null,
             { _, _ -> null }, false, host.rules,
         )
     }
@@ -1139,7 +1138,6 @@ abstract class ChainForkStoreTest {
                     if (restartAfter == round + 1) {
                         restart()
                         handler.onLoadWalletList()
-                        assertEquals("$walk: a restart leaves no claim nobody will sweep", 0, detached())
                         if (round == 0) knowsLoser = false
                         check()
                     }
@@ -1264,22 +1262,27 @@ abstract class ChainForkStoreTest {
         }
     }
 
-    /** A claim ends with the session that knew its loser, and with its wallet. */
+    /** The claim is all the store has left of the spend, so nothing but its wallet's own rounds ends it. */
     @Test
-    fun shouldDropAClaimNobodyWillSweep() {
-        seed { loser(aHasCoin = false) }
-        sweep(b, listOf(2), 3, mined = true)
-        assertEquals(1, detached(a))
-        handler.onLoadWalletList()
-        assertEquals("a wallet that runs still knows the loser", 1, detached(a))
-        restart(Network.MAINNET)
-        handler.onLoadWalletList()
-        assertEquals("the wallets of another network may run elsewhere", 1, detached(a))
-        restart(Network.TESTNET)
-        handler.onLoadWalletList()
-        assertEquals(0, detached())
+    fun shouldKeepAClaimOverARestartUntilItsWalletsOwnSweep() {
+        for (coinIsThere in listOf(true, false)) {
+            open()
+            seed { loser(aHasCoin = coinIsThere) }
+            sweep(b, listOf(2), 3, mined = true)
+            restart()
+            handler.onLoadWalletList()
+            assertEquals("coin there: $coinIsThere", 1, detached(a))
+            if (!coinIsThere) store(a, 1, context = 2, height = 96)
 
-        open()
+            sweep(a, listOf(2), 3, mined = true)
+
+            assertFalse("coin there: $coinIsThere", 1 in handedBack(a))
+            assertEquals("coin there: $coinIsThere", 0, detached())
+        }
+    }
+
+    @Test
+    fun shouldDeleteTheClaimsOfADeletedWallet() {
         seed { loser() }
         sweep(b, listOf(2), 3, mined = true)
         assertEquals(1, detached(a))

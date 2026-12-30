@@ -237,16 +237,6 @@ interface DocumentDao {
     @Query("UPDATE pending_inputs SET spendingTransactionTxid = NULL WHERE id IN (:ids)")
     suspend fun detachPendingInputs(ids: List<Long>)
 
-    /**
-     * The detached claims ([PendingInputEntity.isDetached]) of every wallet of
-     * the network, or of all wallets for null.
-     */
-    @Query(
-        "DELETE FROM pending_inputs WHERE spendingTransactionTxid IS NULL AND isSweptTombstone = 0 " +
-            "AND (:networkRaw IS NULL OR walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw))",
-    )
-    suspend fun deleteDetachedClaims(networkRaw: Int?)
-
     /** Rowid-keyed bulk delete; chunked by the caller. */
     @Query("DELETE FROM pending_inputs WHERE id IN (:ids)")
     suspend fun deletePendingInputsByIds(ids: List<Long>)
