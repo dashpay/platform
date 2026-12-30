@@ -199,17 +199,20 @@ internal class RunningP2pqkhDiscoveries {
 
     /** How many removals of each wallet are under way. */
     private val removing = HashMap<String, Int>()
+
+    /** How many resets of the platform address sync state are under way. */
+    private var resetting = 0
     private var closed = false
 
     /**
      * Count a search of [walletId] as running. One that starts after
-     * [stopAll], or while its wallet is being removed, is stopped at once:
-     * Rust then ends it before its first step.
+     * [stopAll], during a reset, or while its wallet is being removed, is
+     * stopped at once: Rust then ends it before its first step.
      */
     fun add(walletId: String, stop: () -> Unit): Running = synchronized(this) {
         val search = Running(walletId, stop)
         running.add(search)
-        if (closed || walletId in removing) search.stop()
+        if (closed || resetting > 0 || walletId in removing) search.stop()
         search
     }
 
@@ -224,6 +227,32 @@ internal class RunningP2pqkhDiscoveries {
             closed = true
             running.forEach { it.stop() }
         }
+    }
+
+    /**
+     * Run [body], the native reset of the platform address sync state, with
+     * every search stopped, those that start meanwhile included. Rust ends
+     * and waits for the searches it runs. One that still waits for its thread
+     * has not reached Rust, which would take it for one started later.
+     */
+    inline fun <T> stoppedDuringReset(body: () -> T): T {
+        beginReset()
+        try {
+            return body()
+        } finally {
+            endReset()
+        }
+    }
+
+    fun beginReset() {
+        synchronized(this) {
+            resetting += 1
+            running.forEach { it.stop() }
+        }
+    }
+
+    fun endReset() {
+        synchronized(this) { resetting -= 1 }
     }
 
     /**
@@ -311,8 +340,9 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  * removing the wallet ([PlatformWalletManager.removeWallet], which waits for
  * the search); and closing the manager. A balance pass under way is finished
  * first.
- * [PlatformWalletManager.resetPlatformAddressSyncState] and a shutdown of
- * the balance sync end it as [P2pqkhDiscoveryEnd.SYNC_CLOSED].
+ * [PlatformWalletManager.resetPlatformAddressSyncState] ends it too, as
+ * [P2pqkhDiscoveryEnd.SYNC_CLOSED] or [P2pqkhDiscoveryEnd.STOPPED], and a
+ * shutdown of the balance sync as [P2pqkhDiscoveryEnd.SYNC_CLOSED].
  *
  * Only [P2pqkhDiscovery.isComplete] says that every address was found and
  * looked at. Whether the balance shown may be less than the wallet owns is

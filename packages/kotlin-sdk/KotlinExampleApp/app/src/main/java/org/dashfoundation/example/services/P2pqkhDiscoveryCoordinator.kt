@@ -73,6 +73,9 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
     /** Wallets to search once the app is on screen again. Guarded by [lock]. */
     private val due = LinkedHashSet<String>()
 
+    /** Running searches whose failure is retried once ([searchFailedAgain]). Guarded by [lock]. */
+    private val retriedOnFailure = HashSet<Job>()
+
     /** Guarded by [lock]. */
     private var inBackground = false
 
@@ -111,6 +114,19 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
     }
 
     /**
+     * Search the wallets whose last search failed again. For when Core SPV
+     * has synced: with SPV as the only quorum source no proof verifies before
+     * that, so the search at launch fails.
+     */
+    fun searchFailedAgain(manager: M) {
+        synchronized(lock) {
+            if (this.manager !== manager) return
+            retriedOnFailure += jobs.values.filter { it.isActive }
+            _searches.value.filterValues { it is P2pqkhSearch.Failed }.keys.sorted().forEach { start(manager, it) }
+        }
+    }
+
+    /**
      * Stop the searches when the app leaves the screen, where they would keep
      * a seed in memory, and start the ones that were stopped, or asked for
      * meanwhile, when it returns.
@@ -140,6 +156,7 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         due.clear()
+        retriedOnFailure.clear()
         _searches.value = emptyMap()
         manager = next
     }
@@ -172,7 +189,10 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
     /** Keep [outcome] unless the wallet was searched again, removed, or its manager replaced meanwhile. */
     private fun record(id: String, job: Job, outcome: P2pqkhSearch) {
         synchronized(lock) {
-            if (jobs[id] === job) _searches.update { it + (id to outcome) }
+            val retry = retriedOnFailure.remove(job) && outcome is P2pqkhSearch.Failed
+            if (jobs[id] !== job) return
+            _searches.update { it + (id to outcome) }
+            if (retry) manager?.let { start(it, id) }
         }
     }
 }

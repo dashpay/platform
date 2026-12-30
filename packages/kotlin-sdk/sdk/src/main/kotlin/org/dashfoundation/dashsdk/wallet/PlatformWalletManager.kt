@@ -2172,9 +2172,15 @@ class PlatformWalletManager(
      * scratch; the durable address derivation state is preserved. For a host
      * that deletes its own platform-address rows afterwards; to recover a
      * wallet without deleting anything use [resyncWallet].
+     *
+     * Ends every [discoverP2pqkhAddresses] called before this returns: none
+     * writes after the reset. Throws, with nothing reset, when one does not
+     * end within half a minute; call it again then.
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
-        mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        runningP2pqkhDiscoveries.stoppedDuringReset {
+            mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        }
         // The reset drained the pass in flight, whose events were delivered
         // before it returned: no pass completes between it and this clear.
         platformAddressSyncPasses.clear()

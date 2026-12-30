@@ -211,6 +211,36 @@ class P2pqkhDiscoveryCoordinatorTest {
     }
 
     @Test
+    fun shouldSearchOnlyTheFailedWalletsAgainOnceSpvHasSynced() = runTest {
+        val fixture = Fixture(this)
+        val unverified = IllegalStateException("the proof could not be verified")
+        fixture.coordinator.searchLoadedWallets("testnet", setOf(walletA, walletB))
+        runCurrent()
+        fixture.calls[0].answer.completeExceptionally(unverified)
+        runCurrent()
+        fixture.calls[1].answer.complete(complete)
+        runCurrent()
+
+        fixture.coordinator.searchFailedAgain("devnet")
+        runCurrent()
+        assertEquals("not this manager's", 2, fixture.calls.size)
+
+        fixture.coordinator.searchFailedAgain("testnet")
+        runCurrent()
+        assertEquals(listOf(walletA, walletB, walletA), fixture.calls.map { it.walletIdHex })
+
+        // Synced while a search that began before still runs: one retry, not a loop.
+        fixture.coordinator.searchFailedAgain("testnet")
+        fixture.calls[2].answer.completeExceptionally(unverified)
+        runCurrent()
+        assertEquals(4, fixture.calls.size)
+        fixture.calls[3].answer.completeExceptionally(unverified)
+        runCurrent()
+        assertEquals(4, fixture.calls.size)
+        assertEquals(P2pqkhSearch.Failed("the proof could not be verified"), fixture.state(walletA))
+    }
+
+    @Test
     fun shouldForgetAWalletRemovedWhileTheAppIsInTheBackground() = runTest {
         val fixture = Fixture(this)
         fixture.coordinator.searchLoadedWallets("testnet", setOf(walletA))

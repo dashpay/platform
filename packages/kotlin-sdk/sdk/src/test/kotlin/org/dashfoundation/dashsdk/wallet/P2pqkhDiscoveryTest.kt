@@ -268,6 +268,24 @@ class P2pqkhDiscoveryTest {
         assertEquals(1, reached.get())
     }
 
+    /** One that has not reached Rust is not seen by the reset there. */
+    @Test
+    fun shouldStopTheSearchesCalledBeforeAResetReturned() {
+        val running = RunningP2pqkhDiscoveries()
+        val events = mutableListOf<String>()
+        running.add("aa") { events += "stop earlier" }
+        running.stoppedDuringReset {
+            events += "reset"
+            running.add("bb") { events += "stop meanwhile" }
+        }
+        running.add("cc") { events += "stop later" }
+        assertEquals(listOf("stop earlier", "reset", "stop meanwhile"), events)
+        runCatching { running.stoppedDuringReset { error("busy") } }
+        events.clear()
+        running.add("dd") { events += "stop after a failed reset" }
+        assertTrue(events.isEmpty())
+    }
+
     /** Removing a wallet ends its search, waits for it, and leaves the other wallets' alone. */
     @Test
     fun shouldRemoveAWalletOnlyOnceItsStoppedSearchReturned() = runTest {
