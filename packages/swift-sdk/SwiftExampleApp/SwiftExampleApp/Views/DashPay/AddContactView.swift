@@ -872,11 +872,14 @@ struct AddContactView: View {
                     }
                     if case .alreadySent = sent {
                         onSent(recipient, username)
-                        // Not known: as sent, and the wallet has the last word
-                        let known = try? wallet.managedIdentity(identityId: identity.identityId)
-                            .privateContact(contactId: recipient)
-                        closingNotice = .alreadySent(
-                            offeringAgain: submission, sentPrivately: known?.sentPrivately == true)
+                        do {
+                            let between = try wallet.managedIdentity(identityId: identity.identityId)
+                                .privateContact(contactId: recipient)
+                            closingNotice = .alreadySent(offeringAgain: submission, isPrivatePair: between != nil)
+                        } catch {
+                            // Not known which kind the wallet would take: none is offered
+                            closingNotice = .alreadySent
+                        }
                         return
                     }
                 case .keyExchange:

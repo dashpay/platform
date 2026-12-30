@@ -206,15 +206,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         value = null
         val ended = ownEnd?.takeUnless { form.submittedFromQr } ?: return@produceState
         val sentTo = ownKey?.contactIdHex?.hexToBytes() ?: return@produceState
-        val sentPrivately = try {
-            wallet?.dashpay?.privateContact(idBytes, sentTo)?.sentPrivately == true
+        val isPrivatePair = try {
+            (wallet ?: return@produceState).dashpay.privateContact(idBytes, sentTo) != null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // The wallet has the last word on what goes out.
-            false
+            // Not known which kind the wallet would take: none is offered.
+            return@produceState
         }
-        value = ended.toSendAgain(sentPrivately)
+        value = ended.toSendAgain(isPrivatePair)
     }
     val finalNotice = again?.let(ContactRequestClosingNotice::alreadySentOfferingAgain) ?: ownEnd?.end?.closingNotice
     val canSend = !recipientIsSelf && !isSending && loadedRoute != null && loadedRoute.missingKeys == null &&

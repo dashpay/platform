@@ -778,13 +778,14 @@ internal fun ContactRequestCoordinator.startThenSync(
 /**
  * The request that the screen which sent this one offers to send again, null for none: one of the
  * older types that the contact had before. Another one through a key exchange is sent from the
- * contact's page. After a request that went privately ([sentPrivately]) the next one goes so too:
- * the wallet refuses a public one, which would show that the two are connected.
+ * contact's page. Once a request came or went privately ([isPrivatePair], where the wallet has a
+ * `privateContact`) the next one goes so too: the wallet refuses a public one, which would show that
+ * the two are connected.
  */
-internal fun ContactRequestCoordinator.Ended.toSendAgain(sentPrivately: Boolean): ContactRequestCoordinator.Request? =
+internal fun ContactRequestCoordinator.Ended.toSendAgain(isPrivatePair: Boolean): ContactRequestCoordinator.Request? =
     request.takeIf {
         end == ContactRequestEnd.AlreadySent && it.kind == Kind.FIRST && it.way != Way.KEY_EXCHANGE
-    }?.let { if (sentPrivately) it.copy(way = Way.PRIVATE) else it }
+    }?.let { if (isPrivatePair) it.copy(way = Way.PRIVATE) else it }
 
 /** What a request that runs says. */
 internal val ContactRequestCoordinator.Request.runningMessage: String

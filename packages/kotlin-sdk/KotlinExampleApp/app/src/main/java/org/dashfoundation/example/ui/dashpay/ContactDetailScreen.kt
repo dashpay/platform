@@ -412,7 +412,7 @@ fun ContactDetailScreen(
                 }
                 if (channelBroken) {
                     Text(
-                        "Payment channel broken — ask the contact to send you their request again: Add Contact, Send Request, then Send again",
+                        "Payment channel broken — ask the contact to send you another request: Add Contact, Send Request, and Send again if it was sent already",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )

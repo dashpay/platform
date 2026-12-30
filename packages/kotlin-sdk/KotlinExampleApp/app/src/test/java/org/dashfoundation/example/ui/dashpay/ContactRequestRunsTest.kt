@@ -1583,17 +1583,17 @@ class ContactRequestRunsTest {
             Way.PUBLIC to "this identity's credits",
         )
         for ((way, price) in prices) {
-            val again = checkNotNull(already(Kind.FIRST, way).toSendAgain(sentPrivately = false))
+            val again = checkNotNull(already(Kind.FIRST, way).toSendAgain(isPrivatePair = false))
             assertEquals(way, again.way)
-            assertNull(already(Kind.REPLY, way).toSendAgain(sentPrivately = false))
-            assertNull(already(Kind.FIRST, way).copy(end = ContactRequestEnd.Sent).toSendAgain(sentPrivately = false))
-            assertEquals(Way.PRIVATE, already(Kind.FIRST, way).toSendAgain(sentPrivately = true)?.way)
+            assertNull(already(Kind.REPLY, way).toSendAgain(isPrivatePair = false))
+            assertNull(already(Kind.FIRST, way).copy(end = ContactRequestEnd.Sent).toSendAgain(isPrivatePair = false))
+            assertEquals(Way.PRIVATE, already(Kind.FIRST, way).toSendAgain(isPrivatePair = true)?.way)
             val message = ContactRequestClosingNotice.alreadySentOfferingAgain(again).message
             for (said in listOf("nothing was paid", "If Bob cannot pay you", price, "same Dash addresses as before")) {
                 assertTrue(message, said in message)
             }
         }
-        assertNull(already(Kind.FIRST, Way.KEY_EXCHANGE).toSendAgain(sentPrivately = false))
+        assertNull(already(Kind.FIRST, Way.KEY_EXCHANGE).toSendAgain(isPrivatePair = false))
     }
 
     /**

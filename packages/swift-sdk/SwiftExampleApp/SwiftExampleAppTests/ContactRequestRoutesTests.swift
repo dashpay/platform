@@ -806,13 +806,13 @@ final class ContactRequestRoutesTests: XCTestCase {
     func testShouldNameThePriceWhereItOffersToSendAnOlderRequestAgain() {
         XCTAssertNil(ContactRequestClosingNotice.alreadySent.sendsAgain)
         let (shielded, credits) = ("shielded balance, about 0.002 DASH", "this identity's credits")
-        for (asked, sentPrivately, way, price) in [
+        for (asked, isPrivatePair, way, price) in [
             (ContactRequestActivity.Submission.Way.privately, false, ContactRequestActivity.Submission.Way.privately, shielded),
             (.publicly, false, .publicly, credits),
             (.publicly, true, .privately, shielded),
         ] {
             let notice = ContactRequestClosingNotice.alreadySent(
-                offeringAgain: .init(kind: .request, way: asked, contactName: "bob"), sentPrivately: sentPrivately)
+                offeringAgain: .init(kind: .request, way: asked, contactName: "bob"), isPrivatePair: isPrivatePair)
             XCTAssertEqual(notice.sendsAgain, way)
             XCTAssertTrue(notice.message.contains("If bob cannot pay you"), notice.message)
             XCTAssertTrue(notice.message.contains("nothing was paid"), notice.message)

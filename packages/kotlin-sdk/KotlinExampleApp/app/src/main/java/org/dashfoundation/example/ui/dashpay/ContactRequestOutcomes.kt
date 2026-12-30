@@ -386,7 +386,7 @@ data class ContactRequestClosingNotice(val title: String, val message: String) {
         /**
          * The contact has a request, and [again], one of an older type, can be sent to them
          * once more. Says what "Send again" is for and what it costs. ← Swift
-         * `alreadySent(offeringAgain:sentPrivately:)`.
+         * `alreadySent(offeringAgain:isPrivatePair:)`.
          */
         internal fun alreadySentOfferingAgain(again: ContactRequestCoordinator.Request): ContactRequestClosingNotice {
             val price = if (again.way == ContactRequestCoordinator.Way.PUBLIC) {

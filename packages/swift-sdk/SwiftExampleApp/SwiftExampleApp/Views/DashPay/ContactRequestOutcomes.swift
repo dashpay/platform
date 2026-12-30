@@ -363,13 +363,14 @@ struct ContactRequestClosingNotice: Equatable {
         title: "Already sent", message: ContactRequestSubmissionOutcome.alreadySentMessage)
 
     /// The contact has a request, and `submission`, one of an older type, was not
-    /// sent. Says what **Send again** is for and what it costs. After a request that
-    /// went privately (`sentPrivately`) the next one goes so too: the wallet refuses
-    /// a public one, which would show that the two are connected.
+    /// sent. Says what **Send again** is for and what it costs. Once a request came or
+    /// went privately (`isPrivatePair`, where the wallet has a `privateContact`) the
+    /// next one goes so too: the wallet refuses a public one, which would show that
+    /// the two are connected.
     static func alreadySent(
-        offeringAgain submission: ContactRequestActivity.Submission, sentPrivately: Bool
+        offeringAgain submission: ContactRequestActivity.Submission, isPrivatePair: Bool
     ) -> Self {
-        let way = sentPrivately ? .privately : submission.way
+        let way = isPrivatePair ? .privately : submission.way
         let price = switch way {
         case .privately: "It is paid from this wallet's shielded balance, about 0.002 DASH each time."
         case .publicly: "Its fee is paid from this identity's credits each time."
