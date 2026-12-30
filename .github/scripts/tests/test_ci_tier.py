@@ -251,6 +251,8 @@ class FullCiWorkflowTest(unittest.TestCase):
         for job in (changes, kotlin):
             self.assertIn("sparse-checkout-cone-mode: false", job)
             self.assertIn("/Cargo.toml", job)
+            # It can be older than the merge's parents, and then has no merge base.
+            self.assertNotIn("pull_request.base.sha", job)
         self.assertIn("/.github/scripts/ci-tier.py", kotlin)
         for path in ("/.github/", "/packages/*/package.json", "/packages/*/README.md", "/packages/*/src/lib.rs"):
             self.assertIn(path, changes)
