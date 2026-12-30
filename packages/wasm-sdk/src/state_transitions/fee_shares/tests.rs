@@ -736,7 +736,8 @@ async fn should_refuse_a_batch_with_a_fee_share_item_of_a_missing_contract_befor
         Err(error) => error,
     };
 
+    // The Rust SDK's missing dependency, which names the contract.
     let message = get(&error, "message").as_string().unwrap_or_default();
-    assert!(message.contains("does not exist"), "{message}");
+    assert!(message.contains("data contract not found"), "{message}");
     assert!(sdk.get_cached_contract(&CONTRACT).is_none());
 }

@@ -32,6 +32,7 @@ use dash_sdk::platform::transition::put_contract::{
     ensure_private_document_entries_fit_on_update, PutContract,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::Error as SdkError;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::data_contract::document::DocumentWasm;
@@ -1509,7 +1510,14 @@ impl WasmSdk {
         if let Some(fetched) = self.get_cached_contract(&contract_id) {
             self.cache_contract(fetched.as_ref().clone());
         }
-        Ok(claimed?)
+        match claimed {
+            // The contract the network proves absent, reported as a fetch of it by this
+            // binding reports it: not found.
+            Err(SdkError::MissingDependency(what, _)) if what == "data contract" => {
+                Err(WasmSdkError::not_found("Data contract not found"))
+            }
+            claimed => Ok(claimed?),
+        }
     }
 }
 

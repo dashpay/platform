@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::context_provider::WasmTrustedContext;
+use crate::error::WasmSdkErrorKind;
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v1::Result as WaitResult, Version,
     WaitForStateTransitionResultResponseV1,
@@ -235,8 +236,10 @@ async fn should_send_no_claim_for_a_contract_that_does_not_exist() {
         .await
         .expect_err("expected a contract that does not exist to end the claim");
 
-    assert!(
-        error.message().contains("does not exist"),
+    // Not found, as when the binding fetched the contract itself before the claim.
+    assert_eq!(
+        error.kind(),
+        WasmSdkErrorKind::NotFound,
         "{}",
         error.message()
     );
