@@ -7,11 +7,13 @@
 //! `wait_result_json_out`, freed with `platform_wallet_string_free`; on failure it leaves it
 //! null. A null `wait_result_json_out` gives the plain form's behaviour.
 //!
-//! On success the pointer is never null. A wallet write that succeeded always has evidence:
-//! each of its steps is there, with what its wait established or with the reason it has none.
-//! So every path of an inner function that ends in success calls [`keep`] first, and
-//! `rs_sdk_ffi::wait_result::with_wait_result` holds the forms to it: in a build with debug
-//! assertions a form that succeeds with nothing kept panics.
+//! A wallet write that succeeded always has evidence: each of its steps is there, with what
+//! its wait established or with the reason it has none. So every path of an inner function
+//! that ends in success calls [`keep`] first, and the pointer is set. A host still reads
+//! success from the result, never from the pointer: a form that kept nothing has a bug, and
+//! `rs_sdk_ffi::wait_result::with_wait_result` then returns its result as it is, with the
+//! pointer null, and logs an error. It neither panics nor reports a failure, because the write
+//! has happened.
 //!
 //! The object lists the state transitions the write is made of, in the order they were sent
 //! (`platform_wallet::WriteEvidence`):
