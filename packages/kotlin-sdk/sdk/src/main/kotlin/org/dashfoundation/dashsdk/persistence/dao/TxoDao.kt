@@ -149,9 +149,8 @@ interface TxoDao {
      * a link to the winner or to any other surviving record is kept, and
      * the stamp holds the coin regardless.
      *
-     * Not scoped to a wallet here: the caller names the coins of the
-     * sweeping wallet, and those of another one only where the winner settles
-     * for that wallet too. The RELEASE is per wallet ([releaseByOutpoints]).
+     * Not scoped to a wallet here: the caller names coins of the sweeping
+     * wallet alone.
      * A stamped hold only ever comes free through a release or through the
      * wallet re-delivering the unlinked coin unspent. Chunked by the caller.
      */
@@ -183,7 +182,7 @@ interface TxoDao {
      * never be recorded here at all, so the released set is the only
      * authority on which coins came free.
      *
-     * Per wallet, unlike [holdByOutpoints]: a released set is only ever
+     * Per wallet: a released set is only ever
      * true of the wallet that computed it, so it never touches another
      * wallet's row. The caller has already excluded every vetoed outpoint
      * (a row linked to, or stamped with, a stored network-final spender
