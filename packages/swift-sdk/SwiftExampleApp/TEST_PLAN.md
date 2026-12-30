@@ -633,8 +633,8 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 - **freeze**: `TOK-08`, `TOK-09`
 - **distribution**: `TOK-07`, `TOK-29`
 - **masternode**: `CORE-25`, `CORE-26`, `CORE-30`, `CORE-31`, `CORE-37`, `CORE-38`, `CORE-41`, `CORE-42`, `CORE-44`, `VOTE-01`, `VOTE-08..10`, `VOTE-12`, `VOTE-21`, `VOTE-27`, `SYS-20`
-- **regression**: `ID-18`, `ID-22`, `ID-24`, `ID-35`, `ID-36`, `ID-38`, `ID-41`, `ID-42`, `ADDR-09`, `VOTE-21`, `ACL-26`, `TOK-17`, `SH-39`, `SH-42`, `DP-10`, `DP-50`, `DP-51`, `DP-71`
-- **restart** (the flow is killed mid-way and must recover after relaunch): `CORE-32`, `CORE-35`, `CORE-43`, `ID-22`, `ID-35`, `ID-39`, `ID-40`, `ID-49..51`, `ADDR-14`, `ADDR-18`, `ADDR-19`, `ADDR-21`, `DOC-21`, `SW-12`, `SH-05`, `SH-19`, `SH-20`, `SH-23`, `SH-28`, `SH-42`, `DP-29`, `DP-35`, `DP-40`, `DP-47`, `DP-49..51`, `DP-55`, `DP-64`, `DP-66`, `DP-67`, `DP-71`, `SYS-15`, `SYS-17`, `SYS-22`, `SYS-23`
+- **regression**: `ID-18`, `ID-22`, `ID-24`, `ID-35`, `ID-36`, `ID-38`, `ID-41`, `ID-42`, `ID-52`, `ID-53`, `ADDR-09`, `VOTE-21`, `ACL-26`, `TOK-17`, `SH-39`, `SH-42`, `DP-10`, `DP-50`, `DP-51`, `DP-71`
+- **restart** (the flow is killed mid-way and must recover after relaunch): `CORE-32`, `CORE-35`, `CORE-43`, `ID-22`, `ID-35`, `ID-39`, `ID-40`, `ID-49..52`, `ADDR-14`, `ADDR-18`, `ADDR-19`, `ADDR-21`, `DOC-21`, `SW-12`, `SH-05`, `SH-19`, `SH-20`, `SH-23`, `SH-28`, `SH-42`, `DP-29`, `DP-35`, `DP-40`, `DP-47`, `DP-49..51`, `DP-55`, `DP-64`, `DP-66`, `DP-67`, `DP-71`, `SYS-15`, `SYS-17`, `SYS-22`, `SYS-23`
 - **post-quantum**: `ID-26`, `ID-31`, `ID-32`, `ID-47`, `ID-48`, `ADDR-17`, `ADDR-21`, `DP-42`, `DP-43`, `DP-58`, `DP-59`, `DP-61..65`, `DP-67..69`
 - **signing**: `CORE-29`, `CORE-40`, `ID-31`, `ID-32`, `ID-44`, `ID-45`, `DP-42`, `DP-52`, `DP-60`
 - **batch**: `DOC-20`, `DOC-21`
