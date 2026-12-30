@@ -4,7 +4,11 @@
 //! result: `dash_sdk_x` and `dash_sdk_x_with_wait_result`, which takes one more argument,
 //! `wait_result_json_out`. Both call one inner function; the plain form discards the evidence.
 //! On success the second form writes one JSON object to `wait_result_json_out`, freed with
-//! `dash_sdk_string_free`; on failure it leaves it null. The object is what the SDK established
+//! `dash_sdk_string_free`; on failure it leaves it null. A write that succeeded has waited, so
+//! it has evidence and the pointer is set. A host still reads success from the result, never
+//! from the pointer: a form that kept no evidence has a bug, and [`with_wait_result`] then
+//! returns its result as it is, with the pointer null, and logs an error. The object is what
+//! the SDK established
 //! beside the typed value (`TypedWaitResult` without its `value`). The proofs and the receipt
 //! are verified; the metadata's `epoch` is what the node reports, not covered by the quorum
 //! signature:
@@ -95,9 +99,24 @@ impl WaitEvidence {
     }
 }
 
+/// What is logged when a `*_with_wait_result` form succeeded and kept no evidence
+/// ([`with_wait_result`]).
+const SUCCESS_WITHOUT_EVIDENCE: &str = "a `_with_wait_result` form succeeded without keeping \
+     its evidence: every path of its inner function that ends in success must call \
+     `WaitEvidence::keep` or `WaitEvidence::keep_json` first";
+
 /// The body of a `*_with_wait_result` form: runs `call` with a [`WaitEvidence`] that keeps the
 /// evidence, and writes it to `out` when `call` succeeded. `out` is null on every failure, and
 /// a null `out` gives the plain form's behaviour.
+///
+/// A write that succeeded always has evidence (an SDK write has waited; a wallet write with no
+/// wait of its own names its steps and why they have none), so every path of `call` that ends
+/// in success keeps it first, with [`WaitEvidence::keep`] or [`WaitEvidence::keep_json`], and
+/// `out` is set. A form that succeeds with nothing kept has a bug. The write it reports has
+/// happened, so its result is returned unchanged: `out` stays null and an error is logged. It
+/// does not panic, which would end the host's process at this C boundary and lose the result
+/// of a write the signer may have paid for, and it does not turn the success into a failure,
+/// which would invite sending the write again.
 ///
 /// # Safety
 /// `out` is null or points to a writable `*mut c_char`.
@@ -115,6 +134,9 @@ pub unsafe fn with_wait_result<R: WriteOutcome>(
     };
     let result = call(&mut evidence);
     if result.succeeded() {
+        if evidence.json.is_none() {
+            tracing::error!("{}", SUCCESS_WITHOUT_EVIDENCE);
+        }
         // JSON text never holds a NUL byte, so this conversion cannot fail.
         *out = evidence
             .json

@@ -20,7 +20,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofResult,
 };
-use platform_wallet::{WaitResult, WriteStep};
+use platform_wallet::{AbsentWait, WaitResult, WriteStep};
 use rs_sdk_ffi::wait_result::with_wait_result;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -207,6 +207,17 @@ fn should_write_the_evidence_only_for_a_successful_call() {
         });
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
     }
+}
+
+/// A wallet form that reports success and kept no evidence has a bug, but its write has
+/// happened: the shared helper returns the success as it is, with the output null, and does
+/// not panic at the C boundary.
+#[test]
+fn should_return_a_wallet_success_that_kept_no_evidence_with_the_output_null() {
+    let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
+    let result = unsafe { with_wait_result(&mut out, |_evidence| PlatformWalletFFIResult::ok()) };
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    assert!(out.is_null());
 }
 
 /// The plain form of a write keeps no evidence: nothing is serialized for it.

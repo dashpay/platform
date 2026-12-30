@@ -131,11 +131,22 @@ pub enum AbsentWait {
 }
 
 impl AbsentWait {
-    /// The reason's name where it is written out: stable, in snake case.
+    /// The reason's name where it is written out: stable, in snake case. With [`Self::tag`]
+    /// it is the reason's whole written identity, and both are given here, by the reason's
+    /// owner.
     pub const fn name(self) -> &'static str {
         match self {
             Self::EarlierResultAdopted => "earlier_result_adopted",
             Self::ProvedByLaterRead => "proved_by_later_read",
+        }
+    }
+
+    /// The number the reason is written with beside its name. Stable: a reason keeps its tag,
+    /// and a new reason takes the next one, never one that was used before.
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::EarlierResultAdopted => 0,
+            Self::ProvedByLaterRead => 1,
         }
     }
 }
