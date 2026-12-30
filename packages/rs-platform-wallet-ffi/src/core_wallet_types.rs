@@ -185,6 +185,17 @@ pub(crate) fn build_outpoint_locks_for_callback(
         .collect()
 }
 
+/// The transactions whose InstantSend lock the round carries, for the
+/// extension's `on_persist_wallet_changeset_instant_locks_fn`.
+pub(crate) fn build_instant_locks_for_callback(
+    cs: &platform_wallet::changeset::CoreChangeSet,
+) -> Vec<[u8; 32]> {
+    cs.instant_locks_for_non_final_records
+        .keys()
+        .map(|txid| *txid.as_byte_array())
+        .collect()
+}
+
 /// This wallet's Core balance in one account, carried by the persistence
 /// extension's `on_persist_wallet_changeset_account_balances_fn` slot for
 /// the host's stored account rows (see
@@ -443,7 +454,9 @@ pub struct AccountChangeSetFFI {
     /// Outpoints of UTXOs spent.
     pub utxos_spent: *mut SpentOutPointFFI,
     pub utxos_spent_count: usize,
-    /// Outpoints that became InstantSend-locked.
+    /// Always null, with a count of 0. The layout is frozen (see
+    /// [`WalletChangeSetFFI`]), so the pair cannot go. Locks reach a host
+    /// through `on_persist_wallet_changeset_instant_locks_fn`.
     pub utxos_instant_locked: *mut OutPointFFI,
     pub utxos_instant_locked_count: usize,
     /// Transactions added/updated.
@@ -612,15 +625,9 @@ impl WalletChangeSetFFI {
     /// snapshots delivered through the `BalanceUpdateHandler`, not as
     /// a delta on the persistence path.
     ///
-    /// TODO(events): wire `instant_locks_for_non_final_records` through
-    /// the FFI surface. Today the Swift side learns about IS-lock state
-    /// only when a re-emitted `TransactionRecord` flows through `records`
-    /// with `context = InstantSend(..)`. The standalone IS-lock map is
-    /// dropped here. Acceptable as long as the event adapter re-emits
-    /// affected records (it does for `TransactionDetected`,
-    /// `BlockProcessed` and `TransactionInstantLocked`).
-    /// When the standalone IS-lock event needs to flow to Swift, add
-    /// a `BTreeMap`-shaped FFI field here and populate it.
+    /// `instant_locks_for_non_final_records` is not in it: a mined record does
+    /// not show its lock, and the lock can come without the record. It has a
+    /// slot of its own ([`build_instant_locks_for_callback`]).
     pub fn from_changeset(cs: &platform_wallet::changeset::CoreChangeSet) -> Self {
         use key_wallet::account::AccountType;
         use std::ffi::CString;
@@ -811,8 +818,6 @@ impl WalletChangeSetFFI {
                 utxos_added_count,
                 utxos_spent: vec_to_ptr(utxos_spent),
                 utxos_spent_count,
-                // IS-locked outpoints aren't carried as a separate
-                // bucket on the new path — see TODO above.
                 utxos_instant_locked: std::ptr::null_mut(),
                 utxos_instant_locked_count: 0,
                 transactions: vec_to_ptr(transactions),
@@ -1925,13 +1930,6 @@ pub unsafe fn free_wallet_changeset_ffi(cs: &WalletChangeSetFFI) {
                 acc.utxos_spent,
                 acc.utxos_spent_count,
                 acc.utxos_spent_count,
-            ));
-        }
-        if !acc.utxos_instant_locked.is_null() && acc.utxos_instant_locked_count > 0 {
-            drop(Vec::from_raw_parts(
-                acc.utxos_instant_locked,
-                acc.utxos_instant_locked_count,
-                acc.utxos_instant_locked_count,
             ));
         }
         // Transactions
