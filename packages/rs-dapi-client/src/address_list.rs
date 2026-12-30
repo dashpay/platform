@@ -3,11 +3,13 @@
 use crate::address_ban_info::AddressBanInfo;
 use crate::Uri;
 use chrono::Utc;
+use lru::LruCache;
 use rand::{rngs::SmallRng, seq::IteratorRandom, Rng, SeedableRng};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::mem;
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -38,6 +40,10 @@ const DEFAULT_ACTIVE_SET_SIZE: usize = 5;
 /// connections warm for minutes at a time while spreading traffic to standby
 /// nodes over the process lifetime, when alternatives are available.
 const SLOT_LIFETIME: Duration = Duration::from_secs(5 * 60);
+
+/// How many failure causes [AddressList::ban_unless_corroborated] remembers. A cause that
+/// was not reported for longest is forgotten first, and its next report counts as a first.
+const REMEMBERED_SHARED_CAUSES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// DAPI address.
 #[derive(Debug, Clone, Eq)]
@@ -210,6 +216,20 @@ pub enum AddressListError {
     InvalidAddressUri(String),
 }
 
+/// A failure cause that [AddressList::ban_unless_corroborated] was given.
+#[derive(Debug)]
+struct SharedCause {
+    /// The first address that failed for the cause.
+    first: Address,
+    /// The status of `first` before it was banned for the cause.
+    before: AddressStatus,
+    /// Where the latest ban of `first` for the cause ends. The ban is taken back only while
+    /// the address still holds it.
+    banned_until: Option<chrono::DateTime<Utc>>,
+    /// Whether a second address has failed for the cause.
+    corroborated: bool,
+}
+
 /// One member of the sticky active set: the address plus the moment its slot
 /// expires and a random standby replaces it.
 #[derive(Debug)]
@@ -254,6 +274,10 @@ impl Default for Rotation {
 pub struct AddressList {
     addresses: Arc<RwLock<HashMap<Address, AddressStatus>>>,
     rotation: Arc<RwLock<Rotation>>,
+    /// The failure causes [AddressList::ban_unless_corroborated] remembers, shared by every
+    /// clone. Locked before `addresses`, and always for writing: a lookup moves its entry
+    /// to the front.
+    shared_causes: Arc<RwLock<LruCache<[u8; 32], SharedCause>>>,
     base_ban_period: Duration,
     /// Whether a node has answered since the last attempt that ended without an answer.
     /// Shared by every clone. It holds no time: an answer counts until an attempt without
@@ -285,6 +309,7 @@ impl AddressList {
         AddressList {
             addresses: Arc::new(RwLock::new(HashMap::new())),
             rotation: Arc::new(RwLock::new(Rotation::default())),
+            shared_causes: Arc::new(RwLock::new(LruCache::new(REMEMBERED_SHARED_CAUSES))),
             base_ban_period,
             heard_from_a_node: Arc::new(AtomicBool::new(false)),
         }
@@ -423,6 +448,106 @@ impl AddressList {
             .get(address)
             .map(|status| status.is_banned())
             .unwrap_or(false)
+    }
+
+    /// Ban `address` for a failure whose cause may lie outside the node, unless another
+    /// address has failed for the same cause.
+    ///
+    /// Some failures look the same whether one node is at fault or something every node
+    /// shares is: a proof signed by a quorum the client has no key for comes from a node that
+    /// made the quorum up, and from every honest node while the client's quorum source is
+    /// behind the network. One report cannot tell which. A second node failing for the same
+    /// `cause` can: `cause` names what the failure was about, such as that quorum.
+    ///
+    /// * The first address that fails for a cause is banned on the exponential ladder, as
+    ///   [AddressList::ban_with_reason] does, and again each time it fails for it while it
+    ///   is live. While any ban of the address runs, a report changes nothing: it comes from
+    ///   a request sent before that ban.
+    /// * Once a second address in the list fails for the same cause, no address is banned
+    ///   for it. This one is not, and the first gets back the status it had before the cause
+    ///   banned it, unless it was banned for something else since.
+    ///
+    /// Taking a ban back never removes a ban for another cause: what is restored is the
+    /// status the address had when the cause last banned it, and only while the address
+    /// still holds that ban.
+    ///
+    /// So a node that alone fails for a cause is banned exactly as before, and nodes that
+    /// agree with each other are not. Two nodes that fail for the same made-up cause escape
+    /// the ban this way. The caller must keep treating their answers as failed.
+    ///
+    /// The last 16 causes are remembered.
+    ///
+    /// Returns true when the address is not banned for this failure, and false when it was
+    /// banned for it, was banned already, or is not in the list. An address that is not in
+    /// the list does not count as a second witness either.
+    pub fn ban_unless_corroborated(
+        &self,
+        address: &Address,
+        cause: [u8; 32],
+        reason: Option<String>,
+    ) -> bool {
+        let mut causes = self.shared_causes.write().unwrap();
+        let mut guard = self.addresses.write().unwrap();
+
+        let Some(current) = guard.get(address).cloned() else {
+            return false;
+        };
+
+        match causes.get_mut(&cause) {
+            Some(known) if known.corroborated => return true,
+            Some(known) if known.first != *address => {
+                known.corroborated = true;
+                if let Some(status) = guard.get_mut(&known.first) {
+                    if status.banned_until == known.banned_until {
+                        *status = known.before.clone();
+                    }
+                }
+                return true;
+            }
+            _ => {}
+        }
+
+        // The address is banned already, for this cause or another: the report comes from a
+        // request sent before that ban, and changes nothing. The address is still noted as
+        // the first to name the cause, with the ban it holds, so that a second address can
+        // corroborate it; taking back "its" ban then leaves the status as it is.
+        if !current.is_live(Utc::now()) {
+            if causes.peek(&cause).is_none() {
+                causes.put(
+                    cause,
+                    SharedCause {
+                        first: address.clone(),
+                        before: current.clone(),
+                        banned_until: current.banned_until,
+                        corroborated: false,
+                    },
+                );
+            }
+            return false;
+        }
+
+        // The status to restore when the ban is taken back: from before the cause first
+        // banned the address while nothing else has banned it since, and otherwise the
+        // current one, so that a ban for another cause is never taken back with it.
+        let before = match causes.peek(&cause) {
+            Some(known) if current.banned_until == known.banned_until => known.before.clone(),
+            _ => current,
+        };
+        let Some(status) = guard.get_mut(address) else {
+            return false;
+        };
+        status.ban_with_reason(&self.base_ban_period, reason);
+        causes.put(
+            cause,
+            SharedCause {
+                first: address.clone(),
+                before,
+                banned_until: status.banned_until,
+                corroborated: false,
+            },
+        );
+
+        false
     }
 
     /// Adds a node [Address] to [AddressList]
@@ -1445,6 +1570,236 @@ mod tests {
             list.unban(&address);
             assert_eq!(list.get_live_address(), Some(address));
         }
+    }
+
+    /// How long from now `address` is banned for, if it is.
+    fn ban_left(list: &AddressList, address: &Address) -> Option<chrono::TimeDelta> {
+        let now = chrono::Utc::now();
+        list.addresses.read().unwrap()[address]
+            .banned_until
+            .filter(|until| *until > now)
+            .map(|until| until - now)
+    }
+
+    /// Make the ban of `address` look as if it had run out.
+    fn run_out_ban(list: &AddressList, address: &Address) {
+        list.addresses
+            .write()
+            .unwrap()
+            .get_mut(address)
+            .expect("address in list")
+            .banned_until = Some(chrono::Utc::now() - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn should_ban_the_only_address_that_fails_for_a_cause_each_time_it_does() {
+        let list = list_with_addresses(3);
+        let alone = list.get_live_addresses()[0].clone();
+        let cause = [7; 32];
+
+        assert!(!list.ban_unless_corroborated(&alone, cause, Some("made up".into())));
+        let first = ban_left(&list, &alone).expect("banned");
+        assert!(first > chrono::TimeDelta::seconds(55) && first <= chrono::TimeDelta::seconds(60));
+
+        // Requests sent before the ban report the same failure: nothing changes.
+        assert!(!list.ban_unless_corroborated(&alone, cause, Some("made up".into())));
+        assert_eq!(
+            list.ban_info().iter().map(|info| info.ban_count).max(),
+            Some(1)
+        );
+
+        // It fails for the same cause again after the ban ran out: the next rung.
+        run_out_ban(&list, &alone);
+        assert!(!list.ban_unless_corroborated(&alone, cause, Some("made up".into())));
+        let second = ban_left(&list, &alone).expect("banned again");
+        assert!(second > chrono::TimeDelta::seconds(160), "{second}");
+        assert_eq!(list.get_live_addresses().len(), 2);
+    }
+
+    #[test]
+    fn should_not_ban_addresses_that_fail_for_the_same_cause() {
+        let list = list_with_addresses(4);
+        let addresses = list.get_live_addresses();
+        let cause = [7; 32];
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], cause, Some("unknown".into())));
+        assert!(ban_left(&list, &addresses[0]).is_some());
+
+        // A second address fails for the same cause: neither is banned for it.
+        assert!(list.ban_unless_corroborated(&addresses[1], cause, Some("unknown".into())));
+        assert!(list.ban_unless_corroborated(&addresses[2], cause, Some("unknown".into())));
+        assert!(list.ban_unless_corroborated(&addresses[0], cause, Some("unknown".into())));
+
+        assert_eq!(list.get_live_addresses().len(), 4);
+        let info = list.ban_info();
+        assert!(
+            info.iter()
+                .all(|info| !info.banned && info.ban_count == 0 && info.reason.is_none()),
+            "{info:#?}"
+        );
+    }
+
+    /// Taking a ban back restores what the address had before it, not a clean record.
+    #[test]
+    fn should_give_the_first_address_back_the_status_it_had_before() {
+        let list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+        list.ban_with_reason(&addresses[0], Some("earlier failure".into()));
+        run_out_ban(&list, &addresses[0]);
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        assert_eq!(list.addresses.read().unwrap()[&addresses[0]].ban_count, 2);
+        assert!(list.ban_unless_corroborated(&addresses[1], [7; 32], None));
+
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_count, 1);
+        assert_eq!(status.ban_reason.as_deref(), Some("earlier failure"));
+        assert!(status.is_live(chrono::Utc::now()));
+    }
+
+    /// A ban the first address got for something else after its report is not taken back.
+    #[test]
+    fn should_keep_a_later_ban_of_the_first_address_for_another_failure() {
+        let list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        list.ban_with_reason(&addresses[0], Some("does not answer".into()));
+        assert!(list.ban_unless_corroborated(&addresses[1], [7; 32], None));
+
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_count, 2);
+        assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
+        assert!(!status.is_live(chrono::Utc::now()));
+    }
+
+    /// An address removed from the list while its request was in flight is no witness.
+    #[test]
+    fn should_not_let_a_removed_address_corroborate_a_cause() {
+        let mut list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        list.remove(&addresses[1]);
+        assert!(!list.ban_unless_corroborated(&addresses[1], [7; 32], None));
+
+        assert!(
+            ban_left(&list, &addresses[0]).is_some(),
+            "the first stays banned"
+        );
+        // A listed second address still corroborates it.
+        let third: Address = "http://127.0.0.1:3999".parse().unwrap();
+        list.add(third.clone());
+        assert!(list.ban_unless_corroborated(&third, [7; 32], None));
+        assert!(ban_left(&list, &addresses[0]).is_none());
+    }
+
+    /// A report while the address holds a ban for another cause changes nothing, and taking
+    /// the cause's ban back later does not take the other ban with it.
+    #[test]
+    fn should_never_take_back_a_ban_for_another_cause() {
+        let list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        // A health ban for something else, then the same cause again.
+        run_out_ban(&list, &addresses[0]);
+        list.ban_with_reason(&addresses[0], Some("does not answer".into()));
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
+
+        assert!(list.ban_unless_corroborated(&addresses[1], [7; 32], None));
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
+        assert!(!status.is_live(chrono::Utc::now()));
+
+        // The same once the other ban ran out and the cause banned the address again: what
+        // is taken back is that last ban, not the one for the other cause before it.
+        run_out_ban(&list, &addresses[0]);
+        assert!(!list.ban_unless_corroborated(&addresses[0], [8; 32], None));
+        assert!(list.ban_unless_corroborated(&addresses[1], [8; 32], None));
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
+        assert!(status.is_live(chrono::Utc::now()));
+    }
+
+    /// One address names two causes, the second while the first one's ban runs. Both causes
+    /// are then corroborated, in either order: the address ends up live both ways.
+    #[test]
+    fn should_leave_the_address_live_whichever_cause_is_corroborated_first() {
+        for first_corroborated in [[1; 32], [2; 32]] {
+            let list = list_with_addresses(2);
+            let addresses = list.get_live_addresses();
+
+            assert!(!list.ban_unless_corroborated(&addresses[0], [1; 32], None));
+            assert!(!list.ban_unless_corroborated(&addresses[0], [2; 32], None));
+            assert_eq!(list.addresses.read().unwrap()[&addresses[0]].ban_count, 1);
+
+            let second_corroborated = if first_corroborated == [1; 32] {
+                [2; 32]
+            } else {
+                [1; 32]
+            };
+            assert!(list.ban_unless_corroborated(&addresses[1], first_corroborated, None));
+            assert!(list.ban_unless_corroborated(&addresses[1], second_corroborated, None));
+
+            let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+            assert!(status.is_live(chrono::Utc::now()), "{first_corroborated:?}");
+            assert_eq!(status.ban_count, 0, "{first_corroborated:?}");
+        }
+    }
+
+    #[test]
+    fn should_judge_each_cause_on_its_own() {
+        let list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [1; 32], None));
+        assert!(!list.ban_unless_corroborated(&addresses[1], [2; 32], None));
+
+        assert!(list.get_live_addresses().is_empty());
+    }
+
+    #[test]
+    fn should_share_the_remembered_causes_between_clones() {
+        let list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list
+            .clone()
+            .ban_unless_corroborated(&addresses[0], [7; 32], None));
+        assert!(list.ban_unless_corroborated(&addresses[1], [7; 32], None));
+
+        assert_eq!(list.get_live_addresses().len(), 2);
+    }
+
+    #[test]
+    fn should_forget_the_cause_reported_longest_ago() {
+        let list = list_with_addresses(3);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [0; 32], None));
+        for cause in 1..=REMEMBERED_SHARED_CAUSES.get() as u8 {
+            list.ban_unless_corroborated(&addresses[1], [cause; 32], None);
+        }
+
+        // The first cause is forgotten, so another address reporting it is a first again.
+        assert!(!list.ban_unless_corroborated(&addresses[2], [0; 32], None));
+        assert!(ban_left(&list, &addresses[0]).is_some());
+        assert!(ban_left(&list, &addresses[2]).is_some());
+    }
+
+    #[test]
+    fn should_not_ban_for_a_cause_an_address_that_left_the_list() {
+        let list = list_with_addresses(1);
+        let gone: Address = "http://127.0.0.1:9999".parse().unwrap();
+        assert!(!list.ban_unless_corroborated(&gone, [7; 32], None));
+
+        // It is not remembered as the first either.
+        let listed = list.get_live_addresses()[0].clone();
+        assert!(!list.ban_unless_corroborated(&listed, [7; 32], None));
+        assert!(ban_left(&list, &listed).is_some());
     }
 
     #[test]

@@ -620,11 +620,11 @@ struct TopUpIdentityView: View {
                         .font(.headline)
                     Text(ShieldedTopUpSubmitCheck.completedText(amount: amount))
                         .foregroundColor(.secondary)
-                case .mayHaveGoneThrough(let amount):
+                case .mayHaveGoneThrough(let amount, let refusal):
                     Label("May have gone through", systemImage: "clock.badge.questionmark")
                         .foregroundColor(.orange)
                         .font(.headline)
-                    Text(ShieldedTopUpSubmitCheck.unconfirmedText(
+                    Text(refusal ?? ShieldedTopUpSubmitCheck.unconfirmedText(
                         amount: amount,
                         pendingListedBelow: !pendingShieldedTopUps.isEmpty
                     ))
@@ -821,6 +821,7 @@ struct TopUpIdentityView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         guard
             let account = selectedPlatformAccount,
             let targetCredits = parsedAmountCredits,
@@ -896,6 +897,7 @@ struct TopUpIdentityView: View {
     /// selection, the fee and the proof are all Rust-side; Rust also
     /// applies the proven balance to the identity row through the persister.
     private func submitShielded() {
+        Keyboard.close()
         // Capture what the user authorized before any await; only the
         // captured values are used below, whatever the form shows later.
         guard let request = ShieldedTopUpRequest.capture(
@@ -944,7 +946,11 @@ struct TopUpIdentityView: View {
                 // Rust keeps the notes reserved and a pending activity row;
                 // a retry would sign a second top-up.
                 await MainActor.run {
-                    self.shieldedOutcome = .mayHaveGoneThrough(amount: amount)
+                    self.shieldedOutcome = .mayHaveGoneThrough(
+                        amount: amount,
+                        refusal: PlatformRefusalText.isPlatformRefusal(unconfirmed)
+                            ? PlatformRefusalText.ownDescription(of: unconfirmed) : nil
+                    )
                     self.isToppingUp = false
                 }
             } catch {
@@ -1006,7 +1012,8 @@ private enum FundingSelection: Hashable {
 
 private enum ShieldedTopUpOutcome {
     case completed(amount: UInt64)
-    case mayHaveGoneThrough(amount: UInt64)
+    /// `refusal`: Platform's, when Rust marked the failure as one.
+    case mayHaveGoneThrough(amount: UInt64, refusal: String?)
 }
 
 private struct FundingAccountOption: Identifiable {

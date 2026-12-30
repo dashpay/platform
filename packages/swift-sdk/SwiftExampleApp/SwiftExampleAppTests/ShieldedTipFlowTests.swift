@@ -124,6 +124,21 @@ final class ShieldedTipFlowTests: XCTestCase {
         XCTAssertTrue(flow.inputsLocked)
     }
 
+    /// A tip Platform refused is held like any that may have gone through, and says so.
+    func testShouldSayThatPlatformRefusedATipAndKeepItsHold() async {
+        let flow = makeFlow(sendError: PlatformWalletError.shieldedSpendUnconfirmed(
+            "refused", payment: PlatformPaymentClass(
+                delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)))
+        await reviewAndSend(flow)
+
+        guard case .finished(.mayHaveGoneThrough(let detail)) = flow.phase else {
+            return XCTFail("\(flow.phase)")
+        }
+        XCTAssertTrue(detail.hasPrefix(PlatformRefusalText.platformRefusalNote), detail)
+        XCTAssertFalse(flow.canSend)
+        XCTAssertTrue(flow.inputsLocked)
+    }
+
     func testShouldKeepTheInputsOfATipThatMayHaveGoneThrough() async {
         let flow = makeFlow(sendError: PlatformWalletError.shieldedSpendUnconfirmed("not proved"))
         await reviewAndSend(flow)

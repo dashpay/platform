@@ -1012,6 +1012,7 @@ struct WithdrawPlatformAddressView: View {
     private func submit() {
         guard !isSubmitting else { return }
         guard PaymentFailure.permitsFreshPayment(after: paymentFailure) else { return }
+        Keyboard.close()
         guard
             parsedFeePerByte != nil,
             let coreAddress = resolvedCoreAddress,

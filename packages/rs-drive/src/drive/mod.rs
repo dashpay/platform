@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::collections::BTreeMap;
 #[cfg(feature = "server")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "server")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(any(feature = "server", feature = "verify"))]
 use crate::config::DriveConfig;
@@ -117,7 +119,7 @@ struct CheckpointDirectory {
     /// The storage engine the checkpoint is on, which deletes it
     engine: StorageEngine,
     /// Whether to delete the checkpoint directory on drop
-    marked_for_deletion: std::sync::atomic::AtomicBool,
+    marked_for_deletion: AtomicBool,
 }
 
 #[cfg(feature = "server")]
@@ -134,7 +136,7 @@ impl Checkpoint {
             directory: CheckpointDirectory {
                 path,
                 engine,
-                marked_for_deletion: std::sync::atomic::AtomicBool::new(false),
+                marked_for_deletion: AtomicBool::new(false),
             },
         }
     }
@@ -153,7 +155,7 @@ impl Checkpoint {
     pub fn mark_for_deletion(&self) {
         self.directory
             .marked_for_deletion
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(true, Ordering::Release);
     }
 
     /// Deletes the directory of a checkpoint of this node on which no database is open,
@@ -191,14 +193,11 @@ impl Checkpoint {
 impl Drop for CheckpointDirectory {
     fn drop(&mut self) {
         // Only clean up the checkpoint directory if marked for deletion
-        if !self
-            .marked_for_deletion
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if !self.marked_for_deletion.load(Ordering::Acquire) {
             return;
         }
         if let Err(error) = Checkpoint::delete_closed(&self.path, self.engine) {
-            tracing::error!(
+            tracing::warn!(
                 ?error,
                 path = ?self.path,
                 "failed to delete a pruned grovedb checkpoint"

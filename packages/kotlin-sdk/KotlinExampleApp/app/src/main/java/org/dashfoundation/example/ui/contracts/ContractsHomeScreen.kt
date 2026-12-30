@@ -43,6 +43,7 @@ import org.dashfoundation.example.navigation.QuickBasicToken
 import org.dashfoundation.example.navigation.RegisterContractSource
 import org.dashfoundation.example.navigation.TokenSearch
 import org.dashfoundation.example.navigation.TokensHome
+import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.SectionHeader
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
@@ -83,6 +84,7 @@ fun ContractsHomeScreen(navController: NavHostController) {
         topBar = {
             TopAppBar(
                 title = { Text("Contracts") },
+                navigationIcon = { BackArrow(navController) },
                 actions = {
                     IconButton(
                         onClick = { navController.navigate(QueriesList) },

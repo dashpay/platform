@@ -27,7 +27,27 @@ export function releaseVersions(feed, current, withinPolicy) {
   const href = /\shref="https:\/\/github\.com\/dashpay\/platform\/releases\/tag\/v(\d+\.\d+\.\d+)"/;
   const versions = Array.from(links, ([link]) => href.exec(link)?.[1]).filter(Boolean);
   return [...new Set(versions.filter((v) => semver.valid(v) && semver.gt(v, current) && withinPolicy(v)))]
-    .sort(semver.rcompare).slice(0, 5);
+    .sort(semver.rcompare);
+}
+
+export async function discoverReleases(fetch, current, withinPolicy, locked, notes) {
+  const versions = new Set();
+  let url = `${GITHUB}/releases.atom`;
+  for (let page = 0; page < (locked ? 5 : 1); page++) {
+    try {
+      const feed = await fetch(url, { cap: FEED_LIMIT });
+      for (const version of releaseVersions(feed, current, withinPolicy)) { versions.add(version); }
+      const tags = feed.toString().matchAll(/<link\s[^<>]*href="https:\/\/github\.com\/dashpay\/platform\/releases\/tag\/(v[\w.-]+)"/g);
+      const last = Array.from(tags).at(-1)?.[1];
+      if (!last) { break; }
+      url = `${GITHUB}/releases.atom?after=${last}`;
+    } catch (error) {
+      if (!page) { throw error; }
+      notes.push(`Could not read release page ${page + 1}: ${error.message}`);
+      break;
+    }
+  }
+  return [...versions].sort(semver.rcompare);
 }
 
 export function clampRetryAt(time, now) {

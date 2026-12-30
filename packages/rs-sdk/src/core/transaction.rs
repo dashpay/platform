@@ -18,6 +18,7 @@ use dpp::prelude::AssetLockProof;
 use rs_dapi_client::{DapiRequestExecutor, IntoInner, RequestSettings};
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
+use tracing::Instrument;
 
 /// A Core transaction fetched by id, plus the finality metadata needed to
 /// reconstruct an asset-lock proof from it (an InstantSend proof when the
@@ -273,16 +274,15 @@ impl Sdk {
     ) -> Result<AssetLockProof, Error> {
         let transaction_id = transaction.txid();
 
-        let _span = tracing::debug_span!(
+        let span = tracing::debug_span!(
             "wait_for_asset_lock_proof_for_transaction",
             transaction_id = transaction_id.to_string(),
-        )
-        .entered();
-
-        tracing::debug!("waiting for messages from stream");
+        );
 
         // Define an inner async block to handle the stream processing.
         let stream_processing = async {
+            tracing::debug!("waiting for messages from stream");
+
             loop {
                 // TODO: We should retry if Err is returned
                 let message = stream
@@ -445,7 +445,9 @@ impl Sdk {
             }
         };
 
-        // Apply the timeout if `time_out_ms` is Some, otherwise just await the processing.
+        // Instrument each poll because a span guard held across an await is not Send.
+        let stream_processing = stream_processing.instrument(span);
+
         match time_out {
             Some(duration) => timeout(duration, stream_processing).await.map_err(|_| {
                 Error::TimeoutReached(duration, String::from("receiving asset lock proof"))
@@ -577,5 +579,18 @@ mod tests {
         let (txid, _) = encoded_transaction(1);
         let sdk = sdk_answering(&txid, vec![]).await;
         assert!(sdk.get_transaction(&txid).await.unwrap().is_none());
+    }
+
+    fn assert_send<T: Send>(_: T) {}
+
+    /// A host can wait for an asset lock proof on a task it spawns. Nothing here runs:
+    /// compiling the call proves the bound.
+    #[allow(dead_code)]
+    fn asset_lock_proof_wait_is_send(
+        sdk: &Sdk,
+        stream: dapi_grpc::tonic::Streaming<TransactionsWithProofsResponse>,
+        transaction: &Transaction,
+    ) {
+        assert_send(sdk.wait_for_asset_lock_proof_for_transaction(stream, transaction, None));
     }
 }

@@ -1723,7 +1723,7 @@ pub(crate) mod gas_sponsorship_tests {
             GasFeesPaidBy::PreferContractOwner,
         ] {
             // The gas estimated with the contract owner paying and no increase, read off the
-            // same creation on an identical chain: exactly what their balance has to hold
+            // same creation on an identical chain, is what the block requires.
             let probe = Sponsorship::new(
                 gas_fees_paid_by,
                 dash_to_credits!(0.1),
@@ -1745,12 +1745,28 @@ pub(crate) mod gas_sponsorship_tests {
             // A 100% increase doubles the processing fee, so the gas with it no longer fits
             assert!(estimated_fees.processing_fee > 0);
 
+            // Admission includes the create allowance. A block bills the actual read.
+            let allowance = probe
+                .platform_version
+                .fee_version
+                .document_reference
+                .lookup_query_credits_reserved;
+            let admission = Sponsorship::new(
+                gas_fees_paid_by,
+                unincreased_gas + allowance,
+                dash_to_credits!(1),
+                15,
+            );
+            let transition = admission
+                .card_creation_with_fee_increase(gas_fees_paid_by, 100)
+                .await;
+            assert_eq!(admission.check_tx(&transition), Vec::<u32>::new());
+
             let setup =
                 Sponsorship::new(gas_fees_paid_by, unincreased_gas, dash_to_credits!(1), 15);
             let transition = setup
                 .card_creation_with_fee_increase(gas_fees_paid_by, 100)
                 .await;
-            assert_eq!(setup.check_tx(&transition), Vec::<u32>::new());
 
             let tx = setup.platform.drive.grove.start_transaction();
             let result = setup.process(&transition, &tx);

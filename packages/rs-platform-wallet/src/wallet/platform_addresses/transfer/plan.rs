@@ -16,6 +16,7 @@ use super::{
     selected_transfer_size, transfer_size_with_full_witnesses, AutoSelectCandidates,
     InputSelection,
 };
+use crate::wallet::asset_lock::orchestration::refuse_unless_valid;
 use crate::wallet::platform_addresses::admission_reserve::transfer_admission_reserve;
 use crate::wallet::platform_addresses::archive_reserve::{archive_fee_of_size, ArchiveReserve};
 use crate::wallet::platform_addresses::saturating_sum_credits;
@@ -290,6 +291,12 @@ pub(super) fn plan_auto_transfer(
 /// transition's own, asked of the transfer as it would be built, so a plan is not offered that
 /// the transfer then fails on. A transfer whose witnesses the wallet cannot shape is left to
 /// the check made when it is built.
+///
+/// # Errors
+/// Nothing was signed yet, so both refusals are `NotSent`:
+/// - the consensus error of the rule, as a node would answer it
+///   ([`PlatformWalletError::consensus_error`]);
+/// - the SDK's `ProtocolVersionNotActive` for an address type `platform_version` does not have.
 fn require_valid_structure(
     inputs: &BTreeMap<PlatformAddress, Credits>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -320,26 +327,24 @@ fn require_valid_structure(
     .map_err(|e| {
         PlatformWalletError::AddressOperation(format!("the transfer cannot be built: {e}"))
     })?;
-    if let Some(refusal) = transition
-        .validate_structure(platform_version)
-        .errors
-        .into_iter()
-        .next()
-    {
-        return Err(PlatformWalletError::AddressOperation(format!(
-            "the network would refuse the transfer: {refusal}"
-        )));
-    }
+    refuse_unless_valid(transition.validate_structure(platform_version))
+        .map_err(PlatformWalletError::before_dispatch)?;
     // An address type the version does not have yet is refused by the node before the
     // structure is looked at.
     let active = transition.active_version_range();
     if !active.contains(&platform_version.protocol_version) {
-        return Err(PlatformWalletError::AddressOperation(format!(
-            "the network would refuse the transfer: it names an address type that exists from \
-             protocol version {}, and the network runs {}",
-            active.start(),
-            platform_version.protocol_version
-        )));
+        return Err(dash_sdk::Error::ProtocolVersionNotActive {
+            method: "broadcast_state_transition",
+            required: *active.start(),
+            feature: Some("a transfer that names this type of Platform address"),
+            network: platform_version.protocol_version,
+            // The SDK's own version was held to the address types before planning
+            // (`require_p2pqkh_addresses_active`), so an earlier one here is the version the
+            // caller fixed for the transfer: no answer of the network lifts the refusal.
+            pinned: true,
+            cause: None,
+        }
+        .into());
     }
     Ok(())
 }

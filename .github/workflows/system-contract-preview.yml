@@ -26,7 +26,8 @@ env:
 jobs:
   preview:
     name: Link the contract viewer
-    runs-on: ubuntu-24.04
+    # Checks out and runs nothing from the pull request.
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     steps:
       - name: Find the changed system contracts and post the links
         uses: actions/github-script@v7

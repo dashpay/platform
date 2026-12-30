@@ -173,6 +173,32 @@ object KeyLimitsFormatting {
             set(Calendar.MILLISECOND, 999)
         }.timeInMillis
 
+    /**
+     * Where the picker for a later expiry starts: 30 days after [current], or after
+     * [nowMillis] for a key already expired, but no later than [latest], the latest expiry the
+     * network takes as Rust reports it (`IdentityUpdates.latestKeyExpiry`; null for no
+     * bound), rounded down to the minute the picker shows, and no later than [maxPickable].
+     * Never before [current]: for a key already at [latest] it starts there, and Rust refuses
+     * it as not later. A starting point only: Rust judges the pick.
+     * ← Swift `KeyLimitsFormatting.startingExpiry`.
+     */
+    fun startingExpiry(current: Long, latest: ULong?, nowMillis: Long, maxPickable: Long): Long {
+        val start = minOf(maxOf(current, nowMillis), maxPickable - THIRTY_DAYS_MILLIS) + THIRTY_DAYS_MILLIS
+        if (latest == null) return start
+        val latestMinute = latest.coerceAtMost(Long.MAX_VALUE.toULong()).toLong() / 60_000 * 60_000
+        return maxOf(current, minOf(start, latestMinute))
+    }
+
+    /**
+     * Whether the date picker offers the day [dayUtcMillis] (its UTC midnight): any day up to
+     * the local day of [latest] in [zone], and every day without a bound. The time of that last
+     * day is Rust's to judge.
+     */
+    fun isDayOffered(dayUtcMillis: Long, latest: ULong?, zone: TimeZone = TimeZone.getDefault()): Boolean =
+        latest == null || latest > maxPickableMillis(zone).toULong() ||
+            dayUtcMillis <= dateUtcMillis(latest.toLong(), zone)
+
+    private const val THIRTY_DAYS_MILLIS = 30L * 24 * 60 * 60 * 1000
 
     /** UTC midnight of 9999-12-31, the last day the date picker can select. */
     private const val LAST_PICKER_DAY_UTC_MILLIS: Long = 253_402_214_400_000L

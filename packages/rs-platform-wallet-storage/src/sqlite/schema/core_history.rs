@@ -12,7 +12,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::accounts::DASHPAY_EXTERNAL_LABEL;
-use super::{blob, core_state, wallets};
+use super::{blob, core_pool, core_state, wallets};
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::LoadCtx;
 use crate::sqlite::util::safe_cast::i64_to_u64;
@@ -175,19 +175,25 @@ fn owned_output(
     Ok(Some((value, address)))
 }
 
-/// Whether `script` is tracked only by a contact's watch-only (DashPay external) chain.
+/// Whether `script` is tracked only by a contact's watch-only (DashPay external) chain,
+/// the one of a payment key the contact replaced included.
 pub(crate) fn contact_only_script(
     conn: &Connection,
     wallet_id: &WalletId,
     script: &[u8],
 ) -> Result<bool, WalletStorageError> {
     let mut probe = conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM core_address_pool WHERE wallet_id = ?1 AND script = ?2) \
-         AND NOT EXISTS(SELECT 1 FROM core_address_pool \
-             WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3)",
+        "SELECT EXISTS(SELECT 1 FROM core_address_pool WHERE wallet_id = ?1 AND script = ?2), \
+                EXISTS(SELECT 1 FROM core_address_pool \
+                    WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3)",
     )?;
     let key = params![wallet_id.as_slice(), script, DASHPAY_EXTERNAL_LABEL];
-    Ok(probe.query_row(key, |r| r.get(0))?)
+    let (live, of_the_wallet): (bool, bool) =
+        probe.query_row(key, |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if live {
+        return Ok(!of_the_wallet);
+    }
+    core_pool::is_retired_script(conn, wallet_id, script)
 }
 
 fn repair_record(

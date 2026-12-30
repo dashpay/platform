@@ -13,9 +13,12 @@ use super::*;
 mod generated_from_tests {
     use super::*;
     use crate::execution::validation::state_transition::batch::action_validation::document::document_replace_transition_action::DocumentReplaceTransitionActionValidation;
+    use crate::execution::check_tx::CheckTxLevel;
+    use crate::platform_types::platform::PlatformRef;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TempPlatform;
     use dpp::consensus::basic::BasicError;
+    use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::state::state_error::StateError;
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::document::Document;
@@ -38,6 +41,8 @@ mod generated_from_tests {
     use drive::drive::Drive;
     use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::{DocumentBaseTransitionAction, DocumentBaseTransitionActionV0};
     use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::{DocumentCreateTransitionAction, DocumentCreateTransitionActionAccessorsV0};
+    use drive::state_transition_action::batch::batched_transition::document_transition::document_index_only_delete_transition_action::DocumentIndexOnlyDeleteTransitionAction;
+    use drive::state_transition_action::batch::batched_transition::document_transition::document_index_only_delete_transition_action::v0::DocumentIndexOnlyDeleteTransitionActionAccessorsV0;
     use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::{DocumentReplaceTransitionAction, DocumentReplaceTransitionActionAccessorsV0, DocumentReplaceTransitionActionV0};
     use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
     use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
@@ -168,12 +173,87 @@ mod generated_from_tests {
         })
     }
 
+    /// How many copies of its `body` a `note` generates.
+    const NOTE_COPIES: usize = 13;
+
+    /// A mutable `note` type: a `body` of up to 5,120 bytes and thirteen properties
+    /// `copy00` to `copy12`, each its lowercase copy. Thirteen copies of a full `body` are
+    /// 66,560 bytes, past the 65,535 the platform writes into one document.
+    fn note_schema() -> Value {
+        let mut properties = vec![(
+            text("body"),
+            platform_value!({ "type": "string", "maxLength": 5120, "position": 0 }),
+        )];
+        for copy in 0..NOTE_COPIES {
+            let position = copy as u64 + 1;
+            properties.push((
+                Value::Text(format!("copy{copy:02}")),
+                platform_value!({
+                    "type": "string",
+                    "maxLength": 5120,
+                    "generatedFrom": {
+                        "function": "sys.stringTransformations.lowercase",
+                        "params": ["body"]
+                    },
+                    "position": position
+                }),
+            ));
+        }
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": Value::Map(properties),
+            "required": ["body"],
+            "additionalProperties": false
+        })
+    }
+
+    /// An indexOnly `pair` type: a `name` and two properties generated from it, all stored
+    /// only in the one index.
+    fn pair_schema() -> Value {
+        platform_value!({
+            "type": "object",
+            "indexOnly": true,
+            "documentsMutable": false,
+            "indices": [
+                {
+                    "name": "byNames",
+                    "properties": [{ "lowerName": "asc" }, { "upperName": "asc" }, { "name": "asc" }],
+                    "terminal": "$ownerId"
+                }
+            ],
+            "properties": {
+                "name": { "type": "string", "pattern": "^[a-zA-Z0-9-]{1,32}$", "maxLength": 32, "position": 0 },
+                "lowerName": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "generatedFrom": {
+                        "function": "sys.stringTransformations.lowercase",
+                        "params": ["name"]
+                    },
+                    "position": 1
+                },
+                "upperName": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "generatedFrom": {
+                        "function": "sys.stringTransformations.uppercase",
+                        "params": ["name"]
+                    },
+                    "position": 2
+                }
+            },
+            "required": ["name", "lowerName", "upperName"],
+            "additionalProperties": false
+        })
+    }
+
     fn text(value: &str) -> Value {
         Value::Text(value.to_string())
     }
 
-    /// One identity and one contract holding the `handle`, `entry` and `name`
-    /// types above.
+    /// One identity and one contract holding the `handle`, `entry`, `name`, `note` and
+    /// `pair` types above.
     struct HandleFixture {
         platform: TempPlatform<MockCoreRPCLike>,
         signer: SimpleSigner,
@@ -205,6 +285,8 @@ mod generated_from_tests {
                 ("handle", handle_schema()),
                 ("entry", entry_schema()),
                 ("name", name_schema()),
+                ("note", note_schema()),
+                ("pair", pair_schema()),
             ] {
                 contract
                     .set_document_schema(name, schema, true, &mut Vec::new(), platform_version)
@@ -335,10 +417,21 @@ mod generated_from_tests {
             self.process(&transition)
         }
 
-        /// A replace transition for `stored` with `mutate` applied and the revision
-        /// bumped, sent as given.
+        /// A replace transition for the handle `stored` with `mutate` applied and the
+        /// revision bumped, sent as given.
         async fn replace_transition(
             &mut self,
+            stored: &Document,
+            mutate: impl FnOnce(&mut Document),
+        ) -> StateTransition {
+            self.replace_transition_of("handle", stored, mutate).await
+        }
+
+        /// A replace transition for `stored`, a document of `type_name`, with `mutate`
+        /// applied and the revision bumped, sent as given.
+        async fn replace_transition_of(
+            &mut self,
+            type_name: &str,
             stored: &Document,
             mutate: impl FnOnce(&mut Document),
         ) -> StateTransition {
@@ -350,8 +443,8 @@ mod generated_from_tests {
                 .expect("expected the revision to increment");
             let handle_type = self
                 .contract
-                .document_type_for_name("handle")
-                .expect("expected the handle document type");
+                .document_type_for_name(type_name)
+                .expect("expected the document type");
             let properties = replacement.properties().clone();
             let transition = BatchTransition::new_document_replacement_transition_from_document(
                 replacement,
@@ -435,9 +528,40 @@ mod generated_from_tests {
 
         /// The stored handles, read back from Drive.
         fn stored_handles(&self) -> Vec<Document> {
+            self.stored_of("handle")
+        }
+
+        /// The error codes of check tx's first check of `transition`.
+        fn check_tx(&self, transition: &StateTransition) -> Vec<u32> {
+            let raw = transition
+                .serialize_to_bytes()
+                .expect("expected the transition to serialize");
+            let state = self.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &self.platform.drive,
+                state: &state,
+                config: &self.platform.config,
+                core_rpc: &self.platform.core_rpc,
+            };
+            self.platform
+                .check_tx(
+                    &raw,
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    PlatformVersion::latest(),
+                )
+                .expect("expected to check the transaction")
+                .errors
+                .iter()
+                .map(|error| error.code())
+                .collect()
+        }
+
+        /// The stored documents of `type_name`, read back from Drive.
+        fn stored_of(&self, type_name: &str) -> Vec<Document> {
             let platform_version = PlatformVersion::latest();
             let query = DriveDocumentQuery::from_sql_expr(
-                "select * from handle",
+                &format!("select * from {type_name}"),
                 &self.contract,
                 Some(&self.platform.config.drive),
                 platform_version,
@@ -491,6 +615,172 @@ mod generated_from_tests {
                     && e.params() == [param.to_string()]
                     && e.function() == "sys.stringTransformations.homographSafeASCII"
         );
+    }
+
+    /// The paid refusal of a document that leaves out more generated text than the platform
+    /// writes into one document.
+    fn expect_too_large_error(result: StateTransitionExecutionResult, document_type: &str) {
+        let StateTransitionExecutionResult::PaidConsensusError { error, .. } = result else {
+            panic!("expected a paid consensus error, got {result:?}");
+        };
+        assert_eq!(error.code(), 10435);
+        assert_matches!(
+            error,
+            ConsensusError::BasicError(BasicError::DocumentGeneratedPropertiesTooLargeError(e))
+                if e.document_type_name() == document_type && e.max_bytes() == 65_535
+        );
+    }
+
+    /// The limit the tests below sit on either side of.
+    #[test]
+    fn should_limit_generated_text_to_65_535_bytes_at_the_latest_version() {
+        assert_eq!(
+            PlatformVersion::latest()
+                .system_limits
+                .max_document_generated_bytes,
+            Some(65_535)
+        );
+    }
+
+    /// A create under the limit is filled and stored as before: every copy is written.
+    #[tokio::test]
+    async fn should_write_generated_text_within_the_limit_on_create() {
+        let mut fixture = HandleFixture::new();
+        let body = "Ab".repeat(500);
+
+        let (_, create) = fixture
+            .create_transition_of("note", platform_value!({ "body": body.clone() }), 20, true)
+            .await;
+        assert_eq!(fixture.check_tx(&create), Vec::<u32>::new());
+        assert_success(&fixture.process(&create));
+
+        let stored = fixture.stored_of("note");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].properties().len(), NOTE_COPIES + 1);
+        assert_eq!(
+            stored[0].get("copy12"),
+            Some(&text(&body.to_ascii_lowercase()))
+        );
+    }
+
+    /// A create whose left-out copies pass the limit is refused before anything is written
+    /// into it, in check tx and in a block, where it pays for the refusal.
+    #[tokio::test]
+    async fn should_refuse_a_create_that_leaves_out_more_generated_text_than_the_limit() {
+        let mut fixture = HandleFixture::new();
+        let (_, create) = fixture
+            .create_transition_of(
+                "note",
+                platform_value!({ "body": "A".repeat(5120) }),
+                21,
+                true,
+            )
+            .await;
+        // The transition carries one body: a twelfth of what the platform would write
+        assert!(
+            create
+                .serialize_to_bytes()
+                .expect("the transition serializes")
+                .len()
+                < 5400
+        );
+
+        assert_eq!(fixture.check_tx(&create), vec![10435]);
+        expect_too_large_error(fixture.process(&create), "note");
+        assert!(fixture.stored_of("note").is_empty());
+    }
+
+    /// The same document is accepted when it carries enough of the copies itself: a value
+    /// the document sends is not counted.
+    #[tokio::test]
+    async fn should_accept_generated_text_past_the_limit_that_the_document_sends() {
+        let mut fixture = HandleFixture::new();
+        let body = "A".repeat(5120);
+        let result = fixture
+            .create(platform_value!({ "label": "Bob" }), 22)
+            .await;
+        assert_success(&result);
+
+        let (_, create) = fixture
+            .create_transition_of(
+                "note",
+                platform_value!({ "body": body.clone(), "copy00": body.to_ascii_lowercase() }),
+                23,
+                true,
+            )
+            .await;
+        assert_success(&fixture.process(&create));
+        let stored = fixture.stored_of("note");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].properties().len(), NOTE_COPIES + 1);
+    }
+
+    /// A replace is held to the limit as a create is, and a refused one leaves the stored
+    /// document as it was.
+    #[tokio::test]
+    async fn should_refuse_a_replace_that_leaves_out_more_generated_text_than_the_limit() {
+        let mut fixture = HandleFixture::new();
+        let (_, create) = fixture
+            .create_transition_of("note", platform_value!({ "body": "Short" }), 24, true)
+            .await;
+        assert_success(&fixture.process(&create));
+        let stored = fixture.stored_of("note").remove(0);
+
+        let replace = fixture
+            .replace_transition_of("note", &stored, |note| {
+                note.set("body", text(&"A".repeat(5120)));
+                for copy in 0..NOTE_COPIES {
+                    note.remove(&format!("copy{copy:02}"));
+                }
+            })
+            .await;
+        assert_eq!(fixture.check_tx(&replace), vec![10435]);
+        expect_too_large_error(fixture.process(&replace), "note");
+
+        let after = fixture.stored_of("note").remove(0);
+        assert_eq!(after.get("body"), Some(&text("Short")));
+        assert_eq!(after.get("copy12"), Some(&text("short")));
+    }
+
+    /// An indexOnly delete names its entry by values the platform fills the same way, under
+    /// the same limit: a `name` long enough that its two generated values pass the limit is
+    /// refused there, before the values are checked against the type.
+    #[tokio::test]
+    async fn should_refuse_an_index_only_delete_that_leaves_out_more_generated_text_than_the_limit()
+    {
+        let platform_version = PlatformVersion::latest();
+        let mut fixture = HandleFixture::new();
+        let (pair, create) = fixture
+            .create_transition_of("pair", platform_value!({ "name": "Bob" }), 25, true)
+            .await;
+        assert_success(&fixture.process(&create));
+
+        let pair_type = fixture
+            .contract
+            .document_type_for_name("pair")
+            .expect("expected the pair document type");
+        let delete = BatchTransition::new_document_deletion_transition_from_document(
+            pair.clone(),
+            pair_type,
+            &fixture.key,
+            fixture.next_nonce,
+            0,
+            None,
+            &fixture.signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("expected the delete transition");
+        fixture.next_nonce += 1;
+        let delete = fixture
+            .send_as_given(
+                delete,
+                BTreeMap::from([("name".to_string(), text(&"a".repeat(33_000)))]),
+            )
+            .await;
+        assert_eq!(fixture.check_tx(&delete), vec![10435]);
+        expect_too_large_error(fixture.process(&delete), "pair");
     }
 
     #[tokio::test]
@@ -756,6 +1046,145 @@ mod generated_from_tests {
             .create_transition_of("name", platform_value!({ "label": "Alice" }), 13, true)
             .await;
         assert_success(&fixture.process(&as_given));
+    }
+
+    /// The create, replace and indexOnly delete transformers gained the refusal in place. At
+    /// protocol version 15, the last one shipped, they still write every left-out value into
+    /// the action, whatever the total: thirteen copies of a 5,120 byte `body`, 66,560 bytes.
+    /// At the latest version the same transitions are refused with nothing written.
+    #[tokio::test]
+    async fn should_write_every_left_out_value_in_the_actions_at_protocol_version_15() {
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let latest = PlatformVersion::latest();
+        let mut fixture = HandleFixture::new();
+        let body = "A".repeat(5120);
+
+        let (_, short) = fixture
+            .create_transition_of("note", platform_value!({ "body": "Short" }), 30, true)
+            .await;
+        assert_success(&fixture.process(&short));
+        let stored = fixture.stored_of("note").remove(0);
+        let (_, create) = fixture
+            .create_transition_of("note", platform_value!({ "body": body.clone() }), 31, true)
+            .await;
+        let replace = fixture
+            .replace_transition_of("note", &stored, |note| {
+                note.set("body", text(&body));
+                for copy in 0..NOTE_COPIES {
+                    note.remove(&format!("copy{copy:02}"));
+                }
+            })
+            .await;
+        let (pair, _) = fixture
+            .create_transition_of("pair", platform_value!({ "name": "Bob" }), 32, true)
+            .await;
+        let pair_type = fixture
+            .contract
+            .document_type_for_name("pair")
+            .expect("expected the pair document type");
+        let delete = BatchTransition::new_document_deletion_transition_from_document(
+            pair,
+            pair_type,
+            &fixture.key,
+            fixture.next_nonce,
+            0,
+            None,
+            &fixture.signer,
+            latest,
+            None,
+        )
+        .await
+        .expect("expected the delete transition");
+        let delete = fixture
+            .send_as_given(
+                delete,
+                BTreeMap::from([("name".to_string(), text(&"a".repeat(33_000)))]),
+            )
+            .await;
+
+        let document_transition = |transition: &StateTransition| {
+            let StateTransition::Batch(batch) = transition else {
+                panic!("expected a batch transition");
+            };
+            match batch.first_transition() {
+                Some(BatchedTransitionRef::Document(document_transition)) => {
+                    document_transition.clone()
+                }
+                other => panic!("expected a document transition, got {other:?}"),
+            }
+        };
+        let contract_fetch_info = fixture.contract_fetch_info();
+        // The action's data, or the refusal a nonce bump carries in its place
+        let transformed = |transition: &StateTransition, platform_version: &PlatformVersion| {
+            let (result, _) = match document_transition(transition) {
+                DocumentTransition::Create(create) => {
+                    DocumentCreateTransitionAction::try_from_document_borrowed_create_transition_with_contract_lookup(
+                        &fixture.platform.drive,
+                        fixture.identity.id(),
+                        None,
+                        &create,
+                        &BlockInfo::default(),
+                        0,
+                        |_| Ok(contract_fetch_info.clone()),
+                        platform_version,
+                    )
+                }
+                DocumentTransition::Replace(replace) => {
+                    DocumentReplaceTransitionAction::try_from_borrowed_document_replace_transition(
+                        &fixture.platform.drive,
+                        None,
+                        &replace,
+                        fixture.identity.id(),
+                        &stored,
+                        &BlockInfo::default(),
+                        0,
+                        |_| Ok(contract_fetch_info.clone()),
+                        platform_version,
+                    )
+                }
+                DocumentTransition::IndexOnlyDelete(delete) => {
+                    DocumentIndexOnlyDeleteTransitionAction::try_from_document_borrowed_index_only_delete_transition_with_contract_lookup(
+                        &delete,
+                        fixture.identity.id(),
+                        0,
+                        |_| Ok(contract_fetch_info.clone()),
+                        platform_version,
+                    )
+                }
+                other => panic!("expected a create, replace or indexOnly delete, got {other:?}"),
+            }
+            .expect("expected the transformer to run");
+            let codes: Vec<u32> = result.errors.iter().map(|error| error.code()).collect();
+            let data = match result.into_data().expect("expected an action") {
+                BatchedTransitionAction::DocumentAction(
+                    DocumentTransitionAction::CreateAction(action),
+                ) => Some(action.data().clone()),
+                BatchedTransitionAction::DocumentAction(
+                    DocumentTransitionAction::ReplaceAction(action),
+                ) => Some(action.data().clone()),
+                BatchedTransitionAction::DocumentAction(
+                    DocumentTransitionAction::IndexOnlyDeleteAction(action),
+                ) => Some(action.data().clone()),
+                BatchedTransitionAction::BumpIdentityDataContractNonce(_) => None,
+                other => panic!("expected a document action or a nonce bump, got {other:?}"),
+            };
+            (data, codes)
+        };
+
+        for (transition, properties) in [(&create, NOTE_COPIES + 1), (&replace, NOTE_COPIES + 1)] {
+            let (data, codes) = transformed(transition, version_15);
+            let data = data.expect("protocol version 15 builds the action");
+            assert_eq!(codes, Vec::<u32>::new());
+            assert_eq!(data.len(), properties);
+            assert_eq!(data.get("copy12"), Some(&text(&body.to_ascii_lowercase())));
+            assert_eq!(transformed(transition, latest), (None, vec![10435]));
+        }
+        let (data, codes) = transformed(&delete, version_15);
+        let data = data.expect("protocol version 15 builds the action");
+        assert_eq!(codes, Vec::<u32>::new());
+        assert_eq!(data.get("lowerName"), Some(&text(&"a".repeat(33_000))));
+        assert_eq!(data.get("upperName"), Some(&text(&"A".repeat(33_000))));
+        assert_eq!(transformed(&delete, latest), (None, vec![10435]));
     }
 
     /// The create transformer computes the property only from protocol version

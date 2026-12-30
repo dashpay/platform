@@ -14,6 +14,7 @@ use dash_platform_queries::documents::requirement::RequiredProtocolVersion;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::TryFromPlatformVersioned;
 use rs_dapi_client::transport::TransportRequest;
+use std::future::Future;
 
 /// Sdk-bound extension methods for [`DocumentQuery`].
 ///
@@ -21,15 +22,14 @@ use rs_dapi_client::transport::TransportRequest;
 /// transport-free `dash-platform-queries` crate, so its Sdk-dependent
 /// constructor cannot be an inherent method there. Bring this trait into
 /// scope to keep calling `DocumentQuery::new_with_data_contract_id(...)`.
-#[allow(async_fn_in_trait)]
 pub trait DocumentQuerySdk: Sized {
     /// Create a new document query for the given document type name and
     /// data contract ID, fetching the data contract from Platform first.
-    async fn new_with_data_contract_id(
+    fn new_with_data_contract_id(
         api: &Sdk,
         data_contract_id: Identifier,
         document_type_name: &str,
-    ) -> Result<Self, Error>;
+    ) -> impl Future<Output = Result<Self, Error>> + Send;
 }
 
 impl DocumentQuerySdk for DocumentQuery {

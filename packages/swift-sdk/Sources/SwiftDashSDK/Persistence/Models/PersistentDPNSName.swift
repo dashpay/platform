@@ -1,11 +1,13 @@
 import Foundation
 import SwiftData
 
-/// SwiftData row for one confirmed DPNS label observed by this wallet. There
-/// is one row per `(network, parent, normalized label)`: when a name leaves the
-/// wallet, the row stays attached to the departed identity for history; when
-/// it moves between two identities in the same wallet, that one row follows
-/// the current owner. Mirrors a single
+/// SwiftData row for one DPNS name as one identity on this device sees it.
+/// There is one row per `(network, parent, normalized label, identity)`, with
+/// the latest state for that identity. A name sold or transferred between two
+/// identities on the device has two rows: the previous owner's, kept as
+/// history with `isOwned == false` and the sale status, and the current
+/// owner's. A lookup by name alone can therefore match several rows; the
+/// owner's is the one with `isOwned == true`. Mirrors a single
 /// `platform_wallet::DpnsNameInfo` after it travels across the FFI on
 /// `IdentityEntryFFI.dpns_names` / `dpns_names_acquired_at`.
 ///
@@ -21,13 +23,15 @@ import SwiftData
 @Model
 public final class PersistentDPNSName {
     /// Compound uniqueness on `(networkRaw, normalizedParentDomainName,
-    /// normalizedLabel)`. Mirrors the DPNS contract's `domain`
-    /// document index `parentNameAndLabel`
-    /// (`normalizedParentDomainName + normalizedLabel`, `unique: true`)
-    /// and adds the network scope so two networks don't collide in a
-    /// shared local store. A label is only unique within a domain
-    /// on a given chain.
-    #Unique<PersistentDPNSName>([\.networkRaw, \.normalizedParentDomainName, \.normalizedLabel])
+    /// normalizedLabel, identity)`. The name columns mirror the DPNS
+    /// contract's `domain` document index `parentNameAndLabel`
+    /// (`normalizedParentDomainName + normalizedLabel`, `unique: true`);
+    /// the network keeps two networks apart in a shared local store, and
+    /// the identity lets the seller and the buyer of one name each keep
+    /// their own row.
+    #Unique<PersistentDPNSName>([
+        \.networkRaw, \.normalizedParentDomainName, \.normalizedLabel, \.identity,
+    ])
 
     /// Network discriminant. `UInt32` mirror of `Network.rawValue` —
     /// Foundation's predicate engine compares it directly without a
@@ -52,7 +56,7 @@ public final class PersistentDPNSName {
     /// (e.g. "Alice" → "a11ce"; `o`/`O`→`0`, `i`/`I`→`1`,
     /// `l`/`L`→`1`, everything else lowercased). Maps to the DPNS
     /// document's `normalizedLabel` property and participates in the
-    /// per-domain uniqueness above. Computed once on insert from
+    /// uniqueness above. Computed once on insert from
     /// `label` via `Self.normalize(_:)`.
     public var normalizedLabel: String
 
@@ -65,7 +69,7 @@ public final class PersistentDPNSName {
 
     /// Homograph-safe form of `parentDomainName` used for lookups.
     /// Maps to the DPNS document's `normalizedParentDomainName`
-    /// property and participates in the per-domain uniqueness above.
+    /// property and participates in the uniqueness above.
     public var normalizedParentDomainName: String
 
     /// Unix-millis timestamp when the wallet first observed this
@@ -73,11 +77,10 @@ public final class PersistentDPNSName {
     /// `DpnsNameInfo.acquired_at`. `0` when unknown.
     public var acquiredAt: UInt64
 
-    /// Whether the latest canonical identity snapshot still includes this
-    /// name. Marketplace callbacks never overwrite this value. A name that
-    /// leaves the wallet keeps its row on the departed identity with `false`;
-    /// a same-wallet transfer rebinds the unique row to the current identity
-    /// with `true`.
+    /// Whether the latest canonical snapshot of `identity` still includes
+    /// this name. Marketplace callbacks never overwrite this value. A name
+    /// that leaves the identity keeps its row there with `false`, also when
+    /// it goes to another identity on the device, which has a row of its own.
     public var isOwned: Bool = true
 
     // MARK: - Username marketplace
@@ -97,8 +100,9 @@ public final class PersistentDPNSName {
 
     /// Base58 id of the DPNS `domain` document behind this label — the
     /// handle every trade transition needs, stable across transfers and
-    /// purchases. `nil` while no marketplace state has been mirrored (or
-    /// after the row was dropped from marketplace tracking).
+    /// purchases, so the rows of a name's seller and buyer share it. `nil`
+    /// while no marketplace state has been mirrored (or after the row was
+    /// dropped from marketplace tracking).
     public var documentIdBase58: String?
 
     /// Listed sale price in **credits** (1 duff = 1000 credits), stored
@@ -135,10 +139,12 @@ public final class PersistentDPNSName {
 
     // MARK: - Relationships
 
-    /// Owning identity. Cascade-deleted from the parent — losing the
-    /// identity row should drop its label cache too. The `inverse`
-    /// declaration on `PersistentIdentity.dpnsNames` is the source of
-    /// truth for this association.
+    /// The identity this row is tracked for: the owner, or the one the name
+    /// left (see `isOwned`). Part of the row's key, so never reassigned.
+    /// Cascade-deleted from the parent: losing the identity row should drop
+    /// its label cache too. The `inverse` declaration on
+    /// `PersistentIdentity.dpnsNames` is the source of truth for this
+    /// association.
     ///
     /// Non-optional: every DPNS-label row exists *because* of an
     /// identity. The persister wires it at construction time
@@ -280,6 +286,21 @@ extension PersistentDPNSName {
             name.networkRaw == networkRaw
                 && name.identity.identityId == target
                 && name.isOwned == true
+        }
+    }
+
+    /// Predicate filtering the names whose marketplace state is tracked for
+    /// one identity on one network: the ones it owns and the ones it sold or
+    /// transferred. Read `saleStatus` and `isOwned` to tell them apart.
+    public static func trackedPredicate(
+        identityId: Data, network: Network
+    ) -> Predicate<PersistentDPNSName> {
+        let target = identityId
+        let networkRaw = network.rawValue
+        return #Predicate<PersistentDPNSName> { name in
+            name.networkRaw == networkRaw
+                && name.identity.identityId == target
+                && name.documentIdBase58 != nil
         }
     }
 }

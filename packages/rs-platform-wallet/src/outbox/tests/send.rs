@@ -1,6 +1,7 @@
 //! Sending a recorded operation: what is on disk before the first dispatch,
 //! and what a send that failed leaves behind.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dpp::serialization::PlatformSerializable;
@@ -11,6 +12,7 @@ use super::{
     OTHER_WALLET, WALLET,
 };
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
+use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::Attribution;
 use crate::outbox::record::{
     Attempt, DispatchState, IntentKey, LandedBy, NewOperation, OperationId, OperationState,
@@ -769,7 +771,7 @@ async fn should_send_a_further_attempt_an_earlier_sends_admission_was_noted_on()
     } = registered().await;
     let (sdk, _port) = sdk_refusing_connections();
     let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
-    store.after_record_attempt(move |store| {
+    store.after("record_attempt", move |store| {
         store
             .note_delivery(id, DispatchState::Admitted)
             .expect("the first send's admission");
@@ -783,4 +785,77 @@ async fn should_send_a_further_attempt_an_earlier_sends_admission_was_noted_on()
     let record = stored(&*store, id);
     assert_eq!(record.attempts.len(), 2);
     assert_eq!(record.attempts[1].dispatch, DispatchState::Admitted);
+}
+
+/// What a resolver stores when it finds that the earlier attempt failed and
+/// was paid for.
+const ATTEMPT_FAILED_PAID: OperationState = OperationState::AttemptFailedPaid {
+    height: 30,
+    code: 1_005,
+};
+
+/// The earlier attempt can be found to have failed while the further one is
+/// being sent. The further one could pay again, so no dispatch of it follows.
+#[tokio::test]
+async fn should_send_nothing_of_a_further_attempt_once_the_earlier_one_failed_paid() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    let found = store.clone();
+    outbox.on_stage(move |stage| {
+        if stage == Stage::DispatchClaimed {
+            found.set_outcome(id, ATTEMPT_FAILED_PAID).expect("found");
+        }
+    });
+
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1).await;
+
+    assert!(
+        matches!(
+            sent,
+            Err(FurtherAttemptError::Store(OutboxStoreError::NotAllowed {
+                state: ATTEMPT_FAILED_PAID,
+                ..
+            }))
+        ),
+        "{sent:?}"
+    );
+}
+
+/// After a dispatch that may have reached a node, the attempt is reported as
+/// one that may execute and not as unsent.
+#[tokio::test]
+async fn should_dispatch_a_further_attempt_no_more_once_the_earlier_one_failed_paid() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    let reads = AtomicUsize::new(0);
+    store.after("get", move |store| {
+        // The send reads the record before it adds the attempt, and then
+        // before each dispatch.
+        if reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            store.set_outcome(id, ATTEMPT_FAILED_PAID).expect("found");
+        }
+    });
+
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1)
+        .await
+        .expect("one dispatch");
+
+    assert!(
+        matches!(
+            &sent.delivery,
+            SentDelivery::MaybeDelivered(dash_sdk::Error::Generic(why))
+                if why.contains("after an attempt failed and was paid for")
+        ),
+        "{sent:?}"
+    );
 }

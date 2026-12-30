@@ -5,13 +5,17 @@ use crate::test_support::signing::{
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
 use crate::PaymentDelivery;
+use dash_sdk::dapi_grpc::platform::v0::GetIdentityContractNonceRequest;
+use dash_sdk::platform::Query;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dpp::data_contract::config::v1::DataContractConfigGettersV1;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::validate_update::DataContractUpdateValidationMethodsV0;
+use dpp::tests::fixtures::get_token_conventions_with_localizations_fixture;
 use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
 
@@ -372,6 +376,126 @@ async fn wallet_answering_only_the_fetch_of(contract: &DataContract) -> Arc<Plat
         .await
         .unwrap();
     wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+#[tokio::test]
+async fn should_refuse_an_incompatible_document_change_before_a_nonce() {
+    let mut contract = registered_contract();
+    contract.set_owner_id(Identifier::default());
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let owner = contract.owner_id();
+    let id = contract.id();
+    let documents = r#"{"note":{"type":"object","properties":{"message":{"type":"string","maxLength":10,"position":0}},"additionalProperties":false}}"#;
+    let identity = wallet.identity();
+    let draft = identity
+        .draft_data_contract_update(&owner, &id, documents, None, None, None, None, None, None)
+        .await;
+    let preview = identity
+        .preview_data_contract_update(&owner, &id, documents, None, None, None, None, None)
+        .await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let update = identity
+        .update_data_contract_with_signer(
+            &owner, &id, documents, None, None, None, None, None, None, &signer,
+        )
+        .await;
+    for error in [draft.err(), preview.err(), update.err()] {
+        let error = error.expect("narrowing an existing string is incompatible");
+        assert_eq!(
+            error.consensus_error().map(ErrorWithCode::code),
+            Some(10246),
+            "{error:?}"
+        );
+    }
+    let mut sdk = dash_sdk::Sdk::clone(&identity.core.sdk);
+    let nonce: GetIdentityContractNonceRequest = (owner, id).query(&sdk.query_settings()).unwrap();
+    assert_eq!(sdk.mock().request_count(&nonce).await, 0);
+    assert!(signer.asked().is_empty());
+}
+
+#[tokio::test]
+async fn should_check_a_config_without_roles_only_on_a_fresh_known_version() {
+    let contract = registered_contract();
+    let latest = PlatformVersion::latest().protocol_version;
+    for (height, version, refuse) in [
+        (10, latest, true),
+        (9, latest, false),
+        (10, latest + 1, false),
+    ] {
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .with_trusted_initial_height(10)
+            .build()
+            .unwrap();
+        sdk.mock()
+            .set_response_height(height)
+            .set_response_protocol_version(version)
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .unwrap();
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let result = wallet
+            .identity()
+            .preview_data_contract_update(
+                &contract.owner_id(),
+                &contract.id(),
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                Some(r#"{"readonly":true}"#),
+            )
+            .await;
+        if refuse {
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .consensus_error()
+                    .map(ErrorWithCode::code),
+                Some(40002)
+            );
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_still_refuse_a_new_undersized_private_type_when_the_network_s_version_is_unknown() {
+    let contract = registered_contract();
+    let mut sdk = fixtures::latest_sdk();
+    sdk.mock()
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version + 1)
+        .expect_fetch(contract.id(), Some(contract.clone()))
+        .await
+        .unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    let documents = json!({"secret": {
+        "type":"object", "private":{"entrySize":375}, "documentsMutable":false, "canBeDeleted":false,
+        "properties":{"key":{"type":"array","byteArray":true,"minItems":100,"maxItems":100,"position":0}},
+        "required":["key"], "additionalProperties":false
+    }});
+    let result = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            &documents.to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert_matches!(
+        result.err(),
+        Some(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+            ProtocolError::PrivateDocumentEntrySizeTooSmall { .. }
+        )))
+    );
 }
 
 #[tokio::test]
@@ -997,47 +1121,9 @@ async fn wallet_on_a_network_at(
     started_at: u32,
     network_at: u32,
 ) -> (Arc<PlatformWallet>, MismatchedStoredKeys) {
-    use dash_sdk::platform::types::epoch::EpochQuery;
-    use dash_sdk::platform::LimitQuery;
-    use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
-    use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-    use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+    use dash_sdk::query_types::IdentityNonceFetcher;
 
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::get(started_at).expect("a known version"))
-        .build()
-        .expect("mock sdk");
-    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
-        index: 0,
-        first_block_time: 0,
-        first_block_height: 0,
-        first_core_block_height: 0,
-        fee_multiplier_permille: 0,
-        protocol_version: network_at,
-    });
-    sdk.mock().set_response_protocol_version(network_at);
-    sdk.mock()
-        .expect_fetch::<ExtendedEpochInfo, _>(
-            LimitQuery {
-                query: EpochQuery::genesis(),
-                limit: Some(1),
-                start_info: None,
-            },
-            Some(epoch.clone()),
-        )
-        .await
-        .expect("expects the epoch probe");
-    sdk.mock()
-        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
-            LimitQuery {
-                query: EpochQuery::ascending_from(0),
-                limit: Some(2),
-                start_info: None,
-            },
-            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
-        )
-        .await
-        .expect("expects the epoch refresh");
+    let mut sdk = fixtures::sdk_behind_its_network(started_at, network_at).await;
     sdk.mock()
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await
@@ -1340,8 +1426,10 @@ async fn should_build_a_token_only_contract_at_protocol_version_14_without_askin
         .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[]);
+    let mut token = TokenConfigurationV0::default_most_restrictive();
+    token.conventions = get_token_conventions_with_localizations_fixture(1);
     let tokens = serde_json::to_string(&json!({
-        "0": TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        "0": TokenConfiguration::V0(token),
     }))
     .unwrap();
     assert_eq!(

@@ -223,7 +223,7 @@ class MultipleChoiceProposals internal constructor(private val sdk: Sdk) {
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
         wantWaitResult: Boolean,
-    ): String? = voter.withSignerHandle { signerHandle ->
+    ): String? = voter.withSignerHandle(sdk.network, proTxHash) { signerHandle, checkedHash ->
         sdk.queryGate.op {
             val vote = choice.toNative()
             mapNativeErrors {
@@ -232,7 +232,7 @@ class MultipleChoiceProposals internal constructor(private val sdk: Sdk) {
                     proposalId,
                     vote.discriminant,
                     vote.choiceId,
-                    proTxHash,
+                    checkedHash,
                     voter.votingAddress,
                     signerHandle,
                     wantWaitResult,

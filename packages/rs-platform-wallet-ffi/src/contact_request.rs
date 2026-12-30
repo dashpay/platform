@@ -4,6 +4,7 @@
 
 use crate::error::*;
 use crate::handle::*;
+use crate::managed_identity::find_on_identity;
 use crate::runtime::block_on_worker;
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
@@ -55,7 +56,10 @@ pub unsafe extern "C" fn contact_request_create(
     PlatformWalletFFIResult::ok()
 }
 
-/// Create a contact request handle from a managed identity's sent request
+/// Create a contact request handle from a managed identity's sent request.
+///
+/// `NotFound` when the identity tracks none to `recipient_id`;
+/// `ErrorInvalidHandle` when `identity_handle` is no live snapshot.
 #[no_mangle]
 pub unsafe extern "C" fn managed_identity_get_sent_contact_request(
     identity_handle: Handle,
@@ -66,17 +70,16 @@ pub unsafe extern "C" fn managed_identity_get_sent_contact_request(
 
     let id = unwrap_result_or_return!(unsafe { read_identifier(recipient_id) });
 
-    let option = MANAGED_IDENTITY_STORAGE.with_item(identity_handle, |identity| {
+    let request = unwrap_result_or_return!(find_on_identity(identity_handle, |identity| {
         identity.dashpay().sent_contact_requests().get(&id).cloned()
-    });
-    let option = unwrap_option_or_return!(option);
-    let request = unwrap_option_or_return!(option);
+    }));
 
     unsafe { *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request) };
     PlatformWalletFFIResult::ok()
 }
 
-/// Create a contact request handle from a managed identity's incoming request
+/// Create a contact request handle from a managed identity's incoming request.
+/// Its misses are those of [`managed_identity_get_sent_contact_request`].
 #[no_mangle]
 pub unsafe extern "C" fn managed_identity_get_incoming_contact_request(
     identity_handle: Handle,
@@ -87,15 +90,13 @@ pub unsafe extern "C" fn managed_identity_get_incoming_contact_request(
 
     let id = unwrap_result_or_return!(unsafe { read_identifier(sender_id) });
 
-    let option = MANAGED_IDENTITY_STORAGE.with_item(identity_handle, |identity| {
+    let request = unwrap_result_or_return!(find_on_identity(identity_handle, |identity| {
         identity
             .dashpay()
             .incoming_contact_requests()
             .get(&id)
             .cloned()
-    });
-    let inner = unwrap_option_or_return!(option);
-    let request = unwrap_option_or_return!(inner);
+    }));
     unsafe { *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request) };
     PlatformWalletFFIResult::ok()
 }
@@ -232,6 +233,29 @@ pub unsafe extern "C" fn contact_request_came_through_key_exchange(
         request.came_through_key_exchange()
     });
     *out_through_key_exchange = unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
+/// Whether the request carries the proof of a contact code of its own kind that
+/// was valid when the request was sent (`ContactRequest::has_contact_code_proof`).
+/// False on an error.
+///
+/// Read it of the request a send from a scanned code returned. False then has
+/// one of three reasons: the code holds a key for the other kind of request
+/// ([`platform_wallet_contact_code_kind`](crate::platform_wallet_contact_code_kind)
+/// against the send that was called), it had expired, or the request had been
+/// sent before without one.
+#[no_mangle]
+pub unsafe extern "C" fn contact_request_has_contact_code_proof(
+    request_handle: Handle,
+    out_has_proof: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_has_proof);
+    *out_has_proof = false;
+
+    let option = CONTACT_REQUEST_STORAGE
+        .with_item(request_handle, |request| request.has_contact_code_proof());
+    *out_has_proof = unwrap_option_or_return!(option);
     PlatformWalletFFIResult::ok()
 }
 

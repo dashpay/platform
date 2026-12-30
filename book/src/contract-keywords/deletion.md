@@ -130,7 +130,7 @@ and the `domain` refuses a create while a tombstone of its name exists, a [`coun
 }
 ```
 
-- The tombstone is created by the identity holding the name, and only by it: the `where` entry holds the domain found to the creator's own (`ReferencedDocumentPropertyMismatchError` for anyone else's, `ReferencedEntityNotFoundError`, 40120, for a name that is not registered). The create and the delete of the domain are one write, as a batch carries one document transition.
+- The tombstone is created by the identity holding the name, and only by it: the `where` entry holds the domain found to the creator's own (`ReferencedDocumentPropertyMismatchError` for anyone else's, `ReferencedEntityNotFoundError`, 40120, for a name that is not registered). The tombstone create and the domain deletion belong to the same item. In a PV16 atomic batch later items see both changes.
 - A tombstone is immutable, can not be deleted and can not be transferred, so the name stays unregistrable for as long as the protocol keeps the document. The type's `description` says what may undo it: a tombstoned name may later be brought back and redistributed through a direct or indirect will of the DAO. Nothing does so at protocol version 15.
 - The rule is judged on every create of a `domain`, one that opens a [contest](contested.md) included, and no tombstone can appear while a contest runs, since there is no domain to consume until it ends.
 - A contested name can only be tombstoned. A value a contest awarded is never contested again (its vote's record stays), so a delete would leave it registrable by nobody without saying so; the DPNS `domain` delete trigger refuses it (`DataTriggerConditionError`). A consume is no delete transition and runs no trigger.
@@ -346,7 +346,7 @@ Limits the moderators' deletion to a window after a document's last change. Once
 
 - Needs `delete: true` (`InvalidContractStructure`, 10231).
 - A type whose documents can be replaced must list `$updatedAt` in `required`: measured from creation alone, an author could wait the window out and then rewrite a post into something no moderator can remove. A type with `documentsMutable: false` must list `$updatedAt` or `$createdAt`. Both refusals are 10231.
-- A window of 0 is refused by the meta-schema (`JsonSchemaError`, 10101). A type that moderators may never delete from simply leaves `delete` out.
+- A window of 0 is refused: by the meta-schema with full validation in the SDK (`JsonSchemaError`, 10101), by a node with 10231. A type that moderators may never delete from simply leaves `delete` out.
 
 ## `moderatorAbilities.deleteSettled`
 

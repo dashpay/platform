@@ -311,7 +311,8 @@ enum DashSdkIdentitiesMarshal {
             "isLocal": row.isLocal,
             "alias": DashSdkMarshal.orNull(row.alias),
             "dpnsName": DashSdkMarshal.orNull(row.dpnsName),
-            "mainDpnsName": DashSdkMarshal.orNull(row.mainDpnsName),
+            // The stored pick outlives a sale of the name; report it only while owned.
+            "mainDpnsName": DashSdkMarshal.orNull(row.ownedMainDpnsName),
             "identityType": row.identityType,
             "createdAt": millis(row.createdAt),
             "lastUpdated": millis(row.lastUpdated),

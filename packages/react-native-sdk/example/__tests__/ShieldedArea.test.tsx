@@ -178,6 +178,39 @@ describe('fund from Core', () => {
     });
   });
 
+  test("should say Platform refused a maybeSent funding the package marked, and when not marked that it may still execute", async () => {
+    const rejection = (platformRefusal: boolean) =>
+      Object.assign(new Error('refused'), {
+        code: NATIVE_ERROR_CODE,
+        userInfo: {
+          domain: 'wallet',
+          code: 99,
+          consensusCode: 40706,
+          consensusKind: 'state',
+          delivery: 'maybeSent',
+          retryable: false,
+          platformRefusal,
+          message: 'refused',
+        },
+      });
+    nativeModule.shieldedFundFromAssetLock.mockRejectedValueOnce(rejection(true));
+    await open('shieldedFund');
+    await press('shieldedFundFromAssetLock-button');
+    expect(text('shieldedFundFromAssetLock-progress')).toBe(
+      'progress: failed: Platform refused this (consensus error code 40706). Check before trying again.',
+    );
+    expect(output('shieldedFundFromAssetLock')).toMatchObject({
+      ok: false,
+      error: { delivery: 'maybeSent', consensusCode: 40706, platformRefusal: true },
+    });
+
+    nativeModule.shieldedFundFromAssetLock.mockRejectedValueOnce(rejection(false));
+    await press('shieldedFundFromAssetLock-button');
+    expect(text('shieldedFundFromAssetLock-progress')).toBe(
+      'progress: failed, but it may still execute: do not fund again. A later sync shows the note.',
+    );
+  });
+
   test("should fill the drain's minimums from the preview and hold its id before the drain", async () => {
     nativeModule.shieldedWalletDrainPreview.mockResolvedValue({
       status: 'inputLimitMayBeExceeded',

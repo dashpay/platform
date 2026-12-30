@@ -69,7 +69,6 @@ fn fresh_wallet_db() -> (tempfile::TempDir, std::path::PathBuf) {
         ..Default::default()
     });
     persister.store(w, cs).expect("store");
-    persister.flush(w).expect("flush");
     drop(persister);
     (tmp, path)
 }

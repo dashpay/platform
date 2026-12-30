@@ -5,16 +5,13 @@ use crate::execution::validation::state_transition::identity_key_limits_update::
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
-use dpp::consensus::state::identity::temporary_identity_public_key_limit_exceeded_error::TemporaryIdentityPublicKeyLimitExceededError;
 use dpp::consensus::ConsensusError;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
-use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::public_key_in_creation::TemporaryClassicalKeyBounds;
 use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::system::bump_identity_nonce_action::BumpIdentityNonceAction;
@@ -105,57 +102,33 @@ fn refusal_for_temporary_classical_key(
 ) -> Result<Option<ConsensusError>, Error> {
     // v0 refused an expiry the key does not have, so the key has one after the update exactly
     // when it has one now.
-    if !IdentityPublicKeyInCreation::is_temporary_classical_key(
-        key.key_type(),
-        key.purpose(),
-        key.security_level(),
-        key.expires_at().is_some(),
-        platform_version,
-    )? {
+    let Some(bounds) = TemporaryClassicalKeyBounds::for_key(key, platform_version)? else {
         return Ok(None);
-    }
+    };
     let key_id = transition.key_id();
-    let limits = &platform_version.system_limits;
-
-    let max_total_budget = limits
-        .max_temporary_classical_key_budget
+    // Keep the table checks in validation order: an invalid budget is refused before
+    // the lifetime is needed. Both comparisons and the saturating expiry are shared.
+    bounds
+        .max_total_budget
         .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "key limits update transformation 1 needs max_temporary_classical_key_budget",
         )))?;
-    // v0 refused a limit the key does not have, so a budget the transition sets replaces one
-    // the key has.
-    let total_budget = transition.total_budget().or(key.total_budget());
-    if !total_budget.is_some_and(|total_budget| total_budget <= max_total_budget) {
-        return Ok(Some(
-            TemporaryIdentityPublicKeyLimitExceededError::new(
-                key_id,
-                KeyLimit::Budget,
-                total_budget,
-                max_total_budget,
-            )
-            .into(),
-        ));
+    if let Some(error) =
+        bounds.budget_error(key_id, transition.total_budget().or(key.total_budget()))
+    {
+        return Ok(Some(error.into()));
     }
 
-    let max_lifetime_ms =
-        limits
-            .max_temporary_classical_key_lifetime_ms
-            .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "key limits update transformation 1 needs max_temporary_classical_key_lifetime_ms",
-            )))?;
-    let latest_expiry = block_info.time_ms.saturating_add(max_lifetime_ms);
-    let expires_at = transition.expires_at().or(key.expires_at());
-    if !expires_at.is_some_and(|expires_at| expires_at <= latest_expiry) {
-        return Ok(Some(
-            TemporaryIdentityPublicKeyLimitExceededError::new(
-                key_id,
-                KeyLimit::Expiry,
-                expires_at,
-                latest_expiry,
-            )
-            .into(),
-        ));
-    }
-
-    Ok(None)
+    bounds
+        .max_lifetime_ms
+        .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "key limits update transformation 1 needs max_temporary_classical_key_lifetime_ms",
+        )))?;
+    Ok(bounds
+        .expiry_error(
+            key_id,
+            transition.expires_at().or(key.expires_at()),
+            block_info.time_ms,
+        )
+        .map(Into::into))
 }

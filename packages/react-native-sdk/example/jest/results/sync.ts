@@ -81,4 +81,33 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     preferredSigningKey: 'transfer',
   },
   masternodeProTxHashes: [PRO_TX],
+  trackedMasternodesAreDurable: true,
+  locateMasternode: {
+    matches: [
+      {
+        proTxHash: PRO_TX,
+        serviceAddress: '192.0.2.7:19999',
+        platformHTTPPort: 1443,
+        operatorPublicKey: '9a'.repeat(48),
+        votingKeyId: '34'.repeat(20),
+        platformNodeId: 'bc'.repeat(20),
+        isValid: true,
+        isEvonode: true,
+        matchedBy: 'serviceAddress',
+        matchedKeys: [],
+        inWalletId: null,
+        alreadyTracked: false,
+      },
+    ],
+    platformLookup: 'notNeeded',
+    platformError: null,
+  },
+  masternodeCapabilities: {
+    canWithdraw: true,
+    canVote: false,
+    canUpdateService: false,
+    identifiesPlatformNode: false,
+  },
+  verifyMasternodeKey: 'unverifiable',
+  trackedMasternodeWithdraw: '1000',
 };

@@ -17,7 +17,7 @@ fn should_borrow_spendable_notes_and_preserve_the_selection_filter() {
     state.mark_pending(&[2; 32]);
     state.mark_spent(&[3; 32]);
 
-    let borrowed: Vec<_> = state.unspent_notes_iter().collect();
+    let borrowed: Vec<_> = state.unspent_notes_where(false).collect();
     assert_eq!(borrowed.len(), 2);
     assert!(std::ptr::eq(borrowed[0], &state.notes[0]));
     assert!(std::ptr::eq(borrowed[1], &state.notes[3]));

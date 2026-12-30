@@ -593,7 +593,6 @@ fn assert_not_read(
 fn should_read_a_batch_of_several_items_only_from_a_producer_that_proves_one() {
     let fixture = Fixture::new();
     let several = batch(vec![fixture.item("doc", 1), fixture.item("mint", 2)]);
-    let latest = PlatformVersion::latest();
     let shipped = PlatformVersion::get(15).unwrap();
 
     // The fixture's version takes ten items per batch and proves them
@@ -602,12 +601,12 @@ fn should_read_a_batch_of_several_items_only_from_a_producer_that_proves_one() {
         .is_some());
     assert!(Drive::state_transition_proof_has_fixed_keys(&several, &fixture.version).unwrap());
 
-    // The network's takes one, so its nodes prove no batch of several: the form is one that
-    // is read, and nothing is read of a proof said to come from such a node
-    assert_eq!(latest.system_limits.max_transitions_in_documents_batch, 1);
-    assert!(Drive::state_transition_prior_state_is_readable(&several, latest).unwrap());
-    assert!(!Drive::state_transition_proof_has_fixed_keys(&several, latest).unwrap());
-    assert_not_read(&several, latest, &fixture.version);
+    // Isolate a producer's count limit from its merged prover generation.
+    let mut capped = fixture.version.clone();
+    capped.system_limits.max_transitions_in_documents_batch = 1;
+    assert!(Drive::state_transition_prior_state_is_readable(&several, &capped).unwrap());
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&several, &capped).unwrap());
+    assert_not_read(&several, &capped, &fixture.version);
 
     // Nor of one from a version without the merged prover
     let mut without_merged_prover = fixture.version.clone();

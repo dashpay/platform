@@ -8,7 +8,7 @@ use crate::{
     changeset::{ClientWalletStartState, IdentityManagerStartState, ShieldedSyncStartState},
     test_support::NoopTestEventHandler,
     wallet::{
-        identity::ManagedIdentity,
+        identity::{network::PendingBatchStore, ManagedIdentity},
         shielded::{store::PrivatePaymentEntry, PrivateContactPayment, ShieldedStore, SubwalletId},
     },
 };
@@ -24,7 +24,7 @@ struct ShieldedTracePersister {
 }
 
 impl PlatformWalletPersistence for ShieldedTracePersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let wallets = self
@@ -190,4 +190,61 @@ async fn should_refuse_a_second_manager_configuring_a_live_store() {
     }
     assert!(second.shielded_coordinator().await.is_none());
     assert!(first.shielded_coordinator().await.is_some());
+}
+
+/// Whether each of `wallets` keeps its batches in the store `manager` configured.
+async fn keep_batches_in_the_configured_store(
+    manager: &PlatformWalletManager<ShieldedTracePersister>,
+    wallets: [WalletId; 2],
+) -> bool {
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    let configured: Arc<dyn PendingBatchStore> = coordinator.store().clone();
+    for wallet_id in wallets {
+        let wallet = manager.registered_wallet(&wallet_id).await;
+        match wallet.pending_batch_store() {
+            Ok(store) if Arc::ptr_eq(&store, &configured) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[tokio::test]
+async fn should_give_loaded_wallets_the_configured_batch_store_with_no_bind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (loaded_first, bound, unbound) = manager();
+    let (configured_first, later_bound, later_unbound) = manager();
+
+    loaded_first.load_from_persistor().await.unwrap();
+    for wallet_id in [bound, unbound] {
+        assert!(matches!(
+            loaded_first
+                .registered_wallet(&wallet_id)
+                .await
+                .pending_batch_store(),
+            Err(PlatformWalletError::PendingBatchStoreUnavailable)
+        ));
+    }
+    loaded_first
+        .configure_shielded(dir.path().join("loaded-first.sqlite"))
+        .await
+        .unwrap();
+    assert!(keep_batches_in_the_configured_store(&loaded_first, [bound, unbound]).await);
+
+    configured_first
+        .configure_shielded(dir.path().join("configured-first.sqlite"))
+        .await
+        .unwrap();
+    configured_first.load_from_persistor().await.unwrap();
+    let loaded = [later_bound, later_unbound];
+    assert!(keep_batches_in_the_configured_store(&configured_first, loaded).await);
+    for wallet_id in loaded {
+        assert!(
+            !configured_first
+                .registered_wallet(&wallet_id)
+                .await
+                .is_shielded_bound()
+                .await
+        );
+    }
 }

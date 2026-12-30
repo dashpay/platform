@@ -364,7 +364,7 @@ struct CreateMultipleChoiceProposalView: View {
                 createdProposalId = proposalIdBase58
                 onCreated(proposalIdBase58)
             } catch {
-                submitError = error.localizedDescription
+                submitError = PlatformRefusalText.describe(error)
             }
             isSubmitting = false
         }
@@ -550,7 +550,7 @@ struct EditMultipleChoiceProposalView: View {
                 dismiss()
             } catch {
                 let reloadNote = await reloadAfterFailure()
-                submitError = [error.localizedDescription, reloadNote]
+                submitError = [PlatformRefusalText.describe(error), reloadNote]
                     .compactMap { $0 }
                     .joined(separator: "\n\n")
                 isSubmitting = false
@@ -786,7 +786,7 @@ struct EnterProposalChoiceView: View {
                 isSubmitting = false
                 dismiss()
             } catch {
-                submitError = error.localizedDescription
+                submitError = PlatformRefusalText.describe(error)
                 isSubmitting = false
             }
         }

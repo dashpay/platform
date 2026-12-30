@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -23,9 +24,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.util.Base58
@@ -44,12 +48,30 @@ data class RecipientSelection(
     val label: String,
 )
 
+/** Keeps a [RecipientSelection] over a rotation and process death. */
+internal val RecipientSelectionSaver = listSaver<RecipientSelection?, String>(
+    save = { it?.let { s -> listOf(s.identityIdHex, s.label) } ?: emptyList() },
+    restore = { if (it.size == 2) RecipientSelection(it[0], it[1]) else null },
+)
+
+/** The identity whose id [text] holds, as base58 or hex; null for anything else and for [excludeIdentityIdHex]. */
+internal fun manualRecipient(text: String, excludeIdentityIdHex: String?): RecipientSelection? {
+    val trimmed = text.trim()
+    val idHex = Base58.decodeIdentifier(trimmed)?.toHex()?.takeIf { it != excludeIdentityIdHex } ?: return null
+    return RecipientSelection(idHex, truncateMiddle(trimmed, 6, 4))
+}
+
 /**
- * Reusable recipient slot for the token action forms — port of
+ * Reusable recipient slot for the credit, token and document forms — port of
  * `RecipientPickerView.swift`, with all three of its source modes:
  * local identities (IdentityDao, network-scoped), DPNS name resolution
  * (debounced `sdk.dpns.resolve`, matching the iOS `scheduleDpnsResolve`
- * flow), and manual base58 entry with on-the-fly validation.
+ * flow), and manual base58 (or hex) entry with on-the-fly validation.
+ *
+ * [selection] is only ever the recipient of what the picker shows: it is
+ * dropped with the first change of the name or id, before a lookup starts, and
+ * with a change of [networkRaw], so a form that is on while there is a
+ * selection cannot pay an earlier one.
  *
  * testTags reuse the iOS accessibility identifiers
  * (`recipient.identityPicker`, `recipient.identity.<base58>`).
@@ -64,7 +86,34 @@ fun RecipientPicker(
     val container = LocalAppContainer.current
     val appState = LocalAppState.current
     val sdk by appState.sdk.collectAsStateWithLifecycle()
+    val identitiesFlow = remember(networkRaw) {
+        container.database.identityDao().observeWalletOwnedByNetwork(networkRaw)
+    }
+    val identities by identitiesFlow.collectEachAsStateWithLifecycle(initialValue = emptyList())
+    val resolveName = remember(sdk) {
+        sdk?.let { active -> RecipientNameLookup { name -> active.dpns.resolve(name) } }
+    }
 
+    RecipientPickerContent(
+        selection, onSelectionChange, networkRaw, identities, resolveName, excludeIdentityIdHex,
+    )
+}
+
+/** Looks a DPNS name up: its record as JSON; null, blank or an exception when there is none. */
+internal fun interface RecipientNameLookup {
+    suspend fun resolve(name: String): String?
+}
+
+/** [RecipientPicker] over the [identities] and the name lookup it was given; null [resolveName] while there is no SDK. */
+@Composable
+internal fun RecipientPickerContent(
+    selection: RecipientSelection?,
+    onSelectionChange: (RecipientSelection?) -> Unit,
+    networkRaw: Int,
+    identities: List<IdentityEntity>,
+    resolveName: RecipientNameLookup?,
+    excludeIdentityIdHex: String?,
+) {
     var mode by rememberSaveable { mutableStateOf(0) } // 0 = Identities, 1 = DPNS, 2 = Manual
     var pastedBase58 by rememberSaveable { mutableStateOf("") }
     var dpnsInput by rememberSaveable { mutableStateOf("") }
@@ -74,37 +123,51 @@ fun RecipientPicker(
     // and clears the status.
     var dpnsStatus by remember { mutableStateOf<String?>(null) }
 
-    val identitiesFlow = remember(networkRaw) {
-        container.database.identityDao().observeWalletOwnedByNetwork(networkRaw)
+    // An identity of one network is none on another, however it was entered. Kept with
+    // the form, so that a restored form keeps its recipient while the network is the same.
+    var shownNetwork by rememberSaveable { mutableStateOf(networkRaw) }
+    LaunchedEffect(networkRaw) {
+        if (shownNetwork != networkRaw) {
+            shownNetwork = networkRaw
+            pastedBase58 = ""
+            onSelectionChange(null)
+        }
     }
-    val identities by identitiesFlow.collectEachAsStateWithLifecycle(initialValue = emptyList())
+
     val candidates = identities.filter { it.identityId.toHex() != excludeIdentityIdHex }
 
     // Debounced DPNS resolution — mirrors RecipientPickerView.swift's
     // `scheduleDpnsResolve` (250ms debounce, late-arrival tolerant via the
     // LaunchedEffect key re-keying on every keystroke). Uses the already-
     // bridged `dash_sdk_dpns_resolve` (QueriesNative.dpnsResolve → Sdk.dpns).
-    LaunchedEffect(dpnsInput, mode, sdk) {
+    LaunchedEffect(dpnsInput, mode, resolveName, networkRaw) {
         if (mode != 1) return@LaunchedEffect
         dpnsStatus = null
+        // Also here, not only where the text changes: another SDK or
+        // network is asked again, and a lookup begun before is given up.
+        onSelectionChange(null)
         val name = dpnsInput.trim()
-        if (name.isEmpty()) {
-            onSelectionChange(null)
-            return@LaunchedEffect
-        }
-        val activeSdk = sdk ?: run {
+        if (name.isEmpty()) return@LaunchedEffect
+        val lookup = resolveName ?: run {
             dpnsStatus = "failed:SDK not ready"
             return@LaunchedEffect
         }
         delay(250)
         dpnsStatus = "resolving"
-        val outcome = runCatching { activeSdk.dpns.resolve(name) }
-        val json = outcome.getOrNull()
-        if (json.isNullOrBlank()) {
+        val json = try {
+            lookup.resolve(name)
+        } catch (cancelled: CancellationException) {
+            // Superseded by other text or another source: it has no say in
+            // what those show or select.
+            throw cancelled
+        } catch (_: Exception) {
             // resolve() throws "not found" as an exception; a null/blank JSON
             // is the same "unregistered" outcome.
-            onSelectionChange(null)
-            dpnsStatus = outcome.exceptionOrNull()?.let { "notFound" } ?: "notFound"
+            null
+        }
+        ensureActive()
+        if (json.isNullOrBlank()) {
+            dpnsStatus = "notFound"
             return@LaunchedEffect
         }
         val base58 = runCatching {
@@ -112,7 +175,6 @@ fun RecipientPicker(
         }.getOrNull()
         val decoded = base58?.let { Base58.decodeIdentifier(it) }
         if (decoded == null || decoded.toHex() == excludeIdentityIdHex) {
-            onSelectionChange(null)
             dpnsStatus = if (decoded != null) "failed:That's the sender" else "notFound"
         } else {
             onSelectionChange(RecipientSelection(decoded.toHex(), name))
@@ -129,7 +191,11 @@ fun RecipientPicker(
                         if (mode != index) {
                             mode = index
                             dpnsStatus = null
-                            onSelectionChange(null)
+                            // The id left in the Manual field counts again when
+                            // it is shown again; a name is looked up again.
+                            onSelectionChange(
+                                if (index == 2) manualRecipient(pastedBase58, excludeIdentityIdHex) else null,
+                            )
                         }
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
@@ -175,7 +241,10 @@ fun RecipientPicker(
         } else if (mode == 1) {
             OutlinedTextField(
                 value = dpnsInput,
-                onValueChange = { dpnsInput = it },
+                onValueChange = {
+                    if (it != dpnsInput) onSelectionChange(null)
+                    dpnsInput = it
+                },
                 label = { Text("DPNS name (e.g. alice.dash)") },
                 singleLine = true,
                 isError = dpnsStatus?.let { it == "notFound" || it.startsWith("failed:") } == true,
@@ -203,15 +272,9 @@ fun RecipientPicker(
                 value = pastedBase58,
                 onValueChange = { newValue ->
                     pastedBase58 = newValue
-                    val newTrimmed = newValue.trim()
-                    val id = if (newTrimmed.isEmpty()) null else Base58.decodeIdentifier(newTrimmed)
-                    onSelectionChange(
-                        id?.takeIf { it.toHex() != excludeIdentityIdHex }?.let {
-                            RecipientSelection(it.toHex(), truncateMiddle(newTrimmed, 6, 4))
-                        },
-                    )
+                    onSelectionChange(manualRecipient(newValue, excludeIdentityIdHex))
                 },
-                label = { Text("Identity ID (base58)") },
+                label = { Text("Identity ID (base58 or hex)") },
                 singleLine = true,
                 isError = trimmed.isNotEmpty() && selection == null,
                 supportingText = {
@@ -220,7 +283,7 @@ fun RecipientPicker(
                             when {
                                 isExcluded -> "That's the sender — pick a different recipient."
                                 decoded != null -> "Identity id is invalid."
-                                else -> "Identity id is invalid base58."
+                                else -> "Identity id is neither base58 nor hex."
                             },
                         )
                     }

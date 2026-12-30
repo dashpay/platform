@@ -1,3 +1,4 @@
+import SwiftDashSDK
 import XCTest
 @testable import SwiftExampleApp
 
@@ -34,5 +35,33 @@ final class KeyLimitsRetryGateTests: XCTestCase {
         // not stored) can leave the wallet showing the old limits although
         // the raise landed.
         XCTAssertFalse(KeyLimitsRetryGate.mayOfferAgain(refusedByPlatform: false, reviewed: reviewed, current: reviewed))
+    }
+
+    // MARK: - Reviewing again (#7869)
+
+    private func error(_ delivery: PlatformPaymentDelivery?) -> PlatformWalletError {
+        .walletOperation(
+            "the limits of key 10 changed since they were reviewed; nothing was signed",
+            payment: delivery.map { PlatformPaymentClass(delivery: $0, isRetryable: false) })
+    }
+
+    func testShouldReviewAgainAfterAFailureThatSentNothing() {
+        XCTAssertTrue(KeyLimitsRetryGate.mayReviewAgain(after: error(.notSent), earlierUpdateMayLand: false))
+    }
+
+    func testShouldNotReviewAgainWhenTheUpdateMayHaveBeenSent() {
+        let refused = PlatformWalletError.walletOperation(
+            "key 10 is expired",
+            payment: PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true))
+        for failure: Error in [error(.maybeSent), error(nil), refused, URLError(.timedOut)] {
+            XCTAssertFalse(KeyLimitsRetryGate.mayReviewAgain(after: failure, earlierUpdateMayLand: false))
+        }
+    }
+
+    func testShouldNotReviewAgainWhileAnEarlierUpdateMayLand() {
+        // +500 was refused by a node and offered again, but landed after all:
+        // the repeat is refused unsigned because the limits moved. A fresh
+        // review would offer a second +500.
+        XCTAssertFalse(KeyLimitsRetryGate.mayReviewAgain(after: error(.notSent), earlierUpdateMayLand: true))
     }
 }

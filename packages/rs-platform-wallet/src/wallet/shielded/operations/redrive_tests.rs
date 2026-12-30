@@ -1,20 +1,28 @@
 use super::*;
 use crate::test_support::prelude::*;
 use crate::{
-    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    broadcast_outcome::test_sdks::{
+        sdk_accepting, sdk_refusing, sdk_refusing_connections, sdk_without_addresses,
+    },
     wallet::{
         identity::network::PaymentStarted,
         shielded::{
-            activity::ShieldedActivityEntry, store::InMemoryShieldedStore, FileBackedShieldedStore,
+            activity::ShieldedActivityEntry,
+            rebroadcast_pace::{MAX_REBROADCASTS, REBROADCAST_REFILL_BLOCKS},
+            store::InMemoryShieldedStore, FileBackedShieldedStore,
         },
     },
+    PaymentDelivery,
 };
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
     Result as WaitResult, TransactionReceipt,
 };
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::platform::transition::broadcast::default_wait_request;
+use dash_sdk::platform::transition::broadcast::{
+    default_wait_request, StateBeforeBlockVerification,
+};
+use dpp::address_funds::AddressWitness;
 use dpp::identity::KeyID;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use drive_proof_verifier::block_proof::fixtures::{
@@ -34,7 +42,10 @@ use dpp::identity::PartialIdentity;
 use dpp::{
     consensus::{
         state::{
-            shielded::nullifier_already_spent_error::NullifierAlreadySpentError,
+            shielded::{
+                insufficient_pool_notes_error::InsufficientPoolNotesError,
+                nullifier_already_spent_error::NullifierAlreadySpentError,
+            },
             state_error::StateError,
         },
         ConsensusError,
@@ -62,6 +73,8 @@ use futures::{poll, FutureExt};
 use grovedb_commitment_tree::ProvingKey;
 use std::future::Future;
 use std::{str::FromStr, task::Poll};
+
+mod dispatch;
 
 fn identity_shield_transition(identity_id: [u8; 32], nonce: u64) -> StateTransition {
     ShieldFromIdentityTransitionV0 {
@@ -247,7 +260,7 @@ async fn should_refuse_an_identity_shield_below_its_activation_version() {
     assert_nothing_armed_or_recorded(&store, id).await;
 }
 
-async fn expect_epoch_refresh(sdk: &mut dash_sdk::Sdk) {
+pub(in crate::wallet::shielded) async fn expect_epoch_refresh(sdk: &mut dash_sdk::Sdk) {
     use dash_sdk::platform::types::epoch::EpochQuery;
     use dash_sdk::platform::LimitQuery;
     use dash_sdk::query_types::ExtendedEpochInfos;
@@ -468,6 +481,7 @@ async fn should_refuse_an_identity_top_up_from_the_pool_below_its_activation_ver
         0,
         identifier(0x74),
         1_000_000,
+        None,
         &UnreachableIdentityProver,
         None,
     )
@@ -713,7 +727,7 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
         .arm_redrive(
             previous_account,
             PendingRedrive {
-                attempts: MAX_REDRIVE_ATTEMPTS,
+                attempts: FIRST_TRIES,
                 ..fixtures::redrive(
                     activity_id,
                     [0xAB; 32],
@@ -732,7 +746,7 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
         .pending_redrives(previous_account)
         .unwrap();
     assert_eq!(retained.len(), 1);
-    assert_eq!(retained[0].attempts, MAX_REDRIVE_ATTEMPTS + 1);
+    assert_eq!(retained[0].attempts, FIRST_TRIES + 1);
 }
 
 async fn assert_retained_after_fee_change(
@@ -769,7 +783,16 @@ async fn assert_retained_after_fee_change(
         "{context:?}"
     );
     let recorded = [saved[0].anchor].into_iter().collect();
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
     let request = st.broadcast_request_for_state_transition().unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 0);
     assert_eq!(store.read().await.pending_redrives(id).unwrap(), saved);
@@ -789,7 +812,16 @@ async fn assert_retained_after_fee_change(
         .await
         .arm_redrive(id, unpriced.clone())
         .unwrap();
-    redrive_pending_spends(&handle, &legacy, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &legacy,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(sdk.mock().request_count(&request).await, 0);
     assert_eq!(
         legacy.read().await.pending_redrives(id).unwrap(),
@@ -853,6 +885,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
         let submitted = submit_private_document_payment(
             PrivateDocumentSubmission {
                 store: &store,
+                dispatch: None,
                 persister: None,
                 wallet_id,
                 id,
@@ -866,7 +899,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 state_transition: transition.clone(),
                 anchor: [7; 32],
                 anchor_height: 0,
-                private_contact: Some(payment),
+                private_contact: Some(PaidContactRequest::Private(payment)),
                 journaled: Some(&[[9; 32]]),
                 payment_started: &started,
             },
@@ -886,6 +919,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                     error: PlatformWalletError::ShieldedSpendUnconfirmed {
                         operation: "private document create from shielded pool",
                         reason: "intercepted".to_string(),
+                        refusal: None,
                     },
                     never_delivered: false,
                 }))
@@ -958,6 +992,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     let mut submitted = Box::pin(submit_private_document_payment(
         PrivateDocumentSubmission {
             store: &store,
+            dispatch: None,
             persister: None,
             wallet_id,
             id,
@@ -971,11 +1006,11 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             state_transition: transition,
             anchor: [7; 32],
             anchor_height: 0,
-            private_contact: Some(PrivateContactPayment {
+            private_contact: Some(PaidContactRequest::Private(PrivateContactPayment {
                 sender: [0xB1; 32],
                 recipient: [0xA1; 32],
                 account_reference: 5,
-            }),
+            })),
             journaled: Some(&[[9; 32]]),
             payment_started: &started,
         },
@@ -1118,6 +1153,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             error: PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "private document create from shielded pool",
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             },
             never_delivered: false,
         },
@@ -1156,7 +1192,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             selected.iter().map(|note| note.nullifier).collect(),
             &transition,
             "private document create from shielded pool",
-            Some(payment),
+            Some(PaidContactRequest::Private(payment)),
             Some(&started),
             0,
         )
@@ -1177,7 +1213,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             store
                 .write()
                 .await
-                .bump_redrive_attempts(id, &[0x77; 32])
+                .set_redrive_attempts(id, &[0x77; 32], 1)
                 .unwrap();
         }
         let settled = settle_private_document_payment(
@@ -1265,6 +1301,23 @@ fn should_name_one_recipient_for_a_contact_request_s_row_and_its_journal_record(
         (ShieldedActivityKind::PrivateContactRequest, recipient)
     );
     assert_eq!(unreferenced.journaled_payment(), None);
+    assert_eq!(unreferenced.paid_contact_request(), None);
+
+    // Its record alone names the two: no journal record is kept for it
+    let through_key_exchange =
+        PrivateDocumentPurpose::ContactRequestThroughKeyExchange { sender, recipient };
+    assert_eq!(
+        through_key_exchange.activity(contract),
+        (ShieldedActivityKind::PrivateContactRequest, recipient)
+    );
+    assert_eq!(through_key_exchange.journaled_payment(), None);
+    assert_eq!(
+        through_key_exchange.paid_contact_request(),
+        Some(PaidContactRequest::ThroughKeyExchange(ContactRequestPair {
+            sender: sender.to_buffer(),
+            recipient: recipient.to_buffer(),
+        }))
+    );
 
     assert_eq!(
         PrivateDocumentPurpose::Entry.activity(contract),
@@ -1299,12 +1352,14 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
         wallet_id,
         &keys,
         0,
-        identifier(0x44),
-        "privateContactRequest",
-        None,
-        vec![BinaryData::new(vec![1; 589])],
+        PrivateDocumentAppend::ToType {
+            data_contract_id: identifier(0x44),
+            document_type_name: "privateContactRequest".to_string(),
+            entries: vec![BinaryData::new(vec![1; 589])],
+        },
         PrivateDocumentPurpose::Entry,
         &started,
+        None,
         &UnreachableProver,
     ));
     assert!(poll!(&mut spend).is_pending());
@@ -1480,12 +1535,14 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             wallet_id,
             &keys,
             0,
-            identifier(0x44),
-            "privateContactRequest",
-            None,
-            vec![BinaryData::new(vec![1; 589])],
+            PrivateDocumentAppend::ToType {
+                data_contract_id: identifier(0x44),
+                document_type_name: "privateContactRequest".to_string(),
+                entries: vec![BinaryData::new(vec![1; 589])],
+            },
             PrivateDocumentPurpose::Entry,
             &started,
+            None,
             &UnreachableProver,
         ),
     )
@@ -1720,12 +1777,14 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         .build()
         .unwrap();
     let pinned_below_handle = Arc::new(pinned_below.clone());
-    for _ in 0..MAX_REDRIVE_ATTEMPTS + 1 {
+    for _ in 0..FIRST_TRIES + 1 {
         redrive_pending_spends(
             &pinned_below_handle,
             &store,
+            None,
             id,
             &recorded,
+            SPEND_ANCHOR_HEIGHT,
             &CancellationToken::new(),
         )
         .await;
@@ -1738,8 +1797,10 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
     redrive_pending_spends(
         &compatible_handle,
         &store,
+        None,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &CancellationToken::new(),
     )
     .await;
@@ -1772,7 +1833,16 @@ async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
         .unwrap();
     let recorded = [anchor].into_iter().collect();
 
-    redrive_pending_spends(&sdk, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &sdk,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let retained = store.read().await.pending_redrives(id).unwrap();
     assert_eq!(retained.len(), 1);
@@ -1798,25 +1868,29 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
     {
         let mut guard = store.write().await;
         guard.arm_redrive(id, rec(1, 10, 0)).unwrap();
-        guard
-            .arm_redrive(id, rec(2, 11, MAX_REDRIVE_ATTEMPTS))
-            .unwrap();
+        guard.arm_redrive(id, rec(2, 11, FIRST_TRIES)).unwrap();
         guard.arm_redrive(id, rec(3, 12, 0)).unwrap();
     }
     let recorded: std::collections::HashSet<[u8; 32]> =
         [[11u8; 32], [12u8; 32]].into_iter().collect();
 
-    redrive_pending_spends(&sdk, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &sdk,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let left = store.read().await.pending_redrives(id).unwrap();
     let ids: Vec<[u8; 32]> = left.iter().map(|r| r.activity_id).collect();
     assert!(ids.contains(&[1u8; 32]));
     assert!(ids.contains(&[2u8; 32]));
     assert!(ids.contains(&[3u8; 32]));
-    assert_eq!(
-        left.iter().map(|r| r.attempts).max(),
-        Some(MAX_REDRIVE_ATTEMPTS)
-    );
+    assert_eq!(left.iter().map(|r| r.attempts).max(), Some(FIRST_TRIES));
 }
 
 #[tokio::test]
@@ -1851,8 +1925,10 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
     let mut pass = Box::pin(redrive_pending_spends(
         &sdk_handle,
         &store,
+        None,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &cancel,
     ));
     assert!(pass.as_mut().poll(&mut cx).is_pending());
@@ -1876,6 +1952,9 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
     assert_eq!(left[0].activity_id, [1; 32]);
     assert_eq!(left[0].attempts, 1);
 }
+
+/// The attempts a record has once its first re-broadcasts are used up.
+const FIRST_TRIES: u32 = MAX_REBROADCASTS as u32;
 
 const SPEND_ANCHOR: [u8; 32] = [0x6E; 32];
 const SPEND_ANCHOR_HEIGHT: u64 = 5;
@@ -1962,6 +2041,7 @@ impl SpendPath {
                 &dispatch_check,
                 &spend.store,
                 None,
+                None,
                 id,
                 &spend.entry,
                 SPEND_ANCHOR,
@@ -1978,6 +2058,7 @@ impl SpendPath {
             Self::IdentityCreate => broadcast_identity_create_with_redrive(
                 sdk,
                 &spend.store,
+                None,
                 None,
                 id,
                 &spend.entry,
@@ -2097,6 +2178,206 @@ fn refuse_record_saves(path: &std::path::Path) {
         .unwrap();
 }
 
+/// One redrive pass over the wallet saved at `path`, opened as after a restart, against `sdk`
+/// with SPEND_ANCHOR recorded at `proven_height`. Returns how often `transition` was sent, the
+/// record the pass left, read back from the file, and the notes free to spend.
+async fn redrive_pass_after_restart(
+    path: &std::path::Path,
+    id: SubwalletId,
+    mut sdk: dash_sdk::Sdk,
+    transition: &StateTransition,
+    recorded: &std::collections::HashSet<[u8; 32]>,
+    proven_height: u64,
+) -> (usize, PendingRedrive, usize) {
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    let before = sdk.mock().request_count(&request).await;
+    let handle = Arc::new(sdk.clone());
+    let store = Arc::new(RwLock::new(restarted_store(path, id)));
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        recorded,
+        proven_height,
+        &CancellationToken::new(),
+    )
+    .await;
+    drop(store);
+    let reopened = restarted_store(path, id);
+    let mut records = reopened.pending_redrives(id).unwrap();
+    assert_eq!(records.len(), 1, "the record stays");
+    let sent = sdk.mock().request_count(&request).await - before;
+    (
+        sent,
+        records.remove(0),
+        reopened.get_unspent_notes(id).unwrap().len(),
+    )
+}
+
+/// The refusal a new network gives while its pool holds too few notes: it ends by itself, later
+/// than the first tries.
+fn pool_too_small() -> ConsensusError {
+    ConsensusError::StateError(StateError::InsufficientPoolNotesError(
+        InsufficientPoolNotesError::new(3, 250),
+    ))
+}
+
+#[tokio::test]
+async fn should_send_a_spend_refused_past_its_first_tries_again_until_a_node_accepts_it() {
+    let id = SubwalletId::new([0x7E; 32], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let (transition, record) = saved_transfer(0, None);
+    restarted_store(&path, id)
+        .arm_redrive(id, record.clone())
+        .unwrap();
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    let refill = SPEND_ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS;
+    let refusing = || sdk_refusing(&transition, &pool_too_small());
+    let pass =
+        |sdk, height| redrive_pass_after_restart(&path, id, sdk, &transition, &recorded, height);
+
+    for attempt in 1..=FIRST_TRIES {
+        let (sent, left, free) = pass(refusing(), SPEND_ANCHOR_HEIGHT).await;
+        assert!(sent > 0, "try {attempt}");
+        assert_eq!((left.attempts, free), (attempt, 0));
+    }
+    for height in [SPEND_ANCHOR_HEIGHT, refill - 1] {
+        let (sent, left, free) = pass(refusing(), height).await;
+        assert_eq!(sent, 0, "its first tries are used up at {height}");
+        assert_eq!((left.attempts, free), (FIRST_TRIES, 0));
+    }
+
+    let (sent, left, free) = pass(refusing(), refill).await;
+    assert!(sent > 0, "still refused, sent once for the next blocks");
+    assert_eq!((left.attempts, free), (FIRST_TRIES + 1, 0));
+    let (sent, ..) = pass(refusing(), refill).await;
+    assert_eq!(sent, 0, "once per stretch of blocks");
+
+    let later = refill + REBROADCAST_REFILL_BLOCKS;
+    let (sent, left, free) = pass(sdk_accepting(&transition), later).await;
+    assert_eq!(sent, 1, "accepted once the refusal ended");
+    assert_eq!((left.attempts, free), (FIRST_TRIES + 2, 0));
+    assert_eq!(
+        left,
+        PendingRedrive {
+            attempts: left.attempts,
+            ..record
+        },
+        "every try sent the bytes that were signed first"
+    );
+
+    let mut store = restarted_store(&path, id);
+    assert!(store.mark_spent(id, &spend_note().nullifier).unwrap());
+    drop(store);
+    assert!(fixtures::open_store(&path)
+        .pending_redrives(id)
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_send_a_spend_an_earlier_version_gave_up_on_again() {
+    let id = SubwalletId::new([0x7F; 32], 0);
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    for attempts in [FIRST_TRIES, FIRST_TRIES + 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let (transition, record) = saved_transfer(attempts, None);
+        restarted_store(&path, id).arm_redrive(id, record).unwrap();
+        let blocks = REBROADCAST_REFILL_BLOCKS * u64::from(attempts - FIRST_TRIES + 1);
+        let pass = |height| {
+            redrive_pass_after_restart(
+                &path,
+                id,
+                sdk_accepting(&transition),
+                &transition,
+                &recorded,
+                height,
+            )
+        };
+
+        let (sent, left, _) = pass(SPEND_ANCHOR_HEIGHT + blocks - 1).await;
+        assert_eq!((sent, left.attempts), (0, attempts));
+        let (sent, left, free) = pass(SPEND_ANCHOR_HEIGHT + blocks).await;
+        assert_eq!((sent, left.attempts, free), (1, attempts + 1, 0));
+    }
+}
+
+#[tokio::test]
+async fn should_send_a_spend_once_for_all_the_blocks_a_wallet_was_away() {
+    let id = SubwalletId::new([0x80; 32], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let (transition, record) = saved_transfer(FIRST_TRIES, None);
+    restarted_store(&path, id).arm_redrive(id, record).unwrap();
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    let height = SPEND_ANCHOR_HEIGHT + 7 * REBROADCAST_REFILL_BLOCKS;
+
+    let mut sent = 0;
+    for _ in 0..3 {
+        let (sent_now, left, free) = redrive_pass_after_restart(
+            &path,
+            id,
+            sdk_accepting(&transition),
+            &transition,
+            &recorded,
+            height,
+        )
+        .await;
+        sent += sent_now;
+        assert_eq!((left.attempts, free), (FIRST_TRIES + 7, 0));
+    }
+    assert_eq!(sent, 1);
+}
+
+#[tokio::test]
+async fn should_send_nothing_once_the_anchor_is_pruned_or_the_notes_are_seen_spent() {
+    let id = SubwalletId::new([0x81; 32], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let (transition, record) = saved_transfer(FIRST_TRIES, None);
+    restarted_store(&path, id).arm_redrive(id, record).unwrap();
+    let height = SPEND_ANCHOR_HEIGHT + 5 * REBROADCAST_REFILL_BLOCKS;
+
+    let without_the_anchor = [[0x01; 32]].into_iter().collect();
+    let (sent, left, free) = redrive_pass_after_restart(
+        &path,
+        id,
+        sdk_accepting(&transition),
+        &transition,
+        &without_the_anchor,
+        height,
+    )
+    .await;
+    assert_eq!(
+        (sent, left.attempts),
+        (0, FIRST_TRIES),
+        "its anchor is pruned"
+    );
+    assert_eq!(free, 0, "only the prune backstop frees the note");
+
+    let mut store = restarted_store(&path, id);
+    assert!(store.mark_spent(id, &spend_note().nullifier).unwrap());
+    let store = Arc::new(RwLock::new(store));
+    let mut sdk = sdk_accepting(&transition);
+    let handle = Arc::new(sdk.clone());
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        height,
+        &CancellationToken::new(),
+    )
+    .await;
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+}
+
 fn restarted_store(path: &std::path::Path, id: SubwalletId) -> FileBackedShieldedStore {
     let mut store = fixtures::open_store(path);
     store.save_note(id, &spend_note()).unwrap();
@@ -2142,6 +2423,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
     let mut spend = Box::pin(save_spend_then_broadcast(
         &store,
         None,
+        None,
         id,
         &entry,
         SPEND_ANCHOR,
@@ -2184,8 +2466,10 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
     redrive_pending_spends(
         &sdk_handle,
         &restarted,
+        None,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &CancellationToken::new(),
     )
     .await;
@@ -2238,6 +2522,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
         let result: Result<(), SpendFailure> = save_spend_then_broadcast(
             &spend.store,
             None,
+            None,
             id,
             &spend.entry,
             SPEND_ANCHOR,
@@ -2257,13 +2542,14 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
                         store
                             .write()
                             .await
-                            .bump_redrive_attempts(id, &activity_id)
+                            .set_redrive_attempts(id, &activity_id, 1)
                             .unwrap();
                         never_delivered()
                     }
                     "unconfirmed" => PlatformWalletError::ShieldedSpendUnconfirmed {
                         operation: "transfer",
                         reason: "the result wait timed out".to_string(),
+                        refusal: None,
                     }
                     .into(),
                     _ => PlatformWalletError::ShieldedBuildError(
@@ -2387,8 +2673,10 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
         redrive_pending_spends(
             &sdk_handle,
             &restarted,
+            None,
             id,
             &recorded,
+            SPEND_ANCHOR_HEIGHT,
             &CancellationToken::new(),
         )
         .await;
@@ -2510,7 +2798,7 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
 
 fn shield_transition() -> StateTransition {
     ShieldTransitionV0 {
-        inputs: BTreeMap::from([(SHIELD_INPUT, (SHIELD_NONCE, 2_000_000))]),
+        inputs: BTreeMap::from([(SHIELD_INPUT, (SHIELD_NONCE, 1_000_000_000))]),
         actions: vec![spend_action(), spend_action()],
         amount: 1_000_000,
         anchor: SPEND_ANCHOR,
@@ -2518,7 +2806,9 @@ fn shield_transition() -> StateTransition {
         binding_signature: [9; 64],
         fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
         user_fee_increase: 0,
-        input_witnesses: vec![],
+        input_witnesses: vec![AddressWitness::P2pkh {
+            signature: vec![0; AddressWitness::P2PKH_SIGNATURE_SIZE].into(),
+        }],
     }
     .into()
 }
@@ -2565,6 +2855,21 @@ fn input_snapshot(nonce: Option<AddressNonce>) -> StateTransitionProofResult {
         SHIELD_INPUT,
         nonce.map(|nonce| (nonce, 1_000_000)),
     )]))
+}
+
+/// What a shield's wait returns: its proved inputs, and the receipt when the node sent one.
+fn waited(
+    value: StateTransitionProofResult,
+    receipt: Option<VerifiedTransactionReceipt>,
+) -> TypedWaitResult<StateTransitionProofResult> {
+    TypedWaitResult {
+        value,
+        guarantee: StateTransitionProofGuarantee::AffectedState,
+        owner_balance: None,
+        metadata: ResponseMetadata::default(),
+        receipt,
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
+    }
 }
 
 async fn recorded_shield(
@@ -2634,7 +2939,7 @@ async fn should_report_a_shield_unconfirmed_once_a_dispatch_may_have_reached_a_n
             id,
             &entry,
             &shield_inputs(),
-            delivery,
+            delivery.into(),
             |e: &dash_sdk::Error| e.to_string(),
             || std::future::ready(Err(wait_error)),
         )
@@ -2642,6 +2947,7 @@ async fn should_report_a_shield_unconfirmed_once_a_dispatch_may_have_reached_a_n
         let Err(PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "shield",
             reason,
+            ..
         }) = settled
         else {
             panic!("{case}: {settled:?}");
@@ -2675,7 +2981,8 @@ async fn should_report_a_shield_failed_only_when_nothing_was_sent() {
         &shield_inputs(),
         BroadcastDelivery::NeverDelivered(dash_sdk::Error::DapiClientError(
             DapiClientError::NoAvailableAddresses,
-        )),
+        ))
+        .into(),
         |e: &dash_sdk::Error| e.to_string(),
         || {
             waited.set(true);
@@ -2719,9 +3026,9 @@ async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the
             id,
             &entry,
             &shield_inputs(),
-            delivery,
+            delivery.into(),
             |e: &dash_sdk::Error| e.to_string(),
-            || std::future::ready(Ok(input_snapshot(Some(proved_nonce)))),
+            || std::future::ready(Ok(waited(input_snapshot(Some(proved_nonce)), None))),
         )
         .await
         .unwrap();
@@ -2730,6 +3037,90 @@ async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the
             ShieldedActivityStatus::Pending,
             "nonce {proved_nonce}"
         );
+    }
+}
+
+/// A shield pays what Platform metered, which only the receipt of its execution proves
+/// (dashpay/platform#7749: 247,522,910 credits, where the wallet computed 241,181,750). Its row has
+/// no fee until then, and none without a receipt or with one that proves no execution.
+#[tokio::test]
+async fn should_give_a_shield_the_fee_its_receipt_proves_and_no_other() {
+    let id = SubwalletId::new([0x78; 32], 0);
+    let activity_id = [0x86; 32];
+    const CHARGED: i64 = 247_522_910;
+    let receipt = |code, gas_used| {
+        Some(VerifiedTransactionReceipt {
+            block_height: 2702,
+            code,
+            gas_used,
+        })
+    };
+    for (case, receipt, expected) in [
+        ("executed", receipt(0, CHARGED), Some(CHARGED as Credits)),
+        ("no receipt", None, None),
+        ("refused, and charged for it", receipt(1, CHARGED), None),
+        ("not an amount of credits", receipt(0, -1), None),
+    ] {
+        for scanned_at in [None, Some(2703)] {
+            let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+            let pending = ShieldedActivityEntry {
+                fee: None,
+                ..pending_entry(activity_id)
+            };
+            store.write().await.save_activity(id, &pending).unwrap();
+            let (host, persister) = host_for(id);
+            settle_shield(
+                &store,
+                Some(&persister),
+                id.wallet_id,
+                id,
+                &Some(pending.clone()),
+                &shield_inputs(),
+                BroadcastDelivery::Admitted.into(),
+                |e: &dash_sdk::Error| e.to_string(),
+                || async {
+                    // A scan may confirm the row while the result is waited for.
+                    if let Some(height) = scanned_at {
+                        let confirmed =
+                            with_status(&pending, ShieldedActivityStatus::Confirmed, Some(height));
+                        store.write().await.save_activity(id, &confirmed).unwrap();
+                    }
+                    Ok(waited(input_snapshot(Some(SHIELD_NONCE)), receipt))
+                },
+            )
+            .await
+            .unwrap();
+
+            let row = store
+                .read()
+                .await
+                .get_activity_by_entry_id(id, &activity_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.fee, expected, "{case}, scanned at {scanned_at:?}");
+            assert_eq!(row.block_height, scanned_at, "{case}: the scan's height");
+            assert_eq!(
+                row.status,
+                match scanned_at {
+                    Some(_) => ShieldedActivityStatus::Confirmed,
+                    None => ShieldedActivityStatus::Pending,
+                },
+                "{case}: the status is the scan's"
+            );
+            // Committed, not only buffered: a stop now must not lose the fee.
+            let on_disk: Vec<_> = host
+                .committed(&id.wallet_id)
+                .into_iter()
+                .filter_map(|changeset| changeset.shielded)
+                .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
+                .collect();
+            let expected_rows = if expected.is_some() {
+                vec![row]
+            } else {
+                vec![]
+            };
+            assert_eq!(on_disk, expected_rows, "{case}: what the host has on disk");
+        }
     }
 }
 
@@ -2765,9 +3156,9 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
             id,
             &entry,
             &shield_inputs(),
-            BroadcastDelivery::Admitted,
+            BroadcastDelivery::Admitted.into(),
             |e: &dash_sdk::Error| e.to_string(),
-            || std::future::ready(Ok(snapshot)),
+            || std::future::ready(Ok(waited(snapshot, None))),
         )
         .await;
         assert_matches!(
@@ -2793,9 +3184,9 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
         id,
         &entry,
         &BTreeMap::new(),
-        BroadcastDelivery::Admitted,
+        BroadcastDelivery::Admitted.into(),
         |e: &dash_sdk::Error| e.to_string(),
-        || std::future::ready(Ok(input_snapshot(Some(SHIELD_NONCE)))),
+        || std::future::ready(Ok(waited(input_snapshot(Some(SHIELD_NONCE)), None))),
     )
     .await;
     assert_matches!(
@@ -3093,6 +3484,7 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
         &sdk,
         &spend.store,
         None,
+        None,
         id,
         &spend.entry,
         SPEND_ANCHOR,
@@ -3267,7 +3659,16 @@ async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_h
         store.write().await.arm_redrive(id, record).unwrap();
         let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-        redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+        redrive_pending_spends(
+            &handle,
+            &store,
+            None,
+            id,
+            &recorded,
+            SPEND_ANCHOR_HEIGHT,
+            &CancellationToken::new(),
+        )
+        .await;
 
         let request = transition.broadcast_request_for_state_transition().unwrap();
         let sent = sdk.mock().request_count(&request).await;
@@ -3297,7 +3698,13 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
     let reader = store.read().await;
     let cancel = CancellationToken::new();
     let mut recovery = Box::pin(redrive_pending_spends(
-        &handle, &store, id, &recorded, &cancel,
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &cancel,
     ));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(recovery.as_mut().poll(&mut cx).is_pending());
@@ -3329,7 +3736,16 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
     store.write().await.arm_redrive(id, record).unwrap();
     let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let request = transition.broadcast_request_for_state_transition().unwrap();
     assert_eq!(
@@ -3362,7 +3778,16 @@ async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_du
         }
     }));
 
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let request = transition.broadcast_request_for_state_transition().unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 1);
@@ -3442,6 +3867,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     let mut spend = Box::pin(save_spend_then_broadcast(
         &store,
         None,
+        None,
         id,
         &entry,
         SPEND_ANCHOR,
@@ -3482,8 +3908,10 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     redrive_pending_spends(
         &restarted_handle,
         &restarted,
+        None,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &CancellationToken::new(),
     )
     .await;
@@ -3600,6 +4028,7 @@ async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_s
         let mut attempt = Box::pin(save_spend_then_broadcast(
             &spend.store,
             Some(&persister),
+            None,
             id,
             &spend.entry,
             SPEND_ANCHOR,
@@ -3739,6 +4168,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
         let mut submitted = Box::pin(submit_private_document_payment(
             PrivateDocumentSubmission {
                 store: &store,
+                dispatch: None,
                 persister: Some(&persister),
                 wallet_id,
                 id,
@@ -3749,11 +4179,11 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
                 state_transition: transition,
                 anchor: [7; 32],
                 anchor_height: 0,
-                private_contact: Some(PrivateContactPayment {
+                private_contact: Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: [0xB1; 32],
                     recipient: [0xA1; 32],
                     account_reference: 5,
-                }),
+                })),
                 journaled: Some(&[[9; 32]]),
                 payment_started: &started,
             },
@@ -3850,6 +4280,7 @@ async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before
         let mut attempt = Box::pin(save_spend_then_broadcast(
             &store,
             Some(&persister),
+            None,
             id,
             &pending,
             SPEND_ANCHOR,
@@ -4034,7 +4465,7 @@ fn assert_unread(result: Result<(Identifier, Identity), SpendFailure>) {
     };
     assert_matches!(
         &failure.error,
-        PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason }
+        PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason, refusal: None }
             if *identity_id == Identifier::from(CREATED_IDENTITY)
                 && reason.contains("proved created but is proved absent now"),
         "{:?}",
@@ -4143,5 +4574,92 @@ async fn should_not_take_an_identity_another_create_of_the_same_notes_made() {
             "{what}: {:?}",
             failure.error
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_end_a_refused_spend_without_waiting_and_keep_its_reason_and_its_notes() {
+    let wallet_id = [0x75; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let activity_id = [0x7C; 32];
+    let refusal = ConsensusError::StateError(StateError::NullifierAlreadySpentError(
+        NullifierAlreadySpentError::new([1; 32]),
+    ));
+    for spend_path in [SpendPath::Shared, SpendPath::IdentityCreate] {
+        let transition = spend_path.transition();
+        let mut sdk = sdk_refusing(&transition, &refusal);
+        let handle = Arc::new(sdk.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let mut spend = ReservedSpend::at(&dir.path().join("tree.sqlite"), id, activity_id).await;
+
+        let failure = spend_path
+            .broadcast(&handle, &mut spend, id)
+            .await
+            .unwrap_err();
+        assert!(!failure.never_delivered, "{spend_path:?}");
+        let store = Arc::clone(&spend.store);
+        let error = spend_path.settle(spend, wallet_id, id, failure).await;
+
+        assert!(
+            spend_path.reads_unconfirmed(&error),
+            "{spend_path:?}: {error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_eq!(error.consensus_error(), Some(&refusal), "{spend_path:?}");
+        assert!(error.to_string().contains(&refusal.to_string()), "{error}");
+        assert_eq!(
+            spendable_and_status(&store, id, &activity_id).await,
+            (0, ShieldedActivityStatus::Pending),
+            "{spend_path:?}: the notes stay held"
+        );
+        assert_eq!(
+            store.read().await.pending_redrives(id).unwrap().len(),
+            1,
+            "{spend_path:?}: the record stays for a sync to settle"
+        );
+        let wait = default_wait_request(transition.transaction_id().unwrap(), sdk.version());
+        assert_eq!(
+            sdk.mock().request_count(&wait).await,
+            0,
+            "{spend_path:?}: no result is waited for"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_wait_for_a_shield_refused_after_an_earlier_dispatch_and_give_no_reason() {
+    let wallet_id = [0x79; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let refusal = nonce_verdict(false)
+        .consensus_error()
+        .cloned()
+        .map(Box::new);
+    assert!(refusal.is_some());
+    for (refusal, waits) in [(refusal, false), (None, true)] {
+        let (store, entry) = recorded_shield(id, [0x85; 32]).await;
+        let waited = std::cell::Cell::new(false);
+        let error = settle_shield(
+            &store,
+            None,
+            wallet_id,
+            id,
+            &entry,
+            &shield_inputs(),
+            TrackedBroadcast {
+                delivery: BroadcastDelivery::MaybeDelivered(nonce_verdict(false)),
+                refusal,
+            },
+            |e: &dash_sdk::Error| e.to_string(),
+            || {
+                waited.set(true);
+                std::future::ready(Err(wait_timeout()))
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(waited.get(), waits);
+        assert_eq!(error.consensus_error().is_none(), waits);
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }
 }

@@ -1,9 +1,14 @@
 use crate::test_support::prelude::*;
 use dash_sdk::{
+    platform::transition::broadcast_request::BroadcastRequestForStateTransition,
     query_types::{ShieldedAnchors, TokenShieldedPoolQuery},
     SdkBuilder,
 };
 use dpp::{
+    consensus::{
+        state::{identity::IdentityInsufficientBalanceError, state_error::StateError},
+        ConsensusError,
+    },
     data_contract::{
         associated_token::{
             token_configuration::{v0::TokenConfigurationV0, v1::TokenConfigurationV1},
@@ -16,20 +21,26 @@ use dpp::{
         group::{v0::GroupV0, Group},
         DataContract, GroupContractPosition, TokenConfiguration,
     },
+    util::hash::hash_single,
     version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 
 use super::*;
 use crate::{
-    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::{
+        dispatch::{
+            tests::{RecordingHook, SilentHook, StopDuringAdmit},
+            DispatchedNote, DispatchedTokenSpend, ShieldedDispatchKind, ShieldedDispatchPayload,
+        },
+        rebroadcast_pace::{MAX_REBROADCASTS, REBROADCAST_REFILL_BLOCKS},
         token_pool::{
             insert_note_for_test, orphaned_reservations, purge_subwallet, purge_wallet,
             restart_scans,
         },
         token_pool_identity::tests::{
-            on, token_contract, TestTables, UnreachableProver, CONTRACT, IDENTITY, PROOF_HEIGHT,
-            WALLET,
+            on, token_contract, TestTables, UnreachableProver, CONTRACT, IDENTITY, KEY_TYPE,
+            PROOF_HEIGHT, WALLET,
         },
     },
     PaymentDelivery,
@@ -203,7 +214,9 @@ async fn refused_spend(
     let error = submit_identity_signed_token_pool_spend(
         sdk,
         store,
+        None,
         &spender(),
+        KEY_TYPE,
         amount,
         transfer_kind(),
         |_, _| async { panic!("nothing is built") },
@@ -232,7 +245,7 @@ fn transfer_batch() -> StateTransition {
                 }),
                 actions: vec![largest_action(); 2],
                 anchor: ANCHOR,
-                proof: vec![],
+                proof: vec![1],
                 binding_signature: [0; 64],
             }),
         ))],
@@ -394,7 +407,7 @@ async fn should_refuse_a_spend_needing_more_notes_than_one_batch_carries() {
 #[tokio::test]
 async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_release_them() {
     let version = PlatformVersion::latest();
-    let floor = |actions| token_pool_batch_credit_floor(actions, version).unwrap();
+    let floor = |actions| token_pool_batch_credit_floor(actions, KEY_TYPE, version).unwrap();
     assert!(floor(3) > floor(2));
 
     let store = TestTables::new();
@@ -466,6 +479,7 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
     let error = dispatch_recorded_spend(
         &Arc::new(sdk_without_addresses()),
         &store,
+        None,
         &spender(),
         reservation,
         &built(ANCHOR_HEIGHT),
@@ -479,6 +493,121 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
     assert_eq!(held_notes(&store).await, 0);
 }
 
+/// The host's hook is shown an identity-paid spend once its record is written, by the marker the
+/// record and its notes carry. A refusal sends nothing and takes back the record and the notes.
+#[tokio::test]
+async fn should_take_back_the_record_and_the_notes_of_a_spend_a_dispatch_hook_refuses() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let marker = reservation.marker();
+    let hook = RecordingHook::new(false);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+
+    let error = dispatch_recorded_spend(
+        &Arc::new(sdk.clone()),
+        &store,
+        Some(SpendDispatch {
+            hook: &hook,
+            token_notes: &[note(0, 10)],
+        }),
+        &spender(),
+        reservation,
+        &built(ANCHOR_HEIGHT),
+        &transfer_kind(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::ShieldedDispatchRefused { .. });
+    let request = transfer_batch()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    assert!(records(&store).await.is_empty());
+    assert_eq!(held_notes(&store).await, 0);
+    let st_bytes = transfer_batch().serialize_to_bytes().unwrap();
+    let token_id = spender().token_id().to_buffer();
+    assert_eq!(
+        hook.shown(),
+        [ShieldedDispatchPayload {
+            kind: ShieldedDispatchKind::TokenTransfer { token_id },
+            wallet_id: spender().wallet_id,
+            account_index: spender().account,
+            activity_id: marker,
+            st_hash: hash_single(&st_bytes),
+            st_bytes,
+            anchor: ANCHOR,
+            selected_notes: vec![],
+            published_nullifiers: vec![],
+            token_spend: Some(DispatchedTokenSpend {
+                token_id,
+                anchor: ANCHOR,
+                selected_notes: vec![DispatchedNote::from(&note(0, 10))],
+                published_nullifiers: vec![largest_action().nullifier; 2],
+            }),
+        }]
+    );
+}
+
+/// An identity-paid spend dropped while its hook is awaited keeps its record and its notes: the
+/// record holds them from the moment it is written.
+#[tokio::test]
+async fn should_keep_the_record_and_the_notes_of_a_spend_dropped_mid_hook() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let marker = reservation.marker();
+    let sdk = Arc::new(sdk_without_addresses());
+    let (spender, spend, kind) = (spender(), built(ANCHOR_HEIGHT), transfer_kind());
+
+    let mut send = Box::pin(dispatch_recorded_spend(
+        &sdk,
+        &store,
+        Some(SpendDispatch::of_credit_spend(&SilentHook)),
+        &spender,
+        reservation,
+        &spend,
+        &kind,
+    ));
+    assert!(futures::poll!(&mut send).is_pending());
+    drop(send);
+
+    let kept = records(&store).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].marker, kept[0].rebroadcasts), (marker, 0));
+    assert_eq!(held_notes(&store).await, 1);
+    assert_eq!(
+        on(&store, |conn| open_spend_markers(conn)).await,
+        BTreeSet::from([marker]),
+        "the sweep leaves the notes to the record"
+    );
+}
+
+/// An identity-paid spend whose hook accepts it goes on to its broadcast.
+#[tokio::test]
+async fn should_broadcast_an_identity_paid_spend_its_dispatch_hook_accepts() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let hook = RecordingHook::new(true);
+
+    let error = dispatch_recorded_spend(
+        &Arc::new(sdk_without_addresses()),
+        &store,
+        Some(SpendDispatch::of_credit_spend(&hook)),
+        &spender(),
+        reservation,
+        &built(ANCHOR_HEIGHT),
+        &transfer_kind(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::ShieldedBroadcastFailed(_));
+    assert_eq!(hook.shown().len(), 1);
+}
+
 #[tokio::test]
 async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknown() {
     let store = TestTables::new();
@@ -490,6 +619,7 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
     let error = dispatch_recorded_spend(
         &Arc::new(refusing),
         &store,
+        None,
         &spender(),
         reservation,
         &built(ANCHOR_HEIGHT),
@@ -571,7 +701,9 @@ async fn should_settle_a_spend_whose_note_the_scan_saw_spent_without_asking_the_
     .await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
 
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     assert!(records(&store).await.is_empty());
 }
@@ -587,7 +719,9 @@ async fn should_drop_a_record_whose_notes_are_gone() {
     .await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
 
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     assert!(records(&store).await.is_empty());
 }
@@ -607,13 +741,89 @@ async fn should_keep_a_spend_whose_nonce_is_unused_and_whose_anchor_the_pool_rec
     )
     .await;
 
-    settle_spends(&sdk, &store).await.unwrap();
+    settle_spends(&sdk, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].consumed_height, None);
     assert_eq!(kept[0].anchor_gone_height, None);
     assert_eq!(kept[0].rebroadcasts, 1);
+}
+
+/// A sync asks the host's hook to admit each sending of an identity-paid spend, by the record's
+/// marker and the transition's SHA-256, before it claims it. Not admitted, the record keeps its
+/// notes and its count; admitted, it is sent as without a hook, and the hook is asked no more once
+/// the sendings are used up.
+#[tokio::test]
+async fn should_send_an_identity_paid_spend_again_only_once_the_hook_admits_it() {
+    let store = TestTables::new();
+    let marker = open_spend(&store).await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        Answers {
+            nonce: Some(NONCE - 1),
+            anchors: Some(vec![ANCHOR]),
+            ..Answers::default()
+        },
+    )
+    .await;
+    let cancel = CancellationToken::new();
+    let question = (
+        spender().wallet_id,
+        spender().account,
+        marker,
+        hash_single(transfer_batch().serialize_to_bytes().unwrap()),
+    );
+
+    let refusing = RecordingHook::new(false);
+    settle_spends(&sdk, &store, Some(&refusing), &cancel)
+        .await
+        .unwrap();
+    let request = transfer_batch()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    let mut mock = dash_sdk::Sdk::clone(&sdk);
+    assert_eq!(refusing.asked(), [question]);
+    assert_eq!(mock.mock().request_count(&request).await, 0);
+    assert_eq!(records(&store).await[0].rebroadcasts, 0);
+    assert_eq!(held_notes(&store).await, 1);
+
+    let admitting = RecordingHook::new(true);
+    for _ in 0..MAX_REBROADCASTS + 2 {
+        settle_spends(&sdk, &store, Some(&admitting), &cancel)
+            .await
+            .unwrap();
+    }
+    assert_eq!(admitting.asked(), vec![question; MAX_REBROADCASTS as usize]);
+    assert_ne!(mock.mock().request_count(&request).await, 0);
+    assert_eq!(records(&store).await[0].rebroadcasts, MAX_REBROADCASTS);
+}
+
+/// A stop of the pass while the hook is asked sends nothing, whether the hook never answers or
+/// answers after the stop.
+#[tokio::test]
+async fn should_send_no_identity_paid_spend_again_once_the_pass_is_stopped_during_admit() {
+    let store = TestTables::new();
+    open_spend(&store).await;
+    let spend = records(&store).await.remove(0);
+    let sdk = sdk_with(PlatformVersion::latest(), Answers::default()).await;
+    for answer in [None, Some(true), Some(false)] {
+        let cancel = CancellationToken::new();
+        let hook = StopDuringAdmit {
+            cancel: cancel.clone(),
+            answer,
+        };
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            rebroadcast(&sdk, &store, Some(&hook), &spend, MAX_REBROADCASTS, &cancel),
+        )
+        .await
+        .expect("the sending ends")
+        .unwrap();
+        assert_eq!(records(&store).await[0].rebroadcasts, 0, "{answer:?}");
+    }
 }
 
 #[tokio::test]
@@ -631,7 +841,9 @@ async fn should_stop_sending_a_spend_again_after_the_bounded_tries() {
     .await;
 
     for _ in 0..MAX_REBROADCASTS + 2 {
-        settle_spends(&sdk, &store).await.unwrap();
+        settle_spends(&sdk, &store, None, &CancellationToken::new())
+            .await
+            .unwrap();
     }
 
     let kept = records(&store).await;
@@ -663,7 +875,9 @@ async fn should_send_a_spend_again_once_the_chain_moved_on_past_its_first_tries(
     .await;
 
     for _ in 0..MAX_REBROADCASTS + 3 {
-        settle_spends(&sdk, &store).await.expect("judged");
+        settle_spends(&sdk, &store, None, &CancellationToken::new())
+            .await
+            .expect("judged");
     }
 
     let kept = records(&store).await;
@@ -682,11 +896,17 @@ async fn should_send_a_spend_once_for_the_blocks_it_missed_after_its_first_tries
     open_spend(&store).await;
     let spend = records(&store).await.remove(0);
     assert_eq!(
-        rebroadcasts_allowed(&spend, ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS - 1),
+        rebroadcasts_allowed(
+            Some(spend.anchor_height),
+            ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS - 1
+        ),
         MAX_REBROADCASTS,
         "nothing more before the first stretch of blocks has passed"
     );
-    let allowed = rebroadcasts_allowed(&spend, ANCHOR_HEIGHT + 50 * REBROADCAST_REFILL_BLOCKS);
+    let allowed = rebroadcasts_allowed(
+        Some(spend.anchor_height),
+        ANCHOR_HEIGHT + 50 * REBROADCAST_REFILL_BLOCKS,
+    );
     assert_eq!(allowed, MAX_REBROADCASTS + 50);
 
     let mut claims = 0;
@@ -715,7 +935,9 @@ async fn should_keep_a_spend_nothing_could_be_read_about() {
     scanned(&store, 1, 1, PROOF_HEIGHT).await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
 
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(records(&store).await.len(), 1);
 
     // The nonce reads unused, the anchors do not read.
@@ -727,7 +949,9 @@ async fn should_keep_a_spend_nothing_could_be_read_about() {
         },
     )
     .await;
-    settle_spends(&no_anchors, &store).await.unwrap();
+    settle_spends(&no_anchors, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(records(&store).await.len(), 1);
 }
 
@@ -746,7 +970,9 @@ async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that
     )
     .await;
 
-    settle_spends(&pruned, &store).await.unwrap();
+    settle_spends(&pruned, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].anchor_gone_height, Some(PROOF_HEIGHT));
@@ -761,14 +987,18 @@ async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that
         },
     )
     .await;
-    settle_spends(&behind, &store).await.unwrap();
+    settle_spends(&behind, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].rebroadcasts, 0);
 
     scanned(&store, 1, 1, PROOF_HEIGHT).await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert!(records(&store).await.is_empty());
 }
 
@@ -793,7 +1023,9 @@ async fn should_keep_a_spend_whose_anchor_is_missing_from_an_older_set() {
     )
     .await;
 
-    settle_spends(&older, &store).await.unwrap();
+    settle_spends(&older, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
@@ -891,13 +1123,17 @@ async fn should_settle_a_used_nonce_only_once_the_scan_holds_the_pool_at_that_he
     )
     .await;
 
-    settle_spends(&used, &store).await.unwrap();
+    settle_spends(&used, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].consumed_height, Some(PROOF_HEIGHT));
 
     scanned(&store, 1, 2, PROOF_HEIGHT).await;
-    settle_spends(&used, &store).await.unwrap();
+    settle_spends(&used, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(records(&store).await.len(), 1);
 
     scanned(&store, 2, 2, PROOF_HEIGHT).await;
@@ -909,7 +1145,9 @@ async fn should_settle_a_used_nonce_only_once_the_scan_holds_the_pool_at_that_he
         },
     )
     .await;
-    settle_spends(&behind, &store).await.unwrap();
+    settle_spends(&behind, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert!(records(&store).await.is_empty());
 }
 
@@ -998,6 +1236,7 @@ async fn should_refuse_a_transfer_the_notes_do_not_cover_before_anything_is_prov
     let error = token_shielded_transfer_from_identity(
         &sdk,
         &store,
+        None,
         &spender(),
         &keys,
         &signing_key,
@@ -1064,6 +1303,7 @@ async fn refused_unshield(
     let error = token_unshield_from_identity(
         sdk,
         store,
+        None,
         &spender(),
         &keys,
         &signing_key,
@@ -1184,8 +1424,10 @@ async fn should_not_count_a_sending_that_never_left_the_wallet() {
         rebroadcast(
             &Arc::new(sdk_without_addresses()),
             &store,
+            None,
             &spend,
             MAX_REBROADCASTS,
+            &CancellationToken::new(),
         )
         .await
         .expect("tried");
@@ -1193,9 +1435,16 @@ async fn should_not_count_a_sending_that_never_left_the_wallet() {
     assert_eq!(records(&store).await[0].rebroadcasts, 0);
 
     let (refusing, _port) = sdk_refusing_connections();
-    rebroadcast(&Arc::new(refusing), &store, &spend, MAX_REBROADCASTS)
-        .await
-        .unwrap();
+    rebroadcast(
+        &Arc::new(refusing),
+        &store,
+        None,
+        &spend,
+        MAX_REBROADCASTS,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(records(&store).await[0].rebroadcasts, 1);
 }
 
@@ -1341,6 +1590,7 @@ async fn refused_burn(
     let error = token_burn_from_pool_from_identity(
         sdk,
         store,
+        None,
         &spender(),
         &keys,
         &signing_key,
@@ -1472,4 +1722,32 @@ async fn should_leave_a_transfer_to_a_holder_the_burning_rule_does_not_authorize
         ),
         "got {error:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_node_s_reason_and_the_notes_of_a_refused_spend() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let spend = built(ANCHOR_HEIGHT);
+    let refusal = ConsensusError::from(StateError::IdentityInsufficientBalanceError(
+        IdentityInsufficientBalanceError::new(Identifier::from(IDENTITY), 150_000_000, 199_000_000),
+    ));
+
+    let error = dispatch_recorded_spend(
+        &Arc::new(sdk_refusing(&spend.state_transition, &refusal)),
+        &store,
+        None,
+        &spender(),
+        reservation,
+        &spend,
+        &transfer_kind(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.consensus_error(), Some(&refusal));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(records(&store).await.len(), 1);
+    assert_eq!(held_notes(&store).await, 1);
 }

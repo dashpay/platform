@@ -245,7 +245,7 @@ fn record_with_txid(seed: u8) -> TransactionRecord {
 }
 
 /// Test persister that answers `get_core_tx_record` from a configurable in-memory map. `store`
-/// records each changeset in `stored`; `flush` is a no-op and `load` returns the default state.
+/// records each changeset in `stored`; `load` returns the default state.
 pub(super) struct FakeRecordStore {
     records: Mutex<HashMap<Txid, TransactionRecord>>,
     pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
@@ -270,7 +270,7 @@ impl PlatformWalletPersistence for FakeRecordStore {
         self.stored.lock().unwrap().push(changeset);
         Ok(())
     }
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 
     fn get_core_tx_record(
         &self,
@@ -285,7 +285,7 @@ impl PlatformWalletPersistence for FakeRecordStore {
 struct ErroringStore;
 
 impl PlatformWalletPersistence for ErroringStore {
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 
     fn get_core_tx_record(
         &self,
@@ -299,7 +299,7 @@ impl PlatformWalletPersistence for ErroringStore {
 struct TransientErroringStore;
 
 impl PlatformWalletPersistence for TransientErroringStore {
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 
     fn get_core_tx_record(
         &self,

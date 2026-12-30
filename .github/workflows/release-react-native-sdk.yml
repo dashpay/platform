@@ -91,6 +91,7 @@ jobs:
       npm_tag: ${{ steps.npm-tag.outputs.npm_tag }}
       tarball: ${{ steps.pack.outputs.tarball }}
       tarball_sha256: ${{ steps.pack.outputs.sha256 }}
+      publish_path: ${{ steps.pack.outputs.publish_path }}
 
     steps:
       # Same guard as release-kotlin-sdk.yml and release-swift-sdk.yml:
@@ -245,6 +246,11 @@ jobs:
       # which fills ios/vendor/ from the public GitHub release (no token).
       # npm mixes the scripts' output into its stdout, so the tarball is found
       # by name, not by parsing `npm pack --json`.
+      #
+      # publish_path is the one spelling of the tarball that both the dry run
+      # below and the publish job hand to `npm publish`, each from the folder
+      # that holds release-artifacts/. It must start with ./ because npm reads
+      # a plain <folder>/<file> as a GitHub owner/repository.
       - name: Pack the package
         id: pack
         working-directory: packages/react-native-sdk
@@ -252,7 +258,7 @@ jobs:
           VERSION: ${{ steps.release-ref.outputs.version }}
         run: |
           set -euo pipefail
-          PACK_DIR="$RUNNER_TEMP/react-native-sdk-pack"
+          PACK_DIR="$RUNNER_TEMP/release-artifacts"
           rm -rf "$PACK_DIR"
           mkdir -p "$PACK_DIR"
           npm pack --pack-destination "$PACK_DIR"
@@ -265,6 +271,7 @@ jobs:
           {
             echo "tarball=${TARBALL}"
             echo "path=${PACK_DIR}/${TARBALL}"
+            echo "publish_path=./release-artifacts/${TARBALL}"
             echo "sha256=$(sha256sum "$PACK_DIR/$TARBALL" | cut -d' ' -f1)"
           } >> "$GITHUB_OUTPUT"
 
@@ -366,10 +373,11 @@ jobs:
 
       # No npm credentials exist in this job, so npm notes that it is not
       # logged in; the dry run checks everything else the publish would.
-      # Run outside the checkout so no project .npmrc takes part.
+      # Run outside the checkout so no project .npmrc takes part, and with the
+      # path the publish job uses, so a path npm misreads fails here.
       - name: Dry-run the npm publish
         env:
-          TARBALL: ${{ steps.pack.outputs.path }}
+          TARBALL: ${{ steps.pack.outputs.publish_path }}
           NPM_TAG: ${{ steps.npm-tag.outputs.npm_tag }}
         run: |
           set -euo pipefail
@@ -507,20 +515,20 @@ jobs:
       - name: Validate the packed package
         id: validate
         env:
+          TARBALL: ${{ needs.pack.outputs.publish_path }}
           TARBALL_NAME: ${{ needs.pack.outputs.tarball }}
           EXPECTED_SHA256: ${{ needs.pack.outputs.tarball_sha256 }}
           VERSION: ${{ needs.pack.outputs.version }}
         run: |
           set -euo pipefail
           mapfile -t FILES < <(find release-artifacts -mindepth 1 -printf '%P\n')
-          TARBALL="release-artifacts/${TARBALL_NAME}"
           if [ "${#FILES[@]}" -ne 1 ] || [ "${FILES[0]}" != "$TARBALL_NAME" ] \
             || [ -L "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
             echo "::error::Expected exactly the regular file ${TARBALL_NAME} in the artifact, found: ${FILES[*]:-nothing}."
             exit 1
           fi
           echo "${EXPECTED_SHA256}  ${TARBALL}" | sha256sum -c -
-          NPM_CLI_PATH="$(command -v npm)" TARBALL="$TARBALL" node <<'NODE'
+          NPM_CLI_PATH="$(command -v npm)" node <<'NODE'
           const fs = require('node:fs');
           const path = require('node:path');
           // Match npm publish's own manifest parser, including archive path aliases.

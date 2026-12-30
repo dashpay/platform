@@ -765,9 +765,15 @@ impl Sdk {
     ) -> Result<(), Error> {
         let transition = decode_submission(raw, platform_version)?;
         let request = checked_raw_broadcast_request(raw, platform_version)?;
-        TransitionSubmission::submit_request(&transition, request, self, settings)
-            .await?
-            .1
+        TransitionSubmission::submit_request(
+            &transition,
+            request,
+            self,
+            settings,
+            Some(platform_version),
+        )
+        .await?
+        .1
     }
 
     /// Wait on a retained transaction ID using its construction version for
@@ -843,8 +849,16 @@ pub(super) async fn broadcast_and_wait_at(
     let transition = decode_submission(raw, platform_version)?;
     let request = checked_raw_broadcast_request(raw, platform_version)?;
     let dispatch = async {
-        let (submission, broadcast) =
-            TransitionSubmission::submit_request(&transition, request, sdk, settings).await?;
+        // Keep the send out of this future and every future that holds it: inline, an
+        // unoptimised WebAssembly build overflows its 1 MiB stack.
+        let (submission, broadcast) = Box::pin(TransitionSubmission::submit_request(
+            &transition,
+            request,
+            sdk,
+            settings,
+            Some(platform_version),
+        ))
+        .await?;
         check_broadcast_for_wait(broadcast)?;
         Ok(submission)
     };
@@ -954,7 +968,8 @@ impl TransitionSubmission<'_> {
     /// whether a refusal settles. It reads as unconfirmed: the wait's answer is decoded before
     /// any proof, so even a typed refusal is one node's word.
     ///
-    /// A refusal of a batch (documents and tokens) or of a data contract create or update is
+    /// A refusal of a batch (documents and tokens), a data contract create or update, an
+    /// identity update, a key limits update, a contract moderation or a contract fee claim is
     /// settled when a verified receipt shows these exact bytes included with the reported
     /// nonzero code: Platform refused it in that block, charged its fee and spent its nonce, so
     /// it can never execute, and the refusal is returned as Platform's verdict. The receipt is
@@ -966,7 +981,9 @@ impl TransitionSubmission<'_> {
     /// Only these kinds: their paid refusal moves nothing but the owner's balance and the
     /// identity or identity-contract nonce the SDK already moved past when it built them.
     /// Asset-lock and address-funded flows read a returned refusal as one that charged nothing,
-    /// so their refusals stay unconfirmed, whatever receipt proves them.
+    /// so their refusals stay unconfirmed, whatever receipt proves them. So do those of a
+    /// payment out of an identity's credits: a refused transfer is not charged, so no block
+    /// holds one, and the wallet settles a withdrawal or a shield by its own record of it.
     async fn settle_refusal(
         &self,
         sdk: &Sdk,
@@ -979,6 +996,10 @@ impl TransitionSubmission<'_> {
             StateTransition::Batch(_)
                 | StateTransition::DataContractCreate(_)
                 | StateTransition::DataContractUpdate(_)
+                | StateTransition::IdentityUpdate(_)
+                | StateTransition::IdentityKeyLimitsUpdate(_)
+                | StateTransition::ContractUserModeration(_)
+                | StateTransition::ContractFeeClaim(_)
         );
         if !settles_paid_refusals || !matches!(error, Error::StateTransitionBroadcastError(_)) {
             return error.into_unconfirmed();
@@ -1057,6 +1078,13 @@ impl<'a> TransitionSubmission<'a> {
         )
         .await?;
 
+        if let Err(error) = sdk
+            .ensure_sendable(transition, StateTransitionForm::Legacy, settings, None)
+            .await
+        {
+            handle_broadcast_error(Some(transition), sdk, &error).await;
+            return Err(error);
+        }
         let request = match checked_broadcast_request(transition, sdk.version()) {
             Ok(request) => request,
             Err(error) => {
@@ -1076,12 +1104,25 @@ impl<'a> TransitionSubmission<'a> {
         request: BroadcastStateTransitionRequest,
         sdk: &Sdk,
         settings: Option<PutSettings>,
+        built_at: Option<&PlatformVersion>,
     ) -> Result<(Self, Result<(), Error>), Error> {
         sdk.ensure_network_serves(
             transition_protocol_requirement(transition),
             settings.map(|settings| settings.request_settings),
         )
         .await?;
+        let form = if request.witness.is_empty() {
+            StateTransitionForm::Legacy
+        } else {
+            StateTransitionForm::Split
+        };
+        if let Err(error) = sdk
+            .ensure_sendable(transition, form, settings, built_at)
+            .await
+        {
+            handle_broadcast_error(Some(transition), sdk, &error).await;
+            return Err(error);
+        }
         let submission = Self::from_request(transition, request);
         let convert = if matches!(transition, StateTransition::Batch(_))
             || !submission.request().witness.is_empty()
@@ -2680,15 +2721,20 @@ mod transition_protocol_requirement_tests {
             .expect("a mock sdk")
             .with_protocol_gate_enforced();
 
-        let error =
-            match TransitionSubmission::submit_request(&transition, request.clone(), &sdk, None)
-                .await
-            {
-                Ok((_, broadcast)) => {
-                    panic!("expected a refusal before sending, got {broadcast:?}")
-                }
-                Err(error) => error,
-            };
+        let error = match TransitionSubmission::submit_request(
+            &transition,
+            request.clone(),
+            &sdk,
+            None,
+            None,
+        )
+        .await
+        {
+            Ok((_, broadcast)) => {
+                panic!("expected a refusal before sending, got {broadcast:?}")
+            }
+            Err(error) => error,
+        };
 
         assert!(
             matches!(
@@ -2793,9 +2839,8 @@ mod reported_refusal_tests {
         }
     }
 
-    /// Only a batch's or a data contract's refusal is looked up. Another transition's refusal (a
-    /// credit transfer here) stays unconfirmed without a request: its flows read a returned
-    /// refusal as one that charged nothing.
+    /// Only the kinds that settle a paid refusal are looked up. Another transition's refusal (a
+    /// credit transfer here) stays unconfirmed without a request.
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_keep_a_refusal_of_a_credit_transfer_unconfirmed() {

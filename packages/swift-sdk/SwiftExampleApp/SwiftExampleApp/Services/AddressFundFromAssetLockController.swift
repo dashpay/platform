@@ -40,6 +40,17 @@ final class AddressFundFromAssetLockController: ObservableObject {
         case recordedPayees(of: AssetLockBuiltOutPoint)
     }
 
+    /// What an attempt does with its lock. Both kinds hold the slot of the
+    /// lock's `Destination`, so finishing a payment and taking it back never
+    /// run at the same time.
+    enum Operation {
+        /// Credit `destination`, from a fresh lock or a resumed one.
+        case funding
+        /// Give the lock of a payment nobody can receive any more back to this
+        /// wallet.
+        case refund
+    }
+
     enum Phase: Equatable {
         /// Pre-submit. The controller exists but `submit` hasn't
         /// fired yet. Not surfaced by the progress view (the view
@@ -60,6 +71,9 @@ final class AddressFundFromAssetLockController: ObservableObject {
         /// lock). The row stays in the coordinator's map until the user
         /// dismisses it manually.
         case failed(PaymentFailure)
+        /// A refund failed. Apart from `failed`, so a refund never follows the
+        /// rules or the wording of a payment.
+        case refundFailed(RefundFailure)
 
         /// Whether the controller is currently holding its slot.
         /// Used by the Resumable Funding surface to hide orphan
@@ -74,26 +88,44 @@ final class AddressFundFromAssetLockController: ObservableObject {
             switch self {
             case .inFlight:
                 return true
-            case .idle, .completed, .failed:
+            case .idle, .completed, .failed, .refundFailed:
                 return false
+            }
+        }
+
+        /// Whether the attempt ended with the lock possibly used, by itself or
+        /// by an earlier attempt.
+        var mayHaveUsedLock: Bool {
+            switch self {
+            case .failed(let failure): return failure.releasableAfterReconciliation
+            case .refundFailed(.unknown), .refundFailed(.lockUsed): return true
+            case .refundFailed(.notSent), .idle, .inFlight, .completed: return false
             }
         }
 
         /// Whether an operation resuming `resuming` (`nil` for a fresh
         /// funding) may start from this phase: from `.idle`, and from
         /// `.failed` only as its class allows.
-        func permitsSubmit(resuming: AssetLockBuiltOutPoint?) -> Bool {
-            switch self {
-            case .idle: return true
-            case .failed(let failure): return failure.permitsRestart(resuming: resuming)
-            case .inFlight, .completed: return false
+        ///
+        /// A refund may follow any failure, one with an unknown outcome
+        /// included: Platform takes a lock once, so it returns the money at
+        /// most once, and pays nobody. A payment may not follow a refund that
+        /// may have gone through or that met a used lock.
+        func permitsSubmit(_ operation: Operation = .funding, resuming: AssetLockBuiltOutPoint?) -> Bool {
+            switch (self, operation) {
+            case (.idle, _): return true
+            case (.failed, .refund), (.refundFailed, .refund): return true
+            case (.failed(let failure), .funding): return failure.permitsRestart(resuming: resuming)
+            case (.refundFailed(.notSent), .funding): return true
+            case (.refundFailed(.unknown), .funding), (.refundFailed(.lockUsed), .funding): return false
+            case (.inFlight, _), (.completed, _): return false
             }
         }
     }
 
     /// Current phase. Updates flow:
     /// `.idle` → `.inFlight` (submit) →
-    /// `.completed(balance) | .failed(message)`.
+    /// `.completed(balance) | .failed(message) | .refundFailed(failure)`.
     @Published private(set) var phase: Phase = .idle
 
     /// Wallet this controller is bound to. Stored so the coordinator
@@ -107,6 +139,30 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// The lock the last `submit` resumed, `nil` for a fresh funding, whose
     /// lock is not known until it is built.
     private(set) var resumedLock: AssetLockBuiltOutPoint?
+
+    /// The lock a fresh funding built, reported before its row is stored.
+    private var builtLock: BuiltOutPointRecorder?
+
+    /// `PersistentAssetLock.outPointHex` of the lock this funding uses: the one
+    /// its failure holds, the one it resumed, or the one it built. `nil` while
+    /// a fresh funding has built none.
+    var knownLockOutPoint: String? {
+        if case .failed(let failure) = phase, let held = failure.heldLock { return held.outPointHex }
+        return resumedLock?.outPointHex ?? builtLock?.outPointHex
+    }
+
+    /// Whether an earlier attempt of this slot, a payment or a refund, left
+    /// the lock possibly used (`Phase.mayHaveUsedLock`). A later refund that
+    /// sent nothing does not settle that, so the payment stays blocked and the
+    /// entry stays listed.
+    private(set) var hasUnsettledAttempt = false
+
+    /// What the last `submit` does with the lock.
+    private(set) var operation: Operation = .funding
+
+    /// The call of the last refund, kept so that Try Again asks for the same
+    /// refund, with the payees the user confirmed for it.
+    private var refundBody: (() async throws -> UInt64?)?
 
     /// Timestamp of the most recent `submit` call. Used by the
     /// coordinator's TTL-based retention policy (`.completed` rows
@@ -162,8 +218,38 @@ final class AddressFundFromAssetLockController: ObservableObject {
         self.destination = destination
     }
 
-    /// Whether the funding is a payment to someone else, never to be shown as
-    /// a top-up of this wallet's own address.
+    /// Whether `submit` starts this operation now: as the phase allows, and a
+    /// payment never while an earlier attempt may have used the lock.
+    func permitsSubmit(_ operation: Operation, resuming: AssetLockBuiltOutPoint?) -> Bool {
+        guard operation == .refund || !hasUnsettledAttempt else { return false }
+        return phase.permitsSubmit(operation, resuming: resuming)
+    }
+
+    /// Whether the user may clear the entry: once it ended, and a failure only
+    /// when nothing of it can still have gone through, or when the lock was
+    /// reported as used, which the user was then told. Clearing it does not
+    /// touch the lock: one the wallet still tracks stays listed.
+    var isDismissible: Bool {
+        switch phase {
+        case .idle, .completed, .refundFailed(.lockUsed): return true
+        case .inFlight, .refundFailed(.unknown): return false
+        case .failed(let failure): return !failure.holdsSlot
+        case .refundFailed(.notSent): return !hasUnsettledAttempt
+        }
+    }
+
+    /// How the screens name the last attempt.
+    var attempt: AddressFundingAttempt {
+        switch (destination, operation) {
+        case (_, .refund): return .refund
+        case (.recordedPayees, .funding): return .paymentToSomeoneElse
+        case (.ownAddress, .funding): return .topUp
+        }
+    }
+
+    /// Whether the lock was built as a payment to someone else, never to be
+    /// shown as a top-up of this wallet's own address, whether it is being paid
+    /// or taken back.
     var paysSomeoneElse: Bool {
         if case .recordedPayees = destination { return true }
         return false
@@ -181,19 +267,26 @@ final class AddressFundFromAssetLockController: ObservableObject {
     ///     only of the lock a held failure names.
     ///
     /// `resuming` names the lock `body` resumes, `nil` for a fresh
-    /// funding. `preSubmitConsumedOutpoints` is stored with the attempt it
-    /// starts. `body` performs the actual FFI call. It runs detached on a
+    /// funding, whose `body` records the lock it builds in `builtLock`.
+    /// `builtLock` and `preSubmitConsumedOutpoints` are stored with the attempt
+    /// it starts. `body` performs the actual FFI call. It runs detached on a
     /// background priority and reports the new credit balance on
     /// success or rethrows on failure. The controller flips `phase`
-    /// to `.completed(balance)` / `.failed(failure)` accordingly.
+    /// to `.completed(balance)` / `.failed(failure)` accordingly, or to
+    /// `.refundFailed(failure)` for a refund.
     func submit(
+        _ operation: Operation = .funding,
         resuming: AssetLockBuiltOutPoint? = nil,
         preSubmitConsumedOutpoints: Set<String>? = nil,
+        builtLock: BuiltOutPointRecorder? = nil,
         body: @escaping () async throws -> UInt64?
     ) {
-        guard phase.permitsSubmit(resuming: resuming) else { return }
+        guard permitsSubmit(operation, resuming: resuming) else { return }
+        self.operation = operation
+        refundBody = operation == .refund ? body : nil
         resumedLock = resuming
         self.preSubmitConsumedOutpoints = preSubmitConsumedOutpoints
+        self.builtLock = builtLock
         phase = .inFlight
         lastSubmittedAt = Date()
         task = Task { [weak self] in
@@ -203,11 +296,21 @@ final class AddressFundFromAssetLockController: ObservableObject {
                     self?.phase = .completed(newBalance: newBalance)
                 }
             } catch {
-                let failure = PaymentFailure(error)
+                let failed: Phase = operation == .refund
+                    ? .refundFailed(RefundFailure(error))
+                    : .failed(PaymentFailure(error))
                 await MainActor.run {
-                    self?.phase = .failed(failure)
+                    if failed.mayHaveUsedLock { self?.hasUnsettledAttempt = true }
+                    self?.phase = failed
                 }
             }
         }
+    }
+
+    /// Ask for the refund that failed again. Returns whether it started.
+    func submitRefundAgain() -> Bool {
+        guard case .refundFailed = phase, let refundBody else { return false }
+        submit(.refund, resuming: resumedLock, body: refundBody)
+        return true
     }
 }

@@ -84,6 +84,68 @@ export const masternode = {
 
 const withdrawArgs = { amount: '500000000', signingKey: 'transfer' as const, destinationAddress: 'yDest', ownerKeyIndexHint: 3 };
 
+/** A tracked masternode before its first refresh: every field the list entry does not carry is `null`. */
+export const trackedMasternode = {
+  ...masternode,
+  hasRegistration: false,
+  registrationHeight: 0,
+  collateralTxid: null,
+  ownerKeyHash: null,
+  ownerAddress: null,
+  payoutAddress: null,
+  operatorInWallet: false,
+  platformOwnershipChecked: false,
+  source: 'tracked',
+  label: 'mine',
+};
+
+/** Not a key of any network: the calls only forward it. */
+export const KEY_TEXT = 'not-a-real-key';
+
+export const locateMatch = {
+  proTxHash: PRO_TX,
+  serviceAddress: '192.0.2.7:19999',
+  platformHTTPPort: 1443,
+  operatorPublicKey: '9a'.repeat(48),
+  votingKeyId: VOTING_KEY_ID,
+  platformNodeId: 'bc'.repeat(20),
+  isValid: true,
+  isEvonode: true,
+  matchedBy: 'key',
+  matchedKeys: ['owner', 'voting'],
+  inWalletId: null,
+  alreadyTracked: false,
+};
+
+/** A regular masternode reachable over Tor only, found by its proTxHash, of a loaded wallet. */
+export const locateMatchWithNulls = {
+  ...locateMatch,
+  serviceAddress: null,
+  platformHTTPPort: null,
+  platformNodeId: null,
+  isEvonode: false,
+  matchedBy: 'proTxHash',
+  matchedKeys: [],
+  inWalletId: W,
+  alreadyTracked: true,
+};
+
+export const locateResult = {
+  matches: [locateMatch, locateMatchWithNulls],
+  platformLookup: 'unavailable',
+  platformError: 'no available addresses',
+};
+
+export const trackedWithdrawArgs = {
+  proTxHash: PRO_TX,
+  amountCredits: '500000000',
+  role: 'ownerPayout' as const,
+  key: KEY_TEXT,
+  destinationAddress: 'yDest',
+};
+
+const capabilities = { canWithdraw: true, canVote: false, canUpdateService: false, identifiesPlatformNode: false };
+
 /** The calls of `sync.ts`, over the native module `DashSdkSync`. */
 export const cases: ForwardCase[] = [
   // Core SPV
@@ -169,4 +231,58 @@ export const cases: ForwardCase[] = [
   ),
   forward('masternodeWithdraw', [M, W, PRO_TX, withdrawArgs], 'masternodeWithdraw', [M, W, PRO_TX, withdrawArgs], '1000'),
   forward('masternodeProTxHashes', [M, VOTING_KEY_ID], 'masternodeProTxHashes', [M, VOTING_KEY_ID], [PRO_TX]),
+
+  // Tracked masternodes
+  forward('trackedMasternodesAreDurable', [M], 'trackedMasternodesAreDurable', [M], true),
+  forward('locateMasternode', [M, '192.0.2.7', false], 'locateMasternode', [M, '192.0.2.7', false], locateResult),
+  forward(
+    'locateMasternode',
+    [M, KEY_TEXT, true],
+    'locateMasternode',
+    [M, KEY_TEXT, true],
+    { matches: [], platformLookup: 'done', platformError: null },
+    'a key, with the Platform lookup, no match',
+  ),
+  forward('trackMasternode', [M, PRO_TX, 'mine'], 'trackMasternode', [M, PRO_TX, 'mine'], trackedMasternode),
+  forward(
+    'trackMasternode',
+    [M, PRO_TX],
+    'trackMasternode',
+    [M, PRO_TX, null],
+    { ...trackedMasternode, label: null },
+    'no label: null',
+  ),
+  forward('untrackMasternode', [M, PRO_TX], 'untrackMasternode', [M, PRO_TX], true),
+  forward('untrackMasternode', [M, PRO_TX], 'untrackMasternode', [M, PRO_TX], false, 'not tracked'),
+  forward('setTrackedMasternodeLabel', [M, PRO_TX, 'renamed'], 'setTrackedMasternodeLabel', [M, PRO_TX, 'renamed'], undefined),
+  forward(
+    'setTrackedMasternodeLabel',
+    [M, PRO_TX, null],
+    'setTrackedMasternodeLabel',
+    [M, PRO_TX, null],
+    undefined,
+    'null clears the label',
+  ),
+  forward('trackedMasternodes', [M], 'trackedMasternodes', [M], [trackedMasternode]),
+  forward('trackedMasternodes', [M], 'trackedMasternodes', [M], [], 'none tracked'),
+  forward('refreshTrackedMasternode', [M, PRO_TX], 'refreshTrackedMasternode', [M, PRO_TX], { ...masternode, source: 'tracked' }),
+  forward('verifyMasternodeKey', [M, PRO_TX, 'owner', KEY_TEXT], 'verifyMasternodeKey', [M, PRO_TX, 'owner', KEY_TEXT], 'unverifiable'),
+  forward('trackedMasternodeWithdraw', [M, trackedWithdrawArgs], 'trackedMasternodeWithdraw', [M, trackedWithdrawArgs], '1000'),
+  forward(
+    'trackedMasternodeWithdraw',
+    [M, { proTxHash: PRO_TX, amountCredits: '1', role: 'owner', key: KEY_TEXT }],
+    'trackedMasternodeWithdraw',
+    [M, { proTxHash: PRO_TX, amountCredits: '1', role: 'owner', key: KEY_TEXT }],
+    '0',
+    'the owner key: no destination',
+  ),
+  forward('masternodeCapabilities', [['owner', 'ownerPayout']], 'masternodeCapabilities', [['owner', 'ownerPayout']], capabilities),
+  forward(
+    'masternodeCapabilities',
+    [[]],
+    'masternodeCapabilities',
+    [[]],
+    { ...capabilities, canWithdraw: false },
+    'no role held',
+  ),
 ];

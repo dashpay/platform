@@ -9,6 +9,7 @@ use crate::version::drive_versions::{
     DriveInitializationMethodVersions, DriveMethodVersions,
     DrivePrefundedSpecializedMethodVersions, DriveVersion,
 };
+use crate::version::mocks::single_item::single_item;
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v6::SYSTEM_DATA_CONTRACT_VERSIONS_V6;
@@ -16,7 +17,7 @@ use crate::version::v16::PLATFORM_V16;
 
 pub const TEST_PROTOCOL_VERSION_6: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 6;
 
-/// Protocol version 16 with the token marketplace, which starts with protocol version 18
+/// Single-item protocol version 16 with the token marketplace, which starts with protocol version 18
 /// (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). No network runs this version: it exercises
 /// the marketplace where no protocol version selects it. Its number is above the marketplace's
 /// initial version, so genesis creates the escrow trees and registers the token market contract,
@@ -61,7 +62,7 @@ pub const TEST_PLATFORM_V6: PlatformVersion = PlatformVersion {
         ..PLATFORM_V16.drive
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V6,
-    ..PLATFORM_V16
+    ..single_item(PLATFORM_V16)
 };
 
 #[cfg(test)]
@@ -84,7 +85,7 @@ mod tests {
         assert_eq!(mock.drive.methods.token.calculate_total_tokens_balance, 2);
         assert_eq!(mock.system_data_contracts.token_market, 1);
 
-        let mut expected = v16.clone();
+        let mut expected = single_item(PLATFORM_V16);
         expected.protocol_version = mock.protocol_version;
         expected
             .drive

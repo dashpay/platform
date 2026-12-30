@@ -21,7 +21,8 @@ import SwiftDashSDK
 ///                                      also done when
 ///                                      `statusRaw == 3` (CL-locked).
 ///   5. Funding platform address      → activeLock `statusRaw ∈ {2, 3, 5}`
-///                                      AND controller still `.inFlight`
+///                                      AND controller still `.inFlight`;
+///                                      also a used lock (4, 7)
 ///
 /// Exactly one of steps 3/4 is `.skipped` on a successful resolution:
 /// step 4 is skipped when IS came back first (statusRaw == 2),
@@ -105,7 +106,7 @@ struct AddressFundFromAssetLockProgressSection: View {
                     }
                 }
             } header: {
-                Text(controller.paysSomeoneElse ? "Payment Progress" : "Top Up Progress")
+                Text(controller.attempt.progressHeader)
             } footer: {
                 Text(footerText(step: step))
                     .font(.caption2)
@@ -132,7 +133,7 @@ struct AddressFundFromAssetLockProgressSection: View {
             // `AddressFundFromAssetLockProgressView` carries that state.
             // Return 6 so every step row (1...5) is marked `.done`.
             return 6
-        case .failed:
+        case .failed, .refundFailed:
             return lockStep ?? 5
         case .inFlight:
             return lockStep ?? 1
@@ -153,6 +154,11 @@ struct AddressFundFromAssetLockProgressSection: View {
             // InstantSend-locked (2), ChainLock-locked (3) or
             // RecoveredFromChain (5): final on Core, only the funding
             // on Platform remains.
+            return 5
+        case 4, 7:
+            // Used on Platform, by a funding (4) or a refund (7): the call
+            // that did it is about to return, or one that found the lock used
+            // failed at this step.
             return 5
         default:
             // Built (0), or a status without a step of its own.
@@ -188,14 +194,14 @@ struct AddressFundFromAssetLockProgressSection: View {
         return lock.statusRaw != 2
     }
 
-    private var isFailed: Bool {
-        if case .failed = controller.phase { return true }
-        return false
-    }
+    private var isFailed: Bool { failureMessage != nil }
 
     private var failureMessage: String? {
-        if case .failed(let failure) = controller.phase { return failure.message }
-        return nil
+        switch controller.phase {
+        case .failed(let failure): return failure.message
+        case .refundFailed(let failure): return failure.message
+        case .idle, .inFlight, .completed: return nil
+        }
     }
 
     private func stepTitle(_ idx: Int) -> String {
@@ -204,7 +210,7 @@ struct AddressFundFromAssetLockProgressSection: View {
         case 2: return "Broadcasting"
         case 3: return "Waiting for InstantSend proof"
         case 4: return "Waiting for ChainLock proof"
-        case 5: return controller.paysSomeoneElse ? "Paying the recorded recipients" : "Funding platform address"
+        case 5: return controller.attempt.platformStepTitle
         default: return ""
         }
     }
@@ -304,6 +310,9 @@ struct AddressFundFromAssetLockProgressSection: View {
         if case .failed(let failure) = controller.phase {
             return failure.progressFooter(dismissText: "Tap Dismiss to clear this entry.")
         }
+        if case .refundFailed(let failure) = controller.phase {
+            return failure.progressFooter(isDismissible: controller.isDismissible)
+        }
         switch step {
         case 1: return "Building a Core asset-lock transaction from wallet funds."
         case 2: return "Sending the asset-lock transaction to peers."
@@ -323,6 +332,7 @@ struct AddressFundFromAssetLockProgressView: View {
     @ObservedObject var controller: AddressFundFromAssetLockController
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var walletManager: PlatformWalletManager
+    @EnvironmentObject var platformState: AppState
     @State private var confirmingRelease = false
     /// Runs when the funding completes while this view is on screen, or when
     /// the view appears for one that already completed.
@@ -338,7 +348,7 @@ struct AddressFundFromAssetLockProgressView: View {
             AddressFundFromAssetLockProgressSection(controller: controller)
             terminalSection
         }
-        .navigationTitle(controller.paysSomeoneElse ? "Payment to Someone Else" : "Top Up Platform Address")
+        .navigationTitle(controller.attempt.screenTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: controller.phase, initial: true) { _, newPhase in
             if case .completed = newPhase { onCompleted() }
@@ -351,13 +361,16 @@ struct AddressFundFromAssetLockProgressView: View {
         case .completed(let newBalance):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(
-                        controller.paysSomeoneElse ? "Payment completed" : "Address funded",
-                        systemImage: "checkmark.seal.fill"
-                    )
+                    Label(controller.attempt.completedTitle, systemImage: "checkmark.seal.fill")
                         .foregroundColor(.green)
                         .font(.headline)
-                    if !controller.paysSomeoneElse {
+                        .accessibilityIdentifier("fundPlatformAddress.completed")
+                    if let note = controller.attempt.completedNote {
+                        Text(note)
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                    }
+                    if controller.attempt == .topUp {
                         HStack {
                             Text("New balance")
                                 .foregroundColor(.secondary)
@@ -445,8 +458,52 @@ struct AddressFundFromAssetLockProgressView: View {
                     }
                 }
             }
-        default:
+        case .refundFailed(let failure):
+            refundFailedSection(failure)
+        case .idle, .inFlight:
             EmptyView()
+        }
+    }
+
+    private func refundFailedSection(_ failure: RefundFailure) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(failure.title, systemImage: "xmark.octagon.fill")
+                    .foregroundColor(.red)
+                    .font(.headline)
+                Text(failure.message)
+                    .font(.callout)
+                    .foregroundColor(.primary)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("fundPlatformAddress.refundFailure")
+                // A refund is a funding too: none starts beside a rebuild of
+                // the SDK.
+                let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk)
+                if let refusal {
+                    Text(refusal)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Button {
+                    walletManager.addressFundFromAssetLockCoordinator.retryRefund(controller)
+                } label: {
+                    Text("Try Again")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(refusal != nil)
+                .accessibilityIdentifier("fundPlatformAddress.retryRefund")
+                if controller.isDismissible {
+                    Button {
+                        walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)
+                        dismiss()
+                    } label: {
+                        Text("Dismiss")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
         }
     }
 

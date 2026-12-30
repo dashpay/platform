@@ -35,6 +35,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.CreateWallet
 import org.dashfoundation.example.navigation.WalletDetail
+import org.dashfoundation.example.ui.components.BackArrowUnlessTab
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 
@@ -56,7 +57,12 @@ fun WalletsScreen(navController: NavHostController) {
     val wallets by walletsFlow.collectEachAsStateWithLifecycle(initialValue = emptyList())
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Wallets") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Wallets") },
+                navigationIcon = { BackArrowUnlessTab(navController) },
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { navController.navigate(CreateWallet) },

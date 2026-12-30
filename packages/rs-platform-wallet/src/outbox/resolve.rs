@@ -3,9 +3,10 @@
 //!
 //! Only proved answers decide. A node's own word (pending, unknown, a commit
 //! no block backs) and every error of the hash lookup are passed over, and
-//! no node's answer to a rebroadcast changes a record: a node that refuses
+//! no node's answer to a rebroadcast decides an outcome: a node that refuses
 //! the bytes it already executed answers the same as one that refuses bytes
-//! that never ran.
+//! that never ran. A node that admits them is noted on the attempt, and the
+//! record's state stays as it was.
 
 use std::time::Duration;
 
@@ -23,10 +24,12 @@ use dpp::version::PlatformVersion;
 use super::crash_point::Stage;
 use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
 use super::policy::ResumePolicy;
-use super::record::{CannotLandReason, LandedBy, OperationId, OperationState, PendingOperation};
+use super::record::{
+    CannotLandReason, DispatchState, LandedBy, OperationId, OperationState, PendingOperation,
+};
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
-use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery};
+use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery, DispatchStopped};
 use crate::error::PlatformWalletError;
 use crate::wallet::PlatformWallet;
 
@@ -39,6 +42,14 @@ use crate::wallet::PlatformWallet;
 /// would let the same payment be made twice and stop the reads that could
 /// still prove it. The wait ends, because a network that does not serve the
 /// lookup by hash would otherwise hold the key forever.
+///
+/// It is measured from when the operation was recorded, not from the first
+/// look at it, so the first look at an old record may come after it. The wait
+/// therefore ends only on a look that could have attributed the operation.
+/// One that could not keeps the record open at any age: a lookup by hash
+/// that failed for a reason that may pass ([`HashLookups::MayYetAnswer`]), or
+/// a handler that read state from before the consuming block
+/// ([`Attribution::ReadBehind`]).
 pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The proved reads the resolver decides from. The production source is the
@@ -92,11 +103,21 @@ pub(crate) enum Resolution {
     Closed(OperationState),
     /// It has not executed and still may. The record stays dispatched.
     StillPossible,
+    /// One of its attempts failed and paid for it, and another may still
+    /// execute. The record stays open as
+    /// [`OperationState::AttemptFailedPaid`]: nothing of it is sent any more,
+    /// and a later resolution asks the same again.
+    AttemptFailedPaid {
+        /// The height of the block that holds the failed attempt.
+        height: u64,
+        /// The code of its error.
+        code: u32,
+    },
     /// Its inputs are consumed, so it can no longer execute, and nothing
-    /// shows yet whether it did. The record stays dispatched and keeps its
+    /// shows yet whether it did. The record stays open and keeps its
     /// intent key and gates, so a later resolution can still prove it; past
-    /// [`ATTRIBUTION_WINDOW`] it is closed as
-    /// [`OperationState::Unattributed`].
+    /// [`ATTRIBUTION_WINDOW`] a look that could have attributed it, and did
+    /// not, closes it as [`OperationState::Unattributed`].
     NotYetAttributed {
         /// The height by which its inputs were consumed.
         consumed_by_height: u64,
@@ -111,7 +132,9 @@ pub(crate) enum Resolution {
     },
 }
 
-/// Why an operation could not be resolved. Its record is unchanged.
+/// Why an operation could not be resolved. Its record has no outcome: it is
+/// as it was, or notes the paid failure of one attempt
+/// ([`OperationState::AttemptFailedPaid`]) found before a later read failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ResolveError {
     /// The store holds no such operation.
@@ -121,8 +144,8 @@ pub(crate) enum ResolveError {
     #[error("pending operation {0} belongs to another wallet")]
     OtherWallet(OperationId),
     /// Nothing of the operation was dispatched, so there is nothing to
-    /// resolve.
-    #[error("pending operation {0} was never dispatched")]
+    /// resolve; or, to a rebroadcast, its bytes are not sent any more.
+    #[error("pending operation {0} is not dispatched")]
     NotDispatched(OperationId),
     /// The stored bytes do not decode to a transition.
     #[error("the stored bytes of pending operation {0} do not decode")]
@@ -147,8 +170,49 @@ enum Finding {
     Outcome(OperationState),
     /// It may still execute.
     StillPossible,
+    /// One attempt failed and paid for it, and another may still execute.
+    AttemptFailedPaid(PaidFailure),
     /// Its inputs are consumed, and a later read may still show by what.
     NotYetAttributed { consumed_by_height: u64 },
+}
+
+/// The proved block result of an attempt that failed and paid for it.
+#[derive(Clone, Copy)]
+struct PaidFailure {
+    height: u64,
+    code: u32,
+}
+
+/// What the lookups by hash showed of an operation's attempts.
+enum Receipts {
+    /// One of them executed.
+    Executed {
+        /// The height of its block.
+        height: u64,
+    },
+    /// None of them is known to have executed.
+    NoneExecuted {
+        /// The paid failure an earlier look stored, or else the first one
+        /// found.
+        failed: Option<PaidFailure>,
+        /// The hashes of the attempts with no block result.
+        without_result: Vec<[u8; 32]>,
+        /// Whether a later look may find a block result these lookups could
+        /// not.
+        lookups: HashLookups,
+    },
+}
+
+/// Whether the lookups by hash of one look gave all the answer they can.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HashLookups {
+    /// Each one answered, or failed in a way that asking again does not
+    /// change ([`lookup_cannot_answer`]).
+    Final,
+    /// One of them failed for a reason that may pass (a node that timed out,
+    /// a network whose version could not be confirmed): a later look may show
+    /// an attempt in a block where this one could not.
+    MayYetAnswer,
 }
 
 impl Outbox {
@@ -177,21 +241,26 @@ impl Outbox {
         let context = HandlerContext { wallet };
         let outcome = match record.state {
             OperationState::Recorded => return Err(ResolveError::NotDispatched(id)),
-            OperationState::Dispatched => match self.find(source, context, &record, wait).await? {
-                Finding::StillPossible => return Ok(Resolution::StillPossible),
-                Finding::NotYetAttributed { consumed_by_height } => {
-                    return Ok(Resolution::NotYetAttributed { consumed_by_height })
+            OperationState::Dispatched | OperationState::AttemptFailedPaid { .. } => {
+                match self.find(source, context, &mut record, wait).await? {
+                    Finding::StillPossible => return Ok(Resolution::StillPossible),
+                    Finding::AttemptFailedPaid(PaidFailure { height, code }) => {
+                        return Ok(Resolution::AttemptFailedPaid { height, code })
+                    }
+                    Finding::NotYetAttributed { consumed_by_height } => {
+                        return Ok(Resolution::NotYetAttributed { consumed_by_height })
+                    }
+                    Finding::Outcome(outcome) => {
+                        self.store()
+                            .set_outcome(id, outcome)
+                            .map_err(ResolveError::Store)?;
+                        self.reached(Stage::OutcomeKnown);
+                        // The handler sees the record as a later resolve reads it.
+                        record.state = outcome;
+                        outcome
+                    }
                 }
-                Finding::Outcome(outcome) => {
-                    self.store()
-                        .set_outcome(id, outcome)
-                        .map_err(ResolveError::Store)?;
-                    self.reached(Stage::OutcomeKnown);
-                    // The handler sees the record as a later resolve reads it.
-                    record.state = outcome;
-                    outcome
-                }
-            },
+            }
             outcome @ (OperationState::Landed { .. }
             | OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
@@ -261,11 +330,16 @@ impl Outbox {
     }
 
     /// Send the stored bytes of a dispatched operation once more, if `due`
-    /// says so of the record as it stands.
+    /// says so of the record as it stands. One of which an attempt failed
+    /// and was paid for is not sent again, and a send that is under way when
+    /// that is found stops before its next dispatch.
     ///
     /// The network executes the same bytes at most once, so this is always
     /// safe. Whatever the node answers, the record's state stays as it was:
-    /// only [`Self::resolve`] decides an outcome.
+    /// only [`Self::resolve`] decides an outcome. A node that admits the
+    /// bytes is noted on the attempt ([`DispatchState::Admitted`]), which
+    /// decides nothing either: it tells whoever reads the record that the
+    /// operation is expected to execute.
     async fn rebroadcast(
         &self,
         sdk: &dash_sdk::Sdk,
@@ -304,18 +378,26 @@ impl Outbox {
                 })?;
             stored
         };
-        Ok(Some(
-            broadcast_stored_checked(
-                sdk,
-                &transition,
-                &raw,
-                None,
-                || Ok::<_, std::convert::Infallible>(()),
-                version,
-            )
+        let check = || self.check_no_attempt_failed(id);
+        let delivery = broadcast_stored_checked(sdk, &transition, &raw, None, check, version)
             .await
-            .unwrap_or_else(|stop| match stop.error {}),
-        ))
+            .map_err(|DispatchStopped { error, .. }| match error {
+                OutboxStoreError::NotAllowed { .. } => ResolveError::NotDispatched(id),
+                other @ (OutboxStoreError::NotFound(_)
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
+            })?;
+        match delivery {
+            // As the first send notes it: the attempt is no longer one that
+            // no node admitted. A record that was resolved, or given up on,
+            // while the bytes were sent refuses the note, which is no error
+            // of the send.
+            BroadcastDelivery::Admitted => self.note_delivery(id, DispatchState::Admitted),
+            // Nothing to add: the attempt was marked as possibly sent before
+            // the dispatch.
+            BroadcastDelivery::MaybeDelivered(_) | BroadcastDelivery::NeverDelivered(_) => {}
+        }
+        Ok(Some(delivery))
     }
 
     fn load(
@@ -334,24 +416,26 @@ impl Outbox {
         Ok(record)
     }
 
-    /// What the proved reads say of a dispatched operation.
+    /// What the proved reads say of an operation that was dispatched.
+    ///
+    /// An attempt that executed decides the operation, whatever became of
+    /// the others: a paid failure can take only part of what the attempts
+    /// share (an asset lock after a failed identity create), so another
+    /// attempt can have executed after it. For the same reason a paid
+    /// failure is the operation's outcome only when no other attempt can
+    /// execute: there is none, every one that was sent failed so, or the
+    /// failure used up what they all spend. Until then the operation is
+    /// judged by the other reads.
     async fn find(
         &self,
         source: &impl OutcomeSource,
         context: HandlerContext<'_>,
-        record: &PendingOperation,
+        record: &mut PendingOperation,
         wait: Option<WaitProof<'_>>,
     ) -> Result<Finding, ResolveError> {
-        let attribute = |evidence| async move {
-            record
-                .kind
-                .attribute(context, record, evidence)
-                .await
-                .map_err(|error| ResolveError::Handler(Box::new(error)))
-        };
-
         if let Some(WaitProof { result, metadata }) = wait {
-            match attribute(Evidence::WaitProof { result, metadata }).await? {
+            match Self::attribute(context, record, Evidence::WaitProof { result, metadata }).await?
+            {
                 Attribution::Landed { height } => {
                     return Ok(Finding::Outcome(OperationState::Landed {
                         height,
@@ -362,27 +446,91 @@ impl Outbox {
                 // the reads below decide.
                 Attribution::NotLanded
                 | Attribution::Unknown
-                | Attribution::InputConsumed { .. } => {}
+                | Attribution::InputConsumed { .. }
+                | Attribution::ReadBehind => {}
             }
         }
 
-        // Every attempt is asked about: any of them may be the one in a
-        // block. One that executed decides the operation, whatever became
-        // of the others: a paid failure takes only part of what the attempts
-        // share (an asset lock after a failed identity create), so another
-        // attempt can still have executed after it. With none executed, a
-        // paid failure closes the operation: its attempts differ in their
-        // proof or their fee and not in what they ask for, so another would
-        // fail the same way and pay again, and closing stops the wallet
-        // from sending it. That holds whatever the lookups of the other
-        // attempts answered: an operation kept open for one that gave no
-        // answer would have that attempt sent again, to pay again.
-        let mut failed_paid = None;
-        for attempt in &record.attempts {
+        let (failed, without_result, lookups) = match self.receipts(source, record).await? {
+            Receipts::Executed { height } => {
+                return Ok(Finding::Outcome(OperationState::Landed {
+                    height,
+                    by: LandedBy::Hash,
+                }))
+            }
+            Receipts::NoneExecuted {
+                failed,
+                without_result,
+                lookups,
+            } => (failed, without_result, lookups),
+        };
+        let Some(failure @ PaidFailure { height, code }) = failed else {
+            return Self::judge(source, context, record, lookups).await;
+        };
+        let failed_paid = OperationState::FailedPaid { height, code };
+        // An attempt that was handed to no node (the process stopped before
+        // its first dispatch) is in no block, and the stored failure keeps it
+        // from being sent.
+        let another_may_execute = record.outlives_paid_failure()
+            && record.attempts.iter().any(|attempt| {
+                attempt.dispatch != DispatchState::NotYet && without_result.contains(&attempt.hash)
+            });
+        if !another_may_execute {
+            return Ok(Finding::Outcome(failed_paid));
+        }
+        Ok(match Self::judge(source, context, record, lookups).await? {
+            // No attempt executed and none can: what is known of the
+            // operation is the failure it paid for.
+            Finding::Outcome(OperationState::CannotLand { .. }) => Finding::Outcome(failed_paid),
+            Finding::StillPossible => Finding::AttemptFailedPaid(failure),
+            found @ (Finding::Outcome(_)
+            | Finding::AttemptFailedPaid(_)
+            | Finding::NotYetAttributed { .. }) => found,
+        })
+    }
+
+    /// Ask the kind of `record` whether `evidence` shows its own outcome.
+    async fn attribute(
+        context: HandlerContext<'_>,
+        record: &PendingOperation,
+        evidence: Evidence<'_>,
+    ) -> Result<Attribution, ResolveError> {
+        record
+            .kind
+            .attribute(context, record, evidence)
+            .await
+            .map_err(|error| ResolveError::Handler(Box::new(error)))
+    }
+
+    /// Look up the block result of every attempt of `record`, by its hash: any
+    /// of them may be the one in a block. The first one found to have executed
+    /// ends the search, and the first paid failure is stored as it is found.
+    async fn receipts(
+        &self,
+        source: &impl OutcomeSource,
+        record: &mut PendingOperation,
+    ) -> Result<Receipts, ResolveError> {
+        // The failure an earlier look stored is the one reported, and it
+        // stands though its lookup gives no answer now.
+        let mut failed = match record.state {
+            OperationState::AttemptFailedPaid { height, code } => {
+                Some(PaidFailure { height, code })
+            }
+            OperationState::Recorded
+            | OperationState::Dispatched
+            | OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => None,
+        };
+        let mut without_result = Vec::new();
+        let mut lookups = HashLookups::Final;
+        for attempt in record.attempts.clone() {
             // A block may contain split transactions, including ones whose
             // witnesses have been pruned. Match the transaction leaf directly.
             let raw = RawStateTransition {
-                transaction: attempt.bytes.clone(),
+                transaction: attempt.bytes,
                 witness: None,
             };
             if raw.id() != attempt.hash {
@@ -390,21 +538,29 @@ impl Outbox {
             }
             match source.receipt(&raw).await {
                 Ok(Some(receipt)) if receipt.proved_included_paid() => {
-                    failed_paid.get_or_insert(OperationState::FailedPaid {
-                        height: receipt.block_height,
-                        code: receipt.code,
-                    });
+                    if failed.is_none() {
+                        let failure = PaidFailure {
+                            height: receipt.block_height,
+                            code: receipt.code,
+                        };
+                        self.note_paid_failure(record, failure)?;
+                        failed = Some(failure);
+                    }
                 }
                 Ok(Some(receipt)) => {
-                    return Ok(Finding::Outcome(OperationState::Landed {
+                    return Ok(Receipts::Executed {
                         height: receipt.block_height,
-                        by: LandedBy::Hash,
-                    }))
+                    })
                 }
-                Ok(None) => {}
+                Ok(None) => without_result.push(attempt.hash),
                 // A network that does not serve the lookup yet, or a node
-                // that did not answer: the inputs still decide.
+                // that did not answer: the inputs still decide. Only the
+                // first is all the answer there is.
                 Err(error) => {
+                    without_result.push(attempt.hash);
+                    if !lookup_cannot_answer(&error) {
+                        lookups = HashLookups::MayYetAnswer;
+                    }
                     tracing::debug!(
                         operation = %record.id,
                         %error,
@@ -413,10 +569,53 @@ impl Outbox {
                 }
             }
         }
-        if let Some(outcome) = failed_paid {
-            return Ok(Finding::Outcome(outcome));
-        }
+        Ok(Receipts::NoneExecuted {
+            failed,
+            without_result,
+            lookups,
+        })
+    }
 
+    /// Store that an attempt of `record` failed and paid for it, when another
+    /// may still execute after it.
+    ///
+    /// Before anything else is read: neither a read that fails nor a process
+    /// that stops may leave the other attempt to be sent again, and to pay
+    /// again.
+    fn note_paid_failure(
+        &self,
+        record: &mut PendingOperation,
+        PaidFailure { height, code }: PaidFailure,
+    ) -> Result<(), ResolveError> {
+        if !record.outlives_paid_failure() {
+            return Ok(());
+        }
+        let id = record.id;
+        let noted = OperationState::AttemptFailedPaid { height, code };
+        self.store()
+            .set_outcome(id, noted)
+            .map_err(ResolveError::Store)?;
+        record.state = noted;
+        // A rebroadcast may have marked an attempt as sent since the record
+        // was read. From here none can.
+        record.attempts = self
+            .store()
+            .get(id)
+            .map_err(ResolveError::Store)?
+            .ok_or(ResolveError::NotFound(id))?
+            .attempts;
+        Ok(())
+    }
+
+    /// What the inputs of the operation, and its handler, show of it when no
+    /// attempt is known to have executed. `lookups` says whether the lookups
+    /// by hash that found none could have.
+    async fn judge(
+        source: &impl OutcomeSource,
+        context: HandlerContext<'_>,
+        record: &PendingOperation,
+        lookups: HashLookups,
+    ) -> Result<Finding, ResolveError> {
         let (_, transition, _) = latest_transition(record)?;
         let outcome = match source.outcome(&transition).await {
             Ok(TransitionOutcome::CannotExecute(reason)) => OperationState::CannotLand {
@@ -427,7 +626,13 @@ impl Outbox {
             },
             Ok(TransitionOutcome::StillPossible { .. }) => return Ok(Finding::StillPossible),
             Ok(TransitionOutcome::ExecutedOrSuperseded { consumed_by_height }) => {
-                match attribute(Evidence::GatesConsumed { consumed_by_height }).await? {
+                match Self::attribute(
+                    context,
+                    record,
+                    Evidence::GatesConsumed { consumed_by_height },
+                )
+                .await?
+                {
                     Attribution::Landed { height } => OperationState::Landed {
                         height,
                         by: LandedBy::Handler,
@@ -437,14 +642,19 @@ impl Outbox {
                     },
                     // The engine's own read already gave the height.
                     Attribution::Unknown | Attribution::InputConsumed { .. } => {
-                        return Ok(consumed_unattributed(record, consumed_by_height))
+                        return Ok(consumed_unattributed(record, consumed_by_height, lookups))
+                    }
+                    // The handler looked at state from before the block that
+                    // consumed the inputs: not a look the wait may end on.
+                    Attribution::ReadBehind => {
+                        return Ok(Finding::NotYetAttributed { consumed_by_height })
                     }
                 }
             }
             // No generic read judges this transition (an asset lock funds
             // it, say): only its handler can.
             Err(dash_sdk::Error::InvalidRequest(_)) => {
-                match attribute(Evidence::NoGenericAnswer).await? {
+                match Self::attribute(context, record, Evidence::NoGenericAnswer).await? {
                     Attribution::Landed { height } => OperationState::Landed {
                         height,
                         by: LandedBy::Handler,
@@ -452,12 +662,16 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
-                    Attribution::Unknown => return Ok(Finding::StillPossible),
+                    // Nothing shows the input consumed, and a read that was
+                    // behind shows as little as one that could not tell.
+                    Attribution::Unknown | Attribution::ReadBehind => {
+                        return Ok(Finding::StillPossible)
+                    }
                     // The handler read the input itself and found it
                     // consumed: as when the engine's own read finds it so
                     // and the handler cannot tell by what.
                     Attribution::InputConsumed { by_height } => {
-                        return Ok(consumed_unattributed(record, by_height))
+                        return Ok(consumed_unattributed(record, by_height, lookups))
                     }
                 }
             }
@@ -470,11 +684,46 @@ impl Outbox {
 /// What is found of an operation whose inputs are consumed with nothing to
 /// show by what: asked about again while [`ATTRIBUTION_WINDOW`] lasts, then
 /// closed as [`OperationState::Unattributed`].
-fn consumed_unattributed(record: &PendingOperation, consumed_by_height: u64) -> Finding {
-    if now().saturating_sub(record.created_at) < ATTRIBUTION_WINDOW.as_secs() {
-        Finding::NotYetAttributed { consumed_by_height }
-    } else {
-        Finding::Outcome(OperationState::Unattributed { consumed_by_height })
+///
+/// It is closed only by a look whose lookups by hash gave all the answer
+/// they can. The record may be older than the window the first time it is
+/// looked at (a process that stopped after sending and starts a day later),
+/// and a lookup that timed out then says nothing of whether an attempt is in
+/// a block: closing on it would free the intent key of an operation that may
+/// have executed, and the same request could pay again.
+fn consumed_unattributed(
+    record: &PendingOperation,
+    consumed_by_height: u64,
+    lookups: HashLookups,
+) -> Finding {
+    let wait_is_over = now().saturating_sub(record.created_at) >= ATTRIBUTION_WINDOW.as_secs();
+    match lookups {
+        HashLookups::Final if wait_is_over => {
+            Finding::Outcome(OperationState::Unattributed { consumed_by_height })
+        }
+        HashLookups::Final | HashLookups::MayYetAnswer => {
+            Finding::NotYetAttributed { consumed_by_height }
+        }
+    }
+}
+
+/// Whether a lookup by hash failed in a way that asking again does not
+/// change, so that the failure is all the answer the lookup gives.
+///
+/// The network does not serve the lookup: the SDK refused it from the
+/// network's verified protocol version, not because that version could not
+/// be learned. Or this SDK does not verify proofs, and is refused every
+/// proved read. Every other failure may pass (a node that timed out or
+/// answered what does not verify, no node reachable), and so does an error
+/// the SDK gains later: taking one for final is what lets a record close with
+/// its outcome unread.
+fn lookup_cannot_answer(error: &dash_sdk::Error) -> bool {
+    match error {
+        dash_sdk::Error::ProtocolVersionNotActive { .. } => {
+            !error.is_transient_protocol_version_refusal()
+        }
+        dash_sdk::Error::Config(_) => true,
+        _ => false,
     }
 }
 

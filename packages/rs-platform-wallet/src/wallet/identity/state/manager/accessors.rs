@@ -5,8 +5,9 @@ use crate::wallet::identity::state::managed_identity::ManagedIdentity;
 use crate::wallet::identity::BookIncarnation;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::Identity;
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::Identifier;
+use std::collections::BTreeMap;
 
 impl IdentityManager {
     /// Look up an identity only when it is signing-capable and belongs to
@@ -29,6 +30,36 @@ impl IdentityManager {
         self.wallet_identities
             .get(wallet_id)?
             .get(&registration_index)
+    }
+
+    /// Whether the registration lock that paid for `identity_id` has nothing left to do for it:
+    /// `wallet_id` holds the identity with its keys, and the last attempt to store it whole did not
+    /// fail. Until then the lock stays unconsumed, so that a resume can take the identity in or
+    /// store it.
+    ///
+    /// The keys tell after a restart, which forgets a failed attempt: a later store of the
+    /// identity's row alone, such as a balance refresh, leaves it on disk without any key, and
+    /// every identity on Platform has some.
+    pub(crate) fn is_done_with_its_lock(
+        &self,
+        wallet_id: &WalletId,
+        identity_id: &Identifier,
+    ) -> bool {
+        self.wallet_identity(wallet_id, identity_id)
+            .is_some_and(|held| {
+                !held.is_unstored_for_its_lock() && !held.identity.public_keys().is_empty()
+            })
+    }
+
+    /// A claim belongs to this wallet only when both the registration slot
+    /// and the managed identity identify the wallet. Observed contacts do not count.
+    pub(crate) fn holds_invitation_identity(
+        &self,
+        wallet_id: &WalletId,
+        identity_id: &Identifier,
+    ) -> bool {
+        self.wallet_identity(wallet_id, identity_id)
+            .is_some_and(|managed| managed.wallet_id == Some(*wallet_id))
     }
 
     /// Whether `wallet_id` still holds `identity_id` with the key exchange book `book`, the one a
@@ -97,6 +128,25 @@ impl IdentityManager {
                 .get(&registration_index),
             IdentityLocation::OutOfWallet => self.out_of_wallet_identities.get(identity_id),
         }
+    }
+
+    /// The keys to store with `fetched`: its own, and the ones it lacks of a newer revision held
+    /// here.
+    ///
+    /// A node behind an update the wallet already holds answers without that update's keys. The
+    /// wallet may hold them in memory only (an identity it observed is stored without its keys, and
+    /// a store may have failed), and the row stored with them carries the newer revision.
+    pub(crate) fn keys_to_store_with(
+        &self,
+        fetched: &Identity,
+    ) -> BTreeMap<KeyID, IdentityPublicKey> {
+        let mut keys = self
+            .identity(&fetched.id())
+            .filter(|held| held.identity.revision() > fetched.revision())
+            .map(|held| held.identity.public_keys().clone())
+            .unwrap_or_default();
+        keys.extend(fetched.public_keys().clone());
+        keys
     }
 
     /// Mutable counterpart to [`Self::identity`]. Same O(log n) shape.

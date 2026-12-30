@@ -268,6 +268,11 @@ mod tests {
             AddressPublicKey::hardened_tree_key_type(KeyType::ML_DSA_65_HASH256),
             None
         );
+        // An address is a hash itself, so it takes the composite key and not its hash.
+        assert_eq!(
+            AddressPublicKey::hardened_tree_key_type(KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+            None
+        );
     }
 
     #[test]

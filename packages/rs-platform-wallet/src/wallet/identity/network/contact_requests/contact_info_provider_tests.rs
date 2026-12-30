@@ -2,6 +2,7 @@ use super::*;
 use crate::wallet::identity::{
     crypto::contact_info::derive_contact_info_keys, network::identity_auth_derivation_path_for_type,
 };
+use key_wallet::Seed;
 use key_wallet::{bip32::KeyDerivationType, mnemonic::Mnemonic, Network};
 
 const PHRASE: &str =
@@ -32,8 +33,8 @@ async fn contact_info_seal_open_matches_resident_derivation_at_real_auth_path() 
         .await
         .unwrap();
 
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        *seed,
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(*seed),
         network,
         key_wallet::wallet::initialization::WalletAccountCreationOptions::None,
     )
@@ -83,8 +84,8 @@ async fn ecdh_shared_secret_returns_zeroizing_matching_resident_derivation() {
     let shared: zeroize::Zeroizing<[u8; 32]> =
         provider.ecdh_shared_secret(&path, &peer).await.unwrap();
 
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        *seed,
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(*seed),
         network,
         key_wallet::wallet::initialization::WalletAccountCreationOptions::None,
     )

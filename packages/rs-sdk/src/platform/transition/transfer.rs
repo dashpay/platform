@@ -1,10 +1,11 @@
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::identifier::Identifier;
 use dpp::identity::accessors::IdentityGettersV0;
+use std::future::ready;
 
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity};
@@ -133,6 +134,30 @@ impl TransferToIdentityWithWaitResult for Identity {
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<(u64, u64)>, Error> {
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
+        let placeholder = PlaceholderSigner(&signer);
+        sdk.ensure_valid_before_signing(
+            settings,
+            |version| {
+                ready(
+                    IdentityCreditTransferTransition::prepare_transfer(
+                        self,
+                        to_identity_id,
+                        amount,
+                        user_fee_increase.unwrap_or_default(),
+                        &placeholder,
+                        signing_transfer_key_to_use,
+                        PLACEHOLDER_NONCE,
+                        version,
+                    )
+                    .map(|(transition, _)| transition)
+                    .map_err(Error::from),
+                )
+            },
+            sdk.version(),
+        )
+        .await?;
+
+        // Confirmation can advance the SDK to a version that supports split form.
         let version = sdk.version();
         let waited: TypedWaitResult<(PartialIdentity, PartialIdentity)> =
             if witness_limit(None, version) > 0 {
@@ -149,6 +174,8 @@ impl TransferToIdentityWithWaitResult for Identity {
                             nonce,
                             version,
                         )?;
+                        sdk.ensure_valid_state_transition(&unsigned, settings)
+                            .await?;
                         IdentityTransitionIntent::sign(unsigned, key, signer, None, version).await
                     })
                     .await?;
@@ -169,23 +196,25 @@ impl TransferToIdentityWithWaitResult for Identity {
                         self.id(),
                         settings,
                         |new_identity_nonce| async move {
-                            let state_transition =
-                                IdentityCreditTransferTransition::try_from_identity(
-                                    self,
-                                    to_identity_id,
-                                    amount,
-                                    user_fee_increase.unwrap_or_default(),
-                                    signer,
-                                    signing_transfer_key_to_use,
-                                    new_identity_nonce,
-                                    sdk.version(),
-                                    None,
+                            let state_transition = async move {
+                                Ok::<_, Error>(
+                                    IdentityCreditTransferTransition::try_from_identity(
+                                        self,
+                                        to_identity_id,
+                                        amount,
+                                        user_fee_increase.unwrap_or_default(),
+                                        signer,
+                                        signing_transfer_key_to_use,
+                                        new_identity_nonce,
+                                        sdk.version(),
+                                        None,
+                                    )
+                                    .await?,
                                 )
+                            }
+                            .await?;
+                            sdk.ensure_valid_state_transition(&state_transition, settings)
                                 .await?;
-                            ensure_valid_state_transition_structure(
-                                &state_transition,
-                                sdk.version(),
-                            )?;
                             Ok(state_transition)
                         },
                     )

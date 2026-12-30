@@ -1,5 +1,6 @@
 use super::super::list::test_support::{evonode, ip, masternode};
 use super::*;
+use crate::spv::MasternodeListNotCurrentError;
 use crate::PlatformWalletError;
 use dashcore::hashes::sha256;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
@@ -703,7 +704,9 @@ fn full_reference(byte: u8) -> MasternodeKeyReference {
 #[test]
 fn should_leave_list_backed_roles_unverifiable_while_the_list_is_refused() {
     let reference = MasternodeKeyReference::resolve(
-        Err(PlatformWalletError::MasternodeListUnavailable),
+        Err(PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::Syncing,
+        )),
         Some(full_reference(7)),
     )
     .unwrap()
@@ -728,8 +731,15 @@ fn should_leave_list_backed_roles_unverifiable_while_the_list_is_refused() {
 #[test]
 fn should_report_the_list_as_unavailable_for_a_masternode_nobody_else_knows() {
     assert_matches!(
-        MasternodeKeyReference::resolve(Err(PlatformWalletError::MasternodeListUnavailable), None),
-        Err(PlatformWalletError::MasternodeListUnavailable)
+        MasternodeKeyReference::resolve(
+            Err(PlatformWalletError::MasternodeListUnavailable(
+                MasternodeListNotCurrentError::Syncing
+            )),
+            None
+        ),
+        Err(PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::Syncing
+        ))
     );
 }
 

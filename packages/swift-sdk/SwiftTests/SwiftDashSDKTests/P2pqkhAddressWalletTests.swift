@@ -286,8 +286,10 @@ final class P2pqkhAddressWalletTests: XCTestCase {
         _ wallet: Wallet, from input: PlatformAddressDestination, signer: KeychainSigner,
         storage: CountingWalletStorage
     ) -> [() async throws -> [Wallet.UpdatedBalance]] {
-        let inputs = [Credit(destination: input, credits: 600_000)]
-        let outputs = [Credit(destination: p2pqkh, credits: 600_000)]
+        // At least the smallest withdrawal: a smaller one is refused before
+        // anything asks the mock.
+        let inputs = [Credit(destination: input, credits: 1_500_000)]
+        let outputs = [Credit(destination: p2pqkh, credits: 1_500_000)]
         let core = coreAddress
         return [
             {

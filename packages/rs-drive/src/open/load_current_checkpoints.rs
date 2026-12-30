@@ -128,3 +128,38 @@ pub fn load_current_checkpoints<P: AsRef<Path>>(
 
     Ok(ArcSwap::from_pointee(checkpoints))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drive::Drive;
+    use tempfile::TempDir;
+
+    #[test]
+    fn should_skip_checkpoint_directories_without_a_database() {
+        let db_path = TempDir::new().expect("temporary directory");
+        let checkpoints_path = db_path.path().join("checkpoints");
+        std::fs::create_dir(&checkpoints_path).expect("checkpoints directory");
+        let (live, _) = Drive::open(db_path.path().join("live"), None).expect("live database");
+        live.grove
+            .create_checkpoint(checkpoints_path.join("5"))
+            .expect("checkpoint");
+
+        let empty = checkpoints_path.join("7");
+        std::fs::create_dir(&empty).expect("empty directory");
+        let half_deleted = checkpoints_path.join("8");
+        std::fs::create_dir(&half_deleted).expect("half-deleted directory");
+        std::fs::write(half_deleted.join("platform_state.bin"), b"state").expect("state file");
+
+        let checkpoints =
+            load_current_checkpoints(db_path.path(), &live.config).expect("load checkpoints");
+
+        assert_eq!(
+            checkpoints.load().keys().copied().collect::<Vec<_>>(),
+            vec![5]
+        );
+        let entries = |path: &Path| std::fs::read_dir(path).expect("read directory").count();
+        assert_eq!(entries(&empty), 0);
+        assert_eq!(entries(&half_deleted), 1);
+    }
+}

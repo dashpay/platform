@@ -389,6 +389,19 @@ impl Drive {
         open_grove(path.as_ref(), config, Role::Live)
     }
 
+    /// Whether the directory at `path` holds a database of the storage engine `config`
+    /// names, told by the names of its entries: nothing is opened or made. On RocksDB that
+    /// is its file `CURRENT`, without which RocksDB finds no database and would make one.
+    pub fn holds_a_database<P: AsRef<Path>>(path: P, config: &DriveConfig) -> bool {
+        let path = path.as_ref();
+        match config.grovedb_storage_engine {
+            StorageEngine::RocksDb => path.join("CURRENT").is_file(),
+            StorageEngine::LigninDb => {
+                matches!(EitherEngine::found_at(path), Ok(Some(EngineKind::Lignin)))
+            }
+        }
+    }
+
     /// The storage engine the database is on.
     pub fn storage_engine(&self) -> StorageEngine {
         storage_engine_of(&self.grove)

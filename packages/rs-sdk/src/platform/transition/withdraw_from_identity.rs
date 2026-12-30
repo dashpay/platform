@@ -1,6 +1,10 @@
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::Address;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::prelude::{IdentityNonce, UserFeeIncrease};
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
@@ -8,7 +12,6 @@ use dpp::identity::{Identity, IdentityPublicKey};
 
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
@@ -175,25 +178,46 @@ impl WithdrawFromIdentityWithWaitResult for Identity {
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<u64>, Error> {
         let script = address.map(|address| CoreScript::new(address.script_pubkey()));
-        let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        sdk.ensure_valid_before_signing(
+            settings,
+            |version| {
+                build_withdrawal(
+                    self,
+                    script.clone(),
+                    amount,
+                    core_fee_per_byte,
+                    signing_withdrawal_key_to_use,
+                    user_fee_increase,
+                    PLACEHOLDER_NONCE,
+                    PlaceholderSigner(&signer),
+                    version,
+                )
+            },
+            sdk.version(),
+        )
+        .await?;
+
         let state_transition = sdk
             .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
-                let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
-                    self,
-                    script,
-                    amount,
-                    Pooling::Never,
-                    core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
-                    user_fee_increase.unwrap_or_default(),
-                    signer,
-                    signing_withdrawal_key_to_use,
-                    PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
-                    new_identity_nonce,
-                    sdk.version(),
-                    None,
-                )
+                let state_transition = {
+                    build_withdrawal(
+                        self,
+                        script,
+                        amount,
+                        core_fee_per_byte,
+                        signing_withdrawal_key_to_use,
+                        user_fee_increase,
+                        new_identity_nonce,
+                        signer,
+                        sdk.version(),
+                    )
+                }
                 .await?;
-                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                sdk.ensure_valid_state_transition(&state_transition, settings)
+                    .await?;
                 Ok(state_transition)
             })
             .await?;
@@ -213,6 +237,35 @@ impl WithdrawFromIdentityWithWaitResult for Identity {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn build_withdrawal(
+    identity: &Identity,
+    script: Option<CoreScript>,
+    amount: u64,
+    core_fee_per_byte: Option<u32>,
+    signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
+    user_fee_increase: UserFeeIncrease,
+    nonce: IdentityNonce,
+    signer: impl Signer<IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    Ok(IdentityCreditWithdrawalTransition::try_from_identity(
+        identity,
+        script,
+        amount,
+        Pooling::Never,
+        core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
+        user_fee_increase,
+        signer,
+        signing_withdrawal_key_to_use,
+        PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
+        nonce,
+        platform_version,
+        None,
+    )
+    .await?)
+}
+
 #[cfg(all(test, feature = "mocks"))]
 mod core_fee_tests {
     use super::*;
@@ -221,11 +274,13 @@ mod core_fee_tests {
         broadcast_count, expect_refused_broadcast, CountingSigner, PutFixture,
     };
     use crate::SdkBuilder;
-    use dpp::dashcore::{Network, PubkeyHash, ScriptBuf};
+    use dpp::dashcore::{Network, PubkeyHash, ScriptBuf, ScriptMerkleRoot};
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::prelude::Identifier;
     use dpp::version::PlatformVersion;
     use drive_proof_verifier::types::IdentityNonceFetcher;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
 
     const AMOUNT: u64 = 1_000_000_000;
 
@@ -311,6 +366,33 @@ mod core_fee_tests {
             1,
             "the withdrawal must broadcast the transition at {expected_rate} duffs/byte: {result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn should_not_sign_a_withdrawal_to_a_post_quantum_address() {
+        let (identity, key) = identity_with_transfer_key();
+        let sdk = sdk_with_nonce(&identity).await;
+        let signer = Arc::new(CountingSigner::default());
+        let address = Address::p2mr(ScriptMerkleRoot::from_byte_array([3; 32]), Network::Testnet);
+
+        let error = identity
+            .withdraw(
+                &sdk,
+                Some(address),
+                AMOUNT,
+                None,
+                Some(&key),
+                Arc::clone(&signer),
+                PutFixture::settings(),
+            )
+            .await
+            .expect_err("no withdrawal pays a post-quantum output");
+
+        assert!(
+            error.to_string().contains("must be either p2pkh or p2sh"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(signer.0.load(Ordering::SeqCst), 0, "nothing is signed");
     }
 
     #[tokio::test]

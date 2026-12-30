@@ -9,6 +9,7 @@ use std::sync::{
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
 use key_wallet::PlatformP2PKHAddress;
@@ -397,8 +398,7 @@ impl PlatformAddressWallet {
     }
 
     /// [`Self::reconcile_address_infos_with_persistence`] whose `persisted`
-    /// says more: that the write is on disk
-    /// ([`WalletPersister::store_durably`]), made under the same locks as
+    /// says more: that the write is on disk, made under the same locks as
     /// the plain store, so a fresher state is never written before it.
     ///
     /// The `P2pkh` rows the proof names are written as memory holds them,
@@ -602,13 +602,9 @@ impl PlatformAddressWallet {
         };
         let Ok(stored) = self.store_registered(&state, |persister| {
             if durably {
-                persister
-                    .store_durably(cs.clone().into())
-                    .map_err(|not_durable| not_durable.to_string())
+                persister.store(cs.clone().into())
             } else {
-                persister
-                    .store(cs.clone().into())
-                    .map_err(|error| error.to_string())
+                persister.store_or_owe(cs.clone().into())
             }
         }) else {
             return Err(not_registered());
@@ -746,8 +742,8 @@ impl PlatformAddressWallet {
         };
         self.store_registered(&state, |persister| {
             persister
-                .store_durably(restart.into())
-                .map_err(|not_durable| persister.classify_not_durable(not_durable))
+                .store(restart.into())
+                .map_err(PlatformWalletError::from_store_failure)
         })
         .map_err(|NotRegistered| {
             PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
@@ -792,8 +788,7 @@ impl PlatformAddressWallet {
     /// [`PlatformWalletError::PersisterStore`] when the store refused the reset, with the backend's
     /// own error kind: no part of the reset was applied or kept for later, and nothing was cleared
     /// in memory, so the call can be made again, and a transient failure says it is worth making
-    /// again. Writes that were pending in the store may have been committed or dropped on the way,
-    /// by the store's rules for a flush.
+    /// again. A change the store refused earlier is written first, so it may be stored even then.
     ///
     /// Does NOT route through [`apply_sync_state`] — that helper's all-None early-return guard is
     /// meant for persisted-state replay and is irrelevant here. The wallet-manager write is nested
@@ -825,7 +820,7 @@ impl PlatformAddressWallet {
             .map_err(|NotRegistered| {
                 PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
             })?
-            .map_err(PlatformWalletError::from_unstaged_store_failure)?;
+            .map_err(PlatformWalletError::from_store_failure)?;
         for account in state
             .core_wallet
             .all_platform_payment_managed_accounts_mut()
@@ -854,6 +849,21 @@ impl PlatformAddressWallet {
 }
 
 impl PlatformAddressWallet {
+    /// The next unused address of `account` for clear (transparent) Platform funds: what a host
+    /// shows to be paid on Platform, or passes as the destination of an unshield.
+    pub async fn next_unused_clear_funds_address(
+        &self,
+        account: u32,
+    ) -> WalletResult<PlatformAddress> {
+        let account = ChildIndex::new(account)
+            .map_err(|e| PlatformWalletError::InvalidParameter(format!("account: {e}")))?;
+        self.next_unused_receive_address(PlatformPaymentAccountKey {
+            account,
+            key_class: ChildIndex::ZERO,
+        })
+        .await
+    }
+
     /// Get the next unused platform payment receive address from the HD address pool for the given
     /// account key. Generates a new address if the pool is exhausted, maintaining the gap limit.
     ///
@@ -865,7 +875,7 @@ impl PlatformAddressWallet {
     /// `AddressPool::next_unused` — no seed access or caller-side derivation needed.
     pub async fn next_unused_receive_address(
         &self,
-        account_key: key_wallet::account::account_collection::PlatformPaymentAccountKey,
+        account_key: PlatformPaymentAccountKey,
     ) -> WalletResult<PlatformAddress> {
         let mut state = self.ledger.write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(format!(

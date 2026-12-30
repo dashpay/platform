@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import semver from 'semver';
 import { DASHMATE_VERSION } from '../constants.js';
-import { isUpdateWithinPolicy } from './autoUpdatePolicy.js';
+import { isUpdateWithinScope, waitHours } from './autoUpdatePolicy.js';
 import { readState, writeState } from './autoUpdateState.js';
 import { DEB_STATE_DIR, SUPERVISOR_ENV } from './packageEnvironment.js';
 import { debAssetName, debVersionToApplicationVersion } from './debVersion.js';
@@ -13,10 +13,11 @@ import { AUTO_UPDATE_DEADLINE_EXCEEDED } from './autoUpdateDeadline.js';
 import { defaultRunTransaction, PACKAGE_LAUNCH_REFUSED, PACKAGE_STATE, sanitizeOutput } from './upgradePackage.js';
 import { dashSources, assertFallbackAllowed } from './release/aptPolicy.js';
 import { prepareLocalInstall } from './release/localDeb.js';
-import { RELEASE_SIGNERS } from './release/policy.js';
+import { parseReleaseMetadata } from './release/metadata.js';
+import { RELEASE_POLICY, RELEASE_SIGNERS } from './release/policy.js';
 import { EVIDENCE_LAYOUT } from './release/aptHook.js';
 import {
-  APT_POOL, clampRetryAt, fetchRelease, FEED_LIMIT, GITHUB, PACKAGE_LIMIT, releaseVersions,
+  APT_POOL, clampRetryAt, fetchRelease, discoverReleases, GITHUB, PACKAGE_LIMIT,
 } from './release/fetchRelease.js';
 
 export { assertFallbackAllowed };
@@ -27,7 +28,15 @@ const APT_FRESHNESS = 48 * HOUR;
 // while an honest pool on a link of about 530 KB/s still delivers a 90 MB package.
 const POOL_BUDGET = 180000;
 const aptEnvironment = { ...SUPERVISOR_ENV, DEBIAN_FRONTEND: 'noninteractive' };
-const soakHours = (policy) => (policy === 'patch' ? 6 : 72);
+export function preflight(policy, signers = RELEASE_SIGNERS) {
+  if (signers.length < RELEASE_POLICY.unattendedThreshold) { return { outcome: 'awaiting-signers' }; }
+  return policy ? null : { outcome: 'not-locked-in' };
+}
+
+function saveHistory(file, history) {
+  const { approvals, nextAttempt, resumeBelow } = history;
+  writeState(file, { approvals, nextAttempt, resumeBelow });
+}
 const defaultReceipt = path.join(DEB_STATE_DIR, 'package-install.json');
 // eslint-disable-next-line no-template-curly-in-string -- dpkg-query field syntax
 const format = '-f=${Status}\t${Version}\t${Architecture}\n';
@@ -62,7 +71,7 @@ export async function configuredPackage(run = defaultRunCommand, receipt = defau
 }
 
 function recentObservations(state, now) {
-  return Object.entries(state.seen ?? {}).filter(([, seen]) => now - seen.lastSeenAt < 7 * 24 * HOUR);
+  return Object.entries(state.approvals ?? {}).filter(([, seen]) => now - seen.lastSeenAt < 7 * 24 * HOUR);
 }
 
 // A read-only estimate for dry runs: it trusts the apt policy's candidate and recorded manifest
@@ -90,23 +99,23 @@ export function previewPackage(
   for (const seen of observations) {
     if (!latest.has(seen.version)) { latest.set(seen.version, seen); }
   }
-  const fallbacks = [...latest.values()]
-    .filter(({ version }) => isUpdateWithinPolicy(dashmateVersion, version, policy)
-      && (!aptAvailable || semver.gt(version, candidate.installableVersion)))
-    .sort((a, b) => semver.rcompare(a.version, b.version)).slice(0, 5)
-    .filter(({ firstSeenAt }) => aptUnavailable || now - firstSeenAt > APT_FRESHNESS);
-  const soaked = (seen) => seen && now - seen.firstSeenAt >= soakHours(policy) * HOUR;
-  const ready = fallbacks.find(soaked);
-  if (ready) {
-    return { ...result, outcome: 'update-available', message: `Verified Dashmate ${ready.version} is available from GitHub.` };
+  const eligible = [...latest.values()]
+    .filter((release) => policy.permits(release, aptAvailable && release.version === candidate.installableVersion))
+    .sort((a, b) => semver.rcompare(a.version, b.version));
+  for (const release of eligible) {
+    const { version, since } = release;
+    const apt = aptAvailable && candidate.installableVersion === version;
+    const age = now - since;
+    if (age >= waitHours(dashmateVersion, version) * HOUR && (apt || aptUnavailable || age >= APT_FRESHNESS)) {
+      return { ...result, outcome: 'update-available', version, message: `Verified Dashmate ${version} is available.` };
+    }
   }
-  if (aptAvailable) {
-    const apt = observations.find((seen) => seen.version === candidate.installableVersion
-      && seen.packageVersion === candidate.packageVersion);
-    if (soaked(apt)) { return result; }
+  const recorded = latest.get(candidate.installableVersion);
+  if (!eligible.length && aptAvailable && recorded) {
+    return { ...result, outcome: recorded.unattended === false ? 'manual-only' : 'outside-policy', version: recorded.version };
   }
-  const version = aptAvailable ? candidate.installableVersion : fallbacks[0]?.version;
-  if (version) { return { ...result, outcome: 'soaking', message: `Soaking Dashmate ${version} for ${soakHours(policy)} hours.` }; }
+  const version = eligible[0]?.version ?? (aptAvailable && candidate.installableVersion);
+  if (version) { return { ...result, outcome: 'soaking', version, message: `Waiting for Dashmate ${version}.` }; }
   return result;
 }
 
@@ -214,13 +223,13 @@ export function permitted(
   dashmateVersion = DASHMATE_VERSION,
 ) {
   if (prerelease) { return mode === 'manual' && version === prerelease; }
-  if (mode === 'unattended') { return isUpdateWithinPolicy(dashmateVersion, version, policy, rebuild); }
+  if (mode === 'unattended') { return isUpdateWithinScope(dashmateVersion, version, policy.scope, rebuild); }
   return semver.valid(version) === version && !semver.prerelease(version)
     && semver.major(version) === approvedMajor
     && (semver.gt(version, dashmateVersion) || (rebuild && version === dashmateVersion));
 }
 
-async function verifiedCandidate(version, packageVersion, arch, directory, stateFile, { fetch, verify, signers }) {
+async function verifiedCandidate(version, directory, stateFile, { fetch, verify, signers }, unattended) {
   if (!semver.valid(version) || semver.valid(version) !== version) { throw new Error('Invalid release version'); }
   const root = `${GITHUB}/releases/download/v${version}`;
   const manifest = await fetch(`${root}/SHA256SUMS`);
@@ -237,7 +246,41 @@ async function verifiedCandidate(version, packageVersion, arch, directory, state
     signatures.set(signer.id, pair);
   }
   const staging = fs.mkdtempSync(path.join(directory, 'release-'));
-  const { files } = verify(manifest, signatures, { directory: staging, signers });
+  const hash = sha256(manifest);
+  const threshold = unattended ? RELEASE_POLICY.unattendedThreshold : RELEASE_POLICY.threshold;
+  let verified;
+  try {
+    verified = verify(manifest, signatures, { directory: staging, signers, threshold });
+  } catch (error) {
+    if (unattended && error.code === 'INSUFFICIENT_SIGNATURES') {
+      const state = readState(stateFile);
+      if (state.approvals?.[hash]) {
+        delete state.approvals[hash];
+        saveHistory(stateFile, state);
+      }
+    }
+    throw error;
+  }
+  const { approved, files } = verified;
+  const release = { version, files, approved, root, evidence: { manifest, signatures } };
+  if (!unattended) { return release; }
+  if (new Set(approved).size < threshold) { throw new Error('Insufficient distinct approvals'); }
+  const asset = 'dashmate-release.json';
+  if (!files.has(asset)) { throw new Error('Missing signed Dashmate release metadata'); }
+  const bytes = await fetch(`${root}/${asset}`, { cap: 16384 });
+  if (sha256(bytes) !== files.get(asset)) { throw new Error('Release metadata SHA-256 mismatch'); }
+  const metadata = parseReleaseMetadata(bytes, version);
+  const now = Date.now();
+  const state = readState(stateFile);
+  const approvals = Object.fromEntries(recentObservations(state, now));
+  const since = approvals[hash]?.since ?? now;
+  approvals[hash] = { ...metadata, since, lastSeenAt: now };
+  saveHistory(stateFile, { ...state, approvals });
+  return { ...release, metadata, age: now - since };
+}
+
+function releaseCopy(release, packageVersion, arch) {
+  const { version, files } = release;
   let name;
   if (packageVersion) {
     name = debAssetName(packageVersion, arch);
@@ -249,17 +292,7 @@ async function verifiedCandidate(version, packageVersion, arch, directory, state
     if (names.length === 1) { [name] = names; }
   }
   if (!files.has(name)) { throw new Error('Signed manifest does not name the requested version and architecture.'); }
-  const now = Date.now();
-  const state = readState(stateFile);
-  const seen = Object.fromEntries(recentObservations(state, now));
-  const hash = sha256(manifest);
-  const first = seen[hash]?.firstSeenAt ?? now;
-  const observedPackage = packageVersion ?? name.slice('dashmate_'.length, name.lastIndexOf('_'));
-  seen[hash] = { firstSeenAt: first, lastSeenAt: now, version, packageVersion: observedPackage };
-  writeState(stateFile, { ...state, seen });
-  return {
-    version, packageVersion, name, hash: files.get(name), age: now - first, root, evidence: { manifest, signatures },
-  };
+  return { ...release, packageVersion, name, hash: files.get(name) };
 }
 
 function aptFailure(result) {
@@ -315,7 +348,7 @@ async function prepareCandidate(candidate, options, directory, installed, {
 }) {
   const { version, packageVersion, name } = candidate;
   if (!permitted(version, options, candidate.rebuild, dashmateVersion)) { throw new Error('Release is outside approved version policy.'); }
-  if (options.mode === 'unattended' && candidate.age < soakHours(options.policy) * HOUR) {
+  if (options.mode === 'unattended' && candidate.age < waitHours(dashmateVersion, version) * HOUR) {
     return { outcome: 'soaking', message: `Soaking verified Dashmate ${version}.` };
   }
   const disk = fs.statfsSync(directory);
@@ -384,7 +417,8 @@ async function prepareCandidate(candidate, options, directory, installed, {
     aptArgs,
     version,
     packageVersion: debVersion,
-    age: candidate.age,
+    approved: candidate.approved,
+    metadata: candidate.metadata,
     rebuild: candidate.rebuild,
     fallback: !candidate.fromApt,
     note,
@@ -401,7 +435,7 @@ async function installCandidate(prepared, options, installed, receipt, {
   options.assertLock();
   const unattended = options.mode === 'unattended';
   const lease = unattended ? await options.authorize({
-    installableVersion: version, reason: prepared.rebuild ? 'package-rebuild-available' : undefined,
+    metadata: prepared.metadata, installableVersion: version, reason: prepared.rebuild ? 'package-rebuild-available' : undefined,
   }) : null;
   if (unattended && !lease) {
     throw Object.assign(new Error('Automatic update authorization expired.'), { outcome: 'outside-policy' });
@@ -429,14 +463,14 @@ async function installCandidate(prepared, options, installed, receipt, {
     return release;
   };
   try {
-    if (lease?.mode && prepared.age < soakHours(lease.mode) * HOUR) {
-      return { outcome: 'soaking', message: `Soaking verified Dashmate ${version} under the current policy.` };
-    }
     if (prepared.fallback) { await fallbackGuard(run); }
     const current = await installedPackage(run);
     if (current.held || current.version !== installed.version) { throw new Error('Installed package changed or is held'); }
     lease?.assertHeld();
     options.assertLock();
+    if (unattended && new Set(prepared.approved).size < RELEASE_POLICY.unattendedThreshold) {
+      throw new Error('Insufficient distinct release approvals at install');
+    }
     staged = publishEvidence(evidence, prepared.hash, prepared.evidence);
     // Staging takes time, so the lease, the lock and the deadline are checked after it.
     lease?.assertHeld();
@@ -445,6 +479,16 @@ async function installCandidate(prepared, options, installed, receipt, {
     const timeout = Math.min(1800000, remaining);
     if (timeout <= 0) { return { outcome: 'deferred', message: 'The tick ran out of time before package installation.' }; }
     writeState(receipt, { version: packageVersion, arch: current.arch, previous: current.version });
+    // Flushing the receipt can outlast the lease. No installer has started yet.
+    if (lease) {
+      try {
+        lease.assertHeld();
+        options.assertLock();
+      } catch (error) {
+        fs.rmSync(receipt, { force: true });
+        throw error;
+      }
+    }
     const result = await transaction('/usr/bin/apt-get', aptArgs, {
       cwd: '/', env: aptEnvironment, timeout, onSpawn() { spawned = true; releaseLeases(); },
     });
@@ -486,6 +530,9 @@ export async function runVerifiedTransaction(options, directory, {
   stateDir = DEB_STATE_DIR, fallbackGuard = assertFallbackAllowed, evidence = path.join(stateDir, 'evidence'),
   dashmateVersion = DASHMATE_VERSION,
 } = {}) {
+  const unattended = options.mode === 'unattended';
+  const blocked = unattended && preflight(options.policy, signers);
+  if (blocked) { return blocked; }
   const receipt = path.join(stateDir, 'package-install.json');
   const stateFile = path.join(stateDir, 'releases.json');
   const verifier = { fetch, verify, signers };
@@ -503,9 +550,9 @@ export async function runVerifiedTransaction(options, directory, {
   try {
     const state = readState(stateFile);
     const now = Date.now();
-    if (options.mode === 'unattended' && state.nextAttempt > now) {
+    if (unattended && state.nextAttempt > now) {
       const nextAttempt = Math.min(now + 86400000, state.nextAttempt);
-      if (nextAttempt !== state.nextAttempt) { writeState(stateFile, { ...state, nextAttempt }); }
+      if (nextAttempt !== state.nextAttempt) { saveHistory(stateFile, { ...state, nextAttempt }); }
       throw new Error(`Release source unavailable until ${new Date(nextAttempt).toISOString()}`);
     }
     const { parts, suites } = await dashSources(run, directory, installed.arch);
@@ -519,85 +566,132 @@ export async function runVerifiedTransaction(options, directory, {
       refreshed = false;
     }
     const manualPolicy = options.approvedMajor === semver.major(dashmateVersion) ? 'minor' : 'major';
-    const candidate = await resolve({
+    const resolveApt = (below) => resolve({
       installMethod: { method: 'deb' },
       currentVersion: dashmateVersion,
-      policy: options.policy ?? manualPolicy,
+      policy: options.policy?.scope ?? manualPolicy,
       prerelease: options.prerelease,
       suites,
+      below,
     });
+    const candidate = await resolveApt();
     newerOutsidePolicy = candidate.details?.newerOutsidePolicy;
-    const rebuild = candidate.reason === 'package-rebuild-available';
     const eligibleApt = candidate.installableVersion
-      && permitted(candidate.installableVersion, options, rebuild, dashmateVersion);
-    const fromApt = refreshed && eligibleApt;
-    let prepared;
-    let soaking;
+      && permitted(candidate.installableVersion, options, candidate.reason === 'package-rebuild-available', dashmateVersion);
+    if (options.prerelease && !(refreshed && eligibleApt)) { throw new Error('Requested prerelease is unavailable in the configured apt suite.'); }
+    // Cache the verification promise, including rejections. A Debian epoch or
+    // revision belongs to an individual copy and must never enter this key.
+    const cache = new Map();
+    let held;
     let lastError;
     let lastPreparationError;
-    let aptRelease;
     let aptProblem;
-    if (options.prerelease && !fromApt) { throw new Error('Requested prerelease is unavailable in the configured apt suite.'); }
-    const rejectApt = (error) => {
-      const { installableVersion, packageVersion } = candidate;
-      aptProblem = `Dash apt offered Dashmate ${installableVersion} (package ${packageVersion}), `
-        + `but it is unusable: ${sanitizeOutput(error.message)}`;
-      notes.push(aptProblem);
-      aptRelease = undefined;
+    let prepared;
+    let aptRelease;
+    // Held releases never bound the search in the other source.
+    const hold = (version, outcome, details) => {
+      if (!held || semver.gt(version, held.version)) { held = { version, outcome, ...details }; }
     };
-    // Apt only bounds GitHub discovery once its candidate verifies against a signed manifest, so an
-    // index offering an unsigned or unpublished version cannot hide verified GitHub releases.
-    if (fromApt) {
-      const { installableVersion: version, packageVersion } = candidate;
-      try {
-        const verified = await verifiedCandidate(
-          version,
-          packageVersion,
-          installed.arch,
-          directory,
-          stateFile,
-          verifier,
-        );
-        aptRelease = { ...verified, fromApt: true, rebuild };
-      } catch (error) {
-        if (options.prerelease || error.nextAttempt || error.verifierUnavailable) { throw error; }
-        rejectApt(error);
+    const deadline = Date.now() + 20 * 60000;
+    const resume = unattended && semver.valid(state.resumeBelow);
+    let interrupted = false;
+    const pause = (version) => {
+      interrupted = true;
+      // Step past this release if the tick already resumed at it, even if
+      // apt checked older releases first. Otherwise retry it first next tick.
+      saveHistory(stateFile, {
+        ...readState(stateFile),
+        resumeBelow: resume === semver.inc(version, 'patch') ? version : semver.inc(version, 'patch'),
+      });
+    };
+    const consider = async (version, packageVersion, rebuild, immediate) => {
+      if (!cache.has(version)) {
+        if (unattended && Date.now() >= deadline) { pause(version); return null; }
+        cache.set(version, verifiedCandidate(version, directory, stateFile, verifier, unattended));
       }
-    }
+      let release;
+      try {
+        release = await cache.get(version);
+      } catch (error) {
+        if (unattended && error.code === 'INSUFFICIENT_SIGNATURES') {
+          hold(version, 'awaiting-signatures', { approved: error.approved.length, required: error.required });
+          return null;
+        }
+        throw error;
+      }
+      if (unattended && !options.policy.permits(release.metadata, rebuild)) {
+        hold(version, release.metadata.unattended === false ? 'manual-only' : 'outside-policy', {
+          blocker: options.policy.blocker(release.metadata, rebuild),
+        });
+        return null;
+      }
+      const copy = releaseCopy(release, packageVersion, installed.arch);
+      const wait = Math.max(waitHours(dashmateVersion, version) * HOUR, immediate ? 0 : APT_FRESHNESS);
+      if (unattended && copy.age < wait) {
+        hold(version, 'soaking', { message: `Soaking verified Dashmate ${version}.` });
+        return null;
+      }
+      return { ...copy, rebuild, fromApt: Boolean(packageVersion) };
+    };
+    const rejectApt = (version, packageVersion, error) => {
+      aptProblem = `Dash apt offered Dashmate ${version} (package ${packageVersion}), but it is unusable: ${sanitizeOutput(error.message)}`;
+      notes.push(aptProblem);
+    };
+    const attempted = new Set();
+    const scanApt = async (start, lower) => {
+      let current = start;
+      while (refreshed && current?.installableVersion && !interrupted) {
+        const { installableVersion: version, packageVersion, reason } = current;
+        const rebuild = reason === 'package-rebuild-available';
+        if (!permitted(version, options, rebuild, dashmateVersion) || attempted.has(packageVersion)) { break; }
+        if (resume && (semver.lt(version, resume) !== lower)) {
+          if (!lower) { break; }
+        } else {
+          attempted.add(packageVersion);
+          try {
+            const copy = await consider(version, packageVersion, rebuild, true);
+            if (copy) { return copy; }
+          } catch (error) {
+            if (unattended && error.nextAttempt) { pause(version); }
+            if (options.prerelease || error.nextAttempt || error.verifierUnavailable) { throw error; }
+            rejectApt(version, packageVersion, error);
+          }
+        }
+        if (!unattended) { break; }
+        const previous = current;
+        current = await resolveApt(packageVersion);
+        if (current.packageVersion === previous.packageVersion) { break; }
+      }
+      return null;
+    };
+    aptRelease = await scanApt(candidate, Boolean(resume));
     let versions = [];
     let feedError;
     if (!options.prerelease) {
       try {
-        const feed = await fetch(`${GITHUB}/releases.atom`, { cap: FEED_LIMIT });
-        versions = releaseVersions(feed, dashmateVersion, (v) => permitted(v, options, false, dashmateVersion));
+        const allowed = (v) => permitted(v, options, false, dashmateVersion);
+        versions = await discoverReleases(fetch, dashmateVersion, allowed, options.policy?.locked, notes);
       } catch (error) {
-        // Only a verified apt candidate makes release discovery optional.
-        if (!aptRelease) { throw error; }
+        if (!aptRelease && !held) { throw error; }
         feedError = error;
       }
     }
-    const discover = async () => {
-      // Without a usable apt candidate, or on an explicit upgrade, verified GitHub releases install at
-      // once. The timer waits for apt to publish a release before preferring GitHub for it.
-      const immediate = !refreshed || aptProblem || options.mode === 'manual';
+    const discover = async (lower) => {
       for (const version of versions) {
-        if (aptRelease && !semver.gt(version, aptRelease.version)) { return; }
+        if (interrupted || (aptRelease && !semver.gt(version, aptRelease.version))) { return; }
+        if (resume && semver.lt(version, resume) !== lower) { continue; }
         let preparing = false;
         try {
-          const verified = await verifiedCandidate(version, null, installed.arch, directory, stateFile, verifier);
-          if (immediate || verified.age > APT_FRESHNESS) {
-            await fallbackGuard(run);
-            preparing = true;
-            prepared = await prepareCandidate(verified, options, directory, installed, preparation);
-            if (prepared.outcome !== 'soaking') { return; }
-            soaking ??= prepared;
-            prepared = undefined;
-          }
+          const copy = await consider(version, null, false, !refreshed || aptProblem || !unattended);
+          if (!copy) { continue; }
+          await fallbackGuard(run);
+          preparing = true;
+          prepared = await prepareCandidate(copy, options, directory, installed, preparation);
+          return;
         } catch (error) {
           if (error.verifierUnavailable) { throw error; }
-          // Above a verified apt candidate, discovery is optional: a GitHub outage or a custom pin
-          // refusing GitHub leaves the version apt's own policy selected, without a backoff.
-          if (aptRelease && error.nextAttempt) {
+          if (unattended && error.nextAttempt) { pause(version); }
+          if ((aptRelease || held) && error.nextAttempt) {
             notes.push(`Could not check GitHub release ${version}: ${sanitizeOutput(error.message)}`);
             return;
           }
@@ -608,21 +702,27 @@ export async function runVerifiedTransaction(options, directory, {
         }
       }
     };
-    await discover();
-    if (!prepared && aptRelease) {
-      try {
-        prepared = await prepareCandidate(aptRelease, options, directory, installed, preparation);
-      } catch (error) {
-        // Apt's version can verify by name yet describe a package that no signed copy matches, such
-        // as a relabelled epoch. Discover GitHub releases again without apt's bound.
-        if (!error.aptUnusable || options.prerelease) { throw error; }
-        rejectApt(error);
-        if (feedError) { throw feedError; }
-        await discover();
+    // Resume below an interrupted release first, then wrap to newer versions.
+    for (const lower of (resume ? [true, false] : [false])) {
+      if (resume && !lower) { aptRelease = await scanApt(candidate, false); }
+      while (!prepared) {
+        await discover(lower);
+        if (prepared || !aptRelease) { break; }
+        try {
+          prepared = await prepareCandidate(aptRelease, options, directory, installed, preparation);
+        } catch (error) {
+          if (!error.aptUnusable || options.prerelease) { throw error; }
+          rejectApt(aptRelease.version, aptRelease.packageVersion, error);
+          if (feedError && !unattended) { throw feedError; }
+          aptRelease = unattended ? await scanApt(await resolveApt(aptRelease.packageVersion), lower) : null;
+        }
       }
+      if (prepared || interrupted) { break; }
     }
-    if (lastPreparationError && (!prepared || prepared.outcome === 'soaking')) { throw lastPreparationError; }
-    prepared ??= soaking;
+    if (resume && !interrupted) { saveHistory(stateFile, { ...readState(stateFile), resumeBelow: undefined }); }
+    if (interrupted && !held && !prepared) { return { outcome: 'deferred', message: 'Release scan will resume next tick.' }; }
+    if (lastPreparationError && !prepared) { throw lastPreparationError; }
+    prepared ??= held;
     if (!prepared) {
       if (aptProblem) { throw new Error([aptProblem, lastError?.message].filter(Boolean).join(' ')); }
       if (!refreshed && lastError) { throw lastError; }
@@ -648,7 +748,7 @@ export async function runVerifiedTransaction(options, directory, {
     if (error.nextAttempt && options.mode === 'unattended') {
       const now = Date.now();
       const nextAttempt = clampRetryAt(error.nextAttempt, now);
-      writeState(stateFile, { ...readState(stateFile), nextAttempt });
+      saveHistory(stateFile, { ...readState(stateFile), nextAttempt });
     }
     throw error;
   }

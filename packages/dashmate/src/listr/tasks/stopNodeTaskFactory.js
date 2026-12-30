@@ -1,4 +1,5 @@
 import { Listr } from 'listr2';
+import { isOwnMiner } from '../../config/getLocalSeedConfig.js';
 import isOneOffContainer from '../../docker/isOneOffContainer.js';
 import waitForDKGWindowPass from '../../core/quorum/waitForDKGWindowPass.js';
 import checkMasternodeSafeToStop, {
@@ -107,7 +108,7 @@ export default function stopNodeTaskFactory(
       {
         title: 'Check node is participating in DKG',
         enabled: (ctx) => config.get('core.masternode.enable') && !ctx.isForce && !ctx.isSafe
-          && !ctx.platformOnly && !isLocalNetworkHalted(config, ctx),
+          && !ctx.platformOnly && !isOwnMiner(config) && !isLocalNetworkHalted(config, ctx),
         task: async (ctx) => {
           if (allowSidecarOnly) {
             const containers = (await dockerCompose.getContainersList(config, { all: true }))
@@ -153,7 +154,7 @@ export default function stopNodeTaskFactory(
       {
         title: 'Wait for DKG window to pass',
         enabled: (ctx) => config.get('core.masternode.enable') && !ctx.isForce && ctx.isSafe
-          && !ctx.platformOnly && !isLocalNetworkHalted(config, ctx),
+          && !ctx.platformOnly && !isOwnMiner(config) && !isLocalNetworkHalted(config, ctx),
         task: async (ctx, task) => {
           const rpcClient = createRpcClient({
             port: config.get('core.rpc.port'),

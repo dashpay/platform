@@ -428,6 +428,23 @@ async fn should_refuse_before_reading_keys_an_identity_that_cannot_cover_the_min
     }
 }
 
+/// Wallets offer to withdraw everything but this reserve, so it has to cover the fee of a
+/// withdrawal, the largest TRANSFER key read included.
+#[tokio::test]
+async fn should_withdraw_all_but_the_minimum_fee() {
+    let version = PlatformVersion::latest();
+    let balance = version
+        .fee_version
+        .state_transition_min_fees
+        .credit_withdrawal
+        + min_withdrawal_amount_with_core_fee(1, version);
+    for keys in [Keys::Enabled(1), Keys::Enabled(limit()), Keys::Explicit(1)] {
+        let w = Withdrawal::funded(keys, balance, 0, version).await;
+        let tx = w.platform.drive.grove.start_transaction();
+        assert_matches!(w.execute(&tx), SuccessfulExecution { .. }, "{keys:?}");
+    }
+}
+
 #[tokio::test]
 async fn should_leave_balance_and_nonce_unchanged_if_the_increased_bump_fee_is_unaffordable() {
     let version = PlatformVersion::latest();

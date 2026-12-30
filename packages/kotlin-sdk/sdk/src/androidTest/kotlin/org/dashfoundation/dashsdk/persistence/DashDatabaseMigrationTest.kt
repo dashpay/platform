@@ -1188,13 +1188,152 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v27 -> v28 (recipients of an external Platform-address funding,
+     * dashpay/platform#5824): the nullable
+     * `asset_locks.platformAddressRecipients` column. A lock stored before
+     * the migration keeps everything it had and records none. Only a blob of
+     * 1 to 8192 bytes is stored there, and once stored it does not change.
+     */
+    @Test
+    fun shouldAddThePlatformAddressRecipientsColumnMigrating27To28() {
+        val identity = "0C".repeat(32)
+        helper.createDatabase(dbName, 27).apply {
+            execSQL(
+                "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
+                    "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, operationId, " +
+                    "shieldedRecipientRaw43, identityRecipientId, createdAt, updatedAt) " +
+                    "VALUES ('aa:0', x'01', x'0102', 4, 0, 3, 100000, 1, x'0A', x'0B', x'$identity', 5, 6)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 28, true, DashDatabase.MIGRATION_27_28)
+
+        db.query(
+            "SELECT walletId, transactionBytes, fundingTypeRaw, accountIndexRaw, amountDuffs, " +
+                "statusRaw, operationId, shieldedRecipientRaw43, identityRecipientId, createdAt, " +
+                "updatedAt, platformAddressRecipients FROM asset_locks",
+        ).use { c ->
+            assertEquals(1, c.count)
+            assertTrue(c.moveToFirst())
+            assertArrayEquals(byteArrayOf(0x01), c.getBlob(0))
+            assertArrayEquals(byteArrayOf(0x01, 0x02), c.getBlob(1))
+            assertEquals(listOf(4L, 3L, 100_000L, 1L), (2..5).map(c::getLong))
+            assertArrayEquals(byteArrayOf(0x0A), c.getBlob(6))
+            assertArrayEquals(byteArrayOf(0x0B), c.getBlob(7))
+            assertArrayEquals(ByteArray(32) { 0x0C }, c.getBlob(8))
+            assertEquals(listOf(5L, 6L), (9..10).map(c::getLong))
+            assertTrue("no recipients are recorded before the migration", c.isNull(11))
+        }
+        fun update(value: String) = db.execSQL(
+            "UPDATE asset_locks SET platformAddressRecipients = $value WHERE outPointHex = 'aa:0'",
+        )
+        for (malformed in listOf("x''", "zeroblob(8193)", "'text'", "12")) {
+            assertThrows(malformed, SQLException::class.java) { update(malformed) }
+            assertThrows(malformed, SQLException::class.java) {
+                db.execSQL(
+                    "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, " +
+                        "fundingTypeRaw, identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, " +
+                        "createdAt, updatedAt, platformAddressRecipients) " +
+                        "VALUES ('bb:0', x'01', x'0102', 4, 0, 0, 100000, 1, 0, 0, $malformed)",
+                )
+            }
+        }
+        update("x'010002'")
+        // The same record again is allowed; changing or clearing it is not.
+        update("x'010002'")
+        assertThrows(SQLException::class.java) { update("x'010003'") }
+        assertThrows(SQLException::class.java) { update("NULL") }
+        db.query("SELECT platformAddressRecipients FROM asset_locks").use { c ->
+            assertTrue(c.moveToFirst())
+            assertArrayEquals(byteArrayOf(1, 0, 2), c.getBlob(0))
+        }
+        db.close()
+    }
+
+    /**
+     * v28 -> v29 adds the `tracked_masternodes` table, empty: a store that
+     * held wallets keeps them, and the new table takes one row per network
+     * and proTxHash.
+     */
+    @Test
+    fun shouldAddTheTrackedMasternodesTableMigrating28To29() {
+        helper.createDatabase(dbName, 28).apply {
+            execSQL(
+                "INSERT INTO wallet_manager_metadata (networkRaw, combinedSyncHeight, walletCount, " +
+                    "createdAt, lastUpdated) VALUES (1, 7, 2, 5, 6)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 29, true, DashDatabase.MIGRATION_28_29)
+
+        db.query("SELECT combinedSyncHeight, walletCount FROM wallet_manager_metadata").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(listOf(7L, 2L), (0..1).map(c::getLong))
+        }
+        db.query("SELECT COUNT(*) FROM tracked_masternodes").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("no masternode is tracked before the migration", 0L, c.getLong(0))
+        }
+        val hash = "0A".repeat(32)
+        fun insert(network: Int) = db.execSQL(
+            "INSERT INTO tracked_masternodes (networkRaw, proTxHash, label, addedAt, snapshotJson) " +
+                "VALUES ($network, x'$hash', NULL, 100, '{}')",
+        )
+        insert(1)
+        // The same masternode hash on another network is another row; twice on one network is not.
+        insert(0)
+        assertThrows(SQLException::class.java) { insert(1) }
+        db.close()
+    }
+
+    /**
+     * v29 -> v30 (pending operations, dashpay/platform#6308): the
+     * `pending_operations` and `pending_operation_gates` tables, created
+     * empty. A row's gates go with it, and an operation id is stored once.
+     */
+    @Test
+    fun shouldAddThePendingOperationTablesMigrating29To30() {
+        helper.createDatabase(dbName, 29).close()
+
+        val db = helper.runMigrationsAndValidate(dbName, 30, true, DashDatabase.MIGRATION_29_30)
+        db.execSQL("PRAGMA foreign_keys = ON")
+
+        for (table in listOf("pending_operations", "pending_operation_gates")) {
+            db.query("SELECT COUNT(*) FROM $table").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0L, c.getLong(0))
+            }
+        }
+        val insert = "INSERT INTO pending_operations (operationId, networkRaw, walletId, intentKey, " +
+            "isOpen, createdAt, closedAt, body) VALUES "
+        db.execSQL(insert + "(x'01', 1, x'AA', 'intent', 1, 10, NULL, x'B0')")
+        // The same operation id is refused.
+        assertThrows(SQLException::class.java) {
+            db.execSQL(insert + "(x'01', 1, x'AA', 'other', 1, 11, NULL, x'B1')")
+        }
+        db.execSQL("INSERT INTO pending_operation_gates (operationId, `key`) VALUES (x'01', x'C0')")
+        // A gate of an operation that is not stored is refused.
+        assertThrows(SQLException::class.java) {
+            db.execSQL("INSERT INTO pending_operation_gates (operationId, `key`) VALUES (x'02', x'C1')")
+        }
+        db.execSQL("DELETE FROM pending_operations WHERE operationId = x'01'")
+        db.query("SELECT COUNT(*) FROM pending_operation_gates").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0L, c.getLong(0))
+        }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            26,
+            30,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1218,16 +1357,20 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
             DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
+            DashDatabase.MIGRATION_27_28,
+            DashDatabase.MIGRATION_28_29,
+            DashDatabase.MIGRATION_29_30,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v26 schema. */
+    /** The full chain from v1 must also land on a valid v30 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            26,
+            30,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1254,6 +1397,10 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
             DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
+            DashDatabase.MIGRATION_27_28,
+            DashDatabase.MIGRATION_28_29,
+            DashDatabase.MIGRATION_29_30,
         ).close()
     }
 }

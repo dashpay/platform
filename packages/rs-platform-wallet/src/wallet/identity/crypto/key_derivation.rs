@@ -35,6 +35,7 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
         | KeyType::ML_KEM_1024
         | KeyType::ECDSA_P384
         | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ML_KEM_768_ECDH_P384 => key_type.seed_derivation_tree().map(|tree| match tree {
             SeedDerivationTree::Hardened(hardened_type) => {
                 IdentityKeyDerivation::Hardened(hardened_type)
@@ -49,7 +50,8 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
 /// there: the identity update, registration and new-identity paths, which stamp the slot on the
 /// keys a caller supplied (an identity update leaves out the ones its caller names external).
 /// Only a key on DIP-9's ECDSA identity path is stamped this way, as before the wallet derived
-/// post-quantum keys.
+/// post-quantum keys. A key of another type takes its slot only once checked against the seed
+/// ([`IdentityKeySeedResolver`](crate::IdentityKeySeedResolver)).
 pub(crate) fn takes_a_derivation_breadcrumb(key_type: KeyType) -> bool {
     identity_key_derivation(key_type) == Some(IdentityKeyDerivation::Secp256k1Bip32)
 }
@@ -80,6 +82,7 @@ mod tests {
                         | KeyType::ML_DSA_44
                         | KeyType::ECDSA_P384
                         | KeyType::ML_DSA_65_ECDSA_P384
+                        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
                 ),
                 "{key_type}"
             );

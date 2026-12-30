@@ -3,10 +3,10 @@ use super::wrong_lengths;
 use crate::util::ecdsa_p384::EcdsaP384Error;
 use crate::util::ml_dsa_44::{self, MlDsa44Error};
 use crate::util::ml_dsa_65::{self, MlDsa65Error};
-use crate::util::ml_dsa_65_ecdsa_p384::{KeyPair, MlDsa65EcdsaP384Error};
+use crate::util::ml_dsa_65_ecdsa_p384::{self, KeyPair, MlDsa65EcdsaP384Error};
 use crate::util::witness_signature::{
-    verify_ml_dsa_44, verify_ml_dsa_65, verify_ml_dsa_65_ecdsa_p384, verify_ml_dsa_65_hash256,
-    verify_slh_dsa_sha2_128s,
+    verify_ml_dsa_44, verify_ml_dsa_65, verify_ml_dsa_65_ecdsa_p384,
+    verify_ml_dsa_65_ecdsa_p384_hash256, verify_ml_dsa_65_hash256, verify_slh_dsa_sha2_128s,
 };
 use std::fmt::Debug;
 
@@ -292,6 +292,48 @@ fn should_bind_the_carried_ml_dsa_key_to_its_stored_hash() {
         6,
         |s| verify_ml_dsa_65_hash256(message, &[carried_key, s].concat(), &hash),
         MlDsa65Error::MalformedSignature,
+    );
+}
+
+#[test]
+fn should_bind_the_carried_composite_key_to_its_stored_hash() {
+    let message = b"witness";
+    let entry =
+        ml_dsa_65_ecdsa_p384::sign_with_public_key(message, &[7; 80]).expect("test signature");
+    let hash = ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&[7; 80]).expect("test key");
+    let verify = |entry: &[u8]| verify_ml_dsa_65_ecdsa_p384_hash256(message, entry, &hash);
+    assert_eq!(verify(&entry), Ok(()));
+    assert!(verify_ml_dsa_65_ecdsa_p384_hash256(b"other", &entry, &hash).is_err());
+    for invalid in wrong_lengths(&entry) {
+        assert!(verify(&invalid).is_err());
+    }
+    for invalid in wrong_lengths(&hash) {
+        assert!(verify_ml_dsa_65_ecdsa_p384_hash256(message, &entry, &invalid).is_err());
+    }
+    // A changed byte in either half of the carried key is caught by the hash.
+    for index in [0, ml_dsa_65::PUBLIC_KEY_SIZE] {
+        let mut changed = entry.clone();
+        changed[index] ^= 1;
+        assert_eq!(
+            verify(&changed),
+            Err(MlDsa65EcdsaP384Error::PublicKeyHashMismatch)
+        );
+    }
+    let (carried, p384_signature) =
+        entry.split_at(ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE + ml_dsa_65::SIGNATURE_SIZE);
+    let (carried_key, ml_signature) = carried.split_at(ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE);
+    check_hint_unpack(
+        ml_signature,
+        55,
+        6,
+        |s| verify(&[carried_key, s, p384_signature].concat()),
+        MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::MalformedSignature),
+    );
+    let mut high_s = entry.clone();
+    negate_p384_s(&mut high_s[carried.len()..]);
+    assert_eq!(
+        verify(&high_s),
+        Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::HighS))
     );
 }
 

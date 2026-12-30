@@ -4,7 +4,7 @@
 
 use crate::test_support::prelude::*;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering},
     mpsc::{Receiver, Sender},
     Mutex,
 };
@@ -35,7 +35,7 @@ pub(super) struct CountingStore {
     address_writes: AtomicUsize,
     last_address_write: Mutex<Option<PlatformAddressChangeSet>>,
     hold_next_address_write: Mutex<Option<(Sender<()>, Receiver<()>)>>,
-    refuse_next_address_write: AtomicBool,
+    refuse_next_address_write: Mutex<Option<PersistenceErrorKind>>,
     stored_state: Mutex<Option<(WalletId, PlatformAddressSyncStartState)>>,
 }
 
@@ -56,8 +56,8 @@ impl CountingStore {
         *self.stored_state.lock().unwrap() = Some((wallet_id, stored));
     }
 
-    pub(super) fn refuse_next_address_write(&self) {
-        self.refuse_next_address_write.store(true, Ordering::SeqCst);
+    pub(super) fn refuse_next_address_write(&self, kind: PersistenceErrorKind) {
+        *self.refuse_next_address_write.lock().unwrap() = Some(kind);
     }
 
     pub(super) fn hold_next_address_write(&self, entered: Sender<()>, release: Receiver<()>) {
@@ -72,10 +72,11 @@ impl PlatformWalletPersistence for CountingStore {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         if let Some(addresses) = changeset.platform_addresses {
-            if self.refuse_next_address_write.swap(false, Ordering::SeqCst) {
-                return Err(PersistenceError::backend(std::io::Error::other(
+            if let Some(kind) = self.refuse_next_address_write.lock().unwrap().take() {
+                return Err(PersistenceError::backend_with_kind(
+                    kind,
                     "the store refuses this write",
-                )));
+                ));
             }
             self.address_writes.fetch_add(1, Ordering::SeqCst);
             *self.last_address_write.lock().unwrap() = Some(addresses);
@@ -85,10 +86,6 @@ impl PlatformWalletPersistence for CountingStore {
                 let _ = release.recv_timeout(Duration::from_secs(30));
             }
         }
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
 
