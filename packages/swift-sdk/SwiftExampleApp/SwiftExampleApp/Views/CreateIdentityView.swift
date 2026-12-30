@@ -823,13 +823,16 @@ struct CreateIdentityView: View {
     }
 
     /// The note under a Core amount the account's balance does not cover.
+    /// None while the balance is not known.
     private func overBalanceNote(for account: PersistentAccount) -> String? {
-        guard let amountDuffs = parsedAmountDuffs else { return nil }
+        guard let amountDuffs = parsedAmountDuffs,
+              let balanceDuffs = knownCoreAccountBalanceDuffs(account)
+        else { return nil }
         var minimum: UInt64?
         if case .loaded(_, let minimumDuffs, _) = fundingMinimum { minimum = minimumDuffs }
         return IdentityRegistrationFunding.overBalanceNote(
             amountDuffs: amountDuffs,
-            balanceDuffs: coreAccountBalanceDuffs(account),
+            balanceDuffs: balanceDuffs,
             minimumDuffs: minimum
         )
     }
@@ -2122,13 +2125,19 @@ struct CreateIdentityView: View {
     /// maintained by the persister — `AccountDetailView.balanceCard`
     /// uses the same live source). Returns 0 if no match.
     private func coreAccountBalanceDuffs(_ account: PersistentAccount) -> UInt64 {
+        knownCoreAccountBalanceDuffs(account) ?? 0
+    }
+
+    /// `coreAccountBalanceDuffs`, or nil when the manager has no balance for
+    /// the account.
+    private func knownCoreAccountBalanceDuffs(_ account: PersistentAccount) -> UInt64? {
         let balances = walletManager.accountBalances(for: account.wallet.walletId)
         guard let match = balances.first(where: { b in
             UInt32(b.typeTag) == account.accountType
                 && b.standardTag == account.standardTag
                 && b.index == account.accountIndex
         }) else {
-            return 0
+            return nil
         }
         return match.confirmed + match.unconfirmed
     }
