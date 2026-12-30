@@ -96,6 +96,7 @@ pub use proof::document_sum::{
 pub use drive::query::drive_document_average_query::AverageEntry;
 pub use drive::query::SumEntry;
 pub use proof::state_before_block::{
+    owner_pot_claim_proof_shows_fee_shares,
     verify_state_transition_refusal_around_verified_inclusion,
     verify_state_transition_result_around_block,
     verify_state_transition_result_around_verified_inclusion, RefusalStateAroundBlock,

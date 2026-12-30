@@ -1027,7 +1027,7 @@ mod fetch {
     use dash_sdk::platform::contract_fee_pots::ContractFeePots;
     use dash_sdk::platform::contract_fee_shares::{
         ContractFeeShareHoldersPageQuery, ContractFeeShareHolding, ContractFeeShareHoldingQuery,
-        ContractFeeShareHoldingState,
+        ContractFeeShareHoldingState, ContractFeeShareOffer, ContractFeeShareOffersPageQuery,
     };
     use dash_sdk::platform::contract_groups::{
         ContractGroupInfo, ContractGroupMembersPage, ContractGroupMembersPageQuery,
@@ -1160,6 +1160,11 @@ mod fetch {
             ContractFeeShareHolding::fetch_many,
             proto::GetContractFeeShareHoldersRequest,
             ContractFeeShareHoldersPageQuery::new(id(), version)
+        );
+        reject!(
+            ContractFeeShareOffer::fetch_many,
+            proto::GetContractFeeShareOffersRequest,
+            ContractFeeShareOffersPageQuery::new(id(), version)
         );
         reject!(
             DataContractLatestVersion::fetch_many,

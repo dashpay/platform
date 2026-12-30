@@ -294,3 +294,102 @@ async fn should_page_over_mocked_contract_fee_share_holders() {
     assert_eq!(second.after(&page(&[6, 9])), Some(third));
     assert_eq!(third.after(&page(&[])), None);
 }
+
+/// Given two pages of the open offers of a contract's fee shares, when I fetch page after page
+/// using mock API, then I get every offer once, in seller order whatever the prices are, and
+/// the short page ends the paging
+#[tokio::test]
+async fn should_page_over_mocked_contract_fee_share_offers() {
+    use dash_sdk::platform::contract_fee_shares::{
+        ContractFeeShareOffer, ContractFeeShareOffers, ContractFeeShareOffersPageQuery,
+    };
+
+    let mut sdk = Sdk::new_mock();
+    let contract_id = Identifier::from([7u8; 32]);
+    // The price falls as the seller's id rises, up to the last value 64 bits hold.
+    let offer = |seed: u8| ContractFeeShareOffer {
+        shares: u32::from(seed),
+        price_per_share: u64::MAX - u64::from(seed),
+    };
+    let page = |seeds: &[u8]| -> ContractFeeShareOffers {
+        seeds
+            .iter()
+            .map(|seed| (Identifier::from([*seed; 32]), Some(offer(*seed))))
+            .collect()
+    };
+
+    let first = ContractFeeShareOffersPageQuery::new(contract_id, sdk.version()).with_limit(2);
+    let second = first.with_start_after(Identifier::from([5u8; 32]));
+    for (query, offers) in [(first, page(&[3, 5])), (second, page(&[9]))] {
+        sdk.mock()
+            .expect_fetch_many(query, Some(offers))
+            .await
+            .unwrap();
+    }
+
+    let mut found = vec![];
+    let mut next = Some(first);
+    while let Some(query) = next {
+        let offers = ContractFeeShareOffer::fetch_many(&sdk, query)
+            .await
+            .unwrap();
+        next = query.after(&offers);
+        found.extend(offers);
+    }
+    assert_eq!(found, page(&[3, 5, 9]).into_iter().collect::<Vec<_>>());
+    // Seller order, not price order: the dearest offer came first.
+    assert_eq!(found[0].1, Some(offer(3)));
+
+    // A full page may be the last one: the page after it is then empty, and ends the paging.
+    let third = second.with_start_after(Identifier::from([9u8; 32]));
+    assert_eq!(second.after(&page(&[6, 9])), Some(third));
+    assert_eq!(third.after(&page(&[])), None);
+}
+
+/// Given the page of one a seller's offer is read through, when I ask for that seller's offer
+/// using mock API, then I get its own offer and never the offer of a later seller
+#[tokio::test]
+async fn should_fetch_one_sellers_mocked_contract_fee_share_offer() {
+    use dash_sdk::platform::contract_fee_shares::{
+        ContractFeeShareOffer, ContractFeeShareOffers, ContractFeeShareOffersPageQuery,
+    };
+
+    let mut sdk = Sdk::new_mock();
+    let contract_id = Identifier::from([7u8; 32]);
+    let id = |seed: u8| Identifier::from([seed; 32]);
+    let offer = ContractFeeShareOffer {
+        shares: 200_000,
+        price_per_share: 1_000,
+    };
+    let page = |seller: Option<u8>| -> ContractFeeShareOffers {
+        seller
+            .map(|seed| (id(seed), Some(offer)))
+            .into_iter()
+            .collect()
+    };
+    // The seller 5 has an offer. Nobody at or after 6 but 9 has one. Nobody after 9 has one.
+    for (seller, answer) in [(5, Some(5)), (6, Some(9)), (10, None)] {
+        let query = ContractFeeShareOffersPageQuery::of_seller(contract_id, id(seller));
+        assert_eq!(query.query.limit, 1);
+        assert!(query
+            .query
+            .start_after
+            .is_some_and(|cursor| cursor < id(seller)));
+        sdk.mock()
+            .expect_fetch_many(query, Some(page(answer)))
+            .await
+            .unwrap();
+    }
+
+    let fetched = |seller: u8| {
+        let sdk = &sdk;
+        async move {
+            sdk.fetch_contract_fee_share_offer(contract_id, id(seller))
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(fetched(5).await, Some(offer));
+    assert_eq!(fetched(6).await, None);
+    assert_eq!(fetched(10).await, None);
+}

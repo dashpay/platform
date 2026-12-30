@@ -425,20 +425,6 @@ fn should_judge_a_spenders_block_for_the_forking_wallet() {
 
 /// The facts reach the rule in their places: each one alone turns the answer.
 #[test]
-fn should_ask_whether_a_sweeps_winner_settles_with_every_fact_in_its_place() {
-    let settles = platform_wallet_sweep_winner_settles;
-    assert!(!settles(false, true, true, 2, false, false, false));
-    assert!(settles(true, true, true, 2, false, false, false));
-    assert!(settles(false, false, true, 2, false, false, false));
-    assert!(settles(false, true, true, 3, false, false, false));
-    assert!(settles(false, true, true, 2, true, false, false));
-    assert!(settles(false, true, true, 2, false, true, false));
-    assert!(settles(false, true, true, 2, false, false, true));
-    // Without a row its context says nothing.
-    assert!(!settles(false, true, false, 3, true, false, false));
-}
-
-#[test]
 fn should_ask_whether_a_claim_counts_with_every_fact_in_its_place() {
     let counts = platform_wallet_shared_transaction_claim_counts;
     assert!(!counts(false, 2, false, false, false));

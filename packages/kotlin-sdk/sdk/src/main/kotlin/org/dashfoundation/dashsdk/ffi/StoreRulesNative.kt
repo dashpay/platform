@@ -29,18 +29,6 @@ internal object StoreRulesNative {
         othersSyncedHeight: Int,
     ): Boolean
 
-    /** `platform_wallet_sweep_winner_settles`. */
-    @Suppress("LongParameterList")
-    external fun sweepWinnerSettles(
-        ownSweep: Boolean,
-        winnerIsMined: Boolean,
-        hasRow: Boolean,
-        storedContext: Int,
-        walletHasPart: Boolean,
-        hasInstantLock: Boolean,
-        fundsLockedAssetLock: Boolean,
-    ): Boolean
-
     /** `platform_wallet_shared_transaction_claim_counts`. */
     external fun claimCounts(
         ownClaim: Boolean,

@@ -56,9 +56,11 @@
 //! stopped paying for good. What is unclaimed and what a holding is owed never exceed the pot
 //! and stay credits.
 //!
-//! Two public queries read them, with proofs: one identity's holding with the pot and what was
+//! Three public queries read them, with proofs: one identity's holding with the pot and what was
 //! paid out of it (`contract_fee_share_holding_state_query`), which together say what the holding
-//! is owed, and the holders of a contract, paged (`contract_fee_share_holders_query`).
+//! is owed, the holders of a contract, paged (`contract_fee_share_holders_query`), and its open
+//! offers, paged (`contract_fee_share_offers_query`). Both pages come in identity id order, the
+//! order of their trees: the offers are kept in no order of their prices.
 
 #[cfg(feature = "server")]
 mod add_to_contract_fee_pot;
@@ -85,6 +87,8 @@ mod fetch_contract_fee_share_holding;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_share_offer;
 #[cfg(feature = "server")]
+mod fetch_contract_fee_share_offers;
+#[cfg(feature = "server")]
 mod fetch_contract_fee_shares_paid_out;
 #[cfg(feature = "server")]
 mod insert_contract_fee_pot_trees;
@@ -96,6 +100,8 @@ mod prove_contract_fee_pots;
 mod prove_contract_fee_share_holders;
 #[cfg(feature = "server")]
 mod prove_contract_fee_share_holding_state;
+#[cfg(feature = "server")]
+mod prove_contract_fee_share_offers;
 mod queries;
 #[cfg(feature = "server")]
 mod remove_contract_fee_share_holding;
@@ -113,6 +119,9 @@ pub mod types;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_share_claim_tests;
+#[cfg(test)]
+#[cfg(feature = "server")]
+mod fee_share_offers_query_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_share_query_tests;

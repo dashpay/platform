@@ -54,17 +54,21 @@ pub enum Error {
     /// request (an `INVALID_ARGUMENT` status) stays an [`Error::DapiClientError`].
     #[error("invalid request: {0}")]
     InvalidRequest(String),
-    /// The data contract this client verified a document with is out of date: a verified, fresh
-    /// answer holds a document with properties the client's version of the contract does not
-    /// know.
+    /// The data contract this client verified an answer with is out of date: a verified, fresh
+    /// answer holds what the client's version of the contract does not know. That is a
+    /// document with properties it does not declare, or, for the proof of a claim of the
+    /// contract's owner fee pot, fee shares it does not declare.
     ///
-    /// Every honest node proves the same document, so the SDK neither retries the request on
+    /// Every honest node proves the same state, so the SDK neither retries the request on
     /// another node nor bans the node that answered. Fetch the contract again
     /// ([`Fetch::fetch`](crate::platform::Fetch::fetch)), then repeat the request with it.
+    ///
+    /// The wait of a fee claim fetches the contract again itself, once, and returns this,
+    /// inside [`Error::StateTransitionResultUnconfirmed`], only when that did not help.
     #[error(
-        "data contract {contract_id} is out of date: a document holds properties that the \
-         version of the contract this client holds does not know; fetch the contract again and \
-         repeat the request"
+        "data contract {contract_id} is out of date: a verified answer holds a document's \
+         properties or fee shares that the version of the contract this client holds does not \
+         know; fetch the contract again and repeat the request"
     )]
     StaleDataContract {
         /// The contract to fetch again.
