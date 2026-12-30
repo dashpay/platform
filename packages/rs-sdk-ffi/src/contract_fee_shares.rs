@@ -38,20 +38,43 @@ use dash_sdk::platform::contract_fee_shares::{
 use dash_sdk::platform::{Fetch, FetchMany};
 use serde_json::{json, Map, Value as JsonValue};
 use std::ffi::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 fn base58(id: Identifier) -> String {
     id.to_string(Encoding::Base58)
 }
 
-/// A holding's three values, written into `object`: `settledIndex` is 128 bits wide and a
-/// decimal string.
-fn insert_holding(object: &mut Map<String, JsonValue>, holding: &ContractFeeShareHolding) {
-    object.insert("shares".to_string(), json!(holding.shares));
-    object.insert(
-        "settledIndex".to_string(),
-        json!(holding.settled_index.to_string()),
-    );
-    object.insert("unclaimed".to_string(), json!(holding.unclaimed));
+/// A holding as its JSON object: `{"shares", "settledIndex", "unclaimed"}`. `settledIndex` is
+/// 128 bits wide and a decimal string. Public for the platform wallet FFI, which writes the
+/// holdings a fee share write and a fee claim prove with this same writer, so a host decodes
+/// a holding with one type wherever it comes from.
+pub fn contract_fee_share_holding_json(holding: &ContractFeeShareHolding) -> JsonValue {
+    json!({
+        "shares": holding.shares,
+        "settledIndex": holding.settled_index.to_string(),
+        "unclaimed": holding.unclaimed,
+    })
+}
+
+/// An offer as its JSON object: `{"shares", "pricePerShare"}`. Public for the platform wallet
+/// FFI, as [`contract_fee_share_holding_json`] is.
+pub fn contract_fee_share_offer_json(offer: &ContractFeeShareOffer) -> JsonValue {
+    json!({
+        "shares": offer.shares,
+        "pricePerShare": offer.price_per_share,
+    })
+}
+
+/// `object` with `key` set to `value`: a row that carries its id beside the fields of
+/// [`contract_fee_share_holding_json`] or [`contract_fee_share_offer_json`].
+fn with_id(object: JsonValue, key: &str, id: Identifier) -> JsonValue {
+    match object {
+        JsonValue::Object(mut fields) => {
+            fields.insert(key.to_string(), json!(base58(id)));
+            JsonValue::Object(fields)
+        }
+        other => other,
+    }
 }
 
 /// One identity's holding with the pot and what was paid out; `holding` only when the identity
@@ -60,9 +83,10 @@ fn holding_state_json(state: &ContractFeeShareHoldingState) -> JsonValue {
     let mut object = Map::new();
     object.insert("contractId".to_string(), json!(base58(state.contract_id)));
     if let Some(holding) = &state.holding {
-        let mut held = Map::new();
-        insert_holding(&mut held, holding);
-        object.insert("holding".to_string(), JsonValue::Object(held));
+        object.insert(
+            "holding".to_string(),
+            contract_fee_share_holding_json(holding),
+        );
     }
     object.insert("potCredits".to_string(), json!(state.pot_credits));
     if let Some(paid_out) = state.paid_out {
@@ -80,11 +104,8 @@ fn holders_json(
     let holders = page
         .iter()
         .filter_map(|(identity_id, holding)| {
-            let holding = holding.as_ref()?;
-            let mut holder = Map::new();
-            holder.insert("identityId".to_string(), json!(base58(*identity_id)));
-            insert_holding(&mut holder, holding);
-            Some(JsonValue::Object(holder))
+            let holding = contract_fee_share_holding_json(holding.as_ref()?);
+            Some(with_id(holding, "identityId", *identity_id))
         })
         .collect();
     let mut object = Map::new();
@@ -95,13 +116,9 @@ fn holders_json(
     JsonValue::Object(object)
 }
 
-/// One seller's open offer.
-fn offer_json(seller_id: Identifier, offer: &ContractFeeShareOffer) -> JsonValue {
-    json!({
-        "sellerId": base58(seller_id),
-        "shares": offer.shares,
-        "pricePerShare": offer.price_per_share,
-    })
+/// One seller's open offer: the offer's fields with the seller's id beside them.
+fn open_offer_json(seller_id: Identifier, offer: &ContractFeeShareOffer) -> JsonValue {
+    with_id(contract_fee_share_offer_json(offer), "sellerId", seller_id)
 }
 
 /// One page of offers in the order it came in, the sellers', with `nextStartAfter` when
@@ -112,7 +129,7 @@ fn offers_json(
 ) -> JsonValue {
     let offers = page
         .iter()
-        .filter_map(|(seller_id, offer)| Some(offer_json(*seller_id, offer.as_ref()?)))
+        .filter_map(|(seller_id, offer)| Some(open_offer_json(*seller_id, offer.as_ref()?)))
         .collect();
     let mut object = Map::new();
     object.insert("offers".to_string(), JsonValue::Array(offers));
@@ -120,6 +137,22 @@ fn offers_json(
         object.insert("nextStartAfter".to_string(), json!(base58(start_after)));
     }
     JsonValue::Object(object)
+}
+
+/// The result of a read, with a panic inside it turned into an error. The runtime re-raises a
+/// panic of its worker on the calling thread, which is inside an `extern "C"` function: it
+/// must not unwind into the host. Where panics abort (the iOS profiles) there is nothing to
+/// catch and this costs nothing.
+fn read_result(
+    read: &str,
+    call: impl FnOnce() -> Result<Option<JsonValue>, FFIError>,
+) -> DashSDKResult {
+    match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(json) => json_result(json),
+        Err(_) => DashSDKResult::error(
+            FFIError::InternalError(format!("{read} panicked; nothing was sent")).into(),
+        ),
+    }
 }
 
 /// What one identity holds of a contract's fee shares, with the credits in the contract's owner
@@ -155,11 +188,9 @@ pub unsafe extern "C" fn dash_sdk_contract_get_fee_share_holding(
     contract_id: *const c_char,
     identity_id: *const c_char,
 ) -> DashSDKResult {
-    json_result(get_fee_share_holding_inner(
-        sdk_handle,
-        contract_id,
-        identity_id,
-    ))
+    read_result("dash_sdk_contract_get_fee_share_holding", || unsafe {
+        get_fee_share_holding_inner(sdk_handle, contract_id, identity_id)
+    })
 }
 
 unsafe fn get_fee_share_holding_inner(
@@ -216,12 +247,9 @@ pub unsafe extern "C" fn dash_sdk_contract_get_fee_share_holders(
     start_after: *const c_char,
     limit: *const u32,
 ) -> DashSDKResult {
-    json_result(get_fee_share_holders_inner(
-        sdk_handle,
-        contract_id,
-        start_after,
-        limit,
-    ))
+    read_result("dash_sdk_contract_get_fee_share_holders", || unsafe {
+        get_fee_share_holders_inner(sdk_handle, contract_id, start_after, limit)
+    })
 }
 
 unsafe fn get_fee_share_holders_inner(
@@ -284,12 +312,9 @@ pub unsafe extern "C" fn dash_sdk_contract_get_fee_share_offers(
     start_after: *const c_char,
     limit: *const u32,
 ) -> DashSDKResult {
-    json_result(get_fee_share_offers_inner(
-        sdk_handle,
-        contract_id,
-        start_after,
-        limit,
-    ))
+    read_result("dash_sdk_contract_get_fee_share_offers", || unsafe {
+        get_fee_share_offers_inner(sdk_handle, contract_id, start_after, limit)
+    })
 }
 
 unsafe fn get_fee_share_offers_inner(
@@ -347,11 +372,9 @@ pub unsafe extern "C" fn dash_sdk_contract_get_fee_share_offer(
     contract_id: *const c_char,
     seller_id: *const c_char,
 ) -> DashSDKResult {
-    json_result(get_fee_share_offer_inner(
-        sdk_handle,
-        contract_id,
-        seller_id,
-    ))
+    read_result("dash_sdk_contract_get_fee_share_offer", || unsafe {
+        get_fee_share_offer_inner(sdk_handle, contract_id, seller_id)
+    })
 }
 
 unsafe fn get_fee_share_offer_inner(
@@ -367,7 +390,9 @@ unsafe fn get_fee_share_offer_inner(
             .sdk
             .fetch_contract_fee_share_offer(contract_id, seller_id),
     )??;
-    Ok(offer.as_ref().map(|offer| offer_json(seller_id, offer)))
+    Ok(offer
+        .as_ref()
+        .map(|offer| open_offer_json(seller_id, offer)))
 }
 
 #[cfg(test)]
@@ -546,6 +571,56 @@ mod tests {
                 paid_out: None,
             }),
             json!({"contractId": b58(1), "potCredits": 7})
+        );
+    }
+
+    /// A panic inside a read comes back as an error of the read, never as an unwind into the
+    /// host, and it says that a read sends nothing.
+    #[test]
+    fn should_turn_a_panic_inside_a_read_into_an_error() {
+        let result = read_result("dash_sdk_contract_get_fee_share_holders", || {
+            panic!("the worker panicked")
+        });
+        assert!(result.data.is_null());
+        assert!(!result.error.is_null());
+        unsafe {
+            let (code, message) = (
+                (*result.error).code,
+                CStr::from_ptr((*result.error).message)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            dash_sdk_error_free(result.error);
+            assert_eq!(code, DashSDKErrorCode::InternalError);
+            assert!(
+                message.contains("dash_sdk_contract_get_fee_share_holders panicked"),
+                "{message}"
+            );
+        }
+    }
+
+    /// A holder's row and an open offer's row are the shared holding and offer objects with
+    /// their id beside them: the platform wallet FFI writes the same objects for a write.
+    #[test]
+    fn should_write_rows_as_the_shared_objects_with_their_id() {
+        let held = holding(5);
+        let mut row = contract_fee_share_holding_json(&held);
+        row["identityId"] = json!(b58(7));
+        assert_eq!(
+            with_id(contract_fee_share_holding_json(&held), "identityId", id(7)),
+            row
+        );
+        let offer = ContractFeeShareOffer {
+            shares: 3,
+            price_per_share: u64::MAX,
+        };
+        assert_eq!(
+            contract_fee_share_offer_json(&offer),
+            json!({"shares": 3, "pricePerShare": u64::MAX})
+        );
+        assert_eq!(
+            open_offer_json(id(7), &offer),
+            json!({"sellerId": b58(7), "shares": 3, "pricePerShare": u64::MAX})
         );
     }
 
