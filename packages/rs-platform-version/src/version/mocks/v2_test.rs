@@ -549,6 +549,16 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                contract_fee_share_holding: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
+                contract_fee_share_holders: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
             },
             shielded_queries: DriveAbciQueryShieldedVersions {
                 encrypted_notes: FeatureVersionBounds {
@@ -687,7 +697,6 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         // SystemLimits::max_transitions_in_documents_batch. Raising it here
         // arms the defect inside drive-abci's own protocol-upgrade suite.
         max_transitions_in_documents_batch: 1,
-        max_paid_rewinds_per_block: None,
         max_batch_proof_keys: 0,
         max_batch_proof_bytes: 0,
         withdrawal_transactions_per_block_limit: 4,

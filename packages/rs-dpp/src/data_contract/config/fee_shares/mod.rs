@@ -20,10 +20,13 @@
 //! }
 //! ```
 //!
-//! No protocol version selects fee shares yet (`validate_fee_shares` is `None` in every version
-//! table): a contract create or update declaring them is refused, unpaid, as not active
-//! (`StateTransition::check_active_version`). This module holds the declaration, its pure-data
-//! rules and the release arithmetic; nothing stores or pays a share.
+//! Fee shares exist from protocol version 16 (`validate_fee_shares` is `Some` in its version
+//! tables and `None` in every earlier one): before it a contract create or update declaring
+//! them is refused, unpaid, as not active (`StateTransition::check_active_version`). This
+//! module holds the declaration, its pure-data
+//! rules, the release arithmetic, and the accounting every reader of a holding shares
+//! ([`accounting`]): what one share has earned, what a holding is owed, and what a holding
+//! becomes when it is settled or claimed.
 
 use crate::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
 use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
@@ -37,13 +40,29 @@ use derive_more::From;
 use serde::{Deserialize, Serialize};
 
 pub mod accessors;
+pub mod accounting;
 mod allocation;
+mod claim_state;
 mod release;
+pub mod sale;
+pub mod transfer;
 pub mod v0;
 mod validate;
 
+pub use accounting::{
+    ContractFeeShareHolding, FeeSharesAccountingError, FeeSharesIndex, FeeSharesPaidOut,
+};
 pub use allocation::ContractFeeShareAllocation;
+pub use claim_state::ContractFeeShareClaimState;
 pub use release::{FeeShareReleaseRule, GradualFeeShareRelease};
+pub use sale::{
+    ContractFeeShareOffer, ContractFeeShareOfferState, ContractFeeSharePurchaseState,
+    FeeShareOfferChange, FeeSharePurchaseSettlement, FeeShareSaleError,
+};
+pub use transfer::{
+    ContractFeeShareTransferState, FeeShareHoldingAfterTransfer, FeeShareTransferError,
+    FeeShareTransferSettlement,
+};
 
 /// The name a refusal of fee shares as not active carries where a state transition type is
 /// named (`StateTransitionNotActiveError`).

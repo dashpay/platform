@@ -13,9 +13,11 @@ use crate::consensus::basic::contract_group::{
 };
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, ContractModerationSelfTargetError,
-    DocumentActionFeesWithoutModerationError, InvalidContractFeeSharesError,
+    DocumentActionFeesWithoutModerationError, FeeSharePurchaseFromOurselfError,
+    FeeShareTransferToOurselfError, InvalidContractFeeSharesError,
     InvalidContractModerationConfigError, InvalidContractModerationDocumentFieldsError,
-    InvalidContractModerationReasonDocumentsError,
+    InvalidContractModerationReasonDocumentsError, InvalidFeeShareAgreedPriceError,
+    InvalidFeeShareAmountError, InvalidFeeSharePriceError,
 };
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
@@ -984,9 +986,31 @@ pub enum BasicError {
     IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
 
     // A contract's fee shares declaration (`config.feeShares`) breaking one of its pure-data
-    // rules. No protocol version selects fee shares yet.
+    // rules. From protocol version 16.
     #[error(transparent)]
     InvalidContractFeeSharesError(InvalidContractFeeSharesError),
+
+    // A fee share transition (the `share` kind of a batch) naming no shares or more than a
+    // contract can have. From protocol version 16.
+    #[error(transparent)]
+    InvalidFeeShareAmountError(InvalidFeeShareAmountError),
+
+    // A transfer of fee shares to the identity that signs it. From protocol version 16.
+    #[error(transparent)]
+    FeeShareTransferToOurselfError(FeeShareTransferToOurselfError),
+
+    // An offer of fee shares for sale at no credits a share, or costing as a whole more
+    // credits than there are. From protocol version 16.
+    #[error(transparent)]
+    InvalidFeeSharePriceError(InvalidFeeSharePriceError),
+
+    // A purchase of fee shares agreeing to a price no offer could ask for. From protocol version 16.
+    #[error(transparent)]
+    InvalidFeeShareAgreedPriceError(InvalidFeeShareAgreedPriceError),
+
+    // A purchase of fee shares from the identity that signs it. From protocol version 16.
+    #[error(transparent)]
+    FeeSharePurchaseFromOurselfError(FeeSharePurchaseFromOurselfError),
 
     // The documents of one state transition ask for more draw work than a block may (protocol
     // version 17).
@@ -1399,33 +1423,74 @@ mod tests {
             )),
             229
         );
+        // A fee share transition naming a number of shares no contract can have.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeShareAmountError(
+                InvalidFeeShareAmountError::new(Identifier::from([1; 32]), 0, 1_000_000)
+            )),
+            230
+        );
+        // A transfer of fee shares to the signer.
+        assert_eq!(
+            discriminant_of(BasicError::FeeShareTransferToOurselfError(
+                FeeShareTransferToOurselfError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([2; 32])
+                )
+            )),
+            231
+        );
+        // An offer of fee shares at a price no offer may have.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeSharePriceError(
+                InvalidFeeSharePriceError::new(Identifier::from([1; 32]), 5, 0, 9)
+            )),
+            232
+        );
+        // A purchase of fee shares agreeing to a price no offer could ask for.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeShareAgreedPriceError(
+                InvalidFeeShareAgreedPriceError::new(Identifier::from([1; 32]), 5, 4, 9)
+            )),
+            233
+        );
+        // A purchase of fee shares from the signer.
+        assert_eq!(
+            discriminant_of(BasicError::FeeSharePurchaseFromOurselfError(
+                FeeSharePurchaseFromOurselfError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([2; 32])
+                )
+            )),
+            234
+        );
         // Documents that ask for more draw work than a block may (protocol version 17).
         assert_eq!(
             discriminant_of(BasicError::RandomDrawWorkExceededError(
                 RandomDrawWorkExceededError::new(2, 1)
             )),
-            230
+            235
         );
         // One that no block has time for (protocol version 18).
         assert_eq!(
             discriminant_of(BasicError::StateTransitionTakesTooLongError(
                 StateTransitionTakesTooLongError::new(2, 1)
             )),
-            231
+            236
         );
         // One that creates more trees than blocks can remove (protocol version 18).
         assert_eq!(
             discriminant_of(BasicError::StateTransitionMaxExpiringTreesExceededError(
                 StateTransitionMaxExpiringTreesExceededError::new(2, 1)
             )),
-            232
+            237
         );
         // One whose documents expire faster than blocks delete them (protocol version 18).
         assert_eq!(
             discriminant_of(BasicError::StateTransitionMaxExpiringWeightExceededError(
                 StateTransitionMaxExpiringWeightExceededError::new(2, 1)
             )),
-            233
+            238
         );
     }
 

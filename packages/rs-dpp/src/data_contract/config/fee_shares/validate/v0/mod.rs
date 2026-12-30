@@ -91,12 +91,11 @@ mod tests {
     };
     use crate::validation::SimpleConsensusValidationResult;
     use platform_value::Identifier;
-    use platform_version::version::mocks::v13_test::TEST_PLATFORM_V13;
     use platform_version::version::PlatformVersion;
 
-    /// The test version selecting fee shares: no protocol version a network runs does.
+    /// The latest protocol version, which selects fee shares.
     fn platform_version() -> &'static PlatformVersion {
-        &TEST_PLATFORM_V13
+        PlatformVersion::latest()
     }
 
     fn allocation(identity: u8, shares: u32) -> ContractFeeShareAllocation {

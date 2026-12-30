@@ -644,8 +644,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// 76), and the wallet's read proved the public one on Platform. The
     /// wallet recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
-    /// undo. Not retryable as it is: the same call, made again, sends a
-    /// private request as well, which is the user's choice.
+    /// undo. Not retryable as it is: a call with `ContactRequestIntent.again`
+    /// sends a private request as well, which is the user's choice.
     case errorPublicContactRequestAlreadyDelivered = 131
     /// A new identity registration or top-up was refused because earlier
     /// asset locks of the wallet for the same purpose are unfinished. Refused
@@ -978,27 +978,42 @@ public struct PlatformConsensusError: Equatable, Sendable {
     /// result.
     public let receipt: VerifiedTransactionReceipt?
 
+    /// The verified state of the refused transition's keys around the block
+    /// that refused it, when the SDK verified one beside `receipt`: what
+    /// those keys held at the block before the receipt's block (`before`)
+    /// and at that block (`after`). Read as rs-sdk-ffi wrote it
+    /// (`DashSDKError.refusal_state_around_block`), never decided here. The
+    /// pair shows what the block changed in those keys, the other
+    /// transitions of that block included; the cost of the refusal alone is
+    /// `receipt.gasUsed`. `nil` when the node sent no pair, which is an
+    /// ordinary answer, and for every platform-wallet result.
+    public let stateAroundBlock: RefusalStateAroundBlock?
+
     public init(
         code: UInt32,
         kind: Kind,
         documentActionNotPermitted: DocumentActionNotPermitted? = nil,
-        receipt: VerifiedTransactionReceipt? = nil
+        receipt: VerifiedTransactionReceipt? = nil,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
     ) {
         self.documentActionNotPermitted = code == DocumentActionNotPermitted.consensusCode
             ? documentActionNotPermitted : nil
         self.code = code
         self.kind = kind
         self.receipt = receipt
+        self.stateAroundBlock = stateAroundBlock
     }
 
     private init(
         code: UInt32,
         kind: Kind,
         detail: UnsafePointer<CChar>?,
-        receipt: VerifiedTransactionReceipt? = nil
+        receipt: VerifiedTransactionReceipt? = nil,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
     ) {
         self.init(code: code, kind: kind, documentActionNotPermitted: code == DocumentActionNotPermitted.consensusCode
-            ? DocumentActionNotPermitted(detail: detail) : nil, receipt: receipt)
+            ? DocumentActionNotPermitted(detail: detail) : nil, receipt: receipt,
+            stateAroundBlock: stateAroundBlock)
     }
 
     /// The rejection an FFI result carries, or `nil` when it carries none.
@@ -1009,8 +1024,9 @@ public struct PlatformConsensusError: Equatable, Sendable {
         self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 
-    /// The rejection an rs-sdk-ffi error carries, with the receipt of it
-    /// when the error carries one, or `nil` when it carries none.
+    /// The rejection an rs-sdk-ffi error carries, with the receipt of it and
+    /// the state around the receipt's block when the error carries them, or
+    /// `nil` when it carries none.
     init?(ffi: DashSDKError) {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
@@ -1019,7 +1035,9 @@ public struct PlatformConsensusError: Equatable, Sendable {
             code: ffi.consensus_code,
             kind: kind,
             detail: ffi.consensus_detail,
-            receipt: VerifiedTransactionReceipt(refusalReceipt: ffi.refusal_receipt))
+            receipt: VerifiedTransactionReceipt(refusalReceipt: ffi.refusal_receipt),
+            stateAroundBlock: RefusalStateAroundBlock(
+                refusalStateAroundBlock: ffi.refusal_state_around_block))
     }
 }
 
@@ -1483,8 +1501,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
     /// undo. Say that the public request was delivered and let the user
-    /// choose whether to send a private one too; the same call, made again,
-    /// sends it.
+    /// choose whether to send a private one too, with
+    /// `ContactRequestIntent.again`.
     case publicContactRequestAlreadyDelivered(String, payment: PlatformPaymentClass? = nil)
     /// A new identity registration or top-up was refused because the asset
     /// locks at `outPoints` (`"<txid>:<vout>"`, the txid in display order, as

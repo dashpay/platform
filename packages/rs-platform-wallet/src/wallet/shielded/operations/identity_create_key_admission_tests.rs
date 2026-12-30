@@ -174,7 +174,9 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
     let refused = create(
         &sdk,
         &store,
-        master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]),
+        // A classical master key the latest protocol version refuses. (It still takes an
+        // ECDSA_SECP256K1 one.)
+        master_key(KeyType::ECDSA_HASH160, vec![0x02; 20]),
     )
     .await
     .unwrap_err();

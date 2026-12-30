@@ -88,6 +88,7 @@ use crate::execution::validation::state_transition::batch::state::v0::fetch_docu
     fetch_document_with_id_and_storage_flags,
     fetch_documents_for_transitions_knowing_contract_and_document_type,
 };
+use crate::execution::validation::state_transition::state_transitions::batch::transformer::share_transition::transform_share_transitions_within_contract;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v1::BatchTransitionDocumentTransformerV1;
 use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::version::PlatformVersion;
@@ -97,6 +98,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_replac
 use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::v0_methods::DocumentTransferTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{DocumentTransition, DocumentTransitionV0Methods};
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::v0_methods::DocumentUpdatePriceTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::{ShareTransition, ShareTransitionV0Methods};
 use dpp::state_transition::batch_transition::batched_transition::token_transition::{TokenTransition, TokenTransitionV0Methods};
 use dpp::state_transition::batch_transition::document_base_transition::document_base_transition_trait::DocumentBaseTransitionAccessors;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
@@ -299,6 +301,13 @@ impl BatchTransitionTransformerV0 for BatchTransition {
         let mut token_transitions_by_contracts: BTreeMap<&Identifier, Vec<&TokenTransition>> =
             BTreeMap::new();
 
+        // The fee share items (`BatchedTransition::Share`). Edited in place: this body is every
+        // generation's, and decoding refuses a batch carrying one as not active on protocol
+        // versions up to 15 (`StateTransition::check_active_version`), so no batch a network
+        // takes there holds any, and a batch without one is transformed exactly as before.
+        let mut share_transitions_by_contracts: BTreeMap<Identifier, Vec<&ShareTransition>> =
+            BTreeMap::new();
+
         // We want to validate by contract, and then for each document type within a contract
         for transition in self.transitions_iter() {
             match transition {
@@ -347,6 +356,10 @@ impl BatchTransitionTransformerV0 for BatchTransition {
                         }
                     }
                 }
+                BatchedTransitionRef::Share(share_transition) => share_transitions_by_contracts
+                    .entry(share_transition.data_contract_id())
+                    .or_default()
+                    .push(share_transition),
             }
         }
 
@@ -395,9 +408,31 @@ impl BatchTransitionTransformerV0 for BatchTransition {
             .collect::<Result<Vec<ConsensusValidationResult<Vec<BatchedTransitionAction>>>, Error>>(
             )?;
 
+        // After the documents and the tokens, by contract, as `prepare_batch_action` orders
+        // the members
+        let mut validation_result_shares = share_transitions_by_contracts
+            .iter()
+            .map(|(data_contract_id, share_transitions)| {
+                transform_share_transitions_within_contract(
+                    platform,
+                    data_contract_id,
+                    block_info,
+                    validate_against_state,
+                    owner_id,
+                    share_transitions,
+                    user_fee_increase,
+                    execution_context,
+                    transaction,
+                    platform_version,
+                )
+            })
+            .collect::<Result<Vec<ConsensusValidationResult<Vec<BatchedTransitionAction>>>, Error>>(
+            )?;
+
         let mut validation_results = validation_result_documents;
 
         validation_results.append(&mut validation_result_tokens);
+        validation_results.append(&mut validation_result_shares);
 
         let validation_result =
             ConsensusValidationResult::flatten(validation_results, platform_version)?;

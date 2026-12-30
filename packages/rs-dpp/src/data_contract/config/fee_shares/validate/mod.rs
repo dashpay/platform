@@ -76,7 +76,6 @@ mod tests {
     use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
     use crate::data_contract::config::fee_shares::ContractFeeShareAllocation;
     use platform_value::Identifier;
-    use platform_version::version::mocks::v13_test::TEST_PLATFORM_V13;
 
     fn declaration() -> ContractFeeShares {
         ContractFeeShares::V0(ContractFeeSharesV0 {
@@ -90,11 +89,12 @@ mod tests {
         })
     }
 
-    /// No protocol version a network runs selects fee shares: protocol versions 15 and 16, and
-    /// every one before them, refuse a declaration as not active, whatever it holds.
+    /// Fee shares exist from protocol version 16. Every protocol version before it refuses a
+    /// declaration as not active, whatever it holds, naming 16 as the version to reach.
     #[test]
-    fn should_refuse_fee_shares_as_not_active_on_every_protocol_version() {
-        for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+    fn should_refuse_fee_shares_as_not_active_before_protocol_version_16() {
+        assert_eq!(CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION, 16);
+        for protocol_version in 1..CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("a known protocol version");
             assert!(!ContractFeeShares::is_active_at(platform_version));
@@ -117,22 +117,27 @@ mod tests {
             }
             assert_eq!(result.errors[0].code(), 10603);
         }
-        assert_eq!(PlatformVersion::latest().protocol_version, 16);
     }
 
-    /// The test version that selects fee shares judges the declaration by its rules.
+    /// From protocol version 16 a declaration is judged by its rules.
     #[test]
-    fn should_judge_fee_shares_where_a_version_selects_them() {
-        assert!(ContractFeeShares::is_active_at(&TEST_PLATFORM_V13));
-        let result = declaration()
-            .validate(&TEST_PLATFORM_V13)
-            .expect("the version has an answer");
-        assert!(result.is_valid(), "{:?}", result.errors);
+    fn should_judge_fee_shares_from_protocol_version_16() {
+        for protocol_version in CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+            ..=PlatformVersion::latest().protocol_version
+        {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("a known protocol version");
+            assert!(ContractFeeShares::is_active_at(platform_version));
+            let result = declaration()
+                .validate(platform_version)
+                .expect("the version has an answer");
+            assert!(result.is_valid(), "{:?}", result.errors);
+        }
     }
 
     #[test]
     fn should_report_a_generation_it_does_not_know() {
-        let mut platform_version = TEST_PLATFORM_V13;
+        let mut platform_version = PlatformVersion::latest().clone();
         platform_version
             .dpp
             .contract_versions

@@ -144,7 +144,7 @@ The answer is the network's. A transition is built with DPP and sent to one node
 | 2 | The network answered, and not as expected |
 | 3 | The network gave no answer: the transition could not be made (`NOT SENT`), or it was sent and its result is not known (`UNKNOWN`). After `UNKNOWN`, check what the network holds before sending again |
 
-It works on an identity `register-identity` registered, read from that script's credentials file. From protocol version 16 `register-identity` registers the identity with an ML_DSA_65_ECDSA_P384 master key and ML_DSA_65 keys, since a new identity cannot have a classical master key and the tool keeps its other signing keys post-quantum too, and writes the seed of each ML_DSA_65 key to the credentials file as `IDENTITY_KEY_<id>_SEED_HEX` and the 80 byte private key of the master key as `IDENTITY_KEY_<id>_PRIVATE_KEY_HEX`; a key of any other type keeps its `IDENTITY_KEY_<id>_WIF` line. A private key the file holds is used only when it is the private key of the identity's key of that id.
+It works on an identity `register-identity` registered, read from that script's credentials file. From protocol version 16 `register-identity` registers the identity with an ML_DSA_65_ECDSA_P384 master key and ML_DSA_65 keys, as a wallet does (the network still takes secp256k1 keys for now, but the tool registers post-quantum ones), and writes the seed of each ML_DSA_65 key to the credentials file as `IDENTITY_KEY_<id>_SEED_HEX` and the 80 byte private key of the master key as `IDENTITY_KEY_<id>_PRIVATE_KEY_HEX`; a key of any other type keeps its `IDENTITY_KEY_<id>_WIF` line. A private key the file holds is used only when it is the private key of the identity's key of that id.
 
 That identity has no transfer key, which a transfer from it needs: add one with `add-key --purpose transfer` before the first `fund-address`, of a key type the network takes: `--key-type 5` (ML_DSA_65) from protocol version 16, `--key-type 0` (secp256k1) before it. `fund-address` prints the command for the network's version when the key is missing.
 
@@ -192,8 +192,9 @@ done
 protocol-16-features ... add-key --key-type 6 --purpose encryption --security-level medium
 protocol-16-features ... add-key --key-type 10 --security-level medium
 
-# A secp256k1 key is still taken below MASTER, with or without an expiry
+# A secp256k1 key is still taken, with or without an expiry, and as a master key too
 protocol-16-features ... add-key --key-type 0
+protocol-16-features ... add-key --key-type 0 --security-level master
 # Another classical key is refused, a temporary P-384 key is not, if it has a budget of at most 10 Dash
 protocol-16-features ... --expect-error-code 10541 add-key --key-type 10
 # So is a master key that rests on ML-DSA alone

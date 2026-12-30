@@ -1,12 +1,14 @@
 use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractApplyMethodVersions, DriveContractCostsMethodVersions,
+    DriveContractFeeShareMethodVersions, DriveContractInsertMethodVersions,
     DriveContractMethodVersions, DriveContractUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
 use crate::version::drive_versions::drive_document_method_versions::{
     DriveDocumentIndexUniquenessMethodVersions, DriveDocumentMethodVersions,
     DriveDocumentQueryMethodVersions, DriveDocumentTimeRangeTtlMethodVersions,
+    DriveDocumentUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
@@ -76,6 +78,8 @@ use crate::version::drive_versions::{
 ///   `add_time_range_ttl_write_operations` adds a queue entry for every window a document
 ///   write creates and the prepaid removal of every tree it creates under such an index,
 ///   and `drain_due_time_range_windows` drops the expired windows the queue names.
+///   `update_document_for_contract_operations` 3 lets a changed document's indexes over windows
+///   that expire see each other's operations.
 /// * **A key that is not unique pays for the hash it is found by** (protocol v16 note 5):
 ///   `insert_reference_to_non_unique_key` 1 returns the operation that pays for hashing the
 ///   key, for a key whose hash is computed from its data: an ML_KEM_768, ML_KEM_1024,
@@ -106,8 +110,9 @@ use crate::version::drive_versions::{
 /// * **An identity's proof names its keys** (protocol v16 note 37): `prove_state_transition`
 ///   2 proves a transition that creates, updates or tops up an identity as the keys the
 ///   transition names, with the identity's balance and revision where it changes them, where
-///   generation 1 proved every key the identity holds. Every other kind is proved as by
-///   generation 1.
+///   generation 1 proved every key the identity holds. It also proves a claim of a contract's
+///   owner fee pot as one set of keys, whatever the contract declares (protocol v16 note 61).
+///   Every other kind is proved as by generation 1.
 /// * **A token's schedule after a claim** (protocol v16 note 38): `token.fetch`
 ///   `pre_programmed_distributions` 1 leaves a token's last pre-programmed claims out of the
 ///   schedule it reads, where generation 0 refused the token once a recipient had claimed.
@@ -132,6 +137,40 @@ use crate::version::drive_versions::{
 /// * **Removing nothing from a balance** (protocol v16 note 60): `remove_from_identity_balance`
 ///   1 estimates a removal of 0 credits as one of 1 credit, where generation 0 failed to
 ///   estimate a removal it applies. Applying, and every other amount, is as in generation 0.
+/// * **Fee share holdings**: `contract.insert` `insert_contract` 4 is generation 3,
+///   and a contract whose config declares fee shares (`config.feeShares`) also gets its fee
+///   shares tree, under key `80` of its other tree: one holding per allocation, an empty tree
+///   for offers and what the shareholders were paid out, 0. `update_contract` 4 creates the
+///   same for the update that adds fee shares to a contract that had none. The `fee_shares`
+///   methods, `None` in every earlier table, are `Some(0)`: they create that tree and read a
+///   holding and what was paid out. For a contract that declares no fee shares
+///   `insert_contract` 4 writes what generation 3 writes, `update_contract` 4 what it wrote
+///   without this, and nothing reaches the `fee_shares` methods.
+/// * **The claim of a fee share holding**: four more `fee_shares` methods are
+///   `Some(0)`, `None` in every earlier table: `fetch_contract_fee_pot_credits` reads a pot
+///   without its last claim, `set_contract_fee_share_holding` and
+///   `remove_contract_fee_share_holding` write and remove a holding, and
+///   `add_to_contract_fee_shares_paid_out` adds to what the shareholders were paid out.
+///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`'s `contract_fee_claim_transition` 1 builds
+///   them for the claim of a holding, and `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
+///   `verify_contract_fee_share_holding` `Some(0)` verifies a holding on its own.
+///   What was paid out is stored in 16 bytes and a holding in 28 (its settled index in 16):
+///   both count the pot's whole life.
+/// * **The fee share queries**: three more `fee_shares` methods are `Some(0)`, `None` in every
+///   earlier table: `prove_contract_fee_share_holding_state` proves one identity's holding with
+///   the owner pot and what was paid out of it, and `fetch_contract_fee_share_holders` and
+///   `prove_contract_fee_share_holders` read and prove one page of a contract's holders. Block
+///   execution calls none of them.
+/// * **The sale of fee shares**: four more `fee_shares` methods are `Some(0)`,
+///   `None` in every earlier table: `fetch_contract_fee_share_offer`,
+///   `set_contract_fee_share_offer` and `remove_contract_fee_share_offer` read, write and
+///   remove one identity's offer of shares for sale, an item of 12 bytes (the shares in 4,
+///   the price of one share in 8) under the seller's id in the offers tree, without storage
+///   flags, and `add_estimation_costs_for_contract_fee_share_offers` describes that tree for
+///   an estimate. `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`'s `share_set_price_transition`
+///   and `share_purchase_transition` build them, and its `share_transfer_transition` for the
+///   offer a transfer lowers. `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
+///   `verify_contract_fee_share_offer` `Some(0)` verifies an offer on its own.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -139,7 +178,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates, bounded epoch reads and bounded finalized epoch proofs
         prove: DriveProveMethodVersions {
             prove_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
-            prove_state_transition: 2, // changed in v11: a transition that creates, updates or tops up an identity proves the keys it names (protocol v16 note 37)
+            prove_state_transition: 2, // changed in v11: a transition that creates, updates or tops up an identity proves the keys it names (protocol v16 note 37), and a claim of an owner fee pot one set of keys whatever the contract declares (note 61)
             ..DRIVE_VERSION_V10.methods.prove
         },
         initialization: DriveInitializationMethodVersions {
@@ -164,8 +203,29 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 estimated_contract_fetch_cost: Some(0), // changed in v11: check tx reserves the fetch of another contract a permission role reads (note 28)
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
+            insert: DriveContractInsertMethodVersions {
+                insert_contract: 4, // changed in v11: a contract that declares fee shares gets its fee shares tree
+                ..DRIVE_VERSION_V10.methods.contract.insert
+            },
+            fee_shares: DriveContractFeeShareMethodVersions {
+                insert_contract_fee_shares: Some(0), // changed in v11: the fee shares tree of a contract that declares fee shares
+                fetch_contract_fee_share_holding: Some(0),
+                fetch_contract_fee_shares_paid_out: Some(0),
+                add_estimation_costs_for_contract_fee_shares: Some(0),
+                fetch_contract_fee_pot_credits: Some(0), // changed in v11: the claim of a fee share holding
+                set_contract_fee_share_holding: Some(0),
+                remove_contract_fee_share_holding: Some(0),
+                add_to_contract_fee_shares_paid_out: Some(0),
+                prove_contract_fee_share_holding_state: Some(0),
+                fetch_contract_fee_share_holders: Some(0),
+                prove_contract_fee_share_holders: Some(0),
+                fetch_contract_fee_share_offer: Some(0), // changed in v11: the sale of fee shares
+                set_contract_fee_share_offer: Some(0),
+                remove_contract_fee_share_offer: Some(0),
+                add_estimation_costs_for_contract_fee_share_offers: Some(0),
+            },
             update: DriveContractUpdateMethodVersions {
-                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51)
+                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51); the update that adds fee shares creates the fee shares tree
                 update_description: 1, // changed in v11: a contract without a description has its description entries deleted, and the lookup of the entries is charged (protocol v16 note 51)
                 update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, clearing them all leaves no empty group, and the lookup of the entries is charged (protocol v16 note 51)
             },
@@ -185,6 +245,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 58)
                 drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 58)
                 clean_up_dropped_trees: 0,
+            },
+            update: DriveDocumentUpdateMethodVersions {
+                update_document_for_contract_operations: 3, // changed in v11: a changed document's indexes over windows that expire see each other's operations (note 58)
+                ..DRIVE_VERSION_V10.methods.document.update
             },
             ..DRIVE_VERSION_V10.methods.document
         },

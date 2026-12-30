@@ -21,6 +21,7 @@ use dpp::{
     data_contract::{
         accessors::v0::DataContractV0Setters,
         config::{
+            fee_shares::{v0::ContractFeeSharesV0, ContractFeeShareAllocation, ContractFeeShares},
             moderation::{
                 elected::{ElectedModerators, InterimModerators},
                 ContractModerationConfig, ContractModerators,
@@ -97,6 +98,22 @@ fn ids(bytes: &[u8]) -> BTreeSet<Identifier> {
     bytes.iter().copied().map(id).collect()
 }
 
+/// `contract` with all of its fee shares allocated to identity 1
+fn with_fee_shares(mut contract: DataContract) -> DataContract {
+    let fee_shares = ContractFeeShares::V0(ContractFeeSharesV0 {
+        total: 100,
+        locked_until: None,
+        allocations: vec![ContractFeeShareAllocation {
+            identity: id(1),
+            shares: 100,
+            release: None,
+        }],
+    });
+    let config = contract.config().clone();
+    contract.set_config(config.with_fee_shares(Some(fee_shares)));
+    contract
+}
+
 #[test]
 fn should_let_only_the_owner_claim_the_owner_pot() {
     let contract = contract_with(None);
@@ -106,6 +123,18 @@ fn should_let_only_the_owner_claim_the_owner_pot() {
 
     let not_held = contract_fee_claim_eligibility(&contract, None, [id(2), id(3)]);
     assert!(not_held.owner_pot_claimants.is_empty());
+}
+
+/// The owner pot of a contract with fee shares belongs to its shareholders, so the contract
+/// owner is not offered it, and the moderators pot stays the team's.
+#[test]
+fn should_not_offer_the_owner_a_pot_that_belongs_to_shareholders() {
+    let contract = with_fee_shares(contract_with(Some(ContractModerators::ContractOwner)));
+
+    let eligibility = contract_fee_claim_eligibility(&contract, None, ids(&[OWNER, 1]));
+
+    assert_eq!(eligibility.owner_pot_claimants, BTreeSet::new());
+    assert_eq!(eligibility.moderators_pot_claimants, ids(&[OWNER]));
 }
 
 #[test]
@@ -473,6 +502,35 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
     );
 }
 
+/// The claim of a fee share holding is refused before a nonce is read, which this SDK has no
+/// answer for, so nothing is signed or paid for a claim whose result cannot be read.
+#[tokio::test]
+async fn should_refuse_the_claim_of_a_fee_share_holding_before_taking_a_nonce() {
+    let mut contract = with_fee_shares(contract_with(None));
+    contract.set_owner_id(owner());
+    let contract_id = contract.id();
+    let mut sdk = proposals_sdk();
+    sdk.mock()
+        .expect_fetch(contract_id, Some(contract))
+        .await
+        .unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+
+    let error = wallet
+        .identity()
+        .claim_contract_fees_with_signer(
+            &owner(),
+            &contract_id,
+            ContractFeePot::Owner,
+            &FixedSignatureSigner,
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
+            if message == "the claim of a fee share holding is not supported yet");
+}
+
 #[tokio::test]
 async fn should_keep_the_proved_balance_of_each_wallet_identity_the_claim_paid() {
     let wallet =
@@ -525,6 +583,7 @@ fn should_keep_platforms_refusal_of_a_pot_already_claimed_this_epoch() {
         message: cause.to_string(),
         cause: Some(cause),
         receipt: None,
+        state_around_block: None,
     });
     let error = PlatformWalletError::from(refusal);
     assert_matches!(

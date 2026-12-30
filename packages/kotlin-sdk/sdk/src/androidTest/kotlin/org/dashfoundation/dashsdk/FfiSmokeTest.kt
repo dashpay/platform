@@ -677,7 +677,7 @@ class FfiSmokeTest {
             assertThrows(DashSDKException::class.java) {
                 DashpayNative.sendPrivateContactRequest(
                     0L, ByteArray(32), 0L, 0, ByteArray(32), ByteArray(32),
-                    null, null, 0L,
+                    0, null, null, 0L,
                 )
             }
             assertThrows(DashSDKException::class.java) {

@@ -3,11 +3,12 @@
  * activity (rows with their detail, as the reference apps list it) and
  * addresses, shielded tips, transfers and shielding.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   bindShielded,
   parseShieldedTipAmount,
   prepareShieldedIdentityAddress,
+  receivedShieldedPayments,
   reviewShieldedTip,
   sendShieldedTip,
   setShieldedSyncInterval,
@@ -23,6 +24,7 @@ import {
   syncShieldedNow,
 } from '@dashevo/react-native-sdk';
 import type {
+  ReceivedShieldedPayments,
   SendShieldedTipArgs,
   ShieldedActivityEntry,
   ShieldedTipRecipient,
@@ -38,12 +40,33 @@ import {
   requiredNumberArg,
   withoutOmitted,
 } from '../../inputs';
+import { useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
+import { PrivateBalance } from './PrivateBalance';
+import {
+  NEEDS_OTHERS_NOTE,
+  originOfEntry,
+  originsOf,
+  originText,
+  spentText,
+} from './receivedPayments';
 import { Rows, rowsOf, short } from './Rows';
 
-/** An activity entry's line: status, direction and kind as the SDK numbers them. */
-function activityLabel(entry: ShieldedActivityEntry): string {
-  return `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${entry.kind}, direction ${entry.direction}, ${short(entry.entryId)}`;
+/**
+ * An activity entry's line: status, direction and kind as the SDK numbers them,
+ * and for a private payment the session identity received whose address was paid.
+ */
+function activityLabel(
+  entry: ShieldedActivityEntry,
+  origins: ReadonlyMap<string, string>,
+): string {
+  const origin = originOfEntry(origins, entry);
+  return [
+    `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${
+      entry.kind
+    }, direction ${entry.direction}, ${short(entry.entryId)}`,
+    ...(origin === null ? [] : [origin]),
+  ].join(', ');
 }
 
 const SOURCE_KINDS = ['account', 'identity'] as const;
@@ -55,6 +78,20 @@ export function ShieldedScreen() {
   const [syncSeconds, setSyncSeconds] = useState('');
   const [defaultAddressAccount, setDefaultAddressAccount] = useState('');
   const [activity, setActivity] = useState<ShieldedActivityEntry[]>([]);
+  const [received, startRead] = useScopedRead<ReceivedShieldedPayments>(
+    `${managerId}\n${walletId}\n${identityId}`,
+  );
+  const origins = useMemo(() => originsOf(received), [received]);
+  const readReceived = async () => {
+    const setReceived = startRead();
+    const answer = await receivedShieldedPayments(
+      managerId,
+      walletId,
+      identityId,
+    );
+    setReceived(answer);
+    return answer;
+  };
 
   const [amountText, setAmountText] = useState('');
   const [reviewUsername, setReviewUsername] = useState('');
@@ -180,7 +217,7 @@ export function ShieldedScreen() {
         list="shieldedActivity"
         title="Activity entry"
         rows={activity}
-        label={activityLabel}
+        label={entry => activityLabel(entry, origins)}
       />
 
       <Action
@@ -214,6 +251,32 @@ export function ShieldedScreen() {
         call="shieldedIdentityBalance"
         note="Uses managerId, walletId and identityId."
         run={() => shieldedIdentityBalance(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="receivedShieldedPayments"
+        note="Uses managerId, walletId and identityId. What the identity was paid in its own shielded account. The activity entries above then say whose address was paid, which does not prove who paid."
+        run={readReceived}
+      />
+      <Rows
+        list="receivedShieldedPayments"
+        title="Private payment"
+        rows={received?.payments ?? []}
+        label={payment =>
+          `${payment.credits} credits ${originText(payment.paidTo)}${spentText(
+            payment,
+          )}${
+            payment.needsOthersToSpend && !payment.isSpent
+              ? `. ${NEEDS_OTHERS_NOTE}`
+              : ''
+          }`
+        }
+      />
+
+      <PrivateBalance
+        managerId={managerId}
+        walletId={walletId}
+        identityId={identityId}
       />
 
       <Section

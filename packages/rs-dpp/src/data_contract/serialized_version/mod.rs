@@ -8,7 +8,6 @@ use crate::data_contract::config::moderation::{
     document_schema_grants_moderator_abilities, DocumentTypeModeratorAbilities,
 };
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
-#[cfg(feature = "validation")]
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
@@ -597,6 +596,21 @@ impl DataContractInSerializationFormat {
                 moderation.validate_document_types(definitions, network, platform_version)
             }
             None => moderation.validate(self.document_schemas(), network, platform_version),
+        }
+    }
+
+    /// The pure-data rules of the contract's fee shares declaration
+    /// (`ContractFeeShares::validate`): its total, its allocations and their release rules.
+    /// Valid for a contract declaring no fee shares, whatever the platform version. Where the
+    /// platform version does not select fee shares, a declaration is refused as not active.
+    /// That the identities it names exist is checked against the state.
+    pub fn validate_fee_shares_declaration(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        match self.config().fee_shares() {
+            Some(fee_shares) => fee_shares.validate(platform_version),
+            None => Ok(SimpleConsensusValidationResult::new()),
         }
     }
 
@@ -1902,7 +1916,10 @@ impl DataContract {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consensus::basic::BasicError;
     use crate::data_contract::accessors::v0::DataContractV0Setters;
+    use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use crate::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
     use crate::data_contract::config::moderation::ContractModerationConfig;
     use crate::data_contract::config::v0::DataContractConfigV0;
     use crate::data_contract::config::v1::DataContractConfigV1;
@@ -1914,6 +1931,151 @@ mod tests {
     use crate::tests::fixtures::get_data_contract_fixture;
     use platform_value::Identifier;
     use std::collections::BTreeMap;
+
+    /// The transition form of the fixture contract declaring `fee_shares`, as `platform_version`
+    /// writes it.
+    fn carrying_fee_shares(
+        fee_shares: Option<ContractFeeShares>,
+        platform_version: &PlatformVersion,
+    ) -> DataContractInSerializationFormat {
+        let mut contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        contract.set_config(contract.config().clone().with_fee_shares(fee_shares));
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &contract,
+            platform_version,
+        )
+        .expect("expected the transition form")
+    }
+
+    fn fee_shares_of(shares: &[u32], total: u32) -> ContractFeeShares {
+        ContractFeeShares::V0(ContractFeeSharesV0 {
+            total,
+            locked_until: None,
+            allocations: shares
+                .iter()
+                .enumerate()
+                .map(|(index, shares)| ContractFeeShareAllocation {
+                    identity: Identifier::new([index as u8 + 1; 32]),
+                    shares: *shares,
+                    release: None,
+                })
+                .collect(),
+        })
+    }
+
+    /// A contract declaring no fee shares passes the check at every protocol version, the
+    /// ones that do not select fee shares included: only a declaration is judged.
+    #[test]
+    fn should_pass_the_fee_shares_check_for_a_contract_declaring_none() {
+        for protocol_version in 9..=PlatformVersion::latest().protocol_version {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("a known protocol version");
+            let result = carrying_fee_shares(None, platform_version)
+                .validate_fee_shares_declaration(platform_version)
+                .expect("the check has an answer");
+            assert!(
+                result.is_valid(),
+                "protocol version {protocol_version}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// A contract declaring fee shares is stored at protocol version 16 with its version 3
+    /// config, the declaration written as the config writes it, and reads back from those
+    /// bytes, as Drive reads its own state, with the declaration it was stored with. Protocol
+    /// version 15, which holds no version 3 config, stores no such contract.
+    #[test]
+    fn should_store_a_contract_declaring_fee_shares_and_read_it_back() {
+        use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
+        use platform_serialization::PLATFORM_BINCODE_CONFIG;
+
+        let latest = PlatformVersion::latest();
+        let fee_shares = fee_shares_of(&[600_000, 400_000], 1_000_000);
+        let mut contract =
+            get_data_contract_fixture(None, 0, latest.protocol_version).data_contract_owned();
+        let without = contract
+            .serialize_to_storage_bytes(latest)
+            .expect("expected to store the contract without fee shares");
+        contract.set_config(
+            contract
+                .config()
+                .clone()
+                .with_fee_shares(Some(fee_shares.clone())),
+        );
+        assert!(matches!(contract.config(), DataContractConfig::V3(_)));
+
+        let stored = contract
+            .serialize_to_storage_bytes(latest)
+            .expect("expected to store the contract");
+        let declaration =
+            bincode::encode_to_vec(&fee_shares, PLATFORM_BINCODE_CONFIG).expect("encodes");
+        let holds = |bytes: &[u8]| {
+            bytes
+                .windows(declaration.len())
+                .any(|window| window == declaration.as_slice())
+        };
+        assert!(holds(&stored));
+        assert!(!holds(&without));
+
+        let read_back = DataContract::versioned_deserialize_trusted(&stored, false, latest)
+            .expect("expected to read the stored contract");
+        assert!(matches!(read_back.config(), DataContractConfig::V3(_)));
+        assert_eq!(read_back.config().fee_shares(), Some(&fee_shares));
+        assert_eq!(read_back.config(), contract.config());
+        assert_eq!(
+            read_back
+                .serialize_to_storage_bytes(latest)
+                .expect("expected to store the contract again"),
+            stored
+        );
+
+        let version_15 = PlatformVersion::get(15).expect("a known protocol version");
+        assert!(contract.serialize_to_storage_bytes(version_15).is_err());
+    }
+
+    /// A declaration is held to its rules from protocol version 16, which selects fee shares,
+    /// and refused as not active by protocol version 15, which does not.
+    #[test]
+    fn should_hold_a_fee_shares_declaration_to_its_rules_where_fee_shares_are_selected() {
+        let selected = PlatformVersion::latest();
+        let valid = carrying_fee_shares(Some(fee_shares_of(&[60, 40], 100)), selected);
+        let result = valid
+            .validate_fee_shares_declaration(selected)
+            .expect("the check has an answer");
+        assert!(result.is_valid(), "{:?}", result.errors);
+
+        let not_adding_up = carrying_fee_shares(Some(fee_shares_of(&[60, 39], 100)), selected);
+        let result = not_adding_up
+            .validate_fee_shares_declaration(selected)
+            .expect("the check has an answer");
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::InvalidContractFeeSharesError(_)
+                )]
+            ),
+            "{:?}",
+            result.errors
+        );
+
+        let not_selecting = PlatformVersion::get(15).expect("a known protocol version");
+        let result = valid
+            .validate_fee_shares_declaration(not_selecting)
+            .expect("the check has an answer");
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )]
+            ),
+            "{:?}",
+            result.errors
+        );
+    }
 
     /// A contract of the generation `protocol_version` builds, declaring moderation.
     fn moderated_contract(protocol_version: u32) -> DataContract {

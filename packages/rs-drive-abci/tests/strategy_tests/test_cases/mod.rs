@@ -9,6 +9,7 @@ mod core_update_tests;
 mod credit_pool_backfill_tests;
 mod data_contract_history_tests;
 mod delayed_epoch_tests;
+mod fee_shares_tests;
 mod identity_and_document_tests;
 mod identity_create_proposal_tests;
 mod identity_transfer_tests;

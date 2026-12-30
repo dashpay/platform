@@ -16,10 +16,6 @@ pub enum NotExecutedReason {
     ProposerRanOutOfTime,
     /// The encoded sidecar would exceed the proposal budget.
     WitnessBudgetExceeded,
-    /// The next paid rewind would exceed the block's consensus limit.
-    PaidRewindLimitReached,
-    /// The proposer has exhausted its local or per-identity rewind allowance.
-    ProposerRewindCapReached,
     /// The run of an order was told to leave it out, or to end before it.
     LeftOutOfOrder,
     /// Those before it in its order take all the time that the run of an order may take.

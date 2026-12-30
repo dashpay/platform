@@ -69,6 +69,20 @@ class PrivatePaymentsNotesTest {
         compose.onNodeWithText("Spent").assertIsDisplayed()
     }
 
+    /** The first read can find it busy too, and then nothing else says why there is no payment. */
+    @Test
+    fun `should say that the wallet is busy, before the first answer and beside the last one`() {
+        var received by mutableStateOf(ReceivedPaymentsRead())
+        compose.setContent { PrivatePaymentsNotes(received, null, ContactRequestReadState.Complete, onRead = {}) }
+        val busy = compose.onNodeWithTag("dashpay.detail.privatePayments.busy")
+        busy.assertDoesNotExist()
+        for (answer in listOf(null, ReceivedShieldedPayments(true, true, true, 5, 0, 0, emptyList()))) {
+            received = ReceivedPaymentsRead(answer, isBusy = true)
+            compose.waitForIdle()
+            busy.assertTextEquals("The shielded store is busy. Reading again shortly.")
+        }
+    }
+
     @Test
     fun `should offer the read of the requests only where it can name a contact`() {
         var isKnown by mutableStateOf(false)

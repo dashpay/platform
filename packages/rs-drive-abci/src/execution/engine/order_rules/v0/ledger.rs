@@ -648,7 +648,7 @@ impl<'a> Ledger<'a> {
             claims.needed.push(contract);
             let token = match member {
                 BatchedTransitionRef::Token(token) => token,
-                BatchedTransitionRef::Document(_) => continue,
+                BatchedTransitionRef::Document(_) | BatchedTransitionRef::Share(_) => continue,
             };
             // It succeeds only once.
             if claims_once(token) {

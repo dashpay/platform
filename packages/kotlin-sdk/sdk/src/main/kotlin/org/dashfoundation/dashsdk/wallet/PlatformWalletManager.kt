@@ -46,11 +46,9 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PendingOperationRowStore
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
-import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.logReference
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
-import org.json.JSONArray
 import org.dashfoundation.dashsdk.security.AdditionalSigningKey
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
@@ -61,7 +59,9 @@ import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.security.MnemonicResolverAndPersister
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.ContactRequestResult
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
@@ -113,6 +113,12 @@ data class PlatformWalletPersistenceCapabilities(
          * from the bit the handler attests.
          */
         const val CORE_SWEEP_REMOVAL: Long = NativePersistenceBridge.CAPABILITY_CORE_SWEEP_REMOVAL
+        /**
+         * DashPay payments are stored in the round that records or changes
+         * them. Mirrors `PersistenceCapabilities::DASHPAY_PAYMENTS` (bit 12);
+         * aliased to the bridge's declaration.
+         */
+        const val DASHPAY_PAYMENTS: Long = NativePersistenceBridge.CAPABILITY_DASHPAY_PAYMENTS
         /**
          * The private contact request sync's scan state (each identity's
          * read position in DashPay's private contact request store, and its
@@ -2418,17 +2424,17 @@ class PlatformWalletManager(
     }
 
     /**
-     * Refresh the persisted DashPay payment history for one identity:
-     * one FFI read (`managed_identity_get_dashpay_payments`) + one Room
-     * pass upserting [DashpayPaymentEntity] rows so the UI can observe
-     * them reactively. This is the ONLY path by which payment rows
-     * become durable — the recurring DashPay sweep reconciles payments
-     * in-memory without persisting them (matching iOS), so callers must
-     * refresh after a send and when opening a contact's payment history.
-     * Upsert-only: payment history is append-only, keyed by txid.
+     * Have Rust store the DashPay payment history of one identity again, so its
+     * [org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity]
+     * rows are what the wallet holds. Rust stores a payment by itself when it
+     * records or changes one; this is for rows that are missing or behind.
      *
-     * Returns the raw payments JSON that was persisted, or null when
-     * [identityId] isn't managed by the wallet. Port of Swift
+     * Rust writes the rows, in order with the chain forks that take a
+     * confirmation back. Written from here, a history read before a fork could
+     * land after it.
+     *
+     * Returns the payments JSON, or null when [identityId] isn't managed by the
+     * wallet. Port of Swift
      * `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`.
      */
     suspend fun refreshDashPayPayments(walletId: ByteArray, identityId: ByteArray): String? =
@@ -2436,63 +2442,10 @@ class PlatformWalletManager(
             val managed = requireNotNull(wallet(forWalletId = walletId)) {
                 "no loaded wallet with id ${walletId.toHex()}"
             }
-            val json = managed.dashpay.payments(identityId) ?: return@withContext null
-            // networkRaw rides on the owner identity row (the persist-path
-            // convention); when the identity row hasn't landed yet the read
-            // still succeeds — the rows just aren't persisted this round.
-            val networkRaw = database.identityDao().getByIdentityId(identityId)?.networkRaw
-                ?: return@withContext json
-            // Skip-unchanged + preserve createdAt, mirroring Swift's
-            // persistDashpayPayments: a Room @Upsert rewrites every column,
-            // so an unconditional upsert would clobber createdAt with "now"
-            // on every refresh and re-fire the payments Flow (re-rendering
-            // an open payment list) even when nothing moved.
-            val existingByTxid = database.dashpayDao()
-                .getPaymentsByOwner(identityId)
-                .associateBy { it.txid }
-            val rows = JSONArray(json)
-            val entities = ArrayList<DashpayPaymentEntity>(rows.length())
-            for (i in 0 until rows.length()) {
-                val row = rows.getJSONObject(i)
-                val txid = row.optString("txid", "")
-                val counterparty = row.optString("counterpartyId", "").hexToBytesOrNull()
-                if (txid.isEmpty() || counterparty == null || counterparty.size != 32) continue
-                val existing = existingByTxid[txid]
-                val entity = DashpayPaymentEntity(
-                    networkRaw = networkRaw,
-                    ownerIdentityId = identityId,
-                    counterpartyIdentityId = counterparty,
-                    amountDuffs = row.optLong("amountDuffs"),
-                    directionRaw = row.optInt("direction"),
-                    statusRaw = row.optInt("status"),
-                    txid = txid,
-                    memo = if (row.has("memo")) row.getString("memo") else null,
-                    createdAt = existing?.createdAt ?: java.util.Date(),
-                )
-                val unchanged = existing != null &&
-                    existing.counterpartyIdentityId.contentEquals(entity.counterpartyIdentityId) &&
-                    existing.amountDuffs == entity.amountDuffs &&
-                    existing.directionRaw == entity.directionRaw &&
-                    existing.statusRaw == entity.statusRaw &&
-                    existing.memo == entity.memo
-                if (!unchanged) entities.add(entity)
-            }
-            if (entities.isNotEmpty()) database.dashpayDao().upsertPayments(entities)
-            json
+            managed.dashpay.payments(identityId) ?: return@withContext null
+            mapNativeErrors { DashpayNative.storeDashPayPaymentsAgain(managed.handle, identityId) }
+            managed.dashpay.payments(identityId)
         }
-
-    /** Lower-hex decode; null on odd length, empty, or non-hex characters. */
-    private fun String.hexToBytesOrNull(): ByteArray? {
-        if (length % 2 != 0 || isEmpty()) return null
-        val out = ByteArray(length / 2)
-        for (i in out.indices) {
-            val hi = Character.digit(this[2 * i], 16)
-            val lo = Character.digit(this[2 * i + 1], 16)
-            if (hi < 0 || lo < 0) return null
-            out[i] = ((hi shl 4) or lo).toByte()
-        }
-        return out
-    }
 
     suspend fun startIdentitySync() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.identitySyncStart(managerHandle) }
@@ -4383,18 +4336,21 @@ class PlatformWalletManager(
      * [DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported] refuse
      * before the read.
      *
-     * @return the created request; close it (or `use {}`) when done.
+     * @param intent which request is wanted: the user's to say.
+     * @return the request the contact has, and whether this call paid for it;
+     *   close it (or `use {}`) when done.
      */
     suspend fun sendPrivateContactRequest(
         walletId: ByteArray,
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
         account: Int = 0,
-    ): ContactRequestRef = teardownGate.op {
+    ): ContactRequestResult = teardownGate.op {
         require(account >= 0) { "account must be non-negative, got $account" }
-        val handle = mapNativeErrors {
+        val sent = mapNativeErrors {
             DashpayNative.sendPrivateContactRequest(
                 managerHandle,
                 walletId,
@@ -4402,19 +4358,13 @@ class PlatformWalletManager(
                 account,
                 senderIdentityId,
                 recipientIdentityId,
+                intent.ffiValue,
                 accountLabel,
                 autoAcceptProof,
                 signerHandle,
             )
         }
-        // The request already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the sent contact request",
-            handle,
-            TokensNative::contactRequestDestroy,
-            own = ::ContactRequestRef,
-        )
+        ContactRequestResult.of(sent)
     }
 
     /**

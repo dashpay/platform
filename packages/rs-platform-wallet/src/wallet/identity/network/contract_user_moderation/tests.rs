@@ -945,6 +945,7 @@ fn should_keep_platforms_refusal_of_a_ban_of_a_banned_identity() {
         message: cause.to_string(),
         cause: Some(cause),
         receipt: None,
+        state_around_block: None,
     });
     let error = PlatformWalletError::from(refusal);
     assert_matches!(

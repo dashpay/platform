@@ -95,6 +95,8 @@ fn witness(item: &mut BatchedTransition) -> Result<Witness<'_>, Error> {
             TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(t)) => fields!(t),
             _ => return Err(missing()),
         },
+        // A fee share transition carries no bundle
+        BatchedTransition::Share(_) => return Err(missing()),
     })
 }
 
@@ -175,7 +177,7 @@ pub(super) fn validate(
         )?
         .errors;
     if let Some(error) = errors.into_iter().next() {
-        return Err(BatchError::refusal(error, None, None));
+        return Err(BatchError::refusal(error, None, None, None));
     }
     Ok(())
 }

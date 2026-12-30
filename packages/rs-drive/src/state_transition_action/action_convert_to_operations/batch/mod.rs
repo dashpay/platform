@@ -6,6 +6,7 @@ use dpp::version::PlatformVersion;
 
 mod batch_transition;
 mod document;
+mod share;
 mod token;
 
 /// A converter that will get High Level Drive Operations from State transitions

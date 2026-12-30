@@ -444,7 +444,7 @@ fn deposit_commitment(state_transition: &StateTransition) -> Option<[u8; 32]> {
                 .shielded_pool_actions()
                 .and_then(|actions| actions.first())
                 .map(|action| action.cmx),
-            BatchedTransitionRef::Document(_) => None,
+            BatchedTransitionRef::Document(_) | BatchedTransitionRef::Share(_) => None,
         })
 }
 

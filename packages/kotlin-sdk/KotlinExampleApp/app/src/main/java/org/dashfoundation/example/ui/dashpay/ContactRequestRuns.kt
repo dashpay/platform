@@ -25,7 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
+import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
+import org.dashfoundation.dashsdk.tokens.ContactRequestResult
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
@@ -162,14 +164,16 @@ internal suspend fun runContactRequest(
 
 /**
  * Sends the first request Add Contact fixed as [submission], the way it says.
- * One through a key exchange finds a request sent before and pays for no second
- * one. Both older sends sign with the manager's identity signer.
+ * It finds a request sent before and pays for no second one, except for one of
+ * the older types with [olderIntent] [ContactRequestIntent.AGAIN]. Both older
+ * sends sign with the manager's identity signer.
  */
 internal suspend fun sendFirstRequest(
     wallet: ManagedPlatformWallet,
     manager: PlatformWalletManager,
     identityId: ByteArray,
     submission: ContactRequestSubmission,
+    olderIntent: ContactRequestIntent = ContactRequestIntent.FIRST,
 ): ContactRequestEnd = when (submission.way) {
     Way.KEY_EXCHANGE -> sendThroughKeyExchange(
         wallet,
@@ -184,6 +188,7 @@ internal suspend fun sendFirstRequest(
             walletId = wallet.walletId,
             senderIdentityId = identityId,
             recipientIdentityId = submission.recipient,
+            intent = olderIntent,
             accountLabel = submission.accountLabel,
         )
     }
@@ -191,6 +196,7 @@ internal suspend fun sendFirstRequest(
         wallet.dashpay.sendContactRequest(
             senderIdentityId = identityId,
             recipientIdentityId = submission.recipient,
+            intent = olderIntent,
             signerHandle = manager.signerHandle,
             coreSignerHandle = manager.mnemonicResolverHandle,
             accountLabel = submission.accountLabel,
@@ -212,7 +218,7 @@ internal suspend fun sendOlderRequest(
     mayHaveGoneThrough: String = way.mayHaveGoneThroughMessage,
     readRoute: suspend () -> ContactRequestRouteState.Read =
         { readContactRequestRoute(wallet, manager, identityId, contactId) },
-    send: suspend () -> ContactRequestRef,
+    send: suspend () -> ContactRequestResult,
 ): ContactRequestEnd = runContactRequest(
     agreedTo = Dashpay.ContactRequestRoute.CLASSICAL,
     readRoute = readRoute,
@@ -220,8 +226,10 @@ internal suspend fun sendOlderRequest(
     mayHaveGoneThrough = mayHaveGoneThrough,
 ) { called ->
     called()
-    send().closeAfterCall()
-    ContactRequestEnd.Sent
+    when (send().readThenClose { it.outcome }) {
+        ContactRequestOutcome.SENT -> ContactRequestEnd.Sent
+        ContactRequestOutcome.ALREADY_SENT -> ContactRequestEnd.AlreadySent
+    }
 }
 
 /** Said of a request that went out from a scanned contact code. How its owner sees it, only their device knows. */
@@ -766,6 +774,18 @@ internal fun ContactRequestCoordinator.startThenSync(
         if (end.isWithContact) onSent()
     }
 }
+
+/**
+ * The request that the screen which sent this one offers to send again, null for none: one of the
+ * older types that the contact had before. Another one through a key exchange is sent from the
+ * contact's page. Once a request came or went privately ([isPrivatePair], where the wallet has a
+ * `privateContact`) the next one goes so too: the wallet refuses a public one, which would show that
+ * the two are connected.
+ */
+internal fun ContactRequestCoordinator.Ended.toSendAgain(isPrivatePair: Boolean): ContactRequestCoordinator.Request? =
+    request.takeIf {
+        end == ContactRequestEnd.AlreadySent && it.kind == Kind.FIRST && it.way != Way.KEY_EXCHANGE
+    }?.let { if (isPrivatePair) it.copy(way = Way.PRIVATE) else it }
 
 /** What a request that runs says. */
 internal val ContactRequestCoordinator.Request.runningMessage: String

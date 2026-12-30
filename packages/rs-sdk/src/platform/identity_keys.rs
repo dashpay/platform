@@ -42,7 +42,8 @@ pub const IDENTITY_GAP_LIMIT: u32 = 5;
 
 /// The keys a new identity registers, by key id (which is also the key's index in the
 /// wallet), each with its purpose, security level and type. All are post-quantum signing keys:
-/// from protocol version 16 Platform refuses new classical master and transfer keys.
+/// from protocol version 16 identities move to them. (Platform still takes ECDSA_SECP256K1 keys
+/// for now, a master key included, for applications that have not moved.)
 ///
 /// | key id | purpose        | level    | type                   | signs                          |
 /// |--------|----------------|----------|------------------------|--------------------------------|
@@ -908,8 +909,10 @@ mod derivation {
     ///
     /// 1. [`NEW_IDENTITY_MASTER_KEY_TYPE`], which a new identity registers.
     /// 2. `ECDSA_SECP256K1`: the key of DIP-9's BIP32 path, which every identity a wallet
-    ///    registered before protocol version 16 carries. Platform takes no new one as a
-    ///    lasting MASTER key from 16, so the rule below does not give it.
+    ///    registered before protocol version 16 carries, and which Platform still takes as a
+    ///    MASTER key for now. It is named here so that it stays looked up, in this place, once
+    ///    a later protocol version stops taking new ones and the rule below no longer gives
+    ///    it.
     /// 3. Every other key type the seed alone derives (`KeyType::seed_derivation_tree`), whose
     ///    keys are unique, so that Platform indexes the identity by the key's hash
     ///    (`KeyType::is_unique_key_type`), and which Platform at the latest protocol version
@@ -1492,10 +1495,11 @@ mod tests {
         )
     }
 
-    /// A secp256k1 master key passes at protocol version 15 and is refused from 16. At 16 an
-    /// SLH_DSA_SHA2_128S master key passes and an ML_DSA_65 one is refused.
+    /// A secp256k1 master key passes at protocol version 15 and still at 16. An ECDSA_HASH160
+    /// master key passes at 15 and is refused from 16. At 16 an SLH_DSA_SHA2_128S master key
+    /// passes and an ML_DSA_65 one is refused.
     #[test]
-    fn should_refuse_a_secp256k1_master_key_only_from_protocol_version_16() {
+    fn should_take_a_secp256k1_master_key_and_refuse_a_hash160_one_from_protocol_version_16() {
         let secp256k1 = key(
             0,
             KeyType::ECDSA_SECP256K1,
@@ -1503,11 +1507,25 @@ mod tests {
             vec![2; 33],
         );
         assert!(check_identity_create_keys(15, [&secp256k1]).is_ok());
-        let refused = check_identity_create_keys(16, [&secp256k1]);
+        assert!(check_identity_create_keys(16, [&secp256k1]).is_ok());
+
+        let hash160 = key(
+            0,
+            KeyType::ECDSA_HASH160,
+            SecurityLevel::MASTER,
+            vec![2; 20],
+        );
+        assert!(check_identity_create_keys(15, [&hash160]).is_ok());
+        let refused = check_identity_create_keys(16, [&hash160]);
         assert!(
             matches!(
-                refused,
-                Err(IdentityCreateKeysError::Refused { network: 16, .. })
+                &refused,
+                Err(IdentityCreateKeysError::Refused { network: 16, error }) if matches!(
+                    **error,
+                    ConsensusError::BasicError(
+                        BasicError::ClassicalIdentityPublicKeyNotAllowedError(_)
+                    )
+                )
             ),
             "{refused:?}"
         );
@@ -1624,18 +1642,18 @@ mod tests {
     #[test]
     fn should_carry_platforms_consensus_error_in_a_refusal() {
         use dpp::consensus::codes::ErrorWithCode;
-        let secp256k1 = key(
+        let hash160 = key(
             0,
-            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
             SecurityLevel::MASTER,
-            vec![2; 33],
+            vec![2; 20],
         );
         let Err(IdentityCreateKeysError::Refused { network: 16, error }) =
-            check_identity_create_keys(16, [&secp256k1])
+            check_identity_create_keys(16, [&hash160])
         else {
             panic!("expected a refusal at 16");
         };
-        assert_ne!(ErrorWithCode::code(&*error), 0);
+        assert_eq!(ErrorWithCode::code(&*error), 10541);
     }
 
     #[test]

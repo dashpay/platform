@@ -44,10 +44,10 @@ pub(crate) const KEPT_SHARE: u64 = 24;
 /// sure that somebody pays for a transition, so nobody may fill an order alone.
 const SIGNER_SHARE: u64 = 8;
 
-/// The part of an order, one of so many, that batches of several items get while others wait. After a
-/// block had to undo some of them it runs no more, and their time is lost. One of more than that waits
-/// for one order in so many as a long transition does, halfway between two of theirs. When its second
-/// item fails its sender pays only for what ran, and the time that was counted for the others is lost.
+/// The part of an order, one of so many, that batches of several items get while others wait. When the
+/// second item of one fails its sender pays only for what ran, and the time that was counted for the
+/// others is lost. One of more than that waits for one order in so many as a long transition does,
+/// halfway between two of theirs.
 const BATCH_SHARE: u64 = 3;
 
 /// A transition that was left out so often lately waits before it is ordered again.

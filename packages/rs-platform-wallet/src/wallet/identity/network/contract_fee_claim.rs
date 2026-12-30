@@ -50,7 +50,10 @@ pub struct ContractFeeClaimEligibility {
     /// The contract asked about.
     pub contract_id: Identifier,
     /// The wallet's identities that may claim the owner pot: the contract owner, when this
-    /// wallet holds it.
+    /// wallet holds it. Nobody for a contract that declares fee shares, whose owner pot belongs
+    /// to the holders of the shares
+    /// ([`claims_fee_share_holding`](ContractFeePot::claims_fee_share_holding)): this wallet
+    /// does not read the holdings yet, and the contract owner may hold none.
     pub owner_pot_claimants: BTreeSet<Identifier>,
     /// The wallet's identities that may claim the moderators pot, for the whole team.
     pub moderators_pot_claimants: BTreeSet<Identifier>,
@@ -290,7 +293,11 @@ pub fn contract_fee_claim_eligibility(
     candidates: impl IntoIterator<Item = Identifier>,
 ) -> ContractFeeClaimEligibility {
     let candidates: BTreeSet<Identifier> = candidates.into_iter().collect();
-    let owner_recipients = ContractFeePot::Owner.recipients(contract);
+    let owner_recipients = if ContractFeePot::Owner.claims_fee_share_holding(contract) {
+        BTreeSet::new()
+    } else {
+        ContractFeePot::Owner.recipients(contract)
+    };
     let owner_pot_claimants = candidates
         .intersection(&owner_recipients)
         .copied()

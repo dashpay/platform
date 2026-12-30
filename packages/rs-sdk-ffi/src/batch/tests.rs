@@ -37,7 +37,8 @@ use dash_sdk::platform::transition::batch::{
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
 use dash_sdk::platform::transition::broadcast::{
-    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult,
+    RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
+    StateTransitionWaitResult,
 };
 use dash_sdk::query_types::IdentityBalance;
 use dash_sdk::Error;
@@ -753,7 +754,86 @@ fn refusal(receipt: Option<VerifiedTransactionReceipt>, item_index: Option<u32>)
         error: BatchDocumentEraseError::new(1).into(),
         item_index,
         receipt,
+        state_around_block: None,
     }))
+}
+
+/// The batch's keys at block `height`, as one side of a refused batch's pair is read: a batch
+/// with no items, and the owner's balance.
+fn batch_side_at(height: u64, owner_balance: u64) -> StateBeforeBlock {
+    StateBeforeBlock {
+        state: StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+            items: vec![],
+            batch_entries: vec![],
+        }),
+        owner_balance: Some(owner_balance),
+        metadata: ResponseMetadata {
+            height,
+            protocol_version: 16,
+            chain_id: "c".into(),
+            ..Default::default()
+        },
+        proof: Proof::default(),
+    }
+}
+
+/// The state around block 42 of a refused batch.
+fn batch_pair() -> Option<Box<RefusalStateAroundBlock>> {
+    Some(Box::new(RefusalStateAroundBlock {
+        before: batch_side_at(41, 10_000),
+        after: batch_side_at(42, 9_991),
+    }))
+}
+
+/// A refused batch's typed JSON carries the state around its receipt's block beside the
+/// receipt, in both refusal forms, as the object every other refusal's error carries; null
+/// when the refusal has none.
+#[test]
+fn should_write_the_state_around_a_refused_batchs_block_beside_its_receipt() {
+    let paid = VerifiedTransactionReceipt {
+        block_height: 42,
+        code: 10431,
+        gas_used: 9,
+    };
+    let refused = BatchError::Refused(Box::new(BatchRefusal {
+        error: BatchDocumentEraseError::new(1).into(),
+        item_index: None,
+        receipt: Some(paid),
+        state_around_block: batch_pair(),
+    }));
+    let missing_detail = BatchError::MissingDetail {
+        code: 10431,
+        message: "node hint".into(),
+        item_index: None,
+        receipt: Some(paid),
+        state_around_block: batch_pair(),
+    };
+    let expected = refusal_state_around_block_to_json(&batch_pair().unwrap());
+    for batch in [refused, missing_detail] {
+        let json = batch_error_to_json(&batch).unwrap();
+        let state = &json["state_around_block"];
+        assert_eq!(state, &expected, "{json}");
+        for (side, height, balance) in [("before", 41, 10_000), ("after", 42, 9_991)] {
+            assert_eq!(state[side]["type"], "verified");
+            assert_eq!(state[side]["tag"], 2);
+            assert_eq!(state[side]["owner_balance"], balance);
+            assert_eq!(state[side]["metadata"]["height"], height);
+        }
+        assert_eq!(json["receipt"]["block_height"], 42);
+    }
+    for batch in [
+        refusal(Some(paid), None),
+        BatchError::MissingDetail {
+            code: 10431,
+            message: String::new(),
+            item_index: None,
+            receipt: None,
+            state_around_block: None,
+        },
+    ] {
+        let json = batch_error_to_json(&batch).unwrap();
+        assert_eq!(json.get("state_around_block"), Some(&Value::Null), "{json}");
+    }
 }
 
 #[test]
@@ -762,12 +842,14 @@ fn should_forward_consensus_detail_in_both_batch_error_forms() {
         error: document_refusal(0, "page", DocumentActionRefusal::NotPermitted),
         item_index: Some(0),
         receipt: None,
+        state_around_block: None,
     }));
     let bare = BatchError::MissingDetail {
         code: 40156,
         message: "refused".into(),
         item_index: None,
         receipt: None,
+        state_around_block: None,
     };
     let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
     for (batch, typed, expected_code) in [
@@ -829,11 +911,13 @@ fn should_write_each_typed_batch_error() {
             message: "node hint".into(),
             item_index: Some(0),
             receipt: Some(paid),
+            state_around_block: None,
         }),
         Some(
             json!({"type": "missing_detail", "tag": 2, "code": 10431, "message": "node hint",
                     "item_index": 0,
                     "receipt": {"block_height": 42, "code": 10431, "gas_used": 9},
+                    "state_around_block": null,
                     "proved_included_paid": true})
         )
     );
@@ -880,6 +964,7 @@ fn should_classify_each_typed_batch_error_for_the_host() {
                 message: String::new(),
                 item_index: None,
                 receipt: None,
+                state_around_block: None,
             },
             DashSDKErrorCode::ProtocolError,
             DashSDKConsensusErrorKind::ConsensusErrorKindBasic,

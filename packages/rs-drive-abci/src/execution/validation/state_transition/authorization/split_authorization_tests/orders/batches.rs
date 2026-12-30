@@ -461,50 +461,27 @@ async fn failing_batches(p: &mut Platform, contract: &DataContract, count: u64) 
     all
 }
 
-/// After seven it had to undo a block runs no more batches of several items. Whoever sent those, or the
-/// ones that were undone without a fee, is not to blame, and all of them go again.
+/// A block that had to undo many batches of several items runs all the others too, also one of the same
+/// owner, and each that failed pays.
 #[tokio::test]
-async fn should_blame_nobody_for_a_batch_after_those_a_block_had_to_undo() {
+async fn should_run_every_batch_after_those_a_block_had_to_undo() {
     let mut p = platform_with_lock();
     let contract = forum(&p);
-    let mut all = failing_batches(&mut p, &contract, 7).await;
-    for seed in 0..3 {
-        let who = sender(&mut p, 300 + 15 * seed, dash_to_credits!(5.0));
-        let names = [format!("a{seed}"), format!("b{seed}")];
-        all.push(posts(&contract, &who, &names).await);
+    let mut all = failing_batches(&mut p, &contract, 9).await;
+    let who = sender(&mut p, 300, dash_to_credits!(5.0));
+    for (first, names) in [(1, ["a", "b"]), (3, ["c", "c"]), (5, ["d", "e"])] {
+        let items = post_items(&contract, &who, &names.map(String::from), first).await;
+        all.push(signed(&who, items).await);
     }
     let order = order_of(&mut p, &all);
     let app = ConsensusAbciApplication::new(&p.platform);
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
-    assert_eq!(kept(&built), [0, 1, 2, 3]);
-    let mut results: Vec<_> = built.tx_results.iter().map(|one| Some(one.code)).collect();
-    assert!(results.iter().all(|code| *code != Some(0)));
-    results.resize(all.len(), None);
-    assert_eq!(crowded_out_after(&p, 2, &all, &results), [4, 5, 6, 7, 8, 9]);
-    // The next block has room, and those that got away pay there.
-    drop(app);
-    let order = order_of(&mut p, &all[4..]);
-    let app = ConsensusAbciApplication::new(&p.platform);
-    let next = complete(&app, &order, &NOTHING, &go_on).unwrap();
-    let codes: Vec<_> = next.tx_results.iter().map(|one| one.code == 0).collect();
-    assert_eq!(kept(&next), [0, 1, 2, 3, 4, 5]);
-    assert_eq!(codes, [false, false, false, true, true, true]);
-
-    // Fewer that failed are no reason, nor are those that come after it, or run.
-    let mut fewer = results.clone();
-    fewer[0] = Some(0);
-    assert_eq!(crowded_out_after(&p, 2, &all, &fewer), [] as [usize; 0]);
-    let mut turned = all.clone();
-    turned.rotate_left(4);
-    results.rotate_left(4);
-    assert_eq!(
-        crowded_out_after(&p, 2, &turned, &results),
-        [] as [usize; 0]
-    );
-    // The next one of the same owner does not run either.
-    let twice = [all[0].clone(), all[0].clone(), all[7].clone()];
-    let results = [Some(1), None, None];
-    assert_eq!(crowded_out_after(&p, 2, &twice, &results), [1]);
+    assert_eq!(kept(&built), (0..all.len()).collect::<Vec<_>>());
+    let ran: Vec<_> = built.tx_results.iter().map(|one| one.code == 0).collect();
+    let mut expected = vec![false; 9];
+    expected.extend([true, false, true]);
+    assert_eq!(ran, expected);
+    assert!(built.tx_results.iter().all(|one| one.gas_used > 0));
 }
 
 /// Batches that fail cost the others no more than a part of the order.
@@ -1023,7 +1000,7 @@ async fn ten_blocks(bid: u16) -> TenBlocks {
 
 /// Whoever comes back with a failing batch each time stands behind the others who came before, so these
 /// wait for one block. With a higher bid the others wait, unless they bid more too, for as long as
-/// somebody pays for four refusals in each block. The payments go on either way.
+/// somebody pays for as many refusals as an order has room for. The payments go on either way.
 #[tokio::test]
 async fn should_let_failing_batches_delay_others_only_for_as_long_as_they_pay() {
     let same = ten_blocks(0).await;
@@ -1032,7 +1009,7 @@ async fn should_let_failing_batches_delay_others_only_for_as_long_as_they_pay() 
     let (last, others) = same.waited.split_last().unwrap();
     assert!(others.iter().all(|waited| *waited == Some(1)), "{same:?}");
     assert!(last.is_none() && higher.waited.iter().all(Option::is_none));
-    assert_eq!((same.refused, higher.refused), (40, 40));
+    assert_eq!((same.refused, higher.refused), (51, 60));
     assert!(same.paid > 0 && higher.paid > same.paid, "{higher:?}");
     assert!(same.fewest_payments.min(higher.fewest_payments) > 50);
 }

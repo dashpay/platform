@@ -126,8 +126,7 @@ impl BatchTransitionWasm {
     ) -> WasmDppResult<()> {
         let transitions = convert_array_to_vec_batched(batched_transitions)?;
 
-        self.0.set_transitions(transitions);
-        Ok(())
+        self.0.set_transitions(transitions).map_err(Into::into)
     }
 
     #[wasm_bindgen(getter = "signature")]

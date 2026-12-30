@@ -51,6 +51,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_purcha
 use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::DocumentTransferTransitionV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionType;
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::DocumentUpdatePriceTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, DocumentPurchaseTransition, DocumentTransferTransition, DocumentTransition,
@@ -62,6 +63,14 @@ use dpp::state_transition::batch_transition::document_delete_transition::Documen
 use dpp::state_transition::batch_transition::document_erase_transition::DocumentEraseTransitionV0;
 use dpp::state_transition::batch_transition::document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0;
 use dpp::state_transition::batch_transition::document_replace_transition::DocumentReplaceTransitionV0;
+use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
+use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+use dpp::state_transition::batch_transition::share_purchase_transition::v0::SharePurchaseTransitionV0;
+use dpp::state_transition::batch_transition::share_purchase_transition::SharePurchaseTransition;
+use dpp::state_transition::batch_transition::share_set_price_transition::v0::ShareSetPriceTransitionV0;
+use dpp::state_transition::batch_transition::share_set_price_transition::ShareSetPriceTransition;
+use dpp::state_transition::batch_transition::share_transfer_transition::v0::ShareTransferTransitionV0;
+use dpp::state_transition::batch_transition::share_transfer_transition::ShareTransferTransition;
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::token_burn_from_pool_transition::TokenBurnFromPoolTransitionV0;
@@ -1226,6 +1235,7 @@ impl Parts {
             sized_integer_types: _,
             moderation,
             roles: _,
+            fee_shares: _,
         } = config;
         self.add("config.roles", Part::ContractKilobytes);
         self.add("contracts in config.roles", Part::Reads("the contracts"));
@@ -1366,10 +1376,38 @@ impl Parts {
                     match member {
                         BatchedTransition::Document(document) => self.add_document(document),
                         BatchedTransition::Token(token) => self.add_token(token),
+                        BatchedTransition::Share(share) => self.add_share(share),
                     }
                 }
             }
         }
+    }
+
+    /// Nothing in it grows. How many others have shares makes no difference: each claims what it is
+    /// owed itself.
+    fn add_share(&mut self, share: &ShareTransition) {
+        let base = match share {
+            ShareTransition::Transfer(ShareTransferTransition::V0(ShareTransferTransitionV0 {
+                base,
+                recipient_id: _,
+                shares: _,
+            })) => base,
+            ShareTransition::SetPrice(ShareSetPriceTransition::V0(ShareSetPriceTransitionV0 {
+                base,
+                offer: _,
+            })) => base,
+            ShareTransition::Purchase(SharePurchaseTransition::V0(SharePurchaseTransitionV0 {
+                base,
+                seller_id: _,
+                shares: _,
+                total_agreed_price: _,
+            })) => base,
+        };
+        let ShareBaseTransition::V0(ShareBaseTransitionV0 {
+            identity_contract_nonce: _,
+            data_contract_id: _,
+        }) = base;
+        self.add("data_contract_id", Part::Reads("its contract"));
     }
 
     fn add_document(&mut self, document: &DocumentTransition) {
@@ -2270,12 +2308,20 @@ fn tokens(count: usize) -> Vec<TokenTransition> {
     kinds.flat_map(|kind| token(kind, count)).collect()
 }
 
+fn shares() -> Vec<BatchedTransition> {
+    let transfer = ShareTransferTransition::V0(ShareTransferTransitionV0::default());
+    let offer = ShareSetPriceTransition::V0(ShareSetPriceTransitionV0::default());
+    let purchase = SharePurchaseTransition::V0(SharePurchaseTransitionV0::default());
+    let all: [ShareTransition; 3] = [transfer.into(), offer.into(), purchase.into()];
+    all.map(BatchedTransition::Share).into()
+}
+
 /// Each member alone, and all together.
 fn batches(count: usize) -> Vec<StateTransition> {
     let documents = documents(count);
     let members = documents.iter().cloned().map(BatchedTransition::Document);
     let tokens = tokens(count).into_iter().map(BatchedTransition::Token);
-    let members: Vec<_> = members.chain(tokens).collect();
+    let members: Vec<_> = members.chain(tokens).chain(shares()).collect();
     let old = |transitions| {
         BatchTransition::V0(BatchTransitionV0 {
             transitions,

@@ -36,6 +36,9 @@ impl DataContractUpdateStateTransitionBasicStructureValidationV3 for DataContrac
     /// when a token was added, and no token configuration update can break them. So a token
     /// that breaks one is a token the update adds, and it is refused without a fee, as before.
     /// A later version that makes one of them stricter has to move it to the state validation.
+    ///
+    /// It also holds the contract's fee shares declaration (`config.feeShares`) to its
+    /// pure-data rules (`ContractFeeShares::validate`), without a fee.
     fn validate_basic_structure_v3(
         &self,
         network_type: Network,
@@ -96,6 +99,15 @@ impl DataContractUpdateStateTransitionBasicStructureValidationV3 for DataContrac
         }
 
         let result = contract.validate_moderation_declaration(network_type, platform_version)?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+
+        // The fee shares declaration (`config.feeShares`) must keep its pure-data rules, whether
+        // the update adds it or carries the one the contract has, which was held to the same
+        // rules when it was added. That the declaration is new or unchanged, and that the
+        // identities it names exist, is checked against the state.
+        let result = contract.validate_fee_shares_declaration(platform_version)?;
         if !result.is_valid() {
             return Ok(result);
         }

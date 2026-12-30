@@ -421,8 +421,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 Some(chain_proof.clone()),
             )
             .await?;
-        if let Some(cs) = advanced {
-            self.queue_asset_lock_changeset(cs);
+        if let Some(changes) = advanced {
+            self.queue_changeset(changes);
         }
         Ok(chain_proof)
     }

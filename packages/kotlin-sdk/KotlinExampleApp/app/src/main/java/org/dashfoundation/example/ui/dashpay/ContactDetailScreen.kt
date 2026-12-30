@@ -29,6 +29,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,7 +78,7 @@ import org.dashfoundation.example.util.toHex
 /**
  * One contact's detail — port of `ContactDetailView.swift`: profile header,
  * Send Dash (via [SendDashPayPaymentSheet]), Room-driven payment history
- * (refreshed through the durable `refreshDashPayPayments` path), and the
+ * (Rust stores it again for `refreshDashPayPayments`), and the
  * device-synced alias / note / hide controls backed by
  * `dashpay.setContactInfo` — surfacing the DIP-15 deferred / watch-only
  * publish outcomes as notices.
@@ -219,7 +220,7 @@ fun ContactDetailScreen(
     // refreshPayments() no-ops until both `manager` and `walletId` are
     // non-null, and the Room identity emits null first (initialValue), so a
     // one-shot LaunchedEffect(Unit) runs the initial refresh too early, skips
-    // the durable refreshDashPayPayments load, and never retries once the
+    // the refreshDashPayPayments call, and never retries once the
     // wallet association arrives. Re-firing when they become available drives
     // the refresh at the right moment. (Keyed on `walletId != null` rather
     // than the ByteArray so an identity-row re-emit with the same wallet
@@ -285,9 +286,10 @@ fun ContactDetailScreen(
     val shieldedSyncs by remember {
         container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = 0)
+    var privatePaymentReads by remember { mutableIntStateOf(0) }
     val received = rememberReceivedPayments(
         manager.takeIf { container.shieldedService.isAvailable }, walletId, identityIdHex,
-        shieldedSyncs, isSyncing, requestsRead, isShieldedBound,
+        shieldedSyncs, isSyncing, requestsRead, isShieldedBound, privatePaymentReads,
     )
     val allPayments = remember(payments, received, contactIdHex) {
         contactPayments(payments, received.received, contactBytes)
@@ -410,7 +412,7 @@ fun ContactDetailScreen(
                 }
                 if (channelBroken) {
                     Text(
-                        "Payment channel broken — ask the contact to send a new request",
+                        "Payment channel broken — ask the contact to send you another request: Add Contact, Send Request, and Send again if it was sent already",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
@@ -454,7 +456,10 @@ fun ContactDetailScreen(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     IconButton(
-                        onClick = { refreshPayments() },
+                        onClick = {
+                            refreshPayments()
+                            privatePaymentReads++
+                        },
                         enabled = !isRefreshingPayments,
                         modifier = Modifier.testTag("dashpay.detail.refreshPayments"),
                     ) {
@@ -681,6 +686,14 @@ internal fun PrivatePaymentsNotes(
     requests: ContactRequestReadState,
     onRead: () -> Unit,
 ) {
+    received.busyText?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("dashpay.detail.privatePayments.busy"),
+        )
+    }
     received.note?.let {
         Text(
             it,

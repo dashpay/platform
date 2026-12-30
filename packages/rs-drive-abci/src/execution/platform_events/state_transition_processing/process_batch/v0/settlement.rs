@@ -193,24 +193,20 @@ impl Settlement {
 
     /// The key must cover known charges and the bid. Only metered processing
     /// itself may overrun a budget. The nonce estimate belongs to refusal alone.
-    fn refusal_condition(&mut self, next: Credits, rewind: Credits) -> Option<ConsensusError> {
+    fn refusal_condition(&mut self, next: Credits) -> Option<ConsensusError> {
         let processing = self
             .overhead
             .processing_fee
             .saturating_add(self.measured)
             .saturating_add(next)
             .saturating_add(self.pending_compute)
-            .saturating_add(rewind)
             .saturating_add(self.bump_estimate.processing_fee);
         let required = self
             .bump_estimate
             .storage_fee
             .saturating_add(self.overhead.archive_fee)
             .saturating_add(self.bid(processing));
-        self.shortfall(
-            required.saturating_add(processing),
-            required.saturating_add(rewind),
-        )
+        self.shortfall(required.saturating_add(processing), required)
     }
 
     /// Reserve legacy compute before verification. A split proof covers the
@@ -218,7 +214,7 @@ impl Settlement {
     /// including a failure of the condition just before the bundle starts.
     pub fn before_item(
         &mut self,
-        index: usize,
+        _index: usize,
         item: &BatchTransition,
         form: TransitionForm,
         platform_version: &PlatformVersion,
@@ -229,12 +225,7 @@ impl Settlement {
         } else {
             0
         };
-        let rewind = if index == 0 {
-            0
-        } else {
-            platform_version.fee_version.batch_rewind_fee
-        };
-        let error = self.refusal_condition(legacy, rewind);
+        let error = self.refusal_condition(legacy);
         if error.is_none() && compute != 0 {
             // From this point only the transform's own metering decides the charge.
             self.pending_compute = 0;
@@ -349,7 +340,11 @@ impl Settlement {
                 self.sponsor_order.push(payer);
             }
         }
-        self.principal = sum(self.principal, removed_balance.unwrap_or_default())?;
+        // Prices that add up to more than fits are more than anyone holds: the conditions
+        // below, which saturate too, refuse the batch for the signer's balance.
+        self.principal = self
+            .principal
+            .saturating_add(removed_balance.unwrap_or_default());
         self.estimated = sum(self.estimated, raw)?;
         let totals = self.payers.entry(payer).or_default();
         totals.actions = sum(totals.actions, actions)?;
@@ -359,7 +354,7 @@ impl Settlement {
             .checked_add_assign(fees.estimated_fee_result)?;
         if let Some(error) = self
             .success_condition()
-            .or_else(|| self.refusal_condition(raw, platform_version.fee_version.batch_rewind_fee))
+            .or_else(|| self.refusal_condition(raw))
         {
             return Ok(ConsensusValidationResult::new_with_error(error));
         }
@@ -582,12 +577,7 @@ impl Settlement {
             return Err(ExecutionError::CorruptedCodeExecution("missing batch nonce bump").into());
         };
         execution_operations.extend(item.operations_consume());
-        let rewind = if index == 0 {
-            0
-        } else {
-            platform_version.fee_version.batch_rewind_fee
-        };
-        let prefix = sum(sum(self.measured, rewind)?, self.pending_compute)?;
+        let prefix = sum(self.measured, self.pending_compute)?;
         execution_operations.push(ValidationOperation::PrecalculatedOperation(
             FeeResult::new_from_processing_fee(prefix),
         ));

@@ -52,6 +52,7 @@ struct TransferCreditsView: View {
 
     private struct SubmitError: Identifiable {
         let id = UUID()
+        var title = "Transfer failed"
         let message: String
     }
 
@@ -77,7 +78,7 @@ struct TransferCreditsView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Transfer failed"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -315,7 +316,12 @@ struct TransferCreditsView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    // Rust's class of the error says whether anything was sent.
+                    if let failure = PaymentFailure.ofPayment(error) {
+                        self.submitError = .init(title: failure.title, message: failure.message)
+                    } else {
+                        self.submitError = .init(message: error.localizedDescription)
+                    }
                     self.isSubmitting = false
                 }
             }
