@@ -1198,6 +1198,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendCon
     sender_identity_id: JByteArray,
     uri: JString,
     intent: jint,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
     core_signer_handle: jlong,
 ) -> jlongArray {
@@ -1226,6 +1227,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendCon
                 id.as_ptr(),
                 uri_c.as_ptr(),
                 intent,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut request_handle,
@@ -2070,6 +2072,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
     sender_identity_id: JByteArray,
     recipient_identity_id: JByteArray,
     intent: jint,
+    leave_out_shielded_address: jboolean,
     account_label: JString,
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
@@ -2113,6 +2116,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
                 sender.as_ptr(),
                 recipient.as_ptr(),
                 intent,
+                leave_out_shielded_address == JNI_TRUE,
                 label.as_ref().map_or(ptr::null(), |label| label.as_ptr()),
                 proof_ptr,
                 proof_len,
@@ -2148,6 +2152,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
     resolver_handle: jlong,
     account: jint,
     request_handle: jlong,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -2167,6 +2172,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 request_handle as Handle,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
                 &mut missing,
@@ -2200,6 +2206,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
     resolver_handle: jlong,
     account: jint,
     request_handle: jlong,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -2219,6 +2226,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 request_handle as Handle,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
                 &mut missing,
@@ -2282,6 +2290,7 @@ mod tests {
                 "ByteArray",  // sender_identity_id
                 "ByteArray",  // recipient_identity_id
                 "Int",        // intent
+                "Boolean",     // leave_out_shielded_address
                 "String?",    // account_label
                 "ByteArray?", // auto_accept_proof
                 "Long",       // signer_handle
@@ -2296,6 +2305,7 @@ mod tests {
                 "ByteArray", // sender_identity_id
                 "String",    // uri
                 "Int",       // intent
+                "Boolean",   // leave_out_shielded_address
                 "Long",      // signer_handle
                 "Long",      // core_signer_handle
             ],
@@ -2311,6 +2321,7 @@ mod tests {
                 "ByteArray",  // sender_identity_id
                 "ByteArray",  // recipient_identity_id
                 "Int",        // intent
+                "Boolean",    // leave_out_shielded_address
                 "String?",    // account_label
                 "ByteArray?", // auto_accept_proof
                 "Long",       // signer_handle
@@ -2340,6 +2351,7 @@ mod tests {
             &[
                 "Long", // wallet_handle
                 "Long", // request_handle
+                "Boolean", // leave_out_shielded_address
                 "Long", // signer_handle
                 "Long", // core_signer_handle
             ],
@@ -2357,6 +2369,7 @@ mod tests {
                     "Long",      // resolver_handle
                     "Int",       // account
                     "Long",      // request_handle
+                    "Boolean",   // leave_out_shielded_address
                     "Long",      // signer_handle
                 ],
             );

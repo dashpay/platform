@@ -324,6 +324,7 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
+    shieldedAddress: string | null,
   ): Promise<NativeAcceptedContactRequest>;
   privateContact(
     managerId: string,

@@ -50,6 +50,7 @@ import {
   sentFromCodeMessage,
 } from './contactRequests';
 import { idInText } from './contactRequestRuns';
+import { useShieldedAddressChoice } from './useShieldedAddressChoice';
 
 /** What reading a code gave. */
 type CodeRead =
@@ -63,6 +64,7 @@ export function AddFromQrScreen() {
   const [recipientId, setRecipientId] = useState('');
   const [account, setAccount] = useState('0');
   const [olderIntent, setOlderIntent] = useState<ContactRequestIntent>('first');
+  const address = useShieldedAddressChoice('sendContactRequestFromQr');
   // By number, as a text that was changed and is back is read anew: its username may
   // belong to somebody else by now.
   const scope = [managerId, walletId, identityId, uri].join('\n');
@@ -177,6 +179,7 @@ export function AddFromQrScreen() {
             identityId,
             uri,
             olderIntent,
+            address.arg,
           )
         }
       >
@@ -193,6 +196,7 @@ export function AddFromQrScreen() {
           value={olderIntent}
           onChange={setOlderIntent}
         />
+        {address.field}
       </Action>
       <Action
         call="sendKeyExchangeContactRequestFromCode"

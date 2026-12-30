@@ -119,7 +119,7 @@ pub use wallet::identity::network::{
 };
 pub use wallet::identity::network::{
     AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome, ContactRequestRoute,
-    MissingShieldedAddress,
+    MissingShieldedAddress, ShieldedAddressChoice,
 };
 pub use wallet::identity::network::{
     IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,

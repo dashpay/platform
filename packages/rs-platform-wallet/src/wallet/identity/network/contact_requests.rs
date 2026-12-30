@@ -641,7 +641,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// answered with [`ContactRequestOutcome::AlreadySent`]. Where that cannot be read the call is
     /// refused as not sent.
     ///
-    /// A public request without a shielded address that would replace one with is refused with
+    /// `shielded_address_choice` says whether the request gives the contact a shielded address.
+    ///
+    /// A public request without a shielded address that would replace one with is refused, unless that
+    /// is the user's choice, with
     /// [`PlatformWalletError::ShieldedNotBound`], as not sent: the contact would lose the address they
     /// have. So it is while the wallet's shielded side is not bound, and in a build without one.
     ///
@@ -662,6 +665,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
         intent: ContactRequestIntent,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -678,6 +682,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             sender_identity_id,
             recipient_identity_id,
             asked_for,
+            shielded_address_choice,
             account_label,
             auto_accept_proof,
             signer,
@@ -692,6 +697,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
         asked_for: OlderRequestAskedFor,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -762,6 +768,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             &mut claim,
             (sender_identity_id, recipient_identity_id),
             &asked_for,
+            shielded_address_choice,
             account_label,
             auto_accept_proof,
             signer,
@@ -858,6 +865,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         claim: &mut ContactClaim,
         (sender_identity_id, recipient_identity_id): (&Identifier, &Identifier),
         asked_for: &OlderRequestAskedFor,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -934,25 +942,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //     network's contact requests carry one; the request goes without it
         //     otherwise. The slot's shielded account is bound first if it is not.
         let shielded_address = self
-            .contact_shielded_address(
-                sender_identity_id,
-                recipient_identity_id,
+            .shielded_address_for(
+                (sender_identity_id, recipient_identity_id),
                 account_reference,
+                asked_for,
+                shielded_address_choice,
                 crypto,
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         let missing_shielded_address = shielded_address.as_ref().err().copied();
         let shielded_address = shielded_address.ok();
-        if missing_shielded_address.is_some() {
-            self.refuse_dropping_the_shielded_address(
-                sender_identity_id,
-                recipient_identity_id,
-                asked_for,
-            )
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        }
 
         let prepared = self
             .core
@@ -3519,7 +3519,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
 
             match self
-                .accept_contact_request_with_external_signer(&request, signer, provider)
+                .accept_contact_request_with_external_signer(
+                    &request,
+                    ShieldedAddressChoice::Give,
+                    signer,
+                    provider,
+                )
                 .await
             {
                 Ok(_) => {
@@ -3946,6 +3951,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn accept_contact_request_with_external_signer<S, C>(
         &self,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
     ) -> WalletResult<AcceptedContactRequest>
@@ -3970,6 +3976,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &request.recipient_id,
                 &request.sender_id,
                 OlderRequestAskedFor::Reply,
+                shielded_address_choice,
                 None,
                 AutoAcceptProofSource::None,
                 signer,

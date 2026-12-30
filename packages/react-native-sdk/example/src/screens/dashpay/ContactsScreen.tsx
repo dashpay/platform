@@ -61,6 +61,7 @@ import { contactRequests, endOfSend } from './contactRequests';
 import type { RequestKind } from './contactRequests';
 import { walletRepliesPrivately } from './contactRequestRoutes';
 import { contactNameInText } from './contactRequestRuns';
+import { useShieldedAddressChoice } from './useShieldedAddressChoice';
 
 export function ContactsScreen() {
   const { managerId, walletId, identityId } = useSession();
@@ -77,6 +78,11 @@ export function ContactsScreen() {
     useState<ContactRequestIntent>('first');
   const [privateAccountLabel, setPrivateAccountLabel] = useState('');
   const [privateAutoAcceptProof, setPrivateAutoAcceptProof] = useState('');
+
+  const requestAddress = useShieldedAddressChoice('sendContactRequest');
+  const privateAddress = useShieldedAddressChoice('sendPrivateContactRequest');
+  const acceptAddress = useShieldedAddressChoice('acceptContactRequest');
+  const publicAddress = useShieldedAddressChoice('acceptPublicContactRequest');
 
   const [maxPages, setMaxPages] = useState('');
 
@@ -146,6 +152,7 @@ export function ContactsScreen() {
                 intent: requestIntent,
                 accountLabel: optionalText(requestAccountLabel),
                 autoAcceptProof: optionalText(requestAutoAcceptProof),
+                shieldedAddress: requestAddress.arg,
               }),
             ),
           )
@@ -176,6 +183,7 @@ export function ContactsScreen() {
           value={requestAutoAcceptProof}
           onChangeText={setRequestAutoAcceptProof}
         />
+        {requestAddress.field}
       </Action>
 
       <Action
@@ -195,6 +203,7 @@ export function ContactsScreen() {
                 intent: privateIntent,
                 accountLabel: optionalText(privateAccountLabel),
                 autoAcceptProof: optionalText(privateAutoAcceptProof),
+                shieldedAddress: privateAddress.arg,
               }),
             ),
           )
@@ -231,6 +240,7 @@ export function ContactsScreen() {
           value={privateAutoAcceptProof}
           onChangeText={setPrivateAutoAcceptProof}
         />
+        {privateAddress.field}
       </Action>
 
       <Action
@@ -441,12 +451,14 @@ export function ContactsScreen() {
                   identityId,
                   acceptSenderIdentityId,
                   requiredNumberArg(acceptAccount),
+                  acceptAddress.arg,
                 )
               : acceptPublicContactRequest(
                   managerId,
                   walletId,
                   identityId,
                   acceptSenderIdentityId,
+                  acceptAddress.arg,
                 ),
           );
         }}
@@ -463,6 +475,7 @@ export function ContactsScreen() {
           value={acceptAccount}
           onChangeText={setAcceptAccount}
         />
+        {acceptAddress.field}
       </Action>
       {accept.question}
 
@@ -478,6 +491,7 @@ export function ContactsScreen() {
               walletId,
               identityId,
               publicSenderId,
+              publicAddress.arg,
             ),
           )
         }
@@ -488,6 +502,7 @@ export function ContactsScreen() {
           value={publicSenderId}
           onChangeText={setPublicSenderId}
         />
+        {publicAddress.field}
       </Action>
 
       <Action

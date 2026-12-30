@@ -282,7 +282,9 @@ internal object TokensNative {
      * [coreSignerHandle] is the manager's `MnemonicResolverHandle` — the
      * friendship xpub / ECDH / DIP-15 accountReference derivations all
      * route through it Rust-side. [intent] is an
-     * [org.dashfoundation.dashsdk.tokens.ContactRequestIntent]'s number. Returns
+     * [org.dashfoundation.dashsdk.tokens.ContactRequestIntent]'s number,
+     * [leaveOutShieldedAddress] an
+     * [org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice]. Returns
      * four longs: a native `ContactRequest` handle (release via
      * [contactRequestDestroy]), an
      * [org.dashfoundation.dashsdk.tokens.ContactRequestOutcome]'s number, then
@@ -296,6 +298,7 @@ internal object TokensNative {
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
         intent: Int,
+        leaveOutShieldedAddress: Boolean,
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
         signerHandle: Long,
@@ -312,6 +315,7 @@ internal object TokensNative {
     external fun acceptContactRequest(
         walletHandle: Long,
         requestHandle: Long,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
         coreSignerHandle: Long,
     ): LongArray?

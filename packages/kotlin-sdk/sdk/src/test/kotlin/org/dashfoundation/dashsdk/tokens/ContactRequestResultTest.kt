@@ -36,6 +36,14 @@ class ContactRequestResultTest {
     }
 
     @Test
+    fun `should leave the shielded address out only where the user says so`() {
+        assertEquals(
+            mapOf(ShieldedAddressChoice.GIVE to false, ShieldedAddressChoice.LEAVE_OUT to true),
+            ShieldedAddressChoice.entries.associateWith { it.leavesOut },
+        )
+    }
+
+    @Test
     fun `should read the outcomes and refuse any other number`() {
         assertEquals(ContactRequestOutcome.SENT, ContactRequestOutcome.of(0))
         assertEquals(ContactRequestOutcome.ALREADY_SENT, ContactRequestOutcome.of(1))
@@ -52,7 +60,7 @@ class ContactRequestResultTest {
             longArrayOf(41) to listOf(41L),
             longArrayOf(42, 7, 0, 0) to listOf(42L),
             longArrayOf(43, 0) to listOf(43L),
-            longArrayOf(44, 0, 7, 0) to listOf(44L),
+            longArrayOf(44, 0, 8, 0) to listOf(44L),
         )
         for ((sent, released) in unreadable) {
             val destroyed = mutableListOf<Long>()
@@ -71,7 +79,7 @@ class ContactRequestResultTest {
         val unreadable = mapOf(
             null to emptyList(),
             longArrayOf(41) to listOf(41L),
-            longArrayOf(42, 7, 0) to listOf(42L),
+            longArrayOf(42, 8, 0) to listOf(42L),
         )
         for ((accepted, released) in unreadable) {
             val destroyed = mutableListOf<Long>()
@@ -96,6 +104,7 @@ class ContactRequestResultTest {
                 MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED to 4,
                 MissingShieldedAddress.Reason.IDENTITY_CHANGED to 5,
                 MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT to 6,
+                MissingShieldedAddress.Reason.NOT_WANTED to 7,
             ),
             MissingShieldedAddress.Reason.entries.associateWith { it.ffiValue },
         )

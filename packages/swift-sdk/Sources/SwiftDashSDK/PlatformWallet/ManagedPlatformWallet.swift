@@ -3930,10 +3930,12 @@ extension ManagedPlatformWallet {
     ///
     /// `intent` is the user's to say. The outcome says whether this call sent the
     /// request the contact now has, and why one it sent carries no shielded address.
+    /// `shieldedAddress` is the user's to say too: whether it gives the contact one.
     public func sendContactRequest(
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
         intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
         accountLabel: String? = nil,
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
@@ -3978,6 +3980,7 @@ extension ManagedPlatformWallet {
                                         senderBp.baseAddress!,
                                         recipientBp.baseAddress!,
                                         intent.ffi,
+                                        shieldedAddress.leavesOut,
                                         labelPtr,
                                         bytesPtr,
                                         UInt(autoAcceptProof.count),
@@ -3994,6 +3997,7 @@ extension ManagedPlatformWallet {
                                     senderBp.baseAddress!,
                                     recipientBp.baseAddress!,
                                     intent.ffi,
+                                    shieldedAddress.leavesOut,
                                     labelPtr,
                                     nil,
                                     0,
@@ -4041,12 +4045,13 @@ extension ManagedPlatformWallet {
     /// `PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned text
     /// sends the one through a key exchange. `ContactRequest.hasContactCodeProof()`
     /// says whether the request carries the proof that it came from the code; one
-    /// already sent is returned as it was sent. `intent` is as for
-    /// `sendContactRequest`.
+    /// already sent is returned as it was sent. `intent` and `shieldedAddress` are as
+    /// for `sendContactRequest`.
     public func sendContactRequestFromQR(
         senderIdentityId: Identifier,
         uri: String,
         intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> ContactRequestOutcome {
         let handle = self.handle
@@ -4069,6 +4074,7 @@ extension ManagedPlatformWallet {
                             senderBp.baseAddress!,
                             uriPtr,
                             intent.ffi,
+                            shieldedAddress.leavesOut,
                             signerHandle,
                             coreSigner.handle,
                             &outHandle,
@@ -4600,9 +4606,10 @@ extension ManagedPlatformWallet {
     /// Accept an incoming contact request using an externally-supplied
     /// `KeychainSigner` for the reciprocal request's document
     /// state-transition. Gives the contact, and why a reply this call sent carries
-    /// no shielded address.
+    /// no shielded address. `shieldedAddress`: whether the reply gives the contact one.
     public func acceptContactRequest(
         _ request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> AcceptedContactRequest {
         let walletHandle = self.handle
@@ -4622,6 +4629,7 @@ extension ManagedPlatformWallet {
                 platform_wallet_accept_contact_request_with_signer(
                     walletHandle,
                     requestHandle,
+                    shieldedAddress.leavesOut,
                     signerHandle,
                     coreSigner.handle,
                     &outHandle,

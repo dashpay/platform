@@ -48,8 +48,8 @@ use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::contact_request::CONTACT_REQUEST_STORAGE;
 use crate::dashpay::{
-    hand_out_accepted_contact, resolver_contact_crypto_provider, ContactRequestHandleArray,
-    MissingShieldedAddressFFI,
+    hand_out_accepted_contact, resolver_contact_crypto_provider, shielded_address_choice,
+    ContactRequestHandleArray, MissingShieldedAddressFFI,
 };
 use crate::error::*;
 use crate::handle::*;
@@ -487,7 +487,8 @@ pub unsafe extern "C" fn platform_wallet_get_private_payments_restore_failure(
 /// say. Writes the request the contact has to `out_request_handle`, a handle into
 /// `CONTACT_REQUEST_STORAGE` (release with `contact_request_destroy`), and one of
 /// the `CONTACT_REQUEST_OUTCOME_*` values to `out_outcome`: only that says whether
-/// this call paid. On an error the handle is null and `out_outcome` is as the
+/// this call paid. `leave_out_shielded_address` is as for the public send. On an
+/// error the handle is null and `out_outcome` is as the
 /// caller set it. `out_missing_address` says why the request this call sent
 /// carries no shielded address of the sender ([`MissingShieldedAddressFFI`]).
 ///
@@ -519,6 +520,7 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
     sender_identity_id: *const u8,
     recipient_identity_id: *const u8,
     intent: u8,
+    leave_out_shielded_address: bool,
     account_label: *const c_char,
     auto_accept_proof: *const u8,
     auto_accept_proof_len: usize,
@@ -539,6 +541,7 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
             sender_identity_id,
             recipient_identity_id,
             intent,
+            leave_out_shielded_address,
             account_label,
             auto_accept_proof,
             auto_accept_proof_len,
@@ -565,6 +568,7 @@ unsafe fn send_private_contact_request_inner(
     sender_identity_id: *const u8,
     recipient_identity_id: *const u8,
     intent: u8,
+    leave_out_shielded_address: bool,
     account_label: *const c_char,
     auto_accept_proof: *const u8,
     auto_accept_proof_len: usize,
@@ -642,6 +646,7 @@ unsafe fn send_private_contact_request_inner(
                 seed.as_ref(),
                 account,
                 asked,
+                shielded_address_choice(leave_out_shielded_address),
                 label,
                 AutoAcceptProofSource::from_option(proof),
                 signer,
@@ -701,6 +706,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_private_contact_request(
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     account: u32,
     request_handle: Handle,
+    leave_out_shielded_address: bool,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
@@ -713,6 +719,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_private_contact_request(
             mnemonic_resolver_handle,
             account,
             request_handle,
+            leave_out_shielded_address,
             signer_handle,
             out_established_handle,
             out_missing_address,
@@ -733,6 +740,7 @@ unsafe fn accept_private_contact_request_inner(
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     account: u32,
     request_handle: Handle,
+    leave_out_shielded_address: bool,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
@@ -775,6 +783,7 @@ unsafe fn accept_private_contact_request_inner(
                 seed.as_ref(),
                 account,
                 &request,
+                shielded_address_choice(leave_out_shielded_address),
                 signer,
                 &crypto,
                 &prover,
@@ -839,6 +848,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     account: u32,
     request_handle: Handle,
+    leave_out_shielded_address: bool,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
@@ -850,6 +860,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying
             mnemonic_resolver_handle,
             account,
             request_handle,
+            leave_out_shielded_address,
             signer_handle,
             out_established_handle,
             out_missing_address,
@@ -963,6 +974,7 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     account: u32,
     request_handle: Handle,
+    leave_out_shielded_address: bool,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
@@ -1007,30 +1019,36 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             let prover = CachedOrchardProver::new();
             let result = wallet
-                .accept_contact_request_replying_in_kind(&request, signer, &crypto, || async {
-                    asked.store(true, Ordering::SeqCst);
-                    let parts = tokio::task::spawn_blocking(move || {
-                        // SAFETY: the caller pins the resolver for the call,
-                        // and this export blocks until the task completes.
-                        unsafe { private_reply_payment_parts(handle, wallet_id, resolver_addr) }
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err((
-                            PlatformWalletFFIResultCode::ErrorUnknown,
-                            "the private reply's payment lookup panicked".to_string(),
-                        ))
-                    });
-                    match parts {
-                        Ok((coordinator, seed)) => Ok(PrivateReplyPayment {
-                            coordinator,
-                            seed,
-                            account,
-                            prover: &prover,
-                        }),
-                        Err(failure) => Err(record_payment_failure(&failure_slot, failure)),
-                    }
-                })
+                .accept_contact_request_replying_in_kind(
+                    &request,
+                    shielded_address_choice(leave_out_shielded_address),
+                    signer,
+                    &crypto,
+                    || async {
+                        asked.store(true, Ordering::SeqCst);
+                        let parts = tokio::task::spawn_blocking(move || {
+                            // SAFETY: the caller pins the resolver for the call,
+                            // and this export blocks until the task completes.
+                            unsafe { private_reply_payment_parts(handle, wallet_id, resolver_addr) }
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err((
+                                PlatformWalletFFIResultCode::ErrorUnknown,
+                                "the private reply's payment lookup panicked".to_string(),
+                            ))
+                        });
+                        match parts {
+                            Ok((coordinator, seed)) => Ok(PrivateReplyPayment {
+                                coordinator,
+                                seed,
+                                account,
+                                prover: &prover,
+                            }),
+                            Err(failure) => Err(record_payment_failure(&failure_slot, failure)),
+                        }
+                    },
+                )
                 .await;
             poke_sync_on_unconfirmed(&result, handle);
             result
@@ -1049,6 +1067,7 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
                 .dashpay()
                 .accept_contact_request_replying_in_kind(
                     &request,
+                    shielded_address_choice(leave_out_shielded_address),
                     signer,
                     &crypto,
                     // Refused before any payment could reach the network,
@@ -1226,6 +1245,7 @@ mod tests {
                 sender.as_ptr(),
                 recipient.as_ptr(),
                 CONTACT_REQUEST_INTENT_FIRST,
+                false,
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
@@ -1255,6 +1275,7 @@ mod tests {
                 id.as_ptr(),
                 id.as_ptr(),
                 2,
+                false,
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
@@ -1322,6 +1343,7 @@ mod tests {
                     id.as_ptr(),
                     [3u8; 32].as_ptr(),
                     CONTACT_REQUEST_INTENT_AGAIN,
+                    false,
                     std::ptr::null(),
                     std::ptr::null(),
                     0,
@@ -1355,6 +1377,7 @@ mod tests {
                 resolver,
                 0,
                 0xDEAD_BEEF,
+                false,
                 std::ptr::null_mut(),
                 &mut out,
                 &mut MissingShieldedAddressFFI::default(),
@@ -1377,6 +1400,7 @@ mod tests {
                 resolver,
                 0,
                 0xDEAD_BEEF,
+                false,
                 std::ptr::null_mut(),
                 &mut out,
                 &mut MissingShieldedAddressFFI::default(),
@@ -1532,6 +1556,7 @@ mod tests {
                 resolver,
                 0,
                 request_handle,
+                false,
                 signer,
                 &mut established,
                 &mut MissingShieldedAddressFFI::default(),
@@ -1895,6 +1920,7 @@ mod tests {
                     resolver,
                     0,
                     request_handle,
+                    false,
                     signer,
                     &mut established,
                     &mut MissingShieldedAddressFFI::default(),

@@ -131,9 +131,9 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
-    @objc(sendContactRequestFromQr:walletId:senderIdentityId:uri:intent:resolve:reject:)
+    @objc(sendContactRequestFromQr:walletId:senderIdentityId:uri:intent:shieldedAddress:resolve:reject:)
     public func sendContactRequestFromQr(
-        _ managerId: Any?, walletId: Any?, senderIdentityId: Any?, uri: Any?, intent: Any?,
+        _ managerId: Any?, walletId: Any?, senderIdentityId: Any?, uri: Any?, intent: Any?, shieldedAddress: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
@@ -143,13 +143,16 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"),
                 uri: try DashSdkArguments.string(uri, "uri"),
                 intent: try DashSdkDashPayMarshal.contactRequestIntent(
-                    DashSdkArguments.string(intent, "intent"), "intent"))
+                    DashSdkArguments.string(intent, "intent"), "intent"),
+                choice: try DashSdkDashPayMarshal.shieldedAddressChoice(
+                    DashSdkArguments.optionalString(shieldedAddress, "shieldedAddress"), "shieldedAddress"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
             let outcome = try await wallet.sendContactRequestFromQR(
-                senderIdentityId: input.sender, uri: input.uri, intent: input.intent, signer: Self.signer(entry))
+                senderIdentityId: input.sender, uri: input.uri, intent: input.intent,
+                shieldedAddress: input.choice, signer: Self.signer(entry))
             return DashSdkDashPayMarshal.contactRequestResult(outcome)
         }
     }
@@ -492,9 +495,10 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
-    @objc(acceptPrivateContactRequest:walletId:ourIdentityId:senderIdentityId:account:resolve:reject:)
+    @objc(acceptPrivateContactRequest:walletId:ourIdentityId:senderIdentityId:account:shieldedAddress:resolve:reject:)
     public func acceptPrivateContactRequest(
         _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
+        shieldedAddress: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
@@ -503,7 +507,9 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 ours: try DashSdkCalls.id(ourIdentityId, "ourIdentityId"),
                 sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"),
-                account: try DashSdkArguments.number(account, "account"))
+                account: try DashSdkArguments.number(account, "account"),
+                choice: try DashSdkDashPayMarshal.shieldedAddressChoice(
+                    DashSdkArguments.optionalString(shieldedAddress, "shieldedAddress"), "shieldedAddress"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -519,14 +525,15 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 resolver: MnemonicResolver(),
                 account: input.account,
                 request: request,
+                shieldedAddress: input.choice,
                 signer: Self.signer(entry))
             return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
         }
     }
 
-    @objc(acceptPublicContactRequest:walletId:ourIdentityId:senderIdentityId:resolve:reject:)
+    @objc(acceptPublicContactRequest:walletId:ourIdentityId:senderIdentityId:shieldedAddress:resolve:reject:)
     public func acceptPublicContactRequest(
-        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?,
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, shieldedAddress: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
@@ -534,7 +541,9 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 ours: try DashSdkCalls.id(ourIdentityId, "ourIdentityId"),
-                sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"))
+                sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"),
+                choice: try DashSdkDashPayMarshal.shieldedAddressChoice(
+                    DashSdkArguments.optionalString(shieldedAddress, "shieldedAddress"), "shieldedAddress"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -545,7 +554,8 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 throw DashSdkBridgeError(
                     "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
             }
-            let accepted = try await wallet.acceptContactRequest(request, signer: Self.signer(entry))
+            let accepted = try await wallet.acceptContactRequest(
+                request, shieldedAddress: input.choice, signer: Self.signer(entry))
             return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
         }
     }

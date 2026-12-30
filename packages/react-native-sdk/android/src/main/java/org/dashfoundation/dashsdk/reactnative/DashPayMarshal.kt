@@ -17,6 +17,7 @@ import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
 import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.tokens.ShownContactCode
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
@@ -83,6 +84,13 @@ internal object DashPayMarshal {
         else -> throw BridgeException("$field must be 'first' or 'again'")
     }
 
+    /** `ShieldedAddressChoice` of an older request or reply; null keeps the SDK's default. */
+    fun shieldedAddressChoice(choice: String?, field: String): ShieldedAddressChoice = when (choice) {
+        null, "give" -> ShieldedAddressChoice.GIVE
+        "leaveOut" -> ShieldedAddressChoice.LEAVE_OUT
+        else -> throw BridgeException("$field must be 'give' or 'leaveOut'")
+    }
+
     /** `KeyExchangeRequestIntent`: which request the user asked for. */
     fun keyExchangeRequestIntent(intent: String, field: String): KeyExchangeRequestIntent = when (intent) {
         "first" -> KeyExchangeRequestIntent.FIRST
@@ -143,6 +151,7 @@ internal object DashPayMarshal {
             MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED -> "identityNotProved"
             MissingShieldedAddress.Reason.IDENTITY_CHANGED -> "identityChanged"
             MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT -> "noShieldedAccount"
+            MissingShieldedAddress.Reason.NOT_WANTED -> "notWanted"
         },
         "isExpected" to missing.isExpected,
     )

@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.wallet.LatestContactRequest
 import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -261,6 +262,7 @@ suspend fun syncAllPrivateContactRequests(
  * [CollisionAccept.PublicReply] replies with a document. It is not the accept
  * that replies in kind (`acceptContactRequestReplyingInKind`), which would pay
  * for a private reply where the wallet finds a private request only now.
+ * [shieldedAddress] is for the two older replies.
  * [onCalling] runs right before the call that can send: what fails before it
  * sent nothing. Close what it returns.
  * ← Swift `PlatformWalletManager.acceptContactRequest(_:as:wallet:of:signer:)`
@@ -271,11 +273,12 @@ suspend fun acceptContactRequest(
     manager: PlatformWalletManager,
     request: ContactRequestRef,
     accept: CollisionAccept,
+    shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     onCalling: () -> Unit = {},
 ): AcceptedReply = when (accept) {
     CollisionAccept.PrivateReply -> {
         onCalling()
-        manager.acceptPrivateContactRequest(wallet.walletId, request)
+        manager.acceptPrivateContactRequest(wallet.walletId, request, shieldedAddress = shieldedAddress)
             .let { AcceptedReply(it, it.missingShieldedAddress) }
     }
     CollisionAccept.PublicReply -> {
@@ -284,6 +287,7 @@ suspend fun acceptContactRequest(
             request,
             signerHandle = manager.signerHandle,
             coreSignerHandle = manager.mnemonicResolverHandle,
+            shieldedAddress = shieldedAddress,
         ).let { AcceptedReply(it, it.missingShieldedAddress) }
     }
     CollisionAccept.ThroughKeyExchange ->

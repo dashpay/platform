@@ -158,7 +158,7 @@ use {
         ContactRequest, ContactRequestIntent, ContactRequestOutcome, EstablishedContact,
         KeyExchangeRequestIntent, KeyExchangeRequestOutcome, KeyExchangeSendOutcome,
         KeyExchangeWriterCryptoProvider, NewPrivateDocumentEntry, PaymentStarted,
-        PrivateDocumentEntryCreated,
+        PrivateDocumentEntryCreated, ShieldedAddressChoice,
     },
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,

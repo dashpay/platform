@@ -29,6 +29,24 @@ enum class ContactRequestIntent(internal val ffiValue: Int) {
     AGAIN(1),
 }
 
+/**
+ * Whether a contact request of DashPay's older types, a reply included, gives the contact a shielded
+ * address of the sender's to pay them at: the user's to say, for each request. It is about this
+ * request alone. The contact's wallet drops an address that an earlier request gave once it reads
+ * this one, but whoever kept that address can still pay it, as anybody can pay one that the sender's
+ * profile publishes. A request through a key exchange always gives one.
+ * ← Swift `ShieldedAddressChoice`.
+ *
+ * @property leavesOut the C interface's `leave_out_shielded_address`.
+ */
+enum class ShieldedAddressChoice(internal val leavesOut: Boolean) {
+    /** Give one where the wallet can ([MissingShieldedAddress] says why it could not). */
+    GIVE(false),
+
+    /** The user does not want to be paid at one by this contact: leave it out. */
+    LEAVE_OUT(true),
+}
+
 /** What a send of one of DashPay's older contact requests came to. ← Swift `ContactRequestOutcome`. */
 enum class ContactRequestOutcome(internal val ffiValue: Int) {
     /** This call sent the request. */
@@ -56,8 +74,9 @@ enum class ContactRequestOutcome(internal val ffiValue: Int) {
  * sent all the same. One through a key exchange is never sent without the address.
  * ← Swift `MissingShieldedAddress`.
  *
- * @property isExpected whether that is so for every request this wallet sends, on this network and
- *   with this library, so that there is nothing to tell the user. Rust decides.
+ * @property isExpected whether there is nothing to tell the user, as that is so for every request
+ *   this wallet sends, on this network and with this library, or is what they asked for. Rust
+ *   decides.
  */
 data class MissingShieldedAddress(val reason: Reason, val isExpected: Boolean) {
     /** @property ffiValue the `MISSING_SHIELDED_ADDRESS_*` number. */
@@ -87,6 +106,9 @@ data class MissingShieldedAddress(val reason: Reason, val isExpected: Boolean) {
 
         /** The identity's index is past the ones that have a shielded account. */
         NO_SHIELDED_ACCOUNT(6),
+
+        /** The user did not want the contact to get one ([ShieldedAddressChoice.LEAVE_OUT]). */
+        NOT_WANTED(7),
     }
 
     internal companion object {

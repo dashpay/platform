@@ -57,6 +57,7 @@ impl PlatformWallet {
         seed: &[u8],
         account: u32,
         asked: AskedContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -80,6 +81,7 @@ impl PlatformWallet {
                 &sender,
                 &recipient,
                 asked_for,
+                shielded_address_choice,
                 account_label,
                 auto_accept_proof,
                 signer,
@@ -111,6 +113,7 @@ impl PlatformWallet {
         seed: &[u8],
         account: u32,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
         prover: P,
@@ -123,18 +126,24 @@ impl PlatformWallet {
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.identity()
             .dashpay()
-            .accept_private_contact_request(request, signer, crypto, |entry, started| {
-                self.pay_private_contact_request(
-                    coordinator,
-                    keyset,
-                    account,
-                    &request.recipient_id,
-                    &request.sender_id,
-                    entry,
-                    started,
-                    prover,
-                )
-            })
+            .accept_private_contact_request(
+                request,
+                shielded_address_choice,
+                signer,
+                crypto,
+                |entry, started| {
+                    self.pay_private_contact_request(
+                        coordinator,
+                        keyset,
+                        account,
+                        &request.recipient_id,
+                        &request.sender_id,
+                        entry,
+                        started,
+                        prover,
+                    )
+                },
+            )
             .await
     }
 
@@ -144,6 +153,7 @@ impl PlatformWallet {
     pub async fn accept_contact_request_replying_in_kind<S, C, P, Seed, R, RFut>(
         &self,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
         payment: R,
@@ -160,6 +170,7 @@ impl PlatformWallet {
             .dashpay()
             .accept_contact_request_replying_in_kind(
                 request,
+                shielded_address_choice,
                 signer,
                 crypto,
                 |entry, started| async move {

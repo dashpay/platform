@@ -96,6 +96,15 @@ enum DashSdkDashPayMarshal {
         }
     }
 
+    /// `ShieldedAddressChoice` of an older request or reply; nil keeps the SDK's default.
+    static func shieldedAddressChoice(_ choice: String?, _ name: String) throws -> ShieldedAddressChoice {
+        switch choice {
+        case nil, "give": return .give
+        case "leaveOut": return .leaveOut
+        default: throw DashSdkBridgeError("\(name) must be 'give' or 'leaveOut'")
+        }
+    }
+
     /// `KeyExchangeRequestIntent`: which request the user asked for.
     static func keyExchangeRequestIntent(_ intent: String, _ name: String) throws -> KeyExchangeRequestIntent {
         switch intent {
@@ -155,6 +164,7 @@ enum DashSdkDashPayMarshal {
         case .identityNotProved: return "identityNotProved"
         case .identityChanged: return "identityChanged"
         case .noShieldedAccount: return "noShieldedAccount"
+        case .notWanted: return "notWanted"
         }
     }
 

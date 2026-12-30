@@ -16,6 +16,7 @@ import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
 import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
 import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
@@ -369,6 +370,15 @@ class DashPayMarshalTest {
     }
 
     @Test
+    fun `should read whether an older request gives a shielded address and refuse another word`() {
+        val read = { choice: String? -> DashPayMarshal.shieldedAddressChoice(choice, "args.shieldedAddress") }
+        assertEquals(ShieldedAddressChoice.GIVE, read(null))
+        assertEquals(ShieldedAddressChoice.GIVE, read("give"))
+        assertEquals(ShieldedAddressChoice.LEAVE_OUT, read("leaveOut"))
+        for (unknown in listOf("", "leave_out")) assertThrows(BridgeException::class.java) { read(unknown) }
+    }
+
+    @Test
     fun shouldGiveWhyAnOlderRequestCarriesNoShieldedAddressBesideItsOutcome() {
         val names = MissingShieldedAddress.Reason.entries.associateWith {
             DashPayMarshal.missingShieldedAddress(MissingShieldedAddress(it, isExpected = false))["reason"]
@@ -381,6 +391,7 @@ class DashPayMarshalTest {
                 MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED to "identityNotProved",
                 MissingShieldedAddress.Reason.IDENTITY_CHANGED to "identityChanged",
                 MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT to "noShieldedAccount",
+                MissingShieldedAddress.Reason.NOT_WANTED to "notWanted",
             ),
             names,
         )

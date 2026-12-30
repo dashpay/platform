@@ -309,6 +309,7 @@ internal object DashpayNative {
         senderIdentityId: ByteArray,
         uri: String,
         intent: Int,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
         coreSignerHandle: Long,
     ): LongArray?
@@ -459,6 +460,7 @@ internal object DashpayNative {
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
         intent: Int,
+        leaveOutShieldedAddress: Boolean,
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
         signerHandle: Long,
@@ -479,6 +481,7 @@ internal object DashpayNative {
         resolverHandle: Long,
         account: Int,
         requestHandle: Long,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
     ): LongArray?
 
@@ -555,6 +558,7 @@ internal object DashpayNative {
         resolverHandle: Long,
         account: Int,
         requestHandle: Long,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
     ): LongArray?
 }

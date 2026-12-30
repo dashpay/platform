@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use dpp::prelude::Identifier;
 
-use super::{DashPayView, MissingShieldedAddress};
+use super::contact_shielded_address::ContactShieldedAddress;
+#[cfg(doc)]
+use super::IdentityWallet;
+use super::{ContactCryptoProvider, DashPayView, MissingShieldedAddress};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::same_request;
@@ -24,6 +27,22 @@ pub enum ContactRequestIntent {
     /// the shielded address in it is new. A later one that the call finds, sent by another device or
     /// by a call whose answer was lost, is the answer, and nothing is published or paid.
     Again,
+}
+
+/// Whether a contact request of DashPay's older types, a reply included, gives the contact a shielded
+/// address of the sender's to pay them at: the user's to say, for each request.
+///
+/// It is about this request alone. The contact's wallet drops an address that an earlier request gave
+/// once it reads this one, but whoever kept that address can still pay it, as anybody can pay one that
+/// the sender's profile publishes. A request through a key exchange always gives one: its Core
+/// addresses cannot be paid yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ShieldedAddressChoice {
+    /// Give one where the wallet can ([`MissingShieldedAddress`] says why it could not).
+    #[default]
+    Give,
+    /// The user does not want to be paid at one by this contact: leave it out.
+    LeaveOut,
 }
 
 /// What a send of a contact request of DashPay's older types came to.
@@ -186,6 +205,36 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .unwrap_or_default(),
         };
         Ok(OlderRequestsBefore { intent, sent })
+    }
+
+    /// The shielded address a request of the older types from `sender` to `recipient` carries, or why
+    /// it carries none. Derived by the wallet ([`IdentityWallet::contact_shielded_address`]), unless
+    /// the user wants the request without one: nothing is asked of the network or of `crypto` then, and
+    /// an earlier request that gave the contact one may be replaced. A request that carries none for
+    /// another reason may not replace such a one
+    /// ([`Self::refuse_dropping_the_shielded_address`]).
+    pub(super) async fn shielded_address_for<C>(
+        &self,
+        (sender, recipient): (&Identifier, &Identifier),
+        account_reference: u32,
+        asked_for: &OlderRequestAskedFor,
+        choice: ShieldedAddressChoice,
+        crypto: &C,
+    ) -> WalletResult<Result<ContactShieldedAddress, MissingShieldedAddress>>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        if choice == ShieldedAddressChoice::LeaveOut {
+            return Ok(Err(MissingShieldedAddress::NotWanted));
+        }
+        let address = self
+            .contact_shielded_address(sender, recipient, account_reference, crypto)
+            .await?;
+        if address.is_err() {
+            self.refuse_dropping_the_shielded_address(sender, recipient, asked_for)
+                .await?;
+        }
+        Ok(address)
     }
 
     /// Refuses a request without a shielded address, of either kind, that would take the place of a

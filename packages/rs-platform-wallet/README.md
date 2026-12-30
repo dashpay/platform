@@ -56,7 +56,8 @@ The contracts are on the types they bind. These rules span more than one type:
   seed proves carries a shielded address, or is refused before it is sent. Only
   a network whose contract has no field for the address still takes one without.
   A request that goes without says why (`MissingShieldedAddress`, in the result of the send or the
-  accept), and that value names no identity, key or account.
+  accept), and that value names no identity, key or account. A caller that wants none asks for
+  that with `ShieldedAddressChoice::LeaveOut`, for that request alone.
   A request waits for a first bind that runs. A host that binds in steps, or asks for the
   seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
 - **What an identity is paid privately is in its own shielded account.** The wallet's shielded

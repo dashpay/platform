@@ -68,6 +68,10 @@ internal val Dashpay.ContactRequestRoute.note: String?
 internal const val PRIVATE_AND_PAID_NOTE = "This request is private and paid from this wallet's " +
     "shielded balance. Nothing on chain names either of you."
 
+/** A request through a key exchange always gives an address: the user turns the choice off, or sends nothing. */
+internal const val SHIELDED_ADDRESS_ALWAYS_GIVEN_MESSAGE = "Nothing was sent: a request to this contact always " +
+    "gives them a shielded address, as that is how they pay you. Turn off “Don't allow shielded payments” to send it."
+
 /** Shown when the route right before a send is not the one the user saw. */
 internal const val ROUTE_CHANGED_MESSAGE = "How this contact can be reached has changed, so " +
     "nothing was sent. Look at it again, then try once more."

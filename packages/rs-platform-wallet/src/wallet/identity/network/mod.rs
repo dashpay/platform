@@ -198,7 +198,7 @@ mod contact_request_intent;
 #[cfg(feature = "shielded")]
 pub use contact_request_intent::AskedContactRequest;
 pub use contact_request_intent::{
-    AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome,
+    AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome, ShieldedAddressChoice,
 };
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;
