@@ -15,6 +15,7 @@ internal open class UnexpectedTopUpNative : TopUpNative {
         identityId: ByteArray,
         coreSignerHandle: Long,
         consumeInvitationVoucher: Boolean,
+        waitResultOut: Array<String?>?,
     ): Long = throw AssertionError("unexpected topUpIdentityWithExistingAssetLock")
 
     override fun topUpExternalIdentityFromCore(
@@ -33,6 +34,7 @@ internal open class UnexpectedTopUpNative : TopUpNative {
         outpointTxid: ByteArray,
         outpointVout: Int,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): IdentityTopUpNativeResult = throw AssertionError("unexpected resumeTopUpToRecordedRecipient")
 
     override fun assignTopUpRecipient(

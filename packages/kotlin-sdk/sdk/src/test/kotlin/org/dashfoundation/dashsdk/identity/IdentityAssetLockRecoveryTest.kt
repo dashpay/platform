@@ -29,7 +29,7 @@ class IdentityAssetLockRecoveryTest {
         var capturedVout = -1
         var consumeVoucher = true
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, txid, vout, _, _, _, _, consume ->
+            resumeNative = ResumeIdentityNativeCall { _, txid, vout, _, _, _, _, consume, _ ->
                 capturedTxid = txid.copyOf()
                 capturedVout = vout
                 consumeVoucher = consume
@@ -58,7 +58,7 @@ class IdentityAssetLockRecoveryTest {
     fun `managed identity handle is freed when native result validation fails`() = runTest {
         val destroyed = mutableListOf<Long>()
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _ ->
+            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _, _ ->
                 IdentityRegistrationNativeResult(ByteArray(31), 91L)
             },
             destroyManagedIdentity = destroyed::add,
@@ -92,7 +92,7 @@ class IdentityAssetLockRecoveryTest {
     fun `registration rejects topup lock before JNI`() = runTest {
         var called = false
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _ ->
+            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _, _ ->
                 called = true
                 IdentityRegistrationNativeResult(ByteArray(32), 1)
             },
@@ -112,7 +112,7 @@ class IdentityAssetLockRecoveryTest {
     fun `registration leaves the slot check to Rust and surfaces its refusal`() = runTest {
         var forwardedIndex = -1
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, _, _, index, _, _, _, _ ->
+            resumeNative = ResumeIdentityNativeCall { _, _, _, index, _, _, _, _, _ ->
                 forwardedIndex = index
                 throw DashSDKException(
                     code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 114,
@@ -143,7 +143,7 @@ class IdentityAssetLockRecoveryTest {
     fun `registration leaves the key check to Rust and surfaces its refusal`() = runTest {
         var called = false
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _ ->
+            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _, _ ->
                 called = true
                 throw DashSDKException(
                     code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 115,
@@ -180,7 +180,7 @@ class IdentityAssetLockRecoveryTest {
         val release = CountDownLatch(1)
         val registration = IdentityRegistration(
             gate = gate,
-            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _ ->
+            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _, _ ->
                 entered.countDown()
                 check(release.await(5, TimeUnit.SECONDS))
                 IdentityRegistrationNativeResult(ByteArray(32), 55)

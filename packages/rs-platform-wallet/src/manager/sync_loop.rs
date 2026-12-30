@@ -75,6 +75,9 @@ macro_rules! sync_controls {
 }
 pub(super) use sync_controls;
 
+/// How often a pass that waits on the network looks whether a drain waits for it.
+const DRAIN_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
 pub(crate) const STREAMED_SYNC_INTERVAL: Duration = Duration::from_secs(120);
 
 pub(crate) const STREAM_FOLLOW_UP_DELAY: Duration = Duration::from_secs(5);
@@ -266,6 +269,14 @@ impl SyncLoop {
 
     pub(crate) fn admission_closed(&self) -> bool {
         self.gate.is_closed()
+    }
+
+    /// Resolve once a drain waits for the pass in flight. A drain waits for less time than an
+    /// unreachable network takes to fail, so a pass that waits on the network races this.
+    pub(crate) async fn drain_begins(&self) {
+        while !self.admission_closed() {
+            tokio::time::sleep(DRAIN_CHECK_INTERVAL).await;
+        }
     }
 
     pub(crate) fn latch_admission_closed(&self) {

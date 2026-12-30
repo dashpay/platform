@@ -89,15 +89,30 @@ receipt and, from protocol version 16, the state before the block.
 - The `SDK` writes that wait: the twin returns `TypedWaitResult` (the value and
   its one wait, `WaitEvidence`), or the `WaitEvidence` alone when the plain
   call returns nothing.
-- The wallet's identity credit writes (registration, top-up, credit transfer,
-  withdrawal) on `ManagedPlatformWallet`: the twin returns `WalletWriteResult`
-  (the value and its `evidence`), or the evidence alone for
-  `transferCreditsWithWaitResult` and `withdrawCreditsWithWaitResult`, whose
-  plain calls return nothing. The two deprecated address top-ups have no twin,
-  and the wallet's other writes have none yet.
+- These writes of `ManagedPlatformWallet`: the identity credit writes
+  (registration, top-up, credit transfer, withdrawal); the document writes
+  (create, replace, delete by id or by values, erase, transfer, set price,
+  purchase); the token writes (claim, mint, burn, freeze, unfreeze, destroy
+  frozen funds, pause, resume, direct purchase, set price or price tiers,
+  transfer, configuration update); data contract create and update; the
+  contract fee claim; and submitting an app's signed transition. The twin
+  returns `WalletWriteResult` (the value and its `evidence`), or the evidence
+  alone when the plain call returns nothing, as for
+  `transferCreditsWithWaitResult` or `tokenFreezeWithWaitResult`. The two
+  deprecated address top-ups have no twin, and the wallet's other writes, such
+  as a DPNS registration or a DashPay contact request, have none yet.
 
 A wallet write's evidence has one step per state transition, in the order they
-were sent, each with its `WaitEvidence` or the reason this call has none:
+were sent, each with its `WaitEvidence` or the reason this call has none. A
+call that returns a value and no result of a write has evidence with no steps:
+an erase that submitted nothing, or an app transition whose outcome is not
+confirmed. No steps means this call holds no result of a wait. It does not mean
+that nothing was sent: an app transition that is `pending` may have reached a
+node. That is evidence, not missing evidence, and it never decides a retry: read
+the write's value (`DocumentEraseOutcome`, `AppTransitionOutcome`) for whether
+anything was sent and whether to submit again.
+
+For example:
 
 ```swift
 let topUp = try await wallet.topUpIdentityWithFundingWithWaitResult(
