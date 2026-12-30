@@ -1239,6 +1239,26 @@ final class ChainTruncationPersistTests: XCTestCase {
         XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
     }
 
+    /// The wallet's own fork leaves a transaction it never recorded alone. It
+    /// says nothing about the coin, which only another wallet's record links.
+    func testShouldNotSpendACoinInAForkOverATransactionOnlyAnotherWalletRecorded() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above + 1)
+            seed.wallet(walletB, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.coin(txid(0x01), of: walletA)
+        }
+        self.store(
+            store, wallet: walletB, 0x02, context: 2, height: above, spends: [outpoint(0x01)], vout: 1
+        )
+
+        XCTAssertEqual(follow(store, Fork(height: fork), wallet: walletA), gone())
+
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+        XCTAssertEqual(try transaction(store, 0x02)?.blockHeight, above, "the other wallet finds it by this")
+    }
+
     /// The wallet hands its coin back while the row links it to a spender.
     /// Only a block the wallet recorded, a chain-locked one or a lock refuses.
     func testShouldTakeACoinBackFromASpenderOnlyAnotherWalletRecorded() throws {

@@ -13981,11 +13981,12 @@ extension PlatformWalletPersistenceHandler {
         return try modelFetcher.fetch(descriptor, in: backgroundContext)
     }
 
-    /// The transactions the store has above `fork` for `walletId`.
+    /// The transactions the store has above `fork` from `walletId`. One that only
+    /// links a coin of the wallet is another wallet's to remove.
     private func transactions(of walletId: Data, above fork: UInt32) throws -> [PersistentTransaction] {
         let mined = FetchDescriptor<PersistentTransaction>(predicate: #Predicate { $0.blockHeight > fork })
         var rows = try modelFetcher.fetch(mined, in: backgroundContext)
-            .filter { Self.wallets(withAPartIn: $0).contains(walletId) }
+            .filter { Self.hasRecord(of: $0, by: walletId) }
         // A row without a block can have coins of this wallet in one: a stub
         // whose transaction never followed, or a shared row another wallet's
         // fork took out of its block first.
