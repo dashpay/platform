@@ -40,7 +40,7 @@ import type { ContactCode } from './FirstRequestForm';
 import { Buttons, Message, RequestLines } from './ContactRequestParts';
 import {
   alreadySentMessage,
-  olderAlreadySentMessage,
+  olderSendNote,
   OLDER_REQUEST_INTENT_NOTE,
 } from './contactRequestNotices';
 import { errorText } from './contactRequestOutcomes';
@@ -169,7 +169,7 @@ export function AddFromQrScreen() {
       <Action
         call="sendContactRequestFromQr"
         note={`Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code. This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} It is listed under Contacts and requests once the DashPay sync stores it.`}
-        noteOf={olderAlreadySentMessage}
+        noteOf={olderSendNote}
         run={() =>
           sendContactRequestFromQr(
             managerId,

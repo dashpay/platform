@@ -168,6 +168,17 @@ final class ContactCodeTests: XCTestCase {
             said(.keyExchange, nil), "Your private request to alice was sent.",
             "a request that was sent is never told as a failure")
         XCTAssertNil(said(.classical, nil))
+
+        let missing = MissingShieldedAddress(reason: .noShieldedAccount, isExpected: false)
+        let why = "This contact did not get a shielded address to pay you at, because this identity has no "
+            + "shielded account."
+        func saidWithout(_ hasProof: Bool?) -> String? {
+            ContactCodeTexts.closingNotice(
+                after: scanned, on: .classical, hasProof: hasProof, without: missing)?.message
+        }
+        XCTAssertEqual(saidWithout(false), "Sent. They will see it as an ordinary request. \(why)")
+        XCTAssertEqual(saidWithout(true), "Sent. \(why)")
+        XCTAssertEqual(saidWithout(nil), "Sent. \(why)")
     }
 
     /// A name can go to another identity between two looks, so the question names the

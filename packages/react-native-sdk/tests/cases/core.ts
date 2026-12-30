@@ -190,13 +190,16 @@ export const cases: ForwardCase[] = [
   forward('stopDashPaySync', [M], 'stopDashPaySync', [M], undefined),
   forward('setDashPaySyncInterval', [M, '30'], 'setDashPaySyncInterval', [M, '30'], undefined),
   forward('dashPaySyncNow', [M], 'dashPaySyncNow', [M], { success: 2, errors: 0, syncUnixSeconds: '1797600000' }),
-  forward('sendContactRequest', [M, W, contactArgs], 'sendContactRequest', [M, W, contactArgs], 'alreadySent'),
+  forward('sendContactRequest', [M, W, contactArgs], 'sendContactRequest', [M, W, contactArgs], {
+    outcome: 'alreadySent',
+    missingShieldedAddress: null,
+  }),
   forward(
     'sendPrivateContactRequest',
     [M, W, privateContactArgs],
     'sendPrivateContactRequest',
     [M, W, privateContactArgs],
-    'sent',
+    { outcome: 'sent', missingShieldedAddress: { reason: 'identityNotProved', isExpected: false } },
   ),
   forward('syncContactRequests', [M, W], 'syncContactRequests', [M, W], undefined),
   forward('syncPrivateContactRequests', [M, W, 5], 'syncPrivateContactRequests', [M, W, 5], {
@@ -216,7 +219,9 @@ export const cases: ForwardCase[] = [
     unpersistedIdentityCount: 0,
   }, 'no page limit passes null'),
   forward('contactLists', [M, W, I], 'contactLists', [M, W, I], { incoming: [C], outgoing: [], established: [] }),
-  forward('acceptContactRequest', [M, W, I, C, 0], 'acceptContactRequest', [M, W, I, C, 0], undefined),
+  forward('acceptContactRequest', [M, W, I, C, 0], 'acceptContactRequest', [M, W, I, C, 0], {
+    missingShieldedAddress: { reason: 'networkDoesNotCarryIt', isExpected: true },
+  }),
   forward('privateContact', [M, W, I, C], 'privateContact', [M, W, I, C], {
     receivedPrivately: true,
     sentPrivately: false,

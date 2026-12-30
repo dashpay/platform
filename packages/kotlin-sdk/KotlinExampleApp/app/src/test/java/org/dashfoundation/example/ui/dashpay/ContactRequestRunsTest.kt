@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -1001,7 +1002,7 @@ class ContactRequestRunsTest {
             agreedTo = CollisionAccept.ThroughKeyExchange,
             find = { RequestToAccept.Waiting(PaidResult()) },
             repliesPrivately = { false },
-            accept = { _, _ -> called(); PaidResult() },
+            accept = { _, _ -> called(); AcceptedReply(PaidResult()) },
         ).asContactRequestEnd()
     }
 
@@ -1085,6 +1086,44 @@ class ContactRequestRunsTest {
             assertNull(state.stillToSay(key, free, false) { it.messageBesideHolds("01", free) })
             assertTrue(state.notices(setOf("aa")).single().isDelivered)
         }
+    }
+
+    /**
+     * It is sent, so it ends as any other, but the user is told what the contact did not get. Where
+     * Rust says that this is so for every request, there is nothing to tell.
+     */
+    @Test
+    fun `should tell why a sent request carries no shielded address only where that is news`() = runTest {
+        val older = Request(Kind.FIRST, "bob", Way.PUBLIC)
+        val reasons = mapOf(
+            MissingShieldedAddress.Reason.NETWORK_DOES_NOT_CARRY_IT to "the network does not support it yet",
+            MissingShieldedAddress.Reason.BUILT_WITHOUT_SHIELDED to "this app was built without shielded support",
+            MissingShieldedAddress.Reason.SHIELDED_NOT_SET_UP to
+                "this wallet's shielded balance was not set up when the request was sent",
+            MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED to
+                "this wallet could not confirm that the identity comes from its recovery phrase",
+            MissingShieldedAddress.Reason.IDENTITY_CHANGED to "the identity changed while the request was being made",
+            MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT to "this identity has no shielded account",
+        )
+        assertEquals(MissingShieldedAddress.Reason.entries.toSet(), reasons.keys)
+        for ((reason, because) in reasons) {
+            assertEquals(ContactRequestEnd.Sent, MissingShieldedAddress(reason, isExpected = true).asSentEnd())
+            val end = MissingShieldedAddress(reason, isExpected = false).asSentEnd()
+            val why = (end as ContactRequestEnd.SentWithoutAddress).why
+            assertEquals("This contact did not get a shielded address to pay you at, because $because.", why)
+            assertTrue(end.isDelivered && end.isWithContact)
+            assertNull(end.failure)
+            assertEquals("Sent. $why", end.closingNotice?.message)
+            assertEquals("Your request to bob was sent. $why", ended(older, end).message)
+            assertEquals(end, AcceptResult.Accepted(MissingShieldedAddress(reason, false)).asContactRequestEnd())
+
+            val coordinator = coordinator()
+            coordinator.start(key, older) { end }
+            val state = coordinator.state.value
+            assertTrue(state.offers(key, free, false).submit)
+            assertTrue(state.notices(setOf("aa")).single().text.endsWith(why))
+        }
+        assertEquals(ContactRequestEnd.Sent, (null as MissingShieldedAddress?).asSentEnd())
     }
 
     /** The same request once more, so from the same code. */
@@ -1217,7 +1256,7 @@ class ContactRequestRunsTest {
 
     @Test
     fun `should follow what an accept came to`() {
-        assertEquals(ContactRequestEnd.Sent, AcceptResult.Accepted.asContactRequestEnd())
+        assertEquals(ContactRequestEnd.Sent, AcceptResult.Accepted().asContactRequestEnd())
         assertEquals(ContactRequestEnd.AlreadySent, AcceptResult.AlreadyAnswered.asContactRequestEnd())
         for (result in listOf(AcceptResult.Missing, AcceptResult.Stopped("why"), AcceptResult.AskFirst(CollisionAccept.PrivateReply))) {
             assertTrue("$result", result.asContactRequestEnd() is ContactRequestEnd.NotSent)

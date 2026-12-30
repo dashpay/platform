@@ -316,8 +316,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 if (!form.submittedFromQr && resolvedRecipient?.toHex() == form.submittedTo) {
                     ended.routeAfterTap?.let { routeState = it }
                 }
-            is ContactRequestEnd.SentFromCode, ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed,
-            is ContactRequestEnd.Failed,
+            is ContactRequestEnd.SentFromCode, is ContactRequestEnd.SentWithoutAddress,
+            ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed, is ContactRequestEnd.Failed,
             -> Unit
         }
     }

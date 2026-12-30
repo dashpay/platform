@@ -491,11 +491,12 @@ struct ContactRequestsView: View {
                 case .send(let accept):
                     acceptingOn = route
                     activity.send(reply, to: pair)
-                    try await walletManager.acceptContactRequest(
+                    let missing = try await walletManager.acceptContactRequest(
                         request, as: accept, wallet: wallet, of: pair,
                         signer: KeychainSigner(modelContainer: modelContext.container, network: identity.network))
+                    let notice = ContactRequestClosingNotice.sent(reply, without: missing)
+                    say(notice?.message ?? reply.sentText, isSuccess: true)
                 }
-                say(reply.sentText, isSuccess: true)
                 // Optimistic removal — the persister will promote the
                 // pair to established shortly.
                 removedOverlayIds.insert(contactId)

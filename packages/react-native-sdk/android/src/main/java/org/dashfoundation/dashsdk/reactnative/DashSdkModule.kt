@@ -475,7 +475,9 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
                 accountLabel = request.optString("accountLabel"),
                 autoAcceptProof = request.optBytes("autoAcceptProof"),
             )
-            takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
+            takingPaidResult(sent, ::logFailure) {
+                map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+            }
         }
 
     /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, intent, accountLabel, autoAcceptProof, account)`. */
@@ -496,7 +498,9 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
             autoAcceptProof = request.optBytes("autoAcceptProof"),
             account = request.count("account"),
         )
-        takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
+        takingPaidResult(sent, ::logFailure) {
+            map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+        }
     }
 
     /** `dashpay.syncContactRequests()`. */
@@ -556,9 +560,11 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
                 "sync contact requests first",
         )
         request.use {
-            entry.manager.acceptContactRequestReplyingInKind(wallet.walletId, it, accountNumber).close()
+            val accepted = entry.manager.acceptContactRequestReplyingInKind(wallet.walletId, it, accountNumber)
+            takingPaidResult(accepted, ::logFailure) { result ->
+                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            }
         }
-        null
     }
 
     /** `dashpay.reservePaymentAddress(fromIdentityId, toContactIdentityId, mnemonicResolverHandle)`. */

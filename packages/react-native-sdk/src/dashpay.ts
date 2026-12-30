@@ -17,8 +17,9 @@ import { call } from './internal/call';
 import type { IdentityKey } from './identities';
 import type { WalletWriteResult } from './tokens';
 import type {
+  AcceptedContactRequest,
   ContactRequestIntent,
-  ContactRequestOutcome,
+  ContactRequestResult,
   Credits,
   DashPayProfile,
   Hex,
@@ -733,7 +734,7 @@ export function contactCodeKind(code: string): Promise<ContactCodeKind> {
  * Sends a contact request of one of DashPay's older types from `senderIdentityId` to
  * the owner of a scanned or pasted contact code. Where {@link contactRequestRoute}
  * answers `keyExchange` for them, {@link sendKeyExchangeContactRequestFromCode} sends it.
- * `intent` and the outcome are as for {@link sendContactRequest}.
+ * `intent` and the result are as for {@link sendContactRequest}.
  * iOS: `ManagedPlatformWallet.sendContactRequestFromQR(senderIdentityId:uri:intent:signer:)`.
  * Android: `dashpay.sendContactRequestFromQr(senderIdentityId, uri, intent, signerHandle, mnemonicResolverHandle)`.
  */
@@ -743,10 +744,10 @@ export function sendContactRequestFromQr(
   senderIdentityId: IdentityId,
   uri: string,
   intent: ContactRequestIntent,
-): Promise<ContactRequestOutcome> {
+): Promise<ContactRequestResult> {
   return call(
     () => NativeDashSdkDashPay.sendContactRequestFromQr(managerId, walletId, senderIdentityId, uri, intent),
-  ) as Promise<ContactRequestOutcome>;
+  ) as Promise<ContactRequestResult>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,6 +1100,7 @@ export function syncContactRequestsReporting(
  * a host normally calls; this one always replies privately. When the wallet
  * holds no incoming request from that sender, the module rejects with a
  * `bridge` error without calling accept (as `acceptContactRequest` does).
+ * Resolves with why a reply this call sent carries no shielded address.
  * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
  * `PlatformWalletManager.acceptPrivateContactRequest(walletId:resolver:account:request:signer:)`.
  * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
@@ -1110,7 +1112,7 @@ export function acceptPrivateContactRequest(
   ourIdentityId: IdentityId,
   senderIdentityId: IdentityId,
   account: number,
-): Promise<void> {
+): Promise<AcceptedContactRequest> {
   return call(
     () => NativeDashSdkDashPay.acceptPrivateContactRequest(
       managerId,
@@ -1118,7 +1120,7 @@ export function acceptPrivateContactRequest(
       ourIdentityId,
       senderIdentityId,
       account,
-    ),
+    ) as Promise<AcceptedContactRequest>,
   );
 }
 
@@ -1134,6 +1136,7 @@ export function acceptPrivateContactRequest(
  * for an accept whose cost the user was not told. When the wallet holds no
  * incoming request from that sender, the module rejects with a `bridge` error
  * without calling accept (as `acceptContactRequest` does).
+ * Resolves with why a reply this call sent carries no shielded address.
  * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
  * `ManagedPlatformWallet.acceptContactRequest(_:signer:)`.
  * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
@@ -1144,9 +1147,14 @@ export function acceptPublicContactRequest(
   walletId: WalletId,
   ourIdentityId: IdentityId,
   senderIdentityId: IdentityId,
-): Promise<void> {
+): Promise<AcceptedContactRequest> {
   return call(
-    () => NativeDashSdkDashPay.acceptPublicContactRequest(managerId, walletId, ourIdentityId, senderIdentityId),
+    () => NativeDashSdkDashPay.acceptPublicContactRequest(
+      managerId,
+      walletId,
+      ourIdentityId,
+      senderIdentityId,
+    ) as Promise<AcceptedContactRequest>,
   );
 }
 

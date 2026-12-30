@@ -788,6 +788,13 @@ struct AddContactView: View {
         dismiss()
     }
 
+    /// The same for a sheet that has something to say first, and closes after it.
+    private func tellAfterSubmitting(_ notice: ContactRequestClosingNotice) {
+        reloadRecipientPending()
+        kickDashPaySync(walletManager)
+        closingNotice = notice
+    }
+
     /// Whether the wallet may be asked again about the first request, or the
     /// reply, that `recipient` is held for or that may be paid for.
     private func offersRetry(to recipient: Identifier) -> Bool {
@@ -882,6 +889,12 @@ struct AddContactView: View {
                         }
                         return
                     }
+                    if let notice = ContactRequestClosingNotice.sent(
+                        submission, without: sent.missingShieldedAddress) {
+                        onSent(recipient, username)
+                        tellAfterSubmitting(notice)
+                        return
+                    }
                 case .keyExchange:
                     // Adding a contact is a first request: one already sent
                     // is found and not paid for again.
@@ -946,8 +959,8 @@ struct AddContactView: View {
         repeating held: ContactRequestActivity.Submission? = nil
     ) {
         // A private request to this contact may be pending in the wallet.
-        guard held != nil || offers(to: recipient).submit,
-              begin(held ?? submission(.reply, accept.way, to: recipient), to: recipient) else { return }
+        let reply = held ?? submission(.reply, accept.way, to: recipient)
+        guard held != nil || offers(to: recipient).submit, begin(reply, to: recipient) else { return }
         Task { @MainActor in
             defer { end(to: recipient) }
             // The route the accept takes, once it is one
@@ -969,10 +982,14 @@ struct AddContactView: View {
                     return
                 }
                 acceptingOn = accept.route
-                try await walletManager.acceptContactRequest(
+                let missing = try await walletManager.acceptContactRequest(
                     request, as: accept, wallet: wallet, of: pair(recipient),
                     signer: KeychainSigner(modelContainer: modelContext.container, network: identity.network))
-                closeAfterSubmitting()
+                if let notice = ContactRequestClosingNotice.sent(reply, without: missing) {
+                    tellAfterSubmitting(notice)
+                } else {
+                    closeAfterSubmitting()
+                }
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: acceptingOn)
                 recipientPending.recordOutcome(outcome, for: recipient)

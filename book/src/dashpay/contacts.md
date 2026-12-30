@@ -177,7 +177,8 @@ The wallet puts [a shielded address for the contact](#a-shielded-address-for-one
 is sent all the same, and the result says why. The contact then has no address of the sender's to
 pay them at privately. In Rust it is `missing_shielded_address` of `ContactRequestOutcome::Sent`
 and of `AcceptedContactRequest`, in Swift and Kotlin `missingShieldedAddress` of the outcome of a
-send and of what an accept returns. It is empty where the request carries the address, and where
+send and of what an accept returns, and in React Native `missingShieldedAddress` of what either
+resolves with. It is empty where the request carries the address, and where
 the call sent nothing because it found an earlier request.
 
 | Reason | Meaning | Tell the user? |

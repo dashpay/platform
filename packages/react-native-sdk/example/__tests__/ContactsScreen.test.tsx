@@ -7,6 +7,7 @@
  */
 
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
+import type { MissingShieldedAddressReason } from '@dashevo/react-native-sdk';
 import {
   open,
   output,
@@ -84,18 +85,59 @@ test('contact requests send the session identity as the sender and leave out emp
 test.each(['sendContactRequest', 'sendPrivateContactRequest'])(
   '%s says plainly that nothing was sent or paid where the contact has a request',
   async call => {
-    nativeModule[call].mockResolvedValueOnce('alreadySent');
+    const value = { outcome: 'alreadySent', missingShieldedAddress: null };
+    nativeModule[call].mockResolvedValueOnce(value);
     await type(`${call}-recipientId-input`, 'r');
     if (call === 'sendPrivateContactRequest') {
       await type(`${call}-account-input`, '0');
     }
     await press(`${call}-button`);
     expect(output(call)).toMatchObject({
-      value: 'alreadySent',
+      value,
       note: 'This contact already has your request. Nothing new was sent, and nothing was paid.',
     });
   },
 );
+
+const WHY_NO_ADDRESS: [MissingShieldedAddressReason, string][] = [
+  ['networkDoesNotCarryIt', 'the network does not support it yet'],
+  ['builtWithoutShielded', 'this app was built without shielded support'],
+  [
+    'shieldedNotSetUp',
+    "this wallet's shielded balance was not set up when the request was sent",
+  ],
+  [
+    'identityNotProved',
+    'this wallet could not confirm that the identity comes from its recovery phrase',
+  ],
+  ['identityChanged', 'the identity changed while the request was being made'],
+  ['noShieldedAccount', 'this identity has no shielded account'],
+];
+
+const noteOf = (call: string) => (output(call) as { note?: string }).note;
+
+test.each(WHY_NO_ADDRESS)('an older send and accept say %s, where that is news', async (reason, why) => {
+  for (const isExpected of [false, true]) {
+    const missingShieldedAddress = { reason, isExpected };
+    const note = isExpected
+      ? undefined
+      : `This contact did not get a shielded address to pay you at, because ${why}.`;
+    nativeModule.sendContactRequest.mockResolvedValueOnce({
+      outcome: 'sent',
+      missingShieldedAddress,
+    });
+    await type('sendContactRequest-recipientId-input', 'r');
+    await press('sendContactRequest-button');
+    expect(noteOf('sendContactRequest')).toBe(note);
+
+    nativeModule.acceptPublicContactRequest.mockResolvedValueOnce({
+      missingShieldedAddress,
+    });
+    await type('acceptPublicContactRequest-senderIdentityId-input', 's');
+    await press('acceptPublicContactRequest-button');
+    expect(noteOf('acceptPublicContactRequest')).toBe(note);
+  }
+});
 
 test('the syncs pass the wallet, and maxPages only when typed', async () => {
   const report = {

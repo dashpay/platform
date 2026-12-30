@@ -150,7 +150,7 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
             let outcome = try await wallet.sendContactRequestFromQR(
                 senderIdentityId: input.sender, uri: input.uri, intent: input.intent, signer: Self.signer(entry))
-            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
+            return DashSdkDashPayMarshal.contactRequestResult(outcome)
         }
     }
 
@@ -514,13 +514,13 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 throw DashSdkBridgeError(
                     "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
             }
-            _ = try await entry.manager.acceptPrivateContactRequest(
+            let accepted = try await entry.manager.acceptPrivateContactRequest(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
                 request: request,
                 signer: Self.signer(entry))
-            return nil
+            return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
         }
     }
 
@@ -545,8 +545,8 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 throw DashSdkBridgeError(
                     "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
             }
-            _ = try await wallet.acceptContactRequest(request, signer: Self.signer(entry))
-            return nil
+            let accepted = try await wallet.acceptContactRequest(request, signer: Self.signer(entry))
+            return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
         }
     }
 
