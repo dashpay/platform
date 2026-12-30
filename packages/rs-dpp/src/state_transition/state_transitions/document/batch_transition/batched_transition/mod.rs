@@ -22,6 +22,8 @@ pub mod document_update_price_transition;
 pub mod multi_party_action;
 mod resolvers;
 pub mod share_base_transition;
+pub mod share_purchase_transition;
+pub mod share_set_price_transition;
 pub mod share_transfer_transition;
 pub mod share_transition;
 pub mod token_base_transition;
@@ -115,8 +117,8 @@ impl ValueConvertible for BatchedTransition {}
 pub(crate) mod json_convertible_tests {
     use super::*;
     use crate::state_transition::batch_transition::batched_transition::{
-        document_create_transition, document_erase_transition, share_transfer_transition,
-        token_burn_transition,
+        document_create_transition, document_erase_transition, share_purchase_transition,
+        share_set_price_transition, share_transfer_transition, token_burn_transition,
     };
     use document_transition::DocumentTransition;
     use token_transition::TokenTransition;
@@ -207,6 +209,54 @@ pub(crate) mod json_convertible_tests {
                 "shares": 250_000,
             })
         );
+    }
+
+    /// The whole JSON of the two items that sell fee shares, as a client reads and writes
+    /// them.
+    #[test]
+    fn should_give_a_share_set_price_and_a_share_purchase_item_their_full_json_shape() {
+        use crate::serialization::JsonConvertible;
+        use platform_value::Identifier;
+        use serde_json::json;
+
+        let set_price = BatchedTransition::Share(ShareTransition::SetPrice(
+            share_set_price_transition::json_convertible_tests::fixture(),
+        ));
+        assert_eq!(
+            set_price.to_json().expect("to_json"),
+            json!({
+                "$transition": "share",
+                "$action": "setPrice",
+                "$formatVersion": "0",
+                "$baseFormatVersion": "0",
+                "$identity-contract-nonce": 15,
+                "$dataContractId": Identifier::new([0xa1; 32]),
+                "offer": {
+                    "shares": 250_000,
+                    "pricePerShare": "9007199254740993",
+                },
+            })
+        );
+        assert_umbrella_round_trip(set_price, "share");
+
+        let purchase = BatchedTransition::Share(ShareTransition::Purchase(
+            share_purchase_transition::json_convertible_tests::fixture(),
+        ));
+        assert_eq!(
+            purchase.to_json().expect("to_json"),
+            json!({
+                "$transition": "share",
+                "$action": "purchase",
+                "$formatVersion": "0",
+                "$baseFormatVersion": "0",
+                "$identity-contract-nonce": 16,
+                "$dataContractId": Identifier::new([0xa1; 32]),
+                "sellerId": Identifier::new([0xd4; 32]),
+                "shares": 250_000,
+                "totalAgreedPrice": "9007199254740993",
+            })
+        );
+        assert_umbrella_round_trip(purchase, "share");
     }
 }
 

@@ -528,6 +528,17 @@ pub fn convert_proof_result(
                 "the proof result of a fee share transfer is not supported yet",
             ));
         }
+        // The setting of a price and the purchase of fee shares, likewise.
+        StateTransitionProofResult::VerifiedContractFeeShareOffer(..) => {
+            return Err(WasmDppError::generic(
+                "the proof result of a fee share offer is not supported yet",
+            ));
+        }
+        StateTransitionProofResult::VerifiedContractFeeSharePurchase(..) => {
+            return Err(WasmDppError::generic(
+                "the proof result of a fee share purchase is not supported yet",
+            ));
+        }
     };
 
     Ok(js_value.into())

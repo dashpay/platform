@@ -109,5 +109,9 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V3: DriveContractMethodVersions =
             set_contract_fee_share_holding: None,
             remove_contract_fee_share_holding: None,
             add_to_contract_fee_shares_paid_out: None,
+            fetch_contract_fee_share_offer: None,
+            set_contract_fee_share_offer: None,
+            remove_contract_fee_share_offer: None,
+            add_estimation_costs_for_contract_fee_share_offers: None,
         },
     };

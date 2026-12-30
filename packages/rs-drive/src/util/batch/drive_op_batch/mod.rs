@@ -585,18 +585,25 @@ impl DriveOperation<'_> {
     }
 
     /// Refuses a batch that writes or removes one identity's holding of one contract's fee
-    /// shares more than once.
+    /// shares more than once, or one identity's offer of them for sale more than once.
     ///
     /// A holding is written as whoever built the operation settled it, from the holding
-    /// committed before the batch, and GroveDB keeps only the last write of a key: a second
-    /// write would discard what the first one settled. Nothing builds such a batch. A claim
-    /// writes the claimant's holding once, and a transfer the sender's and the recipient's,
-    /// which are different identities. A batch of several items applies each item as a Drive
-    /// batch of its own, so two transfers by one holder never share one.
+    /// committed before the batch, and an offer as it was judged against that holding. GroveDB
+    /// keeps only the last write of a key: a second write would discard what the first one
+    /// settled. Nothing builds such a batch. A claim writes the claimant's holding once. A
+    /// transfer writes the sender's holding and the recipient's, which are different
+    /// identities, and the sender's offer at most once. A `setPrice` writes the signer's offer
+    /// once. A purchase writes the buyer's holding and the seller's, which are different
+    /// identities, and the seller's offer once. A batch of several items applies each item as
+    /// a Drive batch of its own, so two items of one holder never share one.
     pub fn refuse_repeated_fee_share_holding_writes(operations: &[Self]) -> Result<(), Error> {
-        let mut written = BTreeSet::new();
+        let mut holdings = BTreeSet::new();
+        let mut offers = BTreeSet::new();
         for operation in operations {
-            let DriveOperation::ContractFeePotOperation(
+            let DriveOperation::ContractFeePotOperation(operation) = operation else {
+                continue;
+            };
+            let repeated = match operation {
                 ContractFeePotOperationType::SetFeeShareHolding {
                     contract_id,
                     identity_id,
@@ -609,14 +616,31 @@ impl DriveOperation<'_> {
                 | ContractFeePotOperationType::EstimateFeeShareHoldingWrite {
                     contract_id,
                     identity_id,
-                },
-            ) = operation
-            else {
-                continue;
+                } => (!holdings.insert((*contract_id, *identity_id)))
+                    .then_some("a batch writes one fee share holding more than once"),
+                ContractFeePotOperationType::SetFeeShareOffer {
+                    contract_id,
+                    seller_id,
+                    ..
+                }
+                | ContractFeePotOperationType::RemoveFeeShareOffer {
+                    contract_id,
+                    seller_id,
+                }
+                | ContractFeePotOperationType::EstimateFeeShareOfferWrite {
+                    contract_id,
+                    seller_id,
+                    ..
+                } => (!offers.insert((*contract_id, *seller_id)))
+                    .then_some("a batch writes one fee share offer more than once"),
+                ContractFeePotOperationType::AddToPot { .. }
+                | ContractFeePotOperationType::DeductFromPot { .. }
+                | ContractFeePotOperationType::SetLastClaim { .. }
+                | ContractFeePotOperationType::AddToFeeSharesPaidOut { .. } => None,
             };
-            if !written.insert((*contract_id, *identity_id)) {
+            if let Some(description) = repeated {
                 return Err(Error::Drive(DriveError::CorruptedCodeExecution(
-                    "a batch writes one fee share holding more than once",
+                    description,
                 )));
             }
         }

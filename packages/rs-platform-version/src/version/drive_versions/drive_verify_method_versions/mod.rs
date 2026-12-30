@@ -59,6 +59,11 @@ pub struct DriveVerifyContractModerationMethodVersions {
     /// or that it holds none, as the proof of the claim of a holding shows it. `Some(0)` from
     /// `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version 16), `None` before.
     pub verify_contract_fee_share_holding: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_offer`: one identity's offer of a contract's fee shares for
+    /// sale, or that it has none, as the proof of a `setPrice`, a purchase or a transfer of
+    /// fee shares shows it. `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version
+    /// 16), `None` before.
+    pub verify_contract_fee_share_offer: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

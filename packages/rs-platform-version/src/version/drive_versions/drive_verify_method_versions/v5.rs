@@ -70,6 +70,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
     },
     contract_moderation: DriveVerifyContractModerationMethodVersions {
         verify_contract_fee_share_holding: Some(0),
+        verify_contract_fee_share_offer: Some(0),
         ..DRIVE_VERIFY_METHOD_VERSIONS_V4.contract_moderation
     },
     ..DRIVE_VERIFY_METHOD_VERSIONS_V4

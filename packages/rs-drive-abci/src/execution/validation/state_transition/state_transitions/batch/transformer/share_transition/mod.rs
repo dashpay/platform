@@ -2,6 +2,8 @@
 //! action, and judged against the state while the action is built, since the action carries
 //! what the item writes.
 
+mod purchase_v0;
+mod set_price_v0;
 mod transfer_v0;
 
 #[cfg(test)]
@@ -27,11 +29,15 @@ use dpp::state_transition::batch_transition::batched_transition::share_transitio
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
+use drive::state_transition_action::batch::batched_transition::share_transition::share_purchase_transition_action::SharePurchaseTransitionActionAccessorsV0;
+use drive::state_transition_action::batch::batched_transition::share_transition::share_set_price_transition_action::ShareSetPriceTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::share_transition::share_transfer_transition_action::ShareTransferTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::share_transition::ShareTransitionAction;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
 use drive::state_transition_action::StateTransitionAction;
+use purchase_v0::transform_share_purchase_transition_v0;
+use set_price_v0::transform_share_set_price_transition_v0;
 use transfer_v0::transform_share_transfer_transition_v0;
 
 /// The refusal of a fee share item that is paid for: the error, and the bump of the signer's
@@ -62,11 +68,11 @@ pub(super) fn refuse_share_transition(
 /// authenticated and the lookup happened.
 ///
 /// With `validate_against_state` (a block), each item is judged against the state and its
-/// action carries what it writes. Without (the mempool), no state beyond the contract is read
-/// and the action only says what the item costs; `share_transfer_reservation` reserves what the
-/// block's reads are billed.
+/// action carries what it writes. Without (the mempool), no state beyond the contract is read,
+/// but for the offer a purchase buys from, and the action only says what the item costs;
+/// `share_transition_reservation` reserves what the block's other reads are billed.
 ///
-/// One Drive batch may write a holding only once, and an action writes the holdings as it
+/// One Drive batch may write a holding or an offer only once, and an action writes them as it
 /// read and settled them, so the items of one contract judged against one state cannot share a
 /// Drive batch: a second one would not see what the first leaves. A batch of several items is
 /// executed item by item, each against the state the ones before it left (`process_batch`),
@@ -203,6 +209,84 @@ fn transform_share_transition(
                 known_versions: vec![0],
             })),
         },
+        ShareTransition::SetPrice(set_price) => match platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .share_set_price_transition_state_validation
+        {
+            Some(0) => transform_share_set_price_transition_v0(
+                drive,
+                block_info,
+                validate_against_state,
+                contract,
+                transition,
+                set_price,
+                owner_id,
+                user_fee_increase,
+                execution_context,
+                transaction,
+                platform_version,
+            ),
+            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "transform_share_transition (set price)".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })),
+            None => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "transform_share_transition (set price)".to_string(),
+                known_versions: vec![0],
+            })),
+        },
+        ShareTransition::Purchase(purchase) => match platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .share_purchase_transition_state_validation
+        {
+            Some(0) => transform_share_purchase_transition_v0(
+                drive,
+                block_info,
+                validate_against_state,
+                contract,
+                transition,
+                purchase,
+                owner_id,
+                user_fee_increase,
+                execution_context,
+                transaction,
+                platform_version,
+            ),
+            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "transform_share_transition (purchase)".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })),
+            None => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "transform_share_transition (purchase)".to_string(),
+                known_versions: vec![0],
+            })),
+        },
+    }
+}
+
+/// The generation of the state rules of a fee share item, which makes its reads: where none is
+/// selected the kind does not exist, and one this build does not know is an error rather than a
+/// reservation of other reads.
+fn state_rules_generation(generation: Option<u16>, method: &'static str) -> Result<(), Error> {
+    match generation {
+        Some(0) => Ok(()),
+        Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: method.to_string(),
+            known_versions: vec![0],
+            received: version,
+        })),
+        None => Err(Error::Execution(ExecutionError::VersionNotActive {
+            method: method.to_string(),
+            known_versions: vec![0],
+        })),
     }
 }
 
@@ -213,14 +297,20 @@ fn transform_share_transition(
 /// For each transfer the action of which was built without reading the state:
 /// * billed, the read of whether the recipient is an identity, which every accepted transfer
 ///   pays (`validate_identity_exists`);
-/// * as bounds, one `lookup_query_credits_reserved` for each of the four reads of the fee
+/// * as bounds, one `lookup_query_credits_reserved` for each of the five reads of the fee
 ///   shares, whose cost follows from the state: the signer's holding, the credits of the owner
-///   pot, what the shareholders were paid out and the recipient's holding.
+///   pot, what the shareholders were paid out, the recipient's holding and the signer's offer.
 ///
-/// Every other action reserves nothing, and so does a transfer whose state was read: its reads
-/// are billed already. It follows the generation of the state rules, which makes the reads:
-/// where none is selected the kind does not exist, and one this does not know is an error
-/// rather than a reservation of other reads.
+/// For each `setPrice` that was not judged against the state, as a bound, one allowance for
+/// its one read: the signer's holding for an offer, its offer for a withdrawal.
+///
+/// For each purchase built without reading the holdings, as bounds, one allowance for each of
+/// the four reads beyond the seller's offer, which check tx has read and billed itself: the
+/// seller's holding, the credits of the owner pot, what the shareholders were paid out and the
+/// buyer's holding.
+///
+/// Every other action reserves nothing, and so does an item whose state was read: its reads
+/// are billed already. Each kind follows the generation of its state rules.
 ///
 /// # Parameters
 /// * `action`: The action check tx built.
@@ -228,8 +318,8 @@ fn transform_share_transition(
 ///
 /// # Returns
 /// * `Ok(CheckTxReservation)`: the operations to reserve.
-/// * `Err(Error)` when the generation is unknown.
-pub(in crate::execution::validation::state_transition) fn share_transfer_reservation(
+/// * `Err(Error)` when a generation is unknown.
+pub(in crate::execution::validation::state_transition) fn share_transition_reservation(
     action: &StateTransitionAction,
     platform_version: &PlatformVersion,
 ) -> Result<CheckTxReservation, Error> {
@@ -237,52 +327,61 @@ pub(in crate::execution::validation::state_transition) fn share_transfer_reserva
     let StateTransitionAction::BatchAction(batch) = action else {
         return Ok(reserved);
     };
+    let generations = &platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition;
+    let allowance = platform_version
+        .fee_version
+        .document_reference
+        .lookup_query_credits_reserved;
+    let reserve_reads = |reserved: &mut CheckTxReservation, reads: usize| {
+        reserved.bounds.extend((0..reads).map(|_| {
+            ValidationOperation::PrecalculatedOperation(FeeResult::new_from_processing_fee(
+                allowance,
+            ))
+        }));
+    };
     for transition in batch.transitions() {
-        let BatchedTransitionAction::ShareAction(ShareTransitionAction::TransferAction(transfer)) =
-            transition
-        else {
+        let BatchedTransitionAction::ShareAction(share) = transition else {
             continue;
         };
-        // Built with the state read, it carries the holdings it leaves and its reads are
-        // billed already
-        if transfer.settlement().is_some() {
-            continue;
-        }
-        match platform_version
-            .drive_abci
-            .validation_and_processing
-            .state_transitions
-            .batch_state_transition
-            .share_transfer_transition_state_validation
-        {
-            Some(0) => {
-                let allowance = platform_version
-                    .fee_version
-                    .document_reference
-                    .lookup_query_credits_reserved;
+        match share {
+            ShareTransitionAction::TransferAction(transfer) => {
+                // Built with the state read, it carries the holdings it leaves and its reads
+                // are billed already
+                if transfer.settlement().is_some() {
+                    continue;
+                }
+                state_rules_generation(
+                    generations.share_transfer_transition_state_validation,
+                    "share_transition_reservation (transfer)",
+                )?;
                 reserved.billed.push(ValidationOperation::RetrieveIdentity(
                     RetrieveIdentityInfo::only_revision(),
                 ));
-                reserved
-                    .bounds
-                    .extend((0..transfer_v0::FEE_SHARES_READS).map(|_| {
-                        ValidationOperation::PrecalculatedOperation(
-                            FeeResult::new_from_processing_fee(allowance),
-                        )
-                    }));
+                reserve_reads(&mut reserved, transfer_v0::FEE_SHARES_READS);
             }
-            Some(version) => {
-                return Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                    method: "share_transfer_reservation".to_string(),
-                    known_versions: vec![0],
-                    received: version,
-                }))
+            ShareTransitionAction::SetPriceAction(set_price) => {
+                if set_price.judged_against_state() {
+                    continue;
+                }
+                state_rules_generation(
+                    generations.share_set_price_transition_state_validation,
+                    "share_transition_reservation (set price)",
+                )?;
+                reserve_reads(&mut reserved, set_price_v0::FEE_SHARES_READS);
             }
-            None => {
-                return Err(Error::Execution(ExecutionError::VersionNotActive {
-                    method: "share_transfer_reservation".to_string(),
-                    known_versions: vec![0],
-                }))
+            ShareTransitionAction::PurchaseAction(purchase) => {
+                if purchase.settlement().is_some() {
+                    continue;
+                }
+                state_rules_generation(
+                    generations.share_purchase_transition_state_validation,
+                    "share_transition_reservation (purchase)",
+                )?;
+                reserve_reads(&mut reserved, purchase_v0::FEE_SHARES_READS_AFTER_THE_OFFER);
             }
         }
     }

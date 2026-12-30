@@ -17,6 +17,12 @@ impl DriveHighLevelBatchOperationConverter for ShareTransitionAction {
             ShareTransitionAction::TransferAction(action) => {
                 action.into_high_level_batch_drive_operations(epoch, owner_id, platform_version)
             }
+            ShareTransitionAction::SetPriceAction(action) => {
+                action.into_high_level_batch_drive_operations(epoch, owner_id, platform_version)
+            }
+            ShareTransitionAction::PurchaseAction(action) => {
+                action.into_high_level_batch_drive_operations(epoch, owner_id, platform_version)
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 use crate::drive::contract::paths::{
-    contract_fee_pots_path_vec, contract_fee_share_holdings_path_vec, contract_fee_shares_path_vec,
-    contract_last_fee_claim_key, contract_other_path_vec, CONTRACT_FEE_SHARES_PAID_OUT_KEY,
+    contract_fee_pots_path_vec, contract_fee_share_holdings_path_vec,
+    contract_fee_share_offers_path_vec, contract_fee_shares_path_vec, contract_last_fee_claim_key,
+    contract_other_path_vec, CONTRACT_FEE_SHARES_PAID_OUT_KEY,
 };
 use crate::drive::Drive;
 use crate::error::Error;
@@ -66,6 +67,54 @@ impl Drive {
             contract_fee_share_holdings_path_vec(&contract_id),
             SizedQuery::new(query, None, None),
         )
+    }
+
+    /// The query for one identity's offer of a contract's fee shares for sale:
+    /// `[64, contract id, 2, 80, O] -> seller id`. Its proof shows the offer, or that the
+    /// identity offers none. The key follows from the identifiers alone: whether the contract
+    /// declares fee shares, or exists, changes nothing about it.
+    pub fn contract_fee_share_offer_query(contract_id: [u8; 32], seller_id: [u8; 32]) -> PathQuery {
+        let mut query = Query::new();
+        query.insert_key(seller_id.to_vec());
+        PathQuery::new(
+            contract_fee_share_offers_path_vec(&contract_id),
+            SizedQuery::new(query, None, None),
+        )
+    }
+
+    /// The parts of the query the proof of a transfer of fee shares is of: the holdings of
+    /// the sender and of the recipient, and the sender's offer of shares for sale, which a
+    /// transfer lowers when it leaves the sender with fewer shares than it offers.
+    ///
+    /// Every key follows from the transfer and its signer alone, so the query is the same
+    /// whatever the contract declares: a contract may gain its fee shares in the block the
+    /// proof is of, and whoever verifies holds one copy of it.
+    pub fn contract_fee_share_transfer_queries(
+        contract_id: [u8; 32],
+        sender_id: [u8; 32],
+        recipient_id: [u8; 32],
+    ) -> Vec<PathQuery> {
+        vec![
+            Self::contract_fee_share_holdings_query(contract_id, &[sender_id, recipient_id]),
+            Self::contract_fee_share_offer_query(contract_id, sender_id),
+        ]
+    }
+
+    /// The parts of the query the proof of a purchase of fee shares is of: the holdings of
+    /// the buyer and of the seller, the seller's offer, and the credit balances of both, which
+    /// the price moves between.
+    ///
+    /// Every key follows from the purchase and its signer alone, as for a transfer.
+    pub fn contract_fee_share_purchase_queries(
+        contract_id: [u8; 32],
+        buyer_id: [u8; 32],
+        seller_id: [u8; 32],
+    ) -> Vec<PathQuery> {
+        vec![
+            Self::contract_fee_share_holdings_query(contract_id, &[buyer_id, seller_id]),
+            Self::contract_fee_share_offer_query(contract_id, seller_id),
+            Self::balances_for_identity_ids_query(&[buyer_id, seller_id]),
+        ]
     }
 
     /// The query for what the holders of a contract's fee shares were ever paid out of its

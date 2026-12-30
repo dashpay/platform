@@ -8,6 +8,7 @@ use crate::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0
 use crate::data_contract::config::fee_shares::accounting::{
     ContractFeeShareHolding, FeeSharesAccountingError, FeeSharesIndex,
 };
+use crate::data_contract::config::fee_shares::sale::ContractFeeShareOffer;
 use crate::data_contract::config::fee_shares::ContractFeeShares;
 use crate::identity::TimestampMillis;
 #[cfg(feature = "json-conversion")]
@@ -74,7 +75,8 @@ pub struct FeeShareTransferSettlement {
 }
 
 /// The state the proof of a transfer of fee shares shows, at the block the proof is of: the
-/// holdings of the two identities the transfer names.
+/// holdings of the two identities the transfer names, and the sender's offer of shares for
+/// sale, which a transfer lowers when it leaves the sender with fewer shares than it offers.
 ///
 /// It is the affected state, not evidence that the transfer executed. A transfer leaves both
 /// holdings settled at one index, but so does any later transfer or claim of either, and a
@@ -92,6 +94,10 @@ pub struct ContractFeeShareTransferState {
     /// The sender's holding of the contract's fee shares, `None` when it holds none: a sender
     /// the transfer left with no shares and nothing unclaimed is removed
     pub sender_holding: Option<ContractFeeShareHolding>,
+    /// The sender's offer of shares for sale, `None` when it has none: it never covers more
+    /// shares than the sender holds, so a transfer that takes offered shares lowers it, and
+    /// one that takes the last of them removes it
+    pub sender_offer: Option<ContractFeeShareOffer>,
     /// The identity the transfer names as its recipient
     pub recipient_id: Identifier,
     /// The recipient's holding of the contract's fee shares, `None` when it holds none, as

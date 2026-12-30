@@ -32,9 +32,10 @@ use drive::state_transition_action::batch::batched_transition::share_transition:
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 
 /// The reads of the fee shares generation 0 makes for an accepted transfer, each billed: the
-/// signer's holding, the credits of the owner pot, what the shareholders were paid out and the
-/// recipient's holding. Check tx reserves an allowance for each.
-pub(super) const FEE_SHARES_READS: usize = 4;
+/// signer's holding, the credits of the owner pot, what the shareholders were paid out, the
+/// recipient's holding and the signer's offer of shares for sale. Check tx reserves an
+/// allowance for each.
+pub(super) const FEE_SHARES_READS: usize = 5;
 
 /// Generation 0 of the transfer of fee shares: the signer of the batch hands `shares` of the
 /// fee shares of `contract` to the recipient.
@@ -68,9 +69,14 @@ pub(super) const FEE_SHARES_READS: usize = 4;
 /// at the index. A signer left with no shares and nothing unclaimed is removed. No credits
 /// move, and no action fee or token cost applies.
 ///
-/// The action carries the two holdings as they are left, which Drive writes as given. So the
-/// state read here must be the one the action is applied to: a batch of several items is
-/// executed item by item for that reason.
+/// It also reads the signer's offer of shares for sale. An offer never covers more shares
+/// than its seller holds, so one above the shares the transfer leaves the signer with is
+/// lowered to them, and removed when none is left (`ContractFeeShareOffer::limited_to`).
+/// Shares the signer receives later are then never for sale under an offer it made before.
+///
+/// The action carries the two holdings and the offer as they are left, which Drive writes as
+/// given. So the state read here must be the one the action is applied to: a batch of several
+/// items is executed item by item for that reason.
 ///
 /// Without `validate_against_state` the action carries no holdings: it says what the transfer
 /// costs and is never applied.
@@ -207,10 +213,24 @@ pub(super) fn transform_share_transfer_transition_v0(
         .transferred_at(shares, recipient_holding.as_ref(), index)
         .map_err(|error| corrupted(error.to_string()))?;
 
+    let (fee, offer) = drive.fetch_contract_fee_share_offer_with_fee(
+        contract_id,
+        owner_id,
+        epoch,
+        transaction,
+        platform_version,
+    )?;
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
+    // The signer holds at least `shares`: checked above.
+    let shares_left = holding.shares.saturating_sub(shares);
+    let sender_offer_change = offer.and_then(|offer| offer.limited_to(shares_left));
+
     Ok(ConsensusValidationResult::new_with_data(
         BatchedTransitionAction::ShareAction(ShareTransitionAction::TransferAction(
             ShareTransferTransitionAction::from_borrowed_transition_with_settlement(
-                transfer, settlement,
+                transfer,
+                settlement,
+                sender_offer_change,
             ),
         )),
     ))
