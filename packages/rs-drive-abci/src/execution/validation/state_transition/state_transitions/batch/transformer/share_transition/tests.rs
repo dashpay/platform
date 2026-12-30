@@ -109,7 +109,6 @@ fn version() -> &'static PlatformVersion {
 fn multi_item_version() -> PlatformVersion {
     let mut version = TEST_PLATFORM_V10;
     version.system_limits.max_transitions_in_documents_batch = 4;
-    version.system_limits.max_paid_rewinds_per_block = Some(4);
     version
         .drive_abci
         .methods
