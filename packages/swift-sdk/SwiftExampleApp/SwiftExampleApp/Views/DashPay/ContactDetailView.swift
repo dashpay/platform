@@ -37,9 +37,12 @@ struct ContactDetailView: View {
     /// The contact, while the Send form that pays them privately is open.
     @State private var privateRecipient: FixedShieldedRecipient?
     @ObservedObject private var reads = ContactRequestReads.shared
+    /// The private payments this identity received, of all its contacts.
+    @State private var receivedPrivately = ReceivedPaymentsRead()
     @State private var showAliasEditor = false
     @State private var showNoteEditor = false
     @State private var isRefreshingPayments = false
+    @State private var privatePaymentReads = 0
     @State private var paymentsError: String?
 
     init(identity: PersistentIdentity, contactId: Data) {
@@ -174,13 +177,14 @@ struct ContactDetailView: View {
                         rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
                     latest: latest, holds: $rotationHolds)
             }
-            paymentsSection
+            paymentsSection(isReachedPrivately: ((try? shieldedAddress.get()) ?? nil) != nil)
             localSettingsSection
         }
         .bringsRotationAnswerIntoView(
             KeyExchangeRotationState(of: pair, activity: activity, holds: rotationHolds, latest: latest)
         )
         .readsLatestRequests(of: pair, walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
+        .readsReceivedPayments(of: identity, reload: privatePaymentReads, into: $receivedPrivately)
         // An attempt that began or ended, here or on another screen
         .onChange(of: activity.running) { _, _ in latestReads += 1 }
         .navigationTitle(displayName)
@@ -409,9 +413,14 @@ struct ContactDetailView: View {
         privateRecipient = FixedShieldedRecipient(name: displayName, address: address, latest: latest)
     }
 
-    private var paymentsSection: some View {
-        Section {
-            if payments.isEmpty {
+    private var allPayments: [ContactPayment] {
+        contactPayments(core: payments, received: receivedPrivately.received, contactId: contactId)
+    }
+
+    private func paymentsSection(isReachedPrivately: Bool) -> some View {
+        let allPayments = allPayments
+        return Section {
+            if allPayments.isEmpty {
                 if isRefreshingPayments {
                     // Loading: single inline ProgressView.
                     HStack(spacing: 10) {
@@ -420,15 +429,45 @@ struct ContactDetailView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                } else {
+                } else if receivedPrivately.hasEveryPayment {
+                    // Not said while a private one can be missing, which the note
+                    // below says
                     Text("No payments yet")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
             } else {
-                ForEach(payments, id: \.txid) { payment in
-                    PaymentHistoryRow(payment: payment)
+                ForEach(allPayments) { payment in
+                    switch payment {
+                    case .core(let payment): PaymentHistoryRow(payment: payment)
+                    case .received(let payment): PrivatePaymentRow(payment: payment)
+                    }
                 }
+            }
+
+            if let busyText = receivedPrivately.busyText {
+                Text(busyText)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.privatePayments.busy")
+            }
+            if let note = receivedPrivately.note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundColor(receivedPrivately.failure == nil ? .secondary : .red)
+                    .accessibilityIdentifier("dashpay.detail.privatePayments.note")
+            }
+            if receivedPrivately.missesAContact {
+                ReadRequestsButton(
+                    identity: identity, identifier: "dashpay.detail.privatePayments.readRequests")
+            }
+            // Also while the address was not read since the start: an earlier run
+            // can have paid it
+            if isReachedPrivately {
+                Text(PrivatePaymentTexts.sentPrivately)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.sentPrivatelyNote")
             }
 
             if let paymentsError {
@@ -439,10 +478,11 @@ struct ContactDetailView: View {
             }
         } header: {
             HStack {
-                Text("Payments (\(payments.count))")
+                Text("Payments (\(allPayments.count))")
                 Spacer()
                 Button {
                     refreshPayments()
+                    privatePaymentReads += 1
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .symbolEffect(
