@@ -942,6 +942,25 @@ final class ChainTruncationPersistTests: XCTestCase {
         }
     }
 
+    /// The scan that goes on from the fork watches every contact the DashPay
+    /// backfill record covers, so the record stays true.
+    func testShouldKeepTheDashPayBackfillRecordOfAWalletThatForks() throws {
+        let covered = Data(repeating: 0x07, count: DashPayBackfillCoverSet.entrySize)
+        let store = try open()
+        try seed(store) { seed in
+            let wallet = seed.wallet(walletA, synced: above)
+            wallet.dashpayBackfillFloor = 40
+            wallet.dashpayBackfillRewoundFrom = above
+            wallet.dashpayBackfillCovered = covered
+        }
+        XCTAssertEqual(follow(store, Fork(height: fork), wallet: walletA), gone())
+        XCTAssertEqual(try height(store, walletA), fork)
+        let wallet = try XCTUnwrap(store.context.fetch(FetchDescriptor<PersistentWallet>()).first)
+        XCTAssertEqual(wallet.dashpayBackfillFloor, 40)
+        XCTAssertEqual(wallet.dashpayBackfillRewoundFrom, above)
+        XCTAssertEqual(wallet.dashpayBackfillCovered, covered)
+    }
+
     // MARK: - Shared transactions
 
     /// `walletA` pays `walletB` at a height the fork replaced: one row with a

@@ -13,13 +13,19 @@ use super::end_date_cleanup_tests::end_of_block_test_versions;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
+use crate::test::helpers::state_mutation_guard::{
+    assert_check_tx_valid_at_all_levels, check_tx_at_all_levels,
+};
+use assert_matches::assert_matches;
 use dapi_grpc::platform::v0::get_contested_resource_vote_state_request::get_contested_resource_vote_state_request_v0::ResultType;
 use dapi_grpc::platform::v0::get_contested_resource_vote_state_response::get_contested_resource_vote_state_response_v0::{
     finished_vote_info, FinishedVoteInfo,
 };
 use dpp::block::block_info::BlockInfo;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::state::voting::vote_choice_not_allowed_for_vote_poll_error::VoteChoiceNotAllowedForVotePollError;
+use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
 use dpp::dashcore::Network;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
@@ -498,6 +504,55 @@ async fn should_refuse_a_lock_vote_when_it_is_broadcast() {
         )
         .into()]
     );
+}
+
+/// A vote waiting in the mempool when its contest ends is one no block takes any more, so the
+/// next recheck evicts it.
+#[tokio::test]
+async fn should_evict_a_waiting_vote_once_its_contest_has_ended() {
+    let (mut platform, platform_version, contract, mut rng) = setup();
+    let (join_window, _) = windows(&platform, platform_version);
+    let alice = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+    let start = join(
+        &platform,
+        &contract,
+        &alice,
+        1,
+        10_000,
+        &mut rng,
+        platform_version,
+    )
+    .await;
+    let (pro_tx_hash, _, signer, voting_key) =
+        setup_masternode_voting_identity(&mut platform, 0x10c, platform_version);
+    let vote = serialized_dpns_name_vote(
+        &contract,
+        ResourceVoteChoice::TowardsIdentity(alice.0.id()),
+        NAME,
+        &signer,
+        pro_tx_hash,
+        &voting_key,
+        1,
+        platform_version,
+    )
+    .await;
+    assert_check_tx_valid_at_all_levels(&platform, &vote, "a vote on an open contest");
+
+    end_polls_at(&platform, start + join_window, 11, platform_version);
+    assert_eq!(
+        winner(&platform, &contract, platform_version),
+        Some(alice.0.id())
+    );
+
+    for (level, result) in check_tx_at_all_levels(&platform, &vote) {
+        assert_matches!(
+            result.expect("expected check tx to run").errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::VotePollNotAvailableForVotingError(_)
+            )],
+            "{level:?}"
+        );
+    }
 }
 
 #[tokio::test]

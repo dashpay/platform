@@ -33,7 +33,7 @@ use crate::outbox::resolve::{
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::outbox::{now, Outbox, ReserveError};
-use crate::test_support::outbox::admit_broadcasts_of;
+use crate::test_support::outbox::{admit_broadcasts_of, lookup_refused};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
 use crate::wallet::platform_wallet::WalletId;
@@ -429,17 +429,6 @@ fn lookup_not_served() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::E
     Err(lookup_refused(None))
 }
 
-fn lookup_refused(cause: Option<dash_sdk::Error>) -> dash_sdk::Error {
-    dash_sdk::Error::ProtocolVersionNotActive {
-        method: "get_recent_state_transition_status",
-        required: 15,
-        feature: None,
-        network: if cause.is_some() { 0 } else { 14 },
-        pinned: false,
-        cause: cause.map(Box::new),
-    }
-}
-
 /// An SDK that does not verify proofs is refused the lookup, whenever it asks.
 fn lookup_without_proofs() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
     Err(dash_sdk::Error::Config(
@@ -662,6 +651,7 @@ async fn should_close_from_the_wait_proof_the_handler_recognises_without_another
             Some(WaitProof {
                 result: &result,
                 metadata: &metadata,
+                receipt: None,
             }),
         )
         .await
@@ -683,11 +673,53 @@ async fn should_close_from_the_wait_proof_the_handler_recognises_without_another
             Some(WaitProof {
                 result: &result,
                 metadata: &metadata,
+                receipt: None,
             }),
         )
         .await
         .expect("resolved");
     assert!(matches!(resolution, Resolution::StillPossible));
+}
+
+/// The wait's own receipt is the proof the lookup by hash would give, so an operation it shows
+/// in a block is closed though no node answers a read. One with an error decides nothing here:
+/// the wait reports such a refusal as its error, and the reads say what became of it.
+#[tokio::test]
+async fn should_close_from_the_receipt_of_the_wait_without_another_read() {
+    let result = StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::default());
+    let metadata = ResponseMetadata::default();
+    let wait = |code| WaitProof {
+        result: &result,
+        metadata: &metadata,
+        receipt: in_block(33, code),
+    };
+
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let source = ScriptedSource::answering(unreachable_read, unreachable_read);
+    let landed = OperationState::Landed {
+        height: 33,
+        by: LandedBy::Hash,
+    };
+    let resolution = fixture
+        .outbox
+        .resolve(&source, &fixture.wallet, id, Some(wait(0)))
+        .await
+        .expect("resolved");
+    assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    assert!(fixture.is_closed_as(id, landed));
+    assert_eq!((source.status_reads(), source.outcome_reads()), (0, 0));
+
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let source = ScriptedSource::inputs(still_possible);
+    let resolution = fixture
+        .outbox
+        .resolve(&source, &fixture.wallet, id, Some(wait(40_000)))
+        .await
+        .expect("resolved");
+    assert!(matches!(resolution, Resolution::StillPossible));
+    assert_eq!(source.status_reads(), 1);
 }
 
 #[tokio::test]

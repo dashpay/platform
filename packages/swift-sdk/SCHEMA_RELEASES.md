@@ -43,6 +43,14 @@ row again. A missing row means "not yet accounted", never zero. Once the
 marker is set, later loads skip the read. Deleting a wallet deletes its rows;
 deleting a transaction cascades to them.
 
+V7 also adds three optional attributes to `PersistentWallet`:
+`dashpayBackfillFloor`, `dashpayBackfillRewoundFrom` and
+`dashpayBackfillCovered`. Together they hold Rust's record of the DashPay
+backfill, written by `on_persist_wallet_dashpay_backfill_fn` in the round that
+stores the lowered `syncedHeight` and handed back when the wallet is loaded, so
+a relaunch does not scan the same blocks again. Migrated rows start with `nil`,
+which hands back no record: the first launch scans once more and stores one.
+
 V7 also adds the identity to the uniqueness key of `PersistentDPNSName`:
 `(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`. A name
 traded between two identities on the device has a row for each, the seller's
