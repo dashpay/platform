@@ -20,6 +20,7 @@ use dashcore::{
     bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, prelude::CoreBlockHeight,
     BlockHash, OutPoint, Transaction, TxIn, Txid,
 };
+use futures::FutureExt;
 use key_wallet::{
     account::{account_collection::AccountCollection, Account},
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
@@ -2685,6 +2686,38 @@ async fn should_end_a_resume_whose_transaction_was_superseded() {
         assert_eq!(fixture.status().await, None);
         assert!(!fixture.manager.resume_cleanup_excluded(&fixture.out_point));
     }
+}
+
+/// A wallet removed between the send and the removal of the row would leave the row stored, for the
+/// wallet added again under the same id to resume.
+#[tokio::test(start_paused = true)]
+async fn should_not_let_the_wallet_go_before_the_row_of_a_superseded_lock() {
+    let broadcaster = Arc::new(UnansweredBroadcaster::default());
+    let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+    let fixture = tracked_lock_at(network, AssetLockStatus::Built).await;
+    let generation = Arc::clone(fixture.manager.core.generation());
+    let (sends, wallets) = (Arc::clone(&generation), Arc::clone(&fixture.wallet_manager));
+    let (hold, held) = tokio::sync::oneshot::channel();
+    broadcaster.meanwhile(move |lock| async move {
+        let winner = Txid::from_byte_array([0xee; 32]);
+        sends.sends_in_flight().note_swept(&[lock.txid()], winner);
+        // Someone else reads the wallets, so the removal of the row has to wait.
+        assert!(hold.send(wallets.read_owned().await).is_ok());
+    });
+
+    let mut resume = Box::pin(fixture.manager.resume_asset_lock(&fixture.out_point, None));
+    tokio::time::timeout(Duration::from_secs(1), &mut resume)
+        .await
+        .unwrap_err();
+    assert!(generation.teardown_guard().now_or_never().is_none());
+    drop(held.await);
+
+    assert_matches!(
+        resume.await,
+        Err(PlatformWalletError::TransactionSuperseded { .. })
+    );
+    assert_eq!(fixture.status().await, None);
+    assert!(generation.teardown_guard().now_or_never().is_some());
 }
 
 /// The block of the winner can still be replaced, and then the lock confirms, so the resume waits

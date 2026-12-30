@@ -833,15 +833,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             let delivery = self.core.send(&transaction).await;
             send.handed_over = !delivery.as_ref().is_err_and(BroadcastError::frees_inputs);
+            // No proof can come any more. The guard stays until the row is gone: a wallet removed
+            // in between would leave it stored.
+            if let Err(lost @ BroadcastError::Superseded { .. }) = delivery {
+                claim.release_on_drop();
+                self.remove_superseded_locks(&transaction.txid()).await;
+                return Err(lost.into());
+            }
             (timeout, ready, delivery)
         };
         drop(watched);
-        // No proof can come any more.
-        if let Err(lost @ BroadcastError::Superseded { .. }) = delivery {
-            claim.release_on_drop();
-            self.remove_superseded_locks(&transaction.txid()).await;
-            return Err(lost.into());
-        }
         let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));
         if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
             claim.release_on_drop();
