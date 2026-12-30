@@ -28,6 +28,9 @@ internal class PostQuantumDiscoveries<S : AutoCloseable>(
     /** The searches begun and not returned, by id. Under [lock]. */
     private val searches = HashMap<String, Search<S>>()
 
+    /** How many searches were begun and not ended. */
+    val count: Int get() = synchronized(lock) { searches.size }
+
     /** One search, before and while it runs. Its fields are under the lock of its owner. */
     class Search<S>(internal val id: String) {
         internal var stopped = false

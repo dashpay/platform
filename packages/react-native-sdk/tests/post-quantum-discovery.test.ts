@@ -275,6 +275,12 @@ describe('native halves of the post-quantum address search', () => {
   const KOTLIN = 'android/src/main/java/org/dashfoundation/dashsdk/reactnative/AddressesResults.kt';
 
   // The Swift half runs on a device only, hence the check of the sources.
+  it('should end the Android search as its promise settles, not only in a body that may never run', () => {
+    const module = readFileSync(path.join(ROOT, KOTLIN.replace('AddressesResults', 'DashSdkAddressesModule')), 'utf8');
+
+    expect(module).toContain('calls.run(promise, onSettled = { begun?.let(discoveries::end) })');
+  });
+
   it.each([
     ['iOS', 'ios/DashSdkAddressesMarshal.swift', /case \.(\w+): "(\w+)"/g],
     ['Android', KOTLIN, /P2pqkhDiscoveryEnd\.([A-Z_]+) -> "(\w+)"/g],

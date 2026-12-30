@@ -228,6 +228,11 @@ export function unlockWalletWithMnemonic(
  * is already reading the phrase finishes with it. Succeeds when nothing is
  * held. A stored mnemonic is untouched, so a `stored` wallet keeps signing.
  *
+ * It also ends the wallet's `discoverPostQuantumAddresses` calls, which
+ * resolve with the end `stopped` after the balance pass under way. This call
+ * does not wait for that, and such a search may hold the seed until it
+ * resolved.
+ *
  * iOS: `lockWallet(walletId:)`. Android: `lockWallet(walletId)`.
  */
 export function lockWallet(managerId: ManagerId, walletId: WalletId): Promise<void> {

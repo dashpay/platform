@@ -713,10 +713,16 @@ if (!found.showsEveryCredit) {
 
 Only `isComplete` (`end` is `complete`) says that every address was found.
 Decide the warning from `showsEveryCredit`, never from a list of ends, and show
-it after a rejection too. Make a new stop for each search. On iOS
+it after a rejection too. Both speak only for the key type searched and those the
+wallet already holds addresses of, and a restored wallet holds only the default
+one: a host that hands out addresses of another key type calls the search for
+that one too. Make a new stop for each search. On iOS
 `deleteWallet` and `removeIdentityFromDevice` are refused while a search runs:
 stop it and wait for it first. On Android `deleteWallet` stops the wallet's
 search itself and waits for it, 30 seconds at most.
+
+`lockWallet` ends the wallet's searches with `stopped`, after the balance pass
+under way, and does not wait for them: the seed is gone once they resolved.
 
 A search may hold the wallet's seed until it ends, so stop it when the app goes
 to the background and call it again when the app returns, also when it failed

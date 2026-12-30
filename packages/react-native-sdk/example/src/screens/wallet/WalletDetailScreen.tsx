@@ -121,6 +121,11 @@ export function WalletDetailScreen({ params }: ScreenProps) {
         call="unlockWallet"
         note="Verifies the stored seed and lets the SDK finish the DashPay work it deferred."
         run={() => unlockWallet(managerId, walletId)}
+        onSuccess={unlocked => {
+          if (unlocked === true) {
+            postQuantumSearches.searchAgain(managerId, walletId);
+          }
+        }}
       />
 
       <Action

@@ -438,8 +438,8 @@ export interface DiscoverPostQuantumAddressesOptions extends PostQuantumKeyTypeO
  *   still left the state of an address unknown.
  * - `passLimit`: the search ran as many passes as one search may and was not
  *   done. The same call continues from there.
- * - `stopped`: the search was stopped, its manager closed, or the Platform
- *   address sync state was reset.
+ * - `stopped`: the search was stopped, its wallet was locked, its manager
+ *   closed, or the Platform address sync state was reset.
  * - `syncClosed`: the Platform address sync state was reset while the search
  *   ran, or the balance sync was shutting down.
  */
@@ -464,10 +464,16 @@ export interface PostQuantumDiscovery {
    * all it owns there, as far as the search can say. Rust's answer: true
    * after a complete search, and on a network without the address type, where
    * no credit can be at such an address. While it is false, and after a
-   * rejection, tell the user that the balance may be missing credits.
+   * rejection, tell the user that the balance may be missing credits. It
+   * speaks only for the key type searched and those the wallet already holds
+   * addresses of.
    */
   showsEveryCredit: boolean;
-  /** Whether every address was found and looked at (`end` is `complete`). When false, search again later. */
+  /**
+   * Whether every address was found and looked at (`end` is `complete`), of
+   * the key type searched and those the wallet already holds addresses of.
+   * When false, search again later.
+   */
   isComplete: boolean;
 }
 
@@ -1047,6 +1053,11 @@ export function derivePostQuantumAddresses(
  * wallet. Do not loop over it, or over {@link derivePostQuantumAddresses} and
  * a sync.
  *
+ * A search covers the key type it is asked for and every one the wallet
+ * already holds addresses of; a restored wallet holds only the default one. A
+ * host that hands out addresses of another key type calls this for that one
+ * too.
+ *
  * Only {@link PostQuantumDiscovery.isComplete} says that every address was
  * found, and {@link PostQuantumDiscovery.showsEveryCredit} whether the
  * balance may be short. After any other end, and after a rejection, the
@@ -1059,7 +1070,7 @@ export function derivePostQuantumAddresses(
  * costs neither a read of the mnemonic nor a request.
  *
  * It takes several network round trips, and can take minutes. `options.stop`
- * ends it early, for a host that locks the wallet or goes to the background;
+ * ends it early, for a host that goes to the background; `lockWallet`,
  * closing the manager, a JavaScript reload and `resetPlatformAddressSyncState`
  * end it too, the last as `stopped` or `syncClosed`. On iOS `deleteWallet` and
  * `removeIdentityFromDevice` are refused while a search of the manager runs:

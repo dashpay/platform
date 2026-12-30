@@ -38,11 +38,11 @@ interface Run {
   options: PostQuantumKeyTypeOptions;
   /** The stop of its call; a call made again gets a new one. */
   stop: PostQuantumDiscoveryStop;
-  /** Its native call is in flight. */
-  isCalling: boolean;
+  /** Its native call while it is in flight. */
+  call: Promise<PostQuantumDiscovery> | null;
   /** Stopped by the app and not by the user, so it goes to the back of the queue and is called again. */
   isPaused: boolean;
-  /** The user stopped it: nothing calls it again. */
+  /** The user stopped it or locked its wallet: nothing calls it again. */
   isStopped: boolean;
   /** Its wallet was deleted or its manager closed: it is not called any more. */
   isForgotten: boolean;
@@ -63,6 +63,15 @@ const retried = new Set<string>();
 let inBackground = false;
 /** Wakes the searches that wait for the app to be active again. */
 const waiting = new Set<() => void>();
+
+/** The end of a search that was stopped before its call was made. */
+const NEVER_CALLED: PostQuantumDiscovery = {
+  end: 'stopped',
+  derived: '0',
+  passes: 0,
+  showsEveryCredit: false,
+  isComplete: false,
+};
 
 const keyOf = (managerId: string, walletId: string) =>
   `${managerId}|${walletId.trim().toLowerCase()}`;
@@ -105,7 +114,7 @@ function wakeWaiting(): void {
 /** Stops the call of `run`, if it is in flight, to make it again later. */
 function pause(run: Run): void {
   run.isPaused = !run.isStopped;
-  if (run.isCalling) {
+  if (run.call !== null) {
     run.stop.stop();
   }
 }
@@ -121,7 +130,12 @@ function forget(isForgotten: (run: Run) => boolean): void {
 
 /** The one call of `run`, in its turn; `null` when it was paused before it was made. */
 async function callInTurn(run: Run): Promise<PostQuantumDiscovery | null> {
-  while (inBackground && !run.isPaused && !run.isForgotten) {
+  while (
+    inBackground &&
+    !run.isPaused &&
+    !run.isStopped &&
+    !run.isForgotten
+  ) {
     await new Promise<void>(resolve => {
       waiting.add(resolve);
     });
@@ -132,14 +146,19 @@ async function callInTurn(run: Run): Promise<PostQuantumDiscovery | null> {
   if (run.isPaused) {
     return null;
   }
-  run.isCalling = true;
+  if (run.isStopped) {
+    // Not called with its used stop: native could read the seed before the
+    // stop reached it, also after a lock.
+    return NEVER_CALLED;
+  }
+  run.call = discoverPostQuantumAddresses(run.managerId, run.walletId, {
+    ...run.options,
+    stop: run.stop,
+  });
   try {
-    return await discoverPostQuantumAddresses(run.managerId, run.walletId, {
-      ...run.options,
-      stop: run.stop,
-    });
+    return await run.call;
   } finally {
-    run.isCalling = false;
+    run.call = null;
   }
 }
 
@@ -182,7 +201,7 @@ async function search(
     walletId,
     options,
     stop: new PostQuantumDiscoveryStop(),
-    isCalling: false,
+    call: null,
     isPaused: false,
     isStopped: false,
     isForgotten: false,
@@ -247,7 +266,10 @@ export const postQuantumSearches = {
     }
   },
 
-  /** Ends the wallet's searches because the user asked; each resolves `stopped`. */
+  /**
+   * Ends the wallet's searches because the user asked, those that wait for
+   * their turn included; each resolves `stopped`.
+   */
   stop(managerId: string, walletId: string): void {
     const key = keyOf(managerId, walletId);
     for (const run of runs) {
@@ -255,7 +277,33 @@ export const postQuantumSearches = {
         run.isStopped = true;
         run.isPaused = false;
         run.stop.stop();
+        if (run.call === null && newest.get(key) === run) {
+          record(key, { kind: 'ended', discovery: NEVER_CALLED });
+        }
       }
+    }
+    wakeWaiting();
+  },
+
+  /**
+   * Ends the wallet's searches as `stop` does, runs `lock` (`lockWallet`),
+   * and settles only once the wallet's running search has returned: until
+   * then Rust may hold the seed.
+   */
+  async locking<T>(
+    managerId: string,
+    walletId: string,
+    lock: () => Promise<T>,
+  ): Promise<T> {
+    const key = keyOf(managerId, walletId);
+    const calls = [...runs]
+      .filter(run => keyOf(run.managerId, run.walletId) === key)
+      .map(run => run.call?.catch(() => undefined));
+    this.stop(managerId, walletId);
+    try {
+      return await lock();
+    } finally {
+      await Promise.all(calls);
     }
   },
 
@@ -290,7 +338,7 @@ export const postQuantumSearches = {
       return;
     }
     for (const run of runs) {
-      if (run.isCalling) {
+      if (run.call !== null) {
         pause(run);
       }
     }

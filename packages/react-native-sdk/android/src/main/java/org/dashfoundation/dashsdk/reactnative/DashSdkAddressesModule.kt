@@ -466,24 +466,22 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         promise: Promise,
     ) {
         val begun = searchId?.let(discoveries::begin)
-        calls.run(promise) {
+        // Ended as the promise settles: a call cancelled before it started
+        // runs nothing of the block.
+        calls.run(promise, onSettled = { begun?.let(discoveries::end) }) {
             val search = Marshal.present(begun, "searchId")
-            try {
-                val keyType = Args.of(options, "options").optNumber("keyType")
-                    ?.let { AddressesArgs.byte(it, "options.keyType") }
-                val id = walletIdBytes(walletId)
-                val manager = manager(managerId)
-                val discovery = discoveries.withStop(search) { stop ->
-                    if (keyType != null) {
-                        manager.discoverP2pqkhAddresses(id, keyType = keyType, stop = stop)
-                    } else {
-                        manager.discoverP2pqkhAddresses(id, stop = stop)
-                    }
+            val keyType = Args.of(options, "options").optNumber("keyType")
+                ?.let { AddressesArgs.byte(it, "options.keyType") }
+            val id = walletIdBytes(walletId)
+            val manager = manager(managerId)
+            val discovery = discoveries.withStop(search) { stop ->
+                if (keyType != null) {
+                    manager.discoverP2pqkhAddresses(id, keyType = keyType, stop = stop)
+                } else {
+                    manager.discoverP2pqkhAddresses(id, stop = stop)
                 }
-                map(AddressesResults.postQuantumDiscovery(discovery))
-            } finally {
-                discoveries.end(search)
             }
+            map(AddressesResults.postQuantumDiscovery(discovery))
         }
     }
 

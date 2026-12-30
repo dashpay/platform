@@ -353,6 +353,104 @@ test('should not retry a search that failed after the user stopped it', async ()
   expect(searched()).toStrictEqual([A, B]);
 });
 
+test('should lock only once the running search returned, and not start it again', async () => {
+  await loadBoth('true');
+  nativeModule.lockWallet.mockResolvedValue(null);
+  await press('lockWallet-button');
+
+  expect(stops()).toStrictEqual([searches[0].id]);
+  expect(nativeModule.lockWallet.mock.calls).toStrictEqual([['m', A]]);
+  expect(
+    nativeModule.stopPostQuantumDiscovery.mock.invocationCallOrder[0],
+  ).toBeLessThan(nativeModule.lockWallet.mock.invocationCallOrder[0]);
+  expect(text('lockWallet-status')).toBe('running');
+
+  await changeState('background');
+  await settle(() => searches[0].reject(new Error('a balance pass failed')));
+  expect(text('lockWallet-status')).toBe('ok');
+  await changeState('active');
+  await pass(A);
+  await settle(() => searches[1].resolve(complete));
+  expect(searched()).toStrictEqual([A, B]);
+});
+
+test('should end a search that waits for its turn at a lock, without a native call', async () => {
+  await loadBoth('true');
+  nativeModule.lockWallet.mockResolvedValue(null);
+  await type('session-walletId-input', B);
+  await press('lockWallet-button');
+
+  // A's search is not B's: it goes on, and the lock does not wait for it.
+  expect(text('lockWallet-status')).toBe('ok');
+  expect(stops()).toStrictEqual([]);
+  await open('postQuantumAddresses');
+  expect(text('postQuantum-search-status')).toBe('Not complete');
+  await settle(() => searches[0].resolve(complete));
+  expect(searched()).toStrictEqual([A]);
+
+  nativeModule.unlockWallet.mockResolvedValue(true);
+  await open('walletDetail');
+  await press('unlockWallet-button');
+  expect(searched()).toStrictEqual([A, B]);
+  expect(stops()).toStrictEqual([]);
+  await settle(() => searches[1].resolve(complete));
+  expect(text('postQuantum-search-status')).toBe('Complete');
+});
+
+test('should end a search held back in the background at a lock', async () => {
+  await loadBoth('true');
+  nativeModule.lockWallet.mockResolvedValue(null);
+  await settle(() => searches[0].resolve(complete));
+  await settle(() => searches[1].resolve(complete));
+  await changeState('background');
+  await open('postQuantumAddresses');
+  await press('discoverPostQuantumAddresses-button');
+  expect(text('inflight-status')).toBe('in flight: 1');
+  await open('wallet');
+  await press('lockWallet-button');
+  expect(text('lockWallet-status')).toBe('ok');
+  // It does not wait for the app to be active again.
+  expect(text('inflight-status')).toBe('in flight: 0');
+
+  await changeState('active');
+  expect(searches).toHaveLength(2);
+});
+
+test('should search after unlockWallet only when it gave true', async () => {
+  await loadBoth('true');
+  await settle(() => searches[0].resolve(complete));
+  await settle(() => searches[1].resolve(complete));
+  await open('walletDetail');
+  nativeModule.unlockWallet.mockResolvedValueOnce(false);
+  await press('unlockWallet-button');
+  expect(searches).toHaveLength(2);
+
+  nativeModule.unlockWallet.mockResolvedValueOnce(true);
+  await press('unlockWallet-button');
+  expect(searched()).toStrictEqual([A, B, A]);
+});
+
+test.each([true, false])(
+  'should search after the DashPay unlock only when it gave true: %s',
+  async unlocked => {
+    await loadBoth('true');
+    await settle(() => searches[0].resolve(complete));
+    await settle(() => searches[1].resolve(complete));
+    nativeModule.walletUnlockStatus.mockResolvedValue({
+      pendingAccountBuilds: 1,
+      seedMismatch: false,
+      draining: false,
+    });
+    nativeModule.unlockWallet.mockResolvedValue(unlocked);
+    await press('tab-dashpay');
+    await press('dashpayStatus-read-button');
+    await press('dashpayStatus-unlock-button');
+
+    expect(nativeModule.unlockWallet).toHaveBeenCalledTimes(1);
+    expect(searched()).toStrictEqual(unlocked ? [A, B, A] : [A, B]);
+  },
+);
+
 test('should forget the searches of a manager that was closed', async () => {
   await loadBoth('true');
   nativeModule.closeManager.mockResolvedValue(null);

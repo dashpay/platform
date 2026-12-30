@@ -1,5 +1,11 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,6 +79,73 @@ class PostQuantumDiscoveriesTest {
 
         assertEquals("the store refused", failure.exceptionOrNull()?.message)
         assertTrue(made.single().closed)
+    }
+
+    /** Holds every task until [runAll], as a busy dispatcher does. */
+    private class HeldDispatcher : CoroutineDispatcher() {
+        private val tasks = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks.add(block)
+        }
+
+        fun runAll() {
+            while (tasks.isNotEmpty()) tasks.removeFirst().run()
+        }
+    }
+
+    /** Begins a search and runs its call on [scope] as the module does; returns what settled the call. */
+    private fun call(scope: CoroutineScope, onStart: () -> Unit): List<String> {
+        val settled = mutableListOf<String>()
+        val target = object : PromiseTarget {
+            override fun resolve(value: Any?) {
+                settled += "resolved"
+            }
+
+            override fun reject(error: Throwable) {
+                settled += "rejected"
+            }
+        }
+        val search = discoveries.begin("a")
+        scope.launchSettlingOnce(target, { _, _ -> }, onSettled = { discoveries.end(search) }) {
+            onStart()
+            discoveries.withStop(search) { }
+        }
+        return settled
+    }
+
+    @Test
+    fun `should forget a search whose call was cancelled before it started`() {
+        val dispatcher = HeldDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        var started = false
+        val queued = call(scope) { started = true }
+        assertEquals(1, discoveries.count)
+
+        scope.cancel()
+        dispatcher.runAll()
+
+        assertFalse(started)
+        assertEquals(listOf("rejected"), queued)
+        assertEquals(0, discoveries.count)
+
+        // Called after the scope was cancelled.
+        val late = call(scope) { started = true }
+        dispatcher.runAll()
+        assertFalse(started)
+        assertEquals(listOf("rejected"), late)
+        assertEquals(0, discoveries.count)
+    }
+
+    @Test
+    fun `should forget a search once its call settled`() {
+        val dispatcher = HeldDispatcher()
+        val settled = call(CoroutineScope(SupervisorJob() + dispatcher)) {}
+
+        dispatcher.runAll()
+
+        assertEquals(listOf("resolved"), settled)
+        assertEquals(0, discoveries.count)
     }
 
     @Test

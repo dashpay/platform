@@ -373,8 +373,12 @@ export function WalletScreen() {
 
       <Action
         call="lockWallet"
-        note="Uses managerId and walletId. Wipes the mnemonic held in memory; a stored one stays."
-        run={() => lockWallet(managerId, walletId)}
+        note="Uses managerId and walletId. Wipes the mnemonic held in memory; a stored one stays. Ends the wallet's search for post-quantum addresses, and settles once that has returned, as it may hold the seed until then."
+        run={() =>
+          postQuantumSearches.locking(managerId, walletId, () =>
+            lockWallet(managerId, walletId),
+          )
+        }
       />
 
       <Action
