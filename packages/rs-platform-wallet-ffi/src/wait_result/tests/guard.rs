@@ -271,9 +271,18 @@ fn should_read_the_same_bodies_whatever_ends_the_lines_of_a_source() {
     }
 }
 
+/// What `body`, the body of an exported function, names its operation to [`guarded_write`]:
+/// the first argument. `None` when the body is not one call of it.
+fn guarded_operation(body: &str) -> Option<&str> {
+    let operation = body.trim_start().strip_prefix("guarded_write(")?;
+    let operation = operation.trim_start().strip_prefix('"')?;
+    operation.split('"').next()
+}
+
 /// Every exported write with a `_with_wait_result` form runs both its forms through
-/// [`guarded_write`] under the plain form's name, and reaches its inner function nowhere
-/// else, so the two forms differ in the out-pointer alone. The pairs exported before the
+/// [`guarded_write`] under one name, and reaches its inner function nowhere else, so the two
+/// forms differ in the out-pointer alone. The name is the plain form's, or the one a family
+/// reported its panics under before the helper. The pairs exported before the
 /// helper are named above; a pair that is in neither list and not on the helper fails here.
 #[test]
 fn should_run_both_forms_of_every_write_through_the_panic_guard() {
@@ -298,14 +307,16 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
                 listed.push(plain.to_string());
                 continue;
             }
-            let operation = format!("guarded_write(\n        \"{plain}\",");
+            let operation = guarded_operation(plain_body)
+                .unwrap_or_else(|| panic!("{plain} does not run through guarded_write"));
             for (form, body, out) in [
                 (plain, plain_body, "ptr::null_mut(),"),
                 (with_evidence.as_str(), body, "wait_result_json_out,"),
             ] {
-                assert!(
-                    body.trim_start().starts_with(&operation),
-                    "{form} does not run through guarded_write under the name {plain}"
+                assert_eq!(
+                    guarded_operation(body),
+                    Some(operation),
+                    "{form} does not run through guarded_write under the name of {plain}"
                 );
                 assert!(
                     body.contains(out),
@@ -338,7 +349,7 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
     );
     assert_eq!(
         through_the_helper.len(),
-        27,
+        48,
         "the pairs on the helper: {through_the_helper:?}"
     );
 }

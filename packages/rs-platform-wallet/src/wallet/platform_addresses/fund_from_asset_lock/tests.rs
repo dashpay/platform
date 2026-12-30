@@ -1131,7 +1131,7 @@ impl TrackedLockFixture {
     }
 }
 
-fn reached_resume(result: WalletResult<PlatformAddressChangeSet>) -> bool {
+fn reached_resume(result: WalletResult<Written<PlatformAddressChangeSet>>) -> bool {
     let Err(error) = result else {
         return false;
     };

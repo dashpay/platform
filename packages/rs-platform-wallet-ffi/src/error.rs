@@ -3329,7 +3329,8 @@ pub(crate) fn catch_panic_to_code(
 
 /// Post-panic guidance for the asset-lock funding exports. Paired with
 /// `ErrorTransactionBroadcastUnconfirmed` in [`catch_funding_panic`].
-const FUNDING_PANIC_GUIDANCE: &str = "The asset lock may or may not have been broadcast — do \
+pub(crate) const FUNDING_PANIC_GUIDANCE: &str =
+    "The asset lock may or may not have been broadcast — do \
      NOT retry. Reconcile the original transaction, and resume a tracked lock via the resume \
      entry point, before submitting a replacement; a reservation that has expired proves nothing \
      about the outcome.";

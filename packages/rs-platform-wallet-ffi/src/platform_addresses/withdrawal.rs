@@ -10,7 +10,6 @@ use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::AddressFundsFeeStrategy;
 use dpp::fee::Credits;
 use dpp::identity::core_script::CoreScript;
-use platform_wallet::panicked_payment_class;
 use platform_wallet::wallet::platform_addresses::{InputSelection, WithdrawalPlan};
 use platform_wallet::PlatformWalletError;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
@@ -19,6 +18,9 @@ use std::str::FromStr;
 
 use super::parse_input_selection;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::ptr;
 
 /// Withdraw platform credits to a Core L1 address.
 #[no_mangle]
@@ -38,6 +40,110 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw(
     fee_strategy_count: usize,
     signer_address_handle: *mut SignerHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            withdraw_to_script(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                output_script,
+                output_script_len,
+                core_fee_per_byte,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_withdraw`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    output_script: *const u8,
+    output_script_len: usize,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            withdraw_to_script(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                output_script,
+                output_script_len,
+                core_fee_per_byte,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_withdraw`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn withdraw_to_script(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    output_script: *const u8,
+    output_script_len: usize,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     // Sentinel first: input parsing, the wallet lookup, and the async
@@ -86,7 +192,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw(
             )
             .await
     });
-    let changeset = unwrap_result_or_return!(result);
+    let changeset = keep(evidence, unwrap_result_or_return!(result));
     *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
     PlatformWalletFFIResult::ok()
 }
@@ -133,6 +239,106 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address(
     signer_address_handle: *mut SignerHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            withdraw_to_address(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                core_address,
+                core_fee_per_byte,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_withdraw_to_address`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            withdraw_to_address(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                core_address,
+                core_fee_per_byte,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_withdraw_to_address`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn withdraw_to_address(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     // Sentinel first — address parsing, the `ErrorInvalidNetwork` path, and
     // the async withdraw are all reachable from a caller-controlled address
@@ -171,6 +377,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address(
         None,
         None,
         out_changeset,
+        evidence,
     )
 }
 
@@ -204,6 +411,82 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address(
     signer_address_handle: *mut SignerHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            withdraw_amount_to_address(
+                handle,
+                account_index,
+                amount,
+                core_address,
+                core_fee_per_byte,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_withdraw_amount_to_address`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    amount: u64,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            withdraw_amount_to_address(
+                handle,
+                account_index,
+                amount,
+                core_address,
+                core_fee_per_byte,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_withdraw_amount_to_address`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn withdraw_amount_to_address(
+    handle: Handle,
+    account_index: u32,
+    amount: u64,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     // Sentinel first, as in `platform_address_wallet_withdraw_to_address`.
     *out_changeset = PlatformAddressChangeSetFFI::empty();
@@ -225,6 +508,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address(
         None,
         None,
         out_changeset,
+        evidence,
     )
 }
 
@@ -297,6 +581,102 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_mnemon
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            withdraw_to_address_with_resolver(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                core_address,
+                core_fee_per_byte,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            withdraw_to_address_with_resolver(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                core_address,
+                core_fee_per_byte,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn withdraw_to_address_with_resolver(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     *out_changeset = PlatformAddressChangeSetFFI::empty();
 
@@ -325,6 +705,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_mnemon
         mnemonic_resolver_handle,
         None,
         out_changeset,
+        evidence,
     )
 }
 
@@ -352,6 +733,86 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            withdraw_amount_to_address_with_resolver(
+                handle,
+                account_index,
+                amount,
+                core_address,
+                core_fee_per_byte,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    amount: u64,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform address withdrawal",
+        WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            withdraw_amount_to_address_with_resolver(
+                handle,
+                account_index,
+                amount,
+                core_address,
+                core_fee_per_byte,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn withdraw_amount_to_address_with_resolver(
+    handle: Handle,
+    account_index: u32,
+    amount: u64,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     *out_changeset = PlatformAddressChangeSetFFI::empty();
 
@@ -368,15 +829,18 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with
         mnemonic_resolver_handle,
         None,
         out_changeset,
+        evidence,
     )
 }
 
 /// What a host does after a withdrawal panicked: the panic may have come
 /// after the broadcast.
-const WITHDRAWAL_PANIC_GUIDANCE: &str = "The withdrawal may have been sent. Do not retry it: \
+pub(super) const WITHDRAWAL_PANIC_GUIDANCE: &str =
+    "The withdrawal may have been sent. Do not retry it: \
      sync the platform addresses and check their balances first.";
 
-/// The part the withdrawals through a mnemonic resolver share. `out_changeset`
+/// The part the withdrawals through a mnemonic resolver share, run inside the panic
+/// guard of the export that calls it. `out_changeset`
 /// holds the empty sentinel already; `decode_inputs` marshals the export's
 /// inputs into what the wallet takes.
 ///
@@ -395,42 +859,33 @@ pub(super) unsafe fn withdraw_with_mnemonic_resolver(
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(core_address);
     check_ptr!(signer_address_handle);
     check_ptr!(mnemonic_resolver_handle);
 
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
-        "platform address withdrawal",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        Some(panicked_payment_class()),
-        WITHDRAWAL_PANIC_GUIDANCE,
-        || {
-            let input_selection = unwrap_result_or_return!(decode_inputs());
-            let address_str =
-                unwrap_result_or_return!(std::ffi::CStr::from_ptr(core_address).to_str());
-            let unchecked_address =
-                unwrap_result_or_return!(dashcore::Address::from_str(address_str));
-            withdraw_to_checked_address(
-                handle,
-                account_index,
-                input_selection,
-                unchecked_address,
-                core_fee_per_byte,
-                parse_fee_strategy(fee_strategy, fee_strategy_count),
-                signer_address_handle,
-                Some(mnemonic_resolver_handle),
-                max_fee_credits,
-                out_changeset,
-            )
-        },
+    let input_selection = unwrap_result_or_return!(decode_inputs());
+    let address_str = unwrap_result_or_return!(std::ffi::CStr::from_ptr(core_address).to_str());
+    let unchecked_address = unwrap_result_or_return!(dashcore::Address::from_str(address_str));
+    withdraw_to_checked_address(
+        handle,
+        account_index,
+        input_selection,
+        unchecked_address,
+        core_fee_per_byte,
+        parse_fee_strategy(fee_strategy, fee_strategy_count),
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        max_fee_credits,
+        out_changeset,
+        evidence,
     )
 }
 
 /// The part every withdrawal to a Core address shares: check the address
-/// against the wallet's network, run the withdrawal, write the changeset. With
+/// against the wallet's network, run the withdrawal, keep the evidence of its
+/// wait in `evidence`, write the changeset. With
 /// a `mnemonic_resolver_handle` the withdrawal also signs for the `P2pqkh`
 /// addresses the wallet holds.
 ///
@@ -451,6 +906,7 @@ unsafe fn withdraw_to_checked_address(
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
     max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     if let Err(result) = ensure_not_on_runtime("platform address withdrawal") {
         return result;
@@ -545,7 +1001,7 @@ unsafe fn withdraw_to_checked_address(
             )
             .await
     });
-    let changeset = unwrap_result_or_return!(result);
+    let changeset = keep(evidence, unwrap_result_or_return!(result));
     *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
     PlatformWalletFFIResult::ok()
 }

@@ -34,7 +34,11 @@ use crate::error::*;
 use crate::handle::*;
 use crate::platform_address_types::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::os::raw::c_char;
+use std::ptr;
 
 /// Fund platform addresses from a Core L1 asset lock, orchestrated
 /// through the wallet's `AssetLockManager` (build → IS-or-CL → submit
@@ -107,6 +111,110 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            fund_owned(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_fund_from_asset_lock_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_with_wait_result(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fund_owned(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_fund_from_asset_lock_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn fund_owned(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_wallet_balance(
         RecipientScope::Owned,
         handle,
@@ -120,6 +228,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
         out_changeset,
         on_asset_lock_built,
         on_asset_lock_built_context,
+        evidence,
     )
 }
 
@@ -159,6 +268,102 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typ
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            fund_owned_typed(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_fund_from_asset_lock_signer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typed_with_wait_result(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fund_owned_typed(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_fund_from_asset_lock_signer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn fund_owned_typed(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_wallet_balance(
         RecipientScope::Owned,
         handle,
@@ -172,6 +377,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typ
         out_changeset,
         on_asset_lock_built,
         on_asset_lock_built_context,
+        evidence,
     )
 }
 
@@ -229,6 +435,94 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            resume_owned(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_resume_fund_from_asset_lock_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_signer_with_wait_result(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            resume_owned(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_resume_fund_from_asset_lock_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn resume_owned(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_tracked_lock(
         RecipientScope::Owned,
         handle,
@@ -238,6 +532,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
         signer_address_handle,
         core_signer_handle,
         out_changeset,
+        evidence,
     )
 }
 
@@ -267,6 +562,86 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            resume_owned_typed(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_resume_fund_from_asset_lock_signer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_signer_typed_with_wait_result(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            resume_owned_typed(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_resume_fund_from_asset_lock_signer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn resume_owned_typed(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_tracked_lock(
         RecipientScope::Owned,
         handle,
@@ -276,6 +651,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
         signer_address_handle,
         core_signer_handle,
         out_changeset,
+        evidence,
     )
 }
 
@@ -420,6 +796,110 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "external platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            fund_external(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_fund_from_asset_lock_external_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_signer_with_wait_result(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "external platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fund_external(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_fund_from_asset_lock_external_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn fund_external(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_wallet_balance(
         RecipientScope::External,
         handle,
@@ -433,6 +913,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
         out_changeset,
         on_asset_lock_built,
         on_asset_lock_built_context,
+        evidence,
     )
 }
 
@@ -468,6 +949,102 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "external platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            fund_external_typed(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_fund_from_asset_lock_external_signer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_signer_typed_with_wait_result(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "external platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fund_external_typed(
+                handle,
+                amount_duffs,
+                max_fee_duffs,
+                account_index,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                on_asset_lock_built,
+                on_asset_lock_built_context,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_fund_from_asset_lock_external_signer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn fund_external_typed(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_wallet_balance(
         RecipientScope::External,
         handle,
@@ -481,6 +1058,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
         out_changeset,
         on_asset_lock_built,
         on_asset_lock_built_context,
+        evidence,
     )
 }
 
@@ -587,6 +1165,94 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed external platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            resume_external(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_resume_fund_from_asset_lock_external_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_external_signer_with_wait_result(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed external platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            resume_external(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                _fee_strategy,
+                _fee_strategy_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_resume_fund_from_asset_lock_external_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn resume_external(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const FundingAddressEntryFFI,
+    addresses_count: usize,
+    _fee_strategy: *const FeeStrategyStepFFI,
+    _fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_tracked_lock(
         RecipientScope::External,
         handle,
@@ -596,6 +1262,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
         signer_address_handle,
         core_signer_handle,
         out_changeset,
+        evidence,
     )
 }
 
@@ -625,6 +1292,86 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed external platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            resume_external_typed(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed_with_wait_result(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed external platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            resume_external_typed(
+                handle,
+                out_point,
+                platform_account_index,
+                addresses,
+                addresses_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn resume_external_typed(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     fund_from_tracked_lock(
         RecipientScope::External,
         handle,
@@ -634,6 +1381,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
         signer_address_handle,
         core_signer_handle,
         out_changeset,
+        evidence,
     )
 }
 
@@ -691,11 +1439,77 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed platform-address funding to recorded recipients",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            resume_to_recorded_recipients(
+                handle,
+                out_point,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer_with_wait_result(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "resumed platform-address funding to recorded recipients",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            resume_to_recorded_recipients(
+                handle,
+                out_point,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn resume_to_recorded_recipients(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     let operation = "resumed platform-address funding to recorded recipients";
     // A panic must not reach this `extern "C"` frame. The resume may have
     // broadcast the lock or submitted the funding before it, so the ambiguous
     // broadcast-unconfirmed contract applies.
-    catch_funding_panic(operation, || unsafe {
+    unsafe {
         check_ptr!(out_changeset);
         // Copied before the output is cleared: the buffers may alias.
         let out_point_ffi = (!out_point.is_null()).then(|| *out_point);
@@ -743,10 +1557,10 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_
                 )
                 .await
         });
-        let changeset = unwrap_result_or_return!(result);
+        let changeset = keep(evidence, unwrap_result_or_return!(result));
         *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
         PlatformWalletFFIResult::ok()
-    })
+    }
 }
 
 /// Whether the interrupted external Platform-address funding at `out_point`
@@ -868,10 +1682,86 @@ pub unsafe extern "C" fn platform_address_wallet_refund_unpayable_external_fundi
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "refund of an external platform-address funding",
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            refund_unpayable_external_funding(
+                handle,
+                out_point,
+                confirmed_recipients,
+                confirmed_recipients_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_refund_unpayable_external_funding_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_refund_unpayable_external_funding_signer_with_wait_result(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    confirmed_recipients: *const PlatformAddressDestinationFundingFFI,
+    confirmed_recipients_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "refund of an external platform-address funding",
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            refund_unpayable_external_funding(
+                handle,
+                out_point,
+                confirmed_recipients,
+                confirmed_recipients_count,
+                signer_address_handle,
+                core_signer_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_refund_unpayable_external_funding_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn refund_unpayable_external_funding(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    confirmed_recipients: *const PlatformAddressDestinationFundingFFI,
+    confirmed_recipients_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     let operation = "refund of an external platform-address funding";
     // As for the resume: a panic may follow a broadcast, so it is reported as
     // an unconfirmed one.
-    catch_funding_panic(operation, || unsafe {
+    unsafe {
         check_ptr!(out_changeset);
         // Read before the output is cleared: the buffers may alias.
         let out_point_ffi = (!out_point.is_null()).then(|| *out_point);
@@ -929,10 +1819,10 @@ pub unsafe extern "C" fn platform_address_wallet_refund_unpayable_external_fundi
                 )
                 .await
         });
-        let changeset = unwrap_result_or_return!(result);
+        let changeset = keep(evidence, unwrap_result_or_return!(result));
         *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
         PlatformWalletFFIResult::ok()
-    })
+    }
 }
 
 fn tracked_out_point(out_point: OutPointFFI) -> dashcore::OutPoint {
@@ -1012,12 +1902,13 @@ unsafe fn fund_from_wallet_balance(
     out_changeset: *mut PlatformAddressChangeSetFFI,
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     let operation = match scope {
         RecipientScope::Owned => "platform-address funding",
         RecipientScope::External => "external platform-address funding",
     };
-    catch_funding_panic(operation, || unsafe {
+    unsafe {
         check_ptr!(out_changeset);
         // Sentinel first: address decoding, the wallet lookup, and the async
         // fund below are all fallible. See `PlatformAddressChangeSetFFI::empty`
@@ -1103,10 +1994,10 @@ unsafe fn fund_from_wallet_balance(
             })
         });
         let result = unwrap_option_or_return!(option);
-        let changeset = unwrap_result_or_return!(result);
+        let changeset = keep(evidence, unwrap_result_or_return!(result));
         *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
         PlatformWalletFFIResult::ok()
-    })
+    }
 }
 
 /// Body of the exports that resume a funding from a tracked lock.
@@ -1124,12 +2015,13 @@ unsafe fn fund_from_tracked_lock(
     signer_address_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     let operation = match scope {
         RecipientScope::Owned => "resumed platform-address funding",
         RecipientScope::External => "resumed external platform-address funding",
     };
-    catch_funding_panic(operation, || unsafe {
+    unsafe {
         check_ptr!(out_changeset);
         // Sentinel first: address decoding, the wallet lookup, and the async
         // resume-fund below are all fallible. See
@@ -1209,10 +2101,10 @@ unsafe fn fund_from_tracked_lock(
             })
         });
         let result = unwrap_option_or_return!(option);
-        let changeset = unwrap_result_or_return!(result);
+        let changeset = keep(evidence, unwrap_result_or_return!(result));
         *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
         PlatformWalletFFIResult::ok()
-    })
+    }
 }
 
 #[cfg(test)]
