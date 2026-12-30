@@ -1076,15 +1076,16 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       stand alone and a token mint must name its recipient.
 ///     - `max_transitions_in_documents_batch: 10` admits up to ten V1 items. For two or more,
 ///       `process_batch: Some(0)` executes each item in order and rewinds the trial on
-///       refusal. `max_paid_rewinds_per_block: Some(4)` limits paid rewinds across the block.
+///       a late refusal. The normal block gas limit bounds these batches.
 ///
 /// 35. **Batch signer floor and fee settlement**. Batch `identity_minimum_balance_pre_check`
 ///     2 retains the single-item sponsorship rules. For multiple items the signer must cover
-///     the unsponsored floor, including bundle verification, the flat rewind and the archive
+///     the unsponsored floor, including bundle verification and the archive
 ///     charge for transaction and declared witness bytes. On success a sole sponsor covering
 ///     every item can also pay shared processing and archive charges together. The signer
 ///     pays any bid. Generation 3 of `execute_event` settles the batch once, after
-///     all items succeed or the trial is rewound for a paid refusal.
+///     all items succeed or the trial is rewound for a paid refusal. The signer pays for
+///     metered processing through the refused item, archive and first-item nonce storage.
 ///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
 ///
 /// 36. **State before a block**. Not consensus: it selects what a node proves for a waiting
@@ -1496,7 +1497,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25); the keyword search contract v2, whose documents may leave state (note 51)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_referenced_contracts_per_document holds the references of one document write to 16 different contracts (note 57); max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_transitions_in_documents_batch: 10 admits multi-item V1 batches with max_paid_rewinds_per_block: Some(4) (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54); min_time_range_ttl_drop_operations_per_write is None and max_time_range_ttl_drops_per_block is 1,024: expired time range windows are removed after a block, not inside writes (note 58)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_referenced_contracts_per_document holds the references of one document write to 16 different contracts (note 57); max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_transitions_in_documents_batch: 10 admits multi-item V1 batches (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54); min_time_range_ttl_drop_operations_per_write is None and max_time_range_ttl_drops_per_block is 1,024: expired time range windows are removed after a block, not inside writes (note 58)
 };
 
 #[cfg(test)]
