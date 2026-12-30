@@ -1409,13 +1409,14 @@ async fn instant_lock_changeset(
 }
 
 /// The coins of every tracked asset lock among `txids`, or linked to one of them: a lock whose
-/// change it spends, or that spends its change.
+/// change it spends, or that spends one of its coins.
 ///
 /// The load replays an unsettled lock from its row, in memory only, so no `TransactionDetected`
 /// told the store of its coins. They go with the first write about a transaction of the chain. All
 /// of them, because the next load replays a lock only while the store has every input unspent: with
 /// the parent stored alone, the change its child spends is gone and the child's other inputs are
-/// offered again.
+/// offered again. The parent can be any transaction: the block of a coin that a replayed lock took
+/// stores the coin as spent.
 pub(crate) fn linked_lock_coins(
     info: &PlatformWalletInfo,
     txids: impl IntoIterator<Item = Txid>,
@@ -1455,13 +1456,13 @@ pub(crate) fn linked_lock_coins(
         }
         if locks.contains_key(&txid) {
             coins.merge(asset_lock_coins(info, &txid));
-            next.extend(locks.iter().filter_map(|(child, lock)| {
-                lock.input
-                    .iter()
-                    .any(|input| input.previous_output.txid == txid)
-                    .then_some(*child)
-            }));
         }
+        next.extend(locks.iter().filter_map(|(child, lock)| {
+            lock.input
+                .iter()
+                .any(|input| input.previous_output.txid == txid)
+                .then_some(*child)
+        }));
         next.extend(parents(&txid));
     }
     coins
