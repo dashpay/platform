@@ -884,7 +884,8 @@ final class ErrorHandlingTests: XCTestCase {
         let withoutReceipt: [SDKError] = [
             .invalidParameter("x"), .invalidState("x"), .networkError("x"), .serializationError("x"),
             .protocolError("x"), .cryptoError("x"), .notFound("x"), .timeout("x"), .notImplemented("x"),
-            .internalError("x"), .identityCreateKeysRefused("x"), .unknown("x"),
+            .internalError("x"), .identityCreateKeysRefused("x"), .randomValuesNotWritten("x"),
+            .unknown("x"),
         ]
         for error in withoutReceipt {
             XCTAssertNil(error.refusalReceipt, "\(error)")
