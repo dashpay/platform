@@ -10,6 +10,7 @@ pub(super) use ingest::*;
 #[cfg(test)]
 mod seed_provider;
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -1509,8 +1510,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let recipient_identity = {
-            use dash_sdk::platform::Fetch;
-            Identity::fetch_with_metadata(&self.core.sdk, *recipient_identity_id, recipient_lookup)
+            fetch_large_identity(&self.core.sdk, *recipient_identity_id, recipient_lookup)
                 .await
                 .map(|(identity, _)| identity)
                 .map_err(PlatformWalletError::identity_failure(
@@ -2998,10 +2998,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
 
                     let contact_identity = {
-                        use dash_sdk::platform::Fetch;
-                        let fetched =
-                            bounded(deadline, Identity::fetch(&self.core.sdk, entry.contact_id))
-                                .await;
+                        let fetched = bounded(
+                            deadline,
+                            fetch_large_identity(&self.core.sdk, entry.contact_id, None),
+                        )
+                        .await;
                         let Some(fetched) = fetched else {
                             tracing::info!(
                                 owner = %entry.owner_identity_id, contact = %entry.contact_id,
@@ -3010,8 +3011,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             continue;
                         };
                         match fetched {
-                            Ok(Some(id)) => id,
-                            Ok(None) => {
+                            Ok((Some(id), _)) => id,
+                            Ok((None, _)) => {
                                 tracing::warn!(
                                     owner = %entry.owner_identity_id, contact = %entry.contact_id,
                                     "drain: contact identity not on Platform; leaving queued"
@@ -4124,15 +4125,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_encryption_key_index: u32,
         crypto: &C,
     ) -> WalletResult<()> {
-        use dash_sdk::platform::Fetch;
-
-        let contact_identity = Identity::fetch(&self.core.sdk, *contact_id)
+        let contact_identity = fetch_large_identity(&self.core.sdk, *contact_id, None)
             .await
             .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Failed to fetch contact identity {contact_id} for validation: {e}"
                 ))
             })?
+            .0
             .ok_or(PlatformWalletError::IdentityNotFound(*contact_id))?;
 
         let (our_identity, identity_index) = {

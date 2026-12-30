@@ -73,6 +73,10 @@ public final class PersistentPendingInput {
     /// The transaction this input belongs to. Cascade-deleted from
     /// the parent side via `PersistentTransaction.pendingInputs` so
     /// removing a tx doesn't leave dangling pending rows.
+    ///
+    /// Every claim is written with it, and only a sweep takes it off: from a
+    /// tombstone, and from a claim it leaves to another wallet's own sweep
+    /// (`PlatformWalletPersistenceHandler.isDetached`).
     public var spendingTransaction: PersistentTransaction?
 
     /// Wallet id (`PersistentTxo.walletId` denorm) so cleanup /
@@ -99,9 +103,15 @@ public final class PersistentPendingInput {
     /// when the winner's own row never materializes — and nothing else:
     /// the spender link and the vin index come only from an ordinary row,
     /// never from a tombstone (its `inputIndex` is the loser's). Rows are
-    /// per (outpoint, spending txid, wallet); the drain prefers the
-    /// tombstone tagged with the wallet delivering the coin. Defaulted
-    /// `false` so existing rows migrate as ordinary pending entries.
+    /// per (outpoint, spending txid, wallet), and hold a coin of that wallet
+    /// only. Defaulted `false` so existing rows migrate as ordinary pending
+    /// entries.
+    ///
+    /// An older version let one wallet's sweep write it on another wallet's
+    /// claim, also where that sweep released the input. Such a row cannot be
+    /// told apart, and holding is the safe side. It comes free like any other:
+    /// the wallet's own sweep releases the input, or the wallet hands the held
+    /// coin over once more, as a rescan does.
     public var isSweptTombstone: Bool = false
 
     /// The WINNER'S own mined block height, stamped when a block-context

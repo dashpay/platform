@@ -194,7 +194,6 @@ final class StateTransitionTests: XCTestCase {
   func testTransferCredits() async throws {
     print("=== Starting testTransferCredits ===")
 
-    // Wrap everything in a do-catch to capture any thrown errors
     do {
       // First verify setup
       print("1. Checking test setup...")
@@ -310,11 +309,6 @@ final class StateTransitionTests: XCTestCase {
         print("   Error details: \(String(describing: error))")
         XCTFail("Transfer failed: \(error)")
       }
-    } catch {
-      print("❌ Unexpected error in test: \(error)")
-      print("   Error type: \(type(of: error))")
-      print("   Error details: \(String(describing: error))")
-      throw error
     }
 
     print("=== Test completed ===")
@@ -399,37 +393,13 @@ final class StateTransitionTests: XCTestCase {
   }
 
   func testIdentityUpdate() async throws {
-    print("🔄 Testing Identity Update")
-
-    // For identity update, we would add/disable keys
-    // This requires more complex setup, skipping for now
-    XCTSkip("Identity update requires key management setup")
+    throw XCTSkip("Identity update requires key management setup")
   }
 
   // MARK: - Document State Transitions
 
   func testDocumentCreate() async throws {
-    // Create a simple document on DPNS contract
-    let contractId = "GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec"  // DPNS contract
-
-    print("🔄 Testing Document Create")
-
-    // Create a domain document
-    let properties: [String: Any] = [
-      "label": "testdomain\(Int.random(in: 1000...9999))",
-      "normalizedLabel": "testdomain\(Int.random(in: 1000...9999))",
-      "normalizedParentDomainName": "dash",
-      "preorderSalt": Data(repeating: 0, count: 32).base64EncodedString(),
-      "records": [
-        "dashIdentity": testIdentityId!
-      ],
-      "subdomainRules": [
-        "allowSubdomains": false
-      ],
-    ]
-
-    // This would require proper document creation implementation
-    XCTSkip("Document creation requires full DPP implementation")
+    throw XCTSkip("Document creation requires full DPP implementation")
   }
 
   // MARK: - Test Utilities

@@ -4,11 +4,14 @@
 
 use super::*;
 use crate::context_provider::WasmTrustedContext;
+use crate::error::WasmSdkErrorKind;
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v1::Result as WaitResult, Version,
     WaitForStateTransitionResultResponseV1,
 };
-use dapi_grpc::platform::v0::{Proof, ResponseMetadata, WaitForStateTransitionResultResponse};
+use dapi_grpc::platform::v0::{
+    GetDataContractRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dash_sdk::dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
 use dash_sdk::dpp::data_contract::config::fee_shares::{
@@ -27,7 +30,8 @@ use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::transition::broadcast::StateBeforeBlockVerification;
-use dash_sdk::SdkBuilder;
+use dash_sdk::platform::Query;
+use dash_sdk::{Sdk, SdkBuilder};
 use drive_proof_verifier::types::IdentityContractNonceFetcher;
 use secp256k1::{PublicKey, SecretKey};
 
@@ -83,6 +87,25 @@ fn contract_with_fee_shares() -> DataContract {
     contract.set_config(contract.config().clone().with_fee_shares(Some(fee_shares)));
     assert!(ContractFeePot::Owner.claims_fee_share_holding(&contract));
     contract
+}
+
+/// The binding over `inner` and an empty contract cache, wired as a built SDK is: the cache is
+/// the context provider of the Rust SDK, which registers with it the contract it fetches for
+/// a claim.
+fn binding(inner: Sdk) -> WasmSdk {
+    let context = WasmTrustedContext::for_testing(vec![]);
+    inner
+        .set_context_provider(context.clone())
+        .expect("the context provider is set");
+    WasmSdk::new_for_testing(inner, Some(context))
+}
+
+/// How often `sdk` asked the network for the contract of the claim.
+async fn contract_fetches(sdk: &WasmSdk) -> usize {
+    let request: GetDataContractRequest = CONTRACT
+        .query(&sdk.inner_sdk().query_settings())
+        .expect("contract request");
+    sdk.inner_sdk().clone().mock().request_count(&request).await
 }
 
 fn claim_state() -> ContractFeeShareClaimState {
@@ -167,7 +190,8 @@ async fn should_send_the_claim_of_a_holding_and_return_the_state_of_the_shared_p
         )
         .await
         .unwrap();
-    let sdk = WasmSdk::new_for_testing(inner, Some(WasmTrustedContext::for_testing(vec![])));
+    let sdk = binding(inner);
+    assert!(sdk.get_cached_contract(&CONTRACT).is_none());
 
     let claimed = sdk
         .send_contract_fee_claim(&identity, CONTRACT, ContractFeePot::Owner, signer, None)
@@ -181,15 +205,18 @@ async fn should_send_the_claim_of_a_holding_and_return_the_state_of_the_shared_p
             payout: SharedOwnerPotPayout::NotEstablished,
         })
     );
-    // The contract the claim was read with is the one this SDK holds from now on.
+    // The contract was fetched once, by the Rust SDK, and the one the claim was read with is
+    // the one this SDK holds from now on.
+    assert_eq!(contract_fetches(&sdk).await, 1);
     let cached = sdk
         .get_cached_contract(&CONTRACT)
         .expect("expected the contract to be cached");
     assert!(ContractFeePot::Owner.claims_fee_share_holding(&cached));
 }
 
-/// A contract that cannot be fetched ends the claim before anything is signed: nothing was
-/// sent, and the error does not say it may have been.
+/// A contract that does not exist ends the claim before anything is signed: the network of
+/// this test answers no nonce and takes no broadcast, so a claim that went further would fail
+/// in another way. Nothing was sent, and the error does not say it may have been.
 #[tokio::test]
 async fn should_send_no_claim_for_a_contract_that_does_not_exist() {
     let (identity, signer) = holder();
@@ -202,12 +229,21 @@ async fn should_send_no_claim_for_a_contract_that_does_not_exist() {
         .expect_fetch(CONTRACT, None as Option<DataContract>)
         .await
         .unwrap();
-    let sdk = WasmSdk::new_for_testing(inner, Some(WasmTrustedContext::for_testing(vec![])));
+    let sdk = binding(inner);
 
     let error = sdk
         .send_contract_fee_claim(&identity, CONTRACT, ContractFeePot::Owner, signer, None)
         .await
         .expect_err("expected a contract that does not exist to end the claim");
 
+    // Not found, as when the binding fetched the contract itself before the claim.
+    assert_eq!(
+        error.kind(),
+        WasmSdkErrorKind::NotFound,
+        "{}",
+        error.message()
+    );
     assert!(!error.is_result_unconfirmed(), "{}", error.message());
+    assert_eq!(contract_fetches(&sdk).await, 1);
+    assert!(sdk.get_cached_contract(&CONTRACT).is_none());
 }

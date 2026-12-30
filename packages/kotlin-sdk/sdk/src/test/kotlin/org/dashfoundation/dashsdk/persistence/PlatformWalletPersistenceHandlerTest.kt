@@ -6669,14 +6669,10 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
-    fun anotherWalletsTombstoneStillHoldsACoinAtDrainWhenTheOwnerHasNone() = runTest {
-        // The per-wallet half of the drain preference: the delivering
-        // wallet's own tombstone is preferred, but when it has none, another
-        // wallet's still holds if its winner settles for the owner. An
-        // InstantSend-locked one does: a lock is true for every wallet. One
-        // mined in a block the owner has not recorded does not. Wallet A
-        // recorded a loser spending B's still-unfunded coin; only A's sweep
-        // callback ever ran.
+    fun anotherWalletsTombstoneHoldsNoCoinAtDrain() = runTest {
+        // A sweep holds the coins of its own wallet, however final its winner
+        // is. Wallet A recorded a loser spending B's still-unfunded coin, and
+        // only A's sweep callback ever ran. B finds the spend by its own scan.
         val walletB = ByteArray(32) { 9 }
         seedWalletWithAddress(walletId, "yWalletA", xpubFill = 30)
         seedWalletWithAddress(walletB, "yWalletB", xpubFill = 31)
@@ -6705,9 +6701,10 @@ class PlatformWalletPersistenceHandlerTest {
         handler.onChangesetEnd(walletB, success = true)
 
         val coin = db.txoDao().getByOutpoint(coinOfB)!!
-        assertTrue("A's tombstone holds B's coin at drain", coin.isSpent)
-        assertTrue(winner.contentEquals(coin.supersededByTxid))
-        assertTrue("and the drained rows are gone", db.documentDao().getPendingInputsByOutpoint(coinOfB).isEmpty())
+        assertFalse("A's tombstone says nothing about B's coin", coin.isSpent)
+        assertNull(coin.supersededByTxid)
+        val left = db.documentDao().getPendingInputsByOutpoint(coinOfB).single()
+        assertTrue("and stays A's", left.isSweptTombstone && walletId.contentEquals(left.walletId))
     }
 
     // ── Outpoint-keyed holds, settled claims, round-scoped passes ─────

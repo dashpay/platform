@@ -34,6 +34,7 @@ use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, Paym
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::pricing::{PoolSpend, SpendAmount};
@@ -3468,12 +3469,10 @@ async fn fetch_identity_with_retries(
     sdk: impl Fn() -> Arc<dash_sdk::Sdk>,
     identity_id: Identifier,
 ) -> Option<Identity> {
-    use dash_sdk::platform::Fetch;
-
     for attempt in 0..IDENTITY_CREATE_FETCH_RETRIES {
-        match Identity::fetch(&sdk(), identity_id).await {
-            Ok(Some(identity)) => return Some(identity),
-            Ok(None) => {
+        match fetch_large_identity(&sdk(), identity_id, None).await {
+            Ok((Some(identity), _)) => return Some(identity),
+            Ok((None, _)) => {
                 trace!(
                     %identity_id,
                     attempt,
@@ -3529,7 +3528,7 @@ async fn probe_identity_create(
     let outcome = sdk
         .state_transition_outcome(st, OutcomeEvidence::default())
         .await;
-    let identity = Identity::fetch_with_metadata(sdk, identity_id, None)
+    let identity = fetch_large_identity(sdk, identity_id, None)
         .await
         .map(|(identity, metadata)| (identity, metadata.height));
     if let Err(e) = &outcome {

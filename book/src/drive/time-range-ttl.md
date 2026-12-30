@@ -219,6 +219,18 @@ delete at all: its entries stay until this cleanup drops their bucket, and
 the delete carries no `$createdAt` when only such windows involve it (see
 [Index-Only Document Types](index-only-document-types.md#entries-that-outlive-a-delete-outlivesdelete)).
 
+**Indexes that share windows** — several indexes over one grid share the
+trees of the properties they have in common below it. When a document
+changes, each TTL'd index sees the operations the others queued for the same
+change, as indexes without a TTL do, from protocol version 16 on
+(`update_document_for_contract_operations` 3). So a tree they share is
+created, kept or removed once. At protocol versions 14 and 15 only an index
+the document leaves (`skipIfAbsent`) sees them. A tree the others share can
+then stay behind empty until its window is drained, and a replace that
+changes a shared property and also brings the document into an index that
+skipped it can fail with an internal error, because one index removes a tree
+another writes into.
+
 **Per-index semantics** — TTL removes entries from *this index only*.
 An indexOnly like whose windowed entries expire keeps counting in the
 all-time ranked `byPost` and in `byLiker`; permanence lives where the
@@ -325,7 +337,8 @@ Removal after each block, the queue of windows and the prepaid removal are
 protocol version 16: the `time_range_ttl` document methods of
 `DRIVE_VERSION_V11`, `drain_expired_time_range_windows` in
 `DRIVE_ABCI_METHOD_VERSIONS_V12`, `max_time_range_ttl_drops_per_block` in
-`SYSTEM_LIMITS_V6` and the `time_range_ttl` group of the fee schedule. The
+`SYSTEM_LIMITS_V6` and the `time_range_ttl` group of the fee schedule. So is
+`update_document_for_contract_operations` 3. The
 queue is created with the initial state from that version and on its first
 block for a chain that upgrades.
 

@@ -5,6 +5,14 @@ pub use prost::Message;
 /// receive limit from it, so the two cannot drift apart.
 pub const MAX_DAPI_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
+/// Start of the message of the `INVALID_ARGUMENT` a node answers with when a request that is
+/// answered with every key of an identity names one that holds more keys than one answer does.
+///
+/// A client recognizes the refusal by it and reads the identity page by page. Nodes and clients
+/// are released apart, so it is part of the interface: the text after it may change, this may
+/// not.
+pub const WHOLE_IDENTITY_TOO_LARGE: &str = "whole identity too large for one answer: ";
+
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 mod request_codec;
 

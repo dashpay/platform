@@ -60,6 +60,47 @@ describe('ShareTransitions', () => {
       expect(() => new wasm.ShareBaseTransition({ identityContractNonce: 1n } as never)).to.throw();
       expect(() => new wasm.ShareBaseTransition({ dataContractId } as never)).to.throw();
     });
+
+    it('should refuse a nonce that is no whole number of 64 bits, and keep the one it has', () => {
+      const transition = base();
+
+      for (const nonce of [1.5, -1, -1n, 2n ** 64n, 2n ** 64n + 5n, Number.NaN, 'many', {}, null]) {
+        expect(() => { transition.identityContractNonce = nonce as never; }, String(nonce)).to.throw();
+        // Not narrowed to a nonce the caller did not write.
+        expect(transition.identityContractNonce).to.equal(14n);
+      }
+
+      // The largest nonce there is fits.
+      transition.identityContractNonce = 2n ** 64n - 1n;
+      expect(transition.identityContractNonce).to.equal(2n ** 64n - 1n);
+    });
+
+    it('should convert to an object and to JSON in its wire shape, and read both back', () => {
+      const transition = base();
+      const object = transition.toObject();
+
+      expect(Object.keys(object).sort()).to.deep.equal([
+        '$baseFormatVersion', '$dataContractId', '$identity-contract-nonce',
+      ]);
+      expect(object.$baseFormatVersion).to.equal('0');
+      expect(object['$identity-contract-nonce']).to.equal(14n);
+      expect(object.$dataContractId).to.be.instanceOf(Uint8Array);
+      expect(object.$dataContractId).to.deep.equal(contractBytes());
+      expect(transition.toJSON()).to.deep.equal({
+        $baseFormatVersion: '0',
+        '$identity-contract-nonce': 14,
+        $dataContractId: dataContractId,
+      });
+
+      for (const restored of [
+        wasm.ShareBaseTransition.fromObject(object),
+        wasm.ShareBaseTransition.fromJSON(transition.toJSON()),
+        wasm.ShareBaseTransition.fromJSON(JSON.parse(JSON.stringify(transition))),
+      ]) {
+        expect(restored.identityContractNonce).to.equal(14n);
+        expect(restored.dataContractId.toBase58()).to.equal(dataContractId);
+      }
+    });
   });
 
   describe('ShareTransferTransition', () => {
@@ -83,6 +124,38 @@ describe('ShareTransitions', () => {
       expect(transition.base.identityContractNonce).to.equal(20n);
       expect(transition.recipientId.toBase58()).to.equal(id);
       expect(transition.shares).to.equal(3);
+    });
+
+    it('should refuse shares that are no whole number of 32 bits, and keep the number it has', () => {
+      const transition = transfer();
+
+      for (const shares of [1.5, -1, 2 ** 32, 2 ** 32 + 1, Number.NaN, Infinity, 5n, 'many', {}, null]) {
+        expect(() => { transition.shares = shares as never; }, String(shares)).to.throw();
+        // Not narrowed to a number the caller did not write: `2 ** 32 + 1` is not 1 share.
+        expect(transition.shares).to.equal(250000);
+      }
+
+      transition.shares = 2 ** 32 - 1;
+      expect(transition.shares).to.equal(2 ** 32 - 1);
+    });
+
+    it('should leave a base it was given usable, for the next transition and for its owner', () => {
+      const shared = base(30n);
+      const first = transfer();
+      const second = purchase();
+      const third = withdrawal();
+
+      first.base = shared;
+      second.base = shared;
+      third.base = shared;
+
+      // The base was copied, not taken: it still answers, and a change to it reaches no
+      // transition that was given it before.
+      expect(shared.identityContractNonce).to.equal(30n);
+      shared.identityContractNonce = 31n;
+      for (const transition of [first, second, third]) {
+        expect(transition.base.identityContractNonce).to.equal(30n);
+      }
     });
 
     it('should not judge the number of shares: dpp does, when the batch is validated', () => {
@@ -154,6 +227,16 @@ describe('ShareTransitions', () => {
         .to.throw(/offer.*required/);
     });
 
+    it('should report an offer that cannot be read as that, not as one left out', () => {
+      const options = {
+        base: base(),
+        get offer(): never { throw new Error('the lookup of the offer failed'); },
+      };
+
+      expect(() => new wasm.ShareSetPriceTransition(options))
+        .to.throw(/failed to read 'offer'.*the lookup of the offer failed/);
+    });
+
     it('should refuse an offer that is not a number of shares and a price', () => {
       for (const offer of [{ shares: 1 }, { pricePerShare: 1n }, 5, 'offer', { shares: 1.5, pricePerShare: 1n }]) {
         expect(() => new wasm.ShareSetPriceTransition({ base: base(), offer } as never)).to.throw();
@@ -171,6 +254,41 @@ describe('ShareTransitions', () => {
 
       transition.base = base(21n);
       expect(transition.base.identityContractNonce).to.equal(21n);
+    });
+
+    it('should not withdraw an offer when it is set to undefined, or to an offer it cannot read', () => {
+      const transition = setPrice();
+      const lookup: { offer?: { shares: number; pricePerShare: bigint } } = {};
+      const unreadable = [
+        lookup.offer,
+        undefined,
+        { shares: 1.5, pricePerShare: 1n },
+        { shares: 2 ** 32 + 1, pricePerShare: 1n },
+        { shares: 1, pricePerShare: 2n ** 64n },
+        { shares: 1, pricePerShare: -1n },
+        { shares: 1 },
+      ];
+
+      for (const offer of unreadable) {
+        expect(() => { transition.offer = offer as never; }, JSON.stringify(offer ?? null, (_, v) => String(v)))
+          .to.throw();
+        // The offer it had stands: nothing was withdrawn and nothing was narrowed.
+        expect(transition.offer).to.deep.equal({ shares: 250000, pricePerShare: LARGE_PRICE });
+      }
+      expect(() => { transition.offer = undefined as never; }).to.throw(/offer.*required/);
+    });
+
+    it('should read an object or JSON without the offer key as the protocol reads it', () => {
+      // The wrapper converts through the protocol's own reader and adds no rule to it: there a
+      // key that is left out and a null are the same, the withdrawal of the offer. The typed
+      // forms require the key, so that TypeScript refuses what the constructor refuses.
+      const objectWithoutOffer: Record<string, unknown> = { ...setPrice().toObject() };
+      const jsonWithoutOffer: Record<string, unknown> = { ...setPrice().toJSON() };
+      delete objectWithoutOffer.offer;
+      delete jsonWithoutOffer.offer;
+
+      expect(wasm.ShareSetPriceTransition.fromObject(objectWithoutOffer as never).offer).to.equal(undefined);
+      expect(wasm.ShareSetPriceTransition.fromJSON(jsonWithoutOffer as never).offer).to.equal(undefined);
     });
 
     it('should convert an offer to an object with the price as a bigint', () => {
@@ -252,6 +370,23 @@ describe('ShareTransitions', () => {
       expect(transition.sellerId.toBase58()).to.equal(ownerId);
       expect(transition.shares).to.equal(4);
       expect(transition.totalAgreedPrice).to.equal(60000000n);
+    });
+
+    it('should refuse shares and a total that are no whole numbers, and keep what it has', () => {
+      const transition = purchase();
+
+      for (const shares of [1.5, -1, 2 ** 32 + 1, Number.NaN, 5n, null]) {
+        expect(() => { transition.shares = shares as never; }, String(shares)).to.throw();
+        expect(transition.shares).to.equal(50000);
+      }
+      for (const total of [1.5, -1, -1n, 2n ** 64n, 2n ** 64n + 60000000n, Number.NaN, 'a lot', null]) {
+        expect(() => { transition.totalAgreedPrice = total as never; }, String(total)).to.throw();
+        // Not narrowed: 2 ** 64 + 60,000,000 is not an agreement to pay 60,000,000.
+        expect(transition.totalAgreedPrice).to.equal(LARGE_PRICE);
+      }
+
+      transition.totalAgreedPrice = 2n ** 64n - 1n;
+      expect(transition.totalAgreedPrice).to.equal(2n ** 64n - 1n);
     });
 
     it('should refuse options without the total the buyer agrees to', () => {
@@ -339,6 +474,15 @@ describe('ShareTransitions', () => {
       const inner = transition.transition;
       expect(inner.base.identityContractNonce).to.equal(0n);
       expect(inner.base.dataContractId.toBase58()).to.equal(ownerId);
+    });
+
+    it('should refuse a nonce that is no whole number of 64 bits, and keep the one it has', () => {
+      const transition = new wasm.ShareTransition(purchase());
+
+      for (const nonce of [1.5, -1n, 2n ** 64n, 'many', null]) {
+        expect(() => { transition.identityContractNonce = nonce as never; }, String(nonce)).to.throw();
+        expect(transition.identityContractNonce).to.equal(16n);
+      }
     });
 
     it('should convert to the action\'s own shape tagged with $action', () => {

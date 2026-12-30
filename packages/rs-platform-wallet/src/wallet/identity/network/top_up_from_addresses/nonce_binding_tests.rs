@@ -144,11 +144,12 @@ async fn should_not_report_a_nonce_refusal_of_the_first_broadcast_as_safe_to_ret
         };
 
         let mut waited = false;
-        let failed_wait = settle_top_up(&submitted, BALANCE_BEFORE, broadcast().await, || {
-            waited = true;
-            std::future::ready(Err(nonce_refusal(expected)))
-        })
-        .await;
+        let failed_wait: WalletResult<(AddressInfos, Credits, ResponseMetadata)> =
+            settle_top_up(&submitted, BALANCE_BEFORE, broadcast().await, || {
+                waited = true;
+                std::future::ready(Err(nonce_refusal(expected)))
+            })
+            .await;
         assert_eq!(waited, !is_the_reason, "{expected}: the result wait");
         let error = failed_wait.unwrap_err();
         assert_eq!(
@@ -231,7 +232,7 @@ async fn should_report_a_top_up_refused_before_sending_without_waiting() {
             DapiClientError::NoAvailableAddresses,
         ))
         .into(),
-        || -> std::future::Ready<Result<_, dash_sdk::Error>> {
+        || -> std::future::Ready<Result<(_, _, ResponseMetadata), dash_sdk::Error>> {
             panic!("a top-up that was never sent must not wait")
         },
     )
