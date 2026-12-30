@@ -6,7 +6,7 @@ use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::type_constants::DEFAULT_HASH_SIZE_U8;
 use dpp::version::drive_versions::DriveVersion;
 use grovedb::batch::KeyInfoPath;
-use grovedb::EstimatedLayerCount::ApproximateElements;
+use grovedb::EstimatedLayerCount::PotentiallyAtMaxElements;
 use grovedb::EstimatedLayerInformation;
 use grovedb::EstimatedLayerSizes::AllItems;
 use grovedb::TreeType;
@@ -15,7 +15,6 @@ impl Drive {
     #[inline(always)]
     pub(super) fn add_estimation_costs_for_contract_fee_share_offers_v0(
         contract_id: [u8; 32],
-        offers: u32,
         estimated_costs_only_with_layer_info: &mut EstimatedLayers,
         drive_version: &DriveVersion,
     ) -> Result<(), Error> {
@@ -23,7 +22,7 @@ impl Drive {
         // batch of a purchase writes holdings too, and describes the same layers for them.
         Self::add_estimation_costs_for_contract_fee_shares(
             contract_id,
-            offers,
+            PotentiallyAtMaxElements,
             estimated_costs_only_with_layer_info,
             drive_version,
         )?;
@@ -34,7 +33,7 @@ impl Drive {
             KeyInfoPath::from_known_path(contract_fee_share_offers_path(&contract_id)),
             EstimatedLayerInformation {
                 tree_type: TreeType::NormalTree,
-                estimated_layer_count: ApproximateElements(offers),
+                estimated_layer_count: PotentiallyAtMaxElements,
                 estimated_layer_sizes: AllItems(
                     DEFAULT_HASH_SIZE_U8,
                     CONTRACT_FEE_SHARE_OFFER_SIZE as u32,

@@ -9,7 +9,6 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::BatchTransition;
@@ -80,7 +79,8 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
             let billed_by_v1 = self.transitions_iter().any(|member| match member {
                 BatchedTransitionRef::Document(document) => document.data_contract_id() == issuer,
                 BatchedTransitionRef::Token(token) => token.data_contract_id() == issuer,
-                BatchedTransitionRef::Share(share) => share.data_contract_id() == issuer,
+                // v1 refuses it for a group-bound key without asking for memberships
+                BatchedTransitionRef::Share(_) => false,
             });
             if !billed_by_v1 {
                 execution_context.add_operation(ValidationOperation::PrecalculatedOperation(

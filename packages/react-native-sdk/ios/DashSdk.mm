@@ -297,6 +297,15 @@ RCT_EXPORT_MODULE(DashSdk)
   [_impl shieldedIdentityBalance:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
 }
 
+- (void)receivedShieldedPayments:(NSString *)managerId
+                        walletId:(NSString *)walletId
+                      identityId:(NSString *)identityId
+                         resolve:(RCTPromiseResolveBlock)resolve
+                          reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl receivedShieldedPayments:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
 - (void)parseShieldedTipAmount:(NSString *)managerId
                           text:(NSString *)text
                        resolve:(RCTPromiseResolveBlock)resolve

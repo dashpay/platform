@@ -362,6 +362,8 @@ describe('Verified state transition waits', () => {
   for (const method of [
     'broadcastAndWait', 'waitForResponse', 'broadcastAndWaitForAffectedState', 'waitForAffectedState',
   ] as const) {
+    const isCombined = method.startsWith('broadcast');
+
     it(`should use Wait V0 on protocol 15 through ${method}`, async () => {
       await withFixture(async (client, transition, counts) => {
         const error = await client[method](transition).catch((e: unknown) => e);
@@ -369,13 +371,19 @@ describe('Verified state transition waits', () => {
           throw new Error('Expected a V0 refusal');
         }
         try {
-          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
-          expect(error.code).to.equal(10431);
-          if (method.startsWith('broadcast')) {
+          if (isCombined) {
+            expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
+            expect(error.code).to.equal(10431);
             expect(error.message).to.include('Failed to wait for state transition result: broadcast accepted');
-            expect(error.isRetriable).to.equal(false);
+          } else {
+            expect(error.kind).to.equal(sdk.WasmSdkErrorKind.Generic);
+            expect(error.code).to.equal(-1);
+            expect(error.message).to.include('unconfirmed');
           }
-          expect(counts).to.deep.equal({ broadcasts: Number(method.startsWith('broadcast')), waits: 1 });
+          expect(error.isResultUnconfirmed).to.equal(true);
+          expect(error.refusalReceipt).to.equal(undefined);
+          expect(error.isRetriable).to.equal(false);
+          expect(counts).to.deep.equal({ broadcasts: Number(isCombined), waits: 1 });
         } finally {
           error.free();
         }

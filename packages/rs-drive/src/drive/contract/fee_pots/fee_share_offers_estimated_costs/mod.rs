@@ -9,14 +9,18 @@ use dpp::version::drive_versions::DriveVersion;
 impl Drive {
     /// Adds the layer information of a write to a contract's offers of fee shares for sale:
     /// everything a write to its holdings describes
-    /// (`add_estimation_costs_for_contract_fee_shares`, with as many holdings as offers), and
-    /// the offers under the fee shares tree.
+    /// (`add_estimation_costs_for_contract_fee_shares`), and the offers under the fee shares
+    /// tree.
+    ///
+    /// Both layers are estimated as trees that may be full. A contract that has its fee shares
+    /// may hold more holdings than it has shares, since a holder that gave all of its shares
+    /// away keeps its holding until it claims what they earned; and although an offer is of at
+    /// least one share its seller holds, so that a contract has no more offers than shares, the
+    /// offers are estimated the same way rather than at that bound.
     ///
     /// # Parameters
     ///
     /// * `contract_id`: The contract the fee shares belong to.
-    /// * `offers`: How many offers the contract is estimated to have. An offer is of at least
-    ///   one share its seller holds, so a contract has no more offers than shares.
     /// * `estimated_costs_only_with_layer_info`: The estimation map the layers are added to.
     /// * `drive_version`: The drive version.
     ///
@@ -27,7 +31,6 @@ impl Drive {
     ///   the drive version does not select fee shares.
     pub(crate) fn add_estimation_costs_for_contract_fee_share_offers(
         contract_id: [u8; 32],
-        offers: u32,
         estimated_costs_only_with_layer_info: &mut EstimatedLayers,
         drive_version: &DriveVersion,
     ) -> Result<(), Error> {
@@ -39,7 +42,6 @@ impl Drive {
         {
             Some(0) => Self::add_estimation_costs_for_contract_fee_share_offers_v0(
                 contract_id,
-                offers,
                 estimated_costs_only_with_layer_info,
                 drive_version,
             ),

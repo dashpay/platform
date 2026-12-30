@@ -147,9 +147,9 @@ impl BatchTransitionWasm {
             transitions.push(transition)
         }
 
-        self.0.set_transitions(transitions);
-
-        Ok(())
+        self.0
+            .set_transitions(transitions)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     #[wasm_bindgen(js_name=setIdentityContractNonce)]

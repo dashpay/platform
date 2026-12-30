@@ -16,6 +16,7 @@ use dpp::data_contract::config::fee_shares::accounting::fee_shares_paid_out_afte
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::batch::QualifiedGroveDbOp;
+use grovedb::EstimatedLayerCount::PotentiallyAtMaxElements;
 use grovedb::{Element, TransactionArg};
 
 impl Drive {
@@ -32,7 +33,7 @@ impl Drive {
         if let Some(estimated_costs_only_with_layer_info) = estimated_costs_only_with_layer_info {
             Drive::add_estimation_costs_for_contract_fee_shares(
                 contract_id.to_buffer(),
-                platform_version.system_limits.max_contract_fee_shares,
+                PotentiallyAtMaxElements,
                 estimated_costs_only_with_layer_info,
                 &platform_version.drive,
             )?;

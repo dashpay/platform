@@ -459,14 +459,23 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
         Ok(state_transition)
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>) {
+    fn set_transitions(
+        &mut self,
+        transitions: Vec<BatchedTransition>,
+    ) -> Result<(), ProtocolError> {
         self.transitions = transitions
             .into_iter()
-            .filter_map(|batched_transition| match batched_transition {
-                BatchedTransition::Document(document) => Some(document),
-                BatchedTransition::Token(_) | BatchedTransition::Share(_) => None,
+            .map(|batched_transition| match batched_transition {
+                BatchedTransition::Document(document) => Ok(document),
+                BatchedTransition::Token(_) | BatchedTransition::Share(_) => {
+                    Err(ProtocolError::NotSupported(
+                        "a batch transition of version 0 holds document transitions only"
+                            .to_string(),
+                    ))
+                }
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(())
     }
 
     fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {

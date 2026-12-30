@@ -4,6 +4,7 @@
 //! Drive batch, and the keys its proof is of.
 
 use crate::drive::contract::fee_pots::types::ContractFeeShareHolding;
+use crate::drive::contract::paths::contract_fee_share_holdings_path;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -16,6 +17,7 @@ use crate::state_transition_action::batch::BatchTransitionAction;
 use crate::util::batch::drive_op_batch::{ContractFeePotOperationType, IdentityOperationType};
 use crate::util::batch::DriveOperation;
 use crate::util::common::batch_proof::batch_item_query;
+use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
@@ -38,6 +40,8 @@ use dpp::state_transition::batch_transition::share_transfer_transition::{
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
+use grovedb::batch::KeyInfoPath;
+use grovedb::EstimatedLayerCount;
 use grovedb::PathQuery;
 
 const OWNER: u8 = 0x40;
@@ -326,6 +330,77 @@ fn should_estimate_a_transfer_whose_state_was_not_read_and_refuse_to_apply_it() 
         holding_of(&drive, &contract, NEWCOMER, platform_version),
         None
     );
+}
+
+/// The number of holdings is not bounded by the number of shares: a holder that gave all of its
+/// shares away keeps its holding until it claims. So no write to a contract that has its fee
+/// shares already is estimated for a known number of holdings.
+#[test]
+fn should_estimate_no_known_number_of_holdings() {
+    let platform_version = fee_shares_version();
+    let (drive, contract) = drive_with_contract(platform_version);
+    let layers_of = |write: &dyn Fn(&mut Option<EstimatedLayers>) -> Result<(), Error>| {
+        let mut layers = Some(EstimatedLayers::new());
+        write(&mut layers).expect("expected to estimate the write");
+        layers.expect("expected the layers")
+    };
+    for (case, layers) in [
+        (
+            "set",
+            layers_of(&|layers| {
+                drive
+                    .set_contract_fee_share_holding_operations(
+                        contract.id(),
+                        id(SENDER),
+                        &holding(1, 0, 0),
+                        layers,
+                        platform_version,
+                    )
+                    .map(|_| ())
+            }),
+        ),
+        (
+            "remove",
+            layers_of(&|layers| {
+                drive
+                    .remove_contract_fee_share_holding_operations(
+                        contract.id(),
+                        id(SENDER),
+                        layers,
+                        None,
+                        platform_version,
+                    )
+                    .map(|_| ())
+            }),
+        ),
+        (
+            "add to paid out",
+            layers_of(&|layers| {
+                drive
+                    .add_to_contract_fee_shares_paid_out_operations(
+                        contract.id(),
+                        1,
+                        layers,
+                        None,
+                        platform_version,
+                    )
+                    .map(|_| ())
+            }),
+        ),
+    ] {
+        let path = KeyInfoPath::from_known_path(contract_fee_share_holdings_path(
+            contract.id_ref().as_slice(),
+        ));
+        let layer = layers.get(&path).expect("expected the holdings layer");
+        assert!(
+            matches!(
+                layer.estimated_layer_count,
+                EstimatedLayerCount::PotentiallyAtMaxElements
+            ),
+            "{case}: {:?}",
+            layer.estimated_layer_count
+        );
+    }
 }
 
 /// What the mempool estimates for a transfer is no less than what any transfer costs when

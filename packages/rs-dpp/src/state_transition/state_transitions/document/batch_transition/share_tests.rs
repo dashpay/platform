@@ -1,6 +1,8 @@
 //! The fee share item of a batch (`BatchedTransition::Share`): its bytes, that it moves no
 //! other encoding, where it is active, and the rules a batch carrying one is held to.
 
+use crate::address_funds::AddressWitness;
+use crate::bls::native_bls::NativeBlsModule;
 use crate::consensus::basic::BasicError;
 use crate::consensus::codes::ErrorWithCode;
 use crate::consensus::ConsensusError;
@@ -8,7 +10,9 @@ use crate::data_contract::config::fee_shares::CONTRACT_FEE_SHARES_FEATURE_NAME;
 use crate::identity::identity_public_key::contract_bounds::{
     BatchedTransitionBoundsCheck, ContractBounds,
 };
-use crate::identity::{Purpose, SecurityLevel};
+use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use crate::identity::signer::Signer;
+use crate::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_delete_transition::json_convertible_tests as delete_fixtures;
@@ -26,16 +30,20 @@ use crate::state_transition::batch_transition::share_base_transition::ShareBaseT
 use crate::state_transition::batch_transition::share_transfer_transition::{
     ShareTransferTransition, ShareTransferTransitionV0,
 };
+use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use crate::state_transition::errors::StateTransitionError;
 use crate::state_transition::split_form::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, StateTransitionForm,
 };
 use crate::state_transition::{
-    StateTransition, StateTransitionIdentitySigned, StateTransitionLike,
+    GetDataContractSecurityLevelRequirementFn, StateTransition, StateTransitionIdentitySigned,
+    StateTransitionLike, StateTransitionSigningOptions,
 };
 use crate::ProtocolError;
 use assert_matches::assert_matches;
+use async_trait::async_trait;
+use dashcore::Network;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::{BinaryData, Identifier};
 use platform_version::version::feature_initial_protocol_versions::CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION;
@@ -294,6 +302,132 @@ fn should_take_the_keys_of_a_token_transfer() {
         panic!("expected a version 1 batch");
     };
     assert_eq!(two.purpose_requirement(), vec![Purpose::AUTHENTICATION]);
+}
+
+#[derive(Debug)]
+struct TestSigner([u8; 32]);
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for TestSigner {
+    async fn sign(&self, _: &IdentityPublicKey, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Ok(dashcore::signer::sign(data, &self.0)?.to_vec().into())
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("a batch takes one identity signature")
+    }
+
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+/// Every way of signing takes the keys the network takes for a lone transfer, a CRITICAL
+/// AUTHENTICATION or TRANSFER key, and refuses the keys the network refuses: a weaker key, and
+/// a TRANSFER key for a batch of more than the one transfer.
+#[tokio::test]
+async fn should_sign_a_lone_transfer_with_the_keys_the_network_takes() {
+    const PRIVATE_KEY: [u8; 32] = [3; 32];
+    let key = |purpose, security_level| -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: 9,
+            purpose,
+            security_level,
+            key_type: KeyType::ECDSA_SECP256K1,
+            data: KeyType::ECDSA_SECP256K1
+                .public_key_data_from_private_key_slice(&PRIVATE_KEY, Network::Testnet)
+                .expect("expected a public key")
+                .into(),
+            ..Default::default()
+        }
+        .into()
+    };
+    let signer = TestSigner(PRIVATE_KEY);
+    let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
+    let options = StateTransitionSigningOptions::default();
+    let two: StateTransition = batch_of(vec![
+        BatchedTransition::Share(transfer(1, RECIPIENT, 1)),
+        BatchedTransition::Share(transfer(2, RECIPIENT, 1)),
+    ])
+    .into();
+
+    for (unsigned, purpose, security_level, taken) in [
+        (
+            share_batch(1),
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            true,
+        ),
+        (
+            share_batch(1),
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+            true,
+        ),
+        (
+            share_batch(1),
+            Purpose::AUTHENTICATION,
+            SecurityLevel::HIGH,
+            false,
+        ),
+        (two, Purpose::TRANSFER, SecurityLevel::CRITICAL, false),
+    ] {
+        let key = key(purpose, security_level);
+        let case = format!("{} {purpose:?} {security_level:?}", unsigned.name());
+
+        let mut external = unsigned.clone();
+        let result = external.sign_external(&key, &signer, requirement).await;
+        assert_eq!(result.is_ok(), taken, "external, {case}: {result:?}");
+
+        let mut external_split = unsigned.clone();
+        let result = external_split
+            .sign_external_split(&key, &signer, requirement, options, &TEST_PLATFORM_V10)
+            .await;
+        assert_eq!(result.is_ok(), taken, "external split, {case}: {result:?}");
+
+        let mut split = unsigned.clone();
+        let result = split.sign_by_private_key_split(
+            &key,
+            &PRIVATE_KEY,
+            requirement,
+            options,
+            &TEST_PLATFORM_V10,
+        );
+        assert_eq!(result.is_ok(), taken, "split, {case}: {result:?}");
+
+        if purpose == Purpose::TRANSFER {
+            let mut with_key = unsigned.clone();
+            let result = with_key.sign(&key, &PRIVATE_KEY, &NativeBlsModule);
+            assert_eq!(result.is_ok(), taken, "with the key, {case}: {result:?}");
+        }
+    }
+}
+
+/// A batch is active only where every item of it is, so a share item keeps its own range
+/// whatever stands beside it, in either order.
+#[test]
+fn should_keep_the_range_of_a_share_item_beside_any_other_item() {
+    let share = BatchedTransition::Share(transfer(2, RECIPIENT, 1));
+    let alone = share_batch(1).active_version_range();
+    for other in [
+        BatchedTransition::Token(TokenTransition::ClaimToPool(
+            TokenClaimToPoolTransition::V1(Default::default()),
+        )),
+        BatchedTransition::Token(TokenTransition::Burn(burn_fixtures::fixture())),
+        BatchedTransition::Document(DocumentTransition::Delete(delete_fixtures::fixture())),
+    ] {
+        for items in [
+            vec![share.clone(), other.clone()],
+            vec![other.clone(), share.clone()],
+        ] {
+            let transition: StateTransition = batch_of(items).into();
+            assert_eq!(transition.active_version_range(), alone, "{other:?}");
+        }
+    }
 }
 
 /// A key bound to the whole contract covers a fee share item of it; a key bound to another

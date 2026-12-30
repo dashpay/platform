@@ -148,17 +148,20 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
         // requirement is the highest level across all documents affected by the ST./
         let mut highest_security_level = SecurityLevel::lowest_level();
 
-        if self
-            .transitions_iter()
-            .any(|transition| matches!(transition, BatchedTransitionRef::Token(_)))
-        {
-            // If we ever have a token transition it will be security level critical and so will the whole state transition
+        if self.transitions_iter().any(|transition| {
+            matches!(
+                transition,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_)
+            )
+        }) {
+            // If we ever have a token or a fee share transition it will be security level
+            // critical and so will the whole state transition
             highest_security_level = SecurityLevel::CRITICAL;
         } else if self
             .transitions_iter()
             .any(|transition| matches!(transition, BatchedTransitionRef::Document(_)))
         {
-            // We know we don't have token transitions at this point
+            // We know we don't have token or fee share transitions at this point
             let get_data_contract_security_level_requirement =
                 get_data_contract_security_level_requirement.ok_or(
                     ProtocolError::CorruptedCodeExecution(
@@ -191,7 +194,10 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
         Ok(highest_security_level.document_signing_levels())
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>);
+    /// Replaces the batch's transitions. Refused, with the batch left as it is, when its
+    /// version cannot hold one of them: version 0 holds documents only.
+    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>)
+        -> Result<(), ProtocolError>;
 
     fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce);
 

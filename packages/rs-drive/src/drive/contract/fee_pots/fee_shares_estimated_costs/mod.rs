@@ -5,6 +5,7 @@ use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::util::estimated_layers::EstimatedLayers;
 use dpp::version::drive_versions::DriveVersion;
+use grovedb::EstimatedLayerCount;
 
 impl Drive {
     /// Adds the layer information of a write to a contract's fee shares: the levels up to the
@@ -13,7 +14,10 @@ impl Drive {
     /// # Parameters
     ///
     /// * `contract_id`: The contract the fee shares belong to.
-    /// * `holdings`: How many holdings the contract is estimated to have.
+    /// * `holdings`: How many holdings the contract is estimated to have. Only a contract that
+    ///   is being given its fee shares has a known number: one that has them already may hold
+    ///   more than it has shares, since a holder that gave all of its shares away keeps its
+    ///   holding until it claims what they earned.
     /// * `estimated_costs_only_with_layer_info`: The estimation map the layers are added to.
     /// * `drive_version`: The drive version.
     ///
@@ -24,7 +28,7 @@ impl Drive {
     ///   the drive version does not select fee shares.
     pub(crate) fn add_estimation_costs_for_contract_fee_shares(
         contract_id: [u8; 32],
-        holdings: u32,
+        holdings: EstimatedLayerCount,
         estimated_costs_only_with_layer_info: &mut EstimatedLayers,
         drive_version: &DriveVersion,
     ) -> Result<(), Error> {

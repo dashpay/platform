@@ -9,7 +9,6 @@ use dpp::identity::{PartialIdentity, Purpose};
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::BatchTransition;
@@ -107,10 +106,12 @@ impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
             let platform_version = platform.state.current_platform_version()?;
             let contract_ids: BTreeSet<Identifier> = self
                 .transitions_iter()
-                .map(|member| match member {
-                    BatchedTransitionRef::Document(document) => document.data_contract_id(),
-                    BatchedTransitionRef::Token(token) => token.data_contract_id(),
-                    BatchedTransitionRef::Share(share) => share.data_contract_id(),
+                .filter_map(|member| match member {
+                    BatchedTransitionRef::Document(document) => Some(document.data_contract_id()),
+                    BatchedTransitionRef::Token(token) => Some(token.data_contract_id()),
+                    // A group has no fee shares among its members, so a group-bound key covers
+                    // none whatever the memberships are: they are not read
+                    BatchedTransitionRef::Share(_) => None,
                 })
                 .collect();
             for contract_id in contract_ids {

@@ -496,7 +496,6 @@ mod action_fee_tests {
         multi_item_version
             .system_limits
             .max_transitions_in_documents_batch = 4;
-        multi_item_version.system_limits.max_paid_rewinds_per_block = Some(4);
         multi_item_version
             .drive_abci
             .methods

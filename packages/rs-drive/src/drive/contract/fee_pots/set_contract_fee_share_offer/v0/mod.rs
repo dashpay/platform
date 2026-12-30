@@ -23,7 +23,6 @@ impl Drive {
         if let Some(estimated_costs_only_with_layer_info) = estimated_costs_only_with_layer_info {
             Drive::add_estimation_costs_for_contract_fee_share_offers(
                 contract_id.to_buffer(),
-                platform_version.system_limits.max_contract_fee_shares,
                 estimated_costs_only_with_layer_info,
                 &platform_version.drive,
             )?;

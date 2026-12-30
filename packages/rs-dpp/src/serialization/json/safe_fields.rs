@@ -13,6 +13,7 @@ use crate::state_transition::batch_transition::batched_transition::{
 use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+#[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use crate::tokens::emergency_action::TokenEmergencyAction;
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;

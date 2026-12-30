@@ -16,6 +16,7 @@ use dpp::data_contract::config::fee_shares::{
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::share_purchase_transition::{
     SharePurchaseTransition, SharePurchaseTransitionV0,
 };
@@ -1079,6 +1080,7 @@ async fn should_lower_the_offer_of_a_sender_whose_transfer_leaves_fewer_shares()
     let setup = Setup::new([600_000, 300_000, 100_000]).await;
     let seller = &setup.partner_a;
     setup.offers_for_sale(seller, Some((200_000, 4)), NOW).await;
+    let setup = &setup;
     let transfer_of = |shares: u32| async move {
         let transaction = setup.platform.drive.grove.start_transaction();
         setup
@@ -1319,10 +1321,12 @@ async fn should_let_each_item_of_a_batch_see_the_items_before_it() {
     setup
         .offers_for_sale(&setup.owner, Some((100_000, 20)), NOW)
         .await;
+    let setup = &setup;
+    let platform_version = &platform_version;
     let run = |batch: StateTransition| async move {
         for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
             assert_eq!(
-                setup.check_tx_codes(&batch, level, &platform_version),
+                setup.check_tx_codes(&batch, level, platform_version),
                 Vec::<u32>::new(),
                 "check tx at {level:?}"
             );
@@ -1330,7 +1334,7 @@ async fn should_let_each_item_of_a_batch_see_the_items_before_it() {
         let transaction = setup.platform.drive.grove.start_transaction();
         let credits_before = setup.credits_in_trees(&transaction);
         let result = setup
-            .process_block(&[&batch], NOW, &transaction, &platform_version)
+            .process_block(&[&batch], NOW, &transaction, platform_version)
             .remove(0);
         assert_success(&result);
         assert_eq!(
@@ -1533,7 +1537,7 @@ async fn should_leave_nothing_changed_by_a_batch_whose_last_item_is_refused() {
             panic!("expected a paid refusal, got {result:?}");
         };
         assert_eq!(error.code(), code);
-        assert_eq!(*item_index, Some(last as u16));
+        assert_eq!(*item_index, Some(last as u32));
         let gas = gas(&result);
         let mut expected = before;
         expected.balances[setup.index_of(signer)] -= gas;
