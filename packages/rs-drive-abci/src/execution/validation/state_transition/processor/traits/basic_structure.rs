@@ -891,16 +891,24 @@ mod tests {
                 (Network::Regtest, 1),
             ];
             for interval in [1, 2, 5, 100] {
-                for transition in contracts(distribution_contract(interval, platform_version)) {
-                    for (network, minimum) in networks {
-                        let expected: &[u32] = if interval < minimum { &[10272] } else { &[] };
-                        assert_network_codes(
-                            transition.clone(),
-                            network,
-                            expected,
-                            platform_version,
-                        );
-                    }
+                let [create, update] = contracts(distribution_contract(interval, platform_version));
+                for (network, minimum) in networks {
+                    let expected: &[u32] = if interval < minimum { &[10272] } else { &[] };
+                    assert_network_codes(create.clone(), network, expected, platform_version);
+
+                    // From protocol version 16, state validation uses the stored contract
+                    // to check intervals only for tokens the update adds.
+                    let update_expected = if platform_version.protocol_version >= 16 {
+                        &[]
+                    } else {
+                        expected
+                    };
+                    assert_network_codes(
+                        update.clone(),
+                        network,
+                        update_expected,
+                        platform_version,
+                    );
                 }
             }
 
@@ -1405,7 +1413,8 @@ mod tests {
         #[test]
         fn should_check_five_block_distributions_on_the_requested_network() {
             let platform_version = PlatformVersion::latest();
-            for transition in contracts(distribution_contract(5, platform_version)) {
+            let [create, update] = contracts(distribution_contract(5, platform_version));
+            for (transition, expected) in [(create, &[10272][..]), (update, &[])] {
                 let mainnet = transition
                     .validate_base_structure(Network::Mainnet, platform_version)
                     .unwrap();
@@ -1415,7 +1424,7 @@ mod tests {
                         .iter()
                         .map(ErrorWithCode::code)
                         .collect::<Vec<_>>(),
-                    [10272]
+                    expected
                 );
                 let testnet = transition
                     .validate_base_structure(Network::Testnet, platform_version)
