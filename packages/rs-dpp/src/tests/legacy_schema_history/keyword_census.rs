@@ -23,6 +23,7 @@ use crate::data_contract::DataContract;
 use crate::identifier::Identifier;
 use crate::platform_value::Value;
 use crate::version::PlatformVersion;
+use percent_encoding::percent_decode_str;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -41,7 +42,8 @@ const COMBINING: [&str; 7] = [
     "unevaluatedProperties",
 ];
 
-/// The other keywords the validator of protocol versions 1 to 14 built, and `byteArray`.
+/// The other keywords the validator of protocol versions 1 to 14 built, with Platform's own
+/// `byteArray`, and `$id`, which constrains nothing and names what a `$ref` reaches.
 const OTHERS: [&str; 34] = [
     "$id",
     "$ref",
@@ -50,11 +52,10 @@ const OTHERS: [&str; 34] = [
     "byteArray",
     "const",
     "contains",
-    "contentEncoding",
-    "contentMediaType",
     "dependencies",
     "dependentRequired",
     "dependentSchemas",
+    "else",
     "enum",
     "exclusiveMaximum",
     "exclusiveMinimum",
@@ -76,6 +77,7 @@ const OTHERS: [&str; 34] = [
     "properties",
     "propertyNames",
     "required",
+    "then",
     "type",
 ];
 
@@ -218,18 +220,14 @@ impl<'a> Walk<'a> {
                 continue;
             }
             for (key, member) in map {
-                // An `if` with neither branch is read by nothing
-                if key == "if" && !map.contains_key("then") && !map.contains_key("else") {
+                if !read_beside(map, key) {
                     continue;
                 }
                 if let Some(name) = keyword(key) {
                     *counts.entry(name).or_default() += 1;
                 }
                 if key == "$ref" {
-                    let target = member
-                        .as_str()
-                        .and_then(|reference| reference.strip_prefix('#'))
-                        .and_then(|pointer| self.root.pointer(pointer));
+                    let target = pointed_at(self.root, member);
                     match target {
                         Some(target) => next.push(target),
                         None => {
@@ -241,6 +239,27 @@ impl<'a> Walk<'a> {
             }
         }
     }
+}
+
+/// Whether the keyword `key` is read beside the others of `schema`: some are only with
+/// another.
+fn read_beside(schema: &JsonMap<String, JsonValue>, key: &str) -> bool {
+    match key {
+        "if" => schema.contains_key("then") || schema.contains_key("else"),
+        "then" | "else" => schema.contains_key("if"),
+        "minContains" | "maxContains" => schema.contains_key("contains"),
+        "additionalItems" => schema.get("items").is_some_and(JsonValue::is_array),
+        _ => true,
+    }
+}
+
+/// The value `reference` reaches in `root`: a JSON pointer in the fragment of a URI, so
+/// percent-encoded. `None` for a reference of another form, which an `$id` would resolve: the
+/// census does not follow those, and says that it did not ([`Census::not_read_whole`]).
+fn pointed_at<'a>(root: &'a JsonValue, reference: &JsonValue) -> Option<&'a JsonValue> {
+    let fragment = reference.as_str()?.strip_prefix('#')?;
+    let pointer = percent_decode_str(fragment).decode_utf8().ok()?;
+    root.pointer(&pointer)
 }
 
 /// The members of a map.
@@ -501,6 +520,11 @@ impl Census {
                             .or_default()
                             .add(what.clone());
                     }
+                    // An `$id` can lead a `$ref` elsewhere than its pointer does
+                    if found.read.contains_key("$id") {
+                        let reason = "an $id names a schema".to_string();
+                        writes.unread.entry(reason).or_default().add(what.clone());
+                    }
                     for reference in &found.unresolved {
                         let reason = format!("$ref {reference} reaches no schema");
                         writes.unread.entry(reason).or_default().add(what.clone());
@@ -589,6 +613,15 @@ impl Census {
     /// Whether the census read a contract write and a document.
     pub(super) fn read_both(&self) -> bool {
         !self.writes.is_empty() && !self.documents.is_empty()
+    }
+
+    /// The document type writes whose keywords the census may not have counted whole, with why.
+    pub(super) fn not_read_whole(&self) -> Vec<String> {
+        self.writes
+            .values()
+            .flat_map(|writes| &writes.unread)
+            .map(|(reason, which)| format!("{}: {reason}", which.described(5)))
+            .collect()
     }
 
     pub(super) fn print(&self) {
@@ -687,14 +720,23 @@ fn native_version() -> &'static PlatformVersion {
 /// validator of protocol version 15 can be built of them.
 #[test]
 fn should_find_no_combining_keyword_in_a_system_contract() {
-    use super::{load_system_data_contract, LAST_CRATE_PROTOCOL_VERSION, SYSTEM_CONTRACTS};
+    use super::{
+        load_system_data_contract, SystemDataContract, LAST_CRATE_PROTOCOL_VERSION,
+        SYSTEM_CONTRACTS,
+    };
+    use crate::system_data_contracts::absent_at;
     let mut read = 0;
     for version in 1..=LAST_CRATE_PROTOCOL_VERSION {
         let platform_version = PlatformVersion::get(version).expect("expected the version");
-        for system in SYSTEM_CONTRACTS {
-            let Ok(contract) = load_system_data_contract(system, platform_version) else {
+        for system in SystemDataContract::ALL {
+            if absent_at(system, platform_version) {
                 continue;
-            };
+            }
+            // The replay looks a document's contract up in this list
+            assert!(SYSTEM_CONTRACTS.contains(&system), "{system:?}");
+            let contract = load_system_data_contract(system, platform_version)
+                .unwrap_or_else(|error| panic!("{system:?} at {version}: {error}"));
+            assert!(!contract.document_types().is_empty(), "{system:?}");
             for (name, document_type) in contract.document_types() {
                 let schema = document_type.schema();
                 let root = read_schema(schema, contract.schema_defs(), platform_version)
@@ -734,11 +776,13 @@ fn should_count_a_keyword_only_where_a_schema_is_read() {
             "if": { "type": "object", "properties": { "allOf": { "type": "integer" } } },
             "list": { "type": "array", "items": { "oneOf": [{ "not": { "type": "null" } }] } },
             "named": { "$ref": "#/$defs/reached" },
-            "alone": { "if": { "anyOf": [] } },
+            "alone": { "if": { "anyOf": [] }, "minContains": 1 },
+            "encoded": { "$ref": "#/$defs/per%63ent" },
             "value": { "enum": [{ "patternProperties": 1 }] }
         },
         "$defs": {
             "reached": { "patternProperties": { "^a": { "$ref": "#/$defs/reached" } } },
+            "percent": { "if": {}, "else": { "oneOf": [] } },
             "unreached": { "unevaluatedProperties": false },
             "anyOf": { "type": "string" }
         }
@@ -751,8 +795,16 @@ fn should_count_a_keyword_only_where_a_schema_is_read() {
     };
     assert_eq!(
         combining(&found.read),
-        vec![("oneOf", 1), ("not", 1), ("patternProperties", 1)]
+        vec![
+            ("oneOf", 2),
+            ("not", 1),
+            ("if", 1),
+            ("patternProperties", 1)
+        ]
     );
+    assert_eq!(found.read["else"], 1);
+    // Read only beside a `contains`
+    assert!(!found.read.contains_key("minContains"));
     assert_eq!(
         combining(&found.unreached),
         vec![("unevaluatedProperties", 1)]
@@ -770,6 +822,8 @@ fn should_count_a_keyword_only_where_a_schema_is_read() {
         ]
     );
     assert!(found.unresolved.is_empty());
+    let elsewhere = Found::in_schema(&serde_json::json!({ "$ref": "other#/$defs/a" }));
+    assert_eq!(elsewhere.unresolved.len(), 1);
     assert_eq!(standing_under(&root, "not"), "names in properties");
     assert_eq!(standing_under(&root, "allOf"), "names in properties");
     assert_eq!(standing_under(&root, "patternProperties"), "enum");

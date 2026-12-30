@@ -78,7 +78,8 @@ use crate::data_contract::document_type::schema::allowed_top_level_properties::s
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::DataContract;
-use crate::document::INITIAL_REVISION;
+use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
+use crate::document::{Document, DocumentV0Getters, INITIAL_REVISION};
 use crate::fee::Credits;
 use crate::identifier::Identifier;
 use crate::platform_value::Value;
@@ -467,9 +468,13 @@ struct Report {
     failures: Vec<Check>,
     /// Transitions this replay could not read, per network and reason.
     skipped: BTreeMap<(String, String), u64>,
-    /// Contract creates and updates that succeeded and could not be read: the documents
-    /// after them would be checked against a contract the node no longer held.
-    unreadable_contract_writes: Vec<String>,
+    /// Transitions that succeeded and could not be read. The network read each, and one that
+    /// wrote a contract leaves the documents after it to be checked against a contract the
+    /// node no longer held.
+    unreadable_though_succeeded: Vec<String>,
+    /// The moderators' changes to a document's fields that succeeded, and how many of them
+    /// were checked.
+    moderator_changes: (u64, u64),
     /// The networks and protocol versions (through the crate's last) whose history holds a
     /// document written by a batch that succeeded, which the node is known to have checked.
     documents_held: BTreeSet<(String, u32)>,
@@ -576,11 +581,11 @@ impl Report {
             .or_default() += 1;
     }
 
-    /// Skips `transaction`, which could not be read, and remembers it if it wrote a contract.
+    /// Skips `transaction`, which could not be read, and remembers it if it succeeded.
     fn unreadable(&mut self, network: &str, transaction: &Transaction, reason: impl Into<String>) {
         self.skip(network, reason);
-        if transaction.is_contract_written() {
-            self.unreadable_contract_writes
+        if transaction.status == "SUCCESS" {
+            self.unreadable_though_succeeded
                 .push(format!("{network} {}", transaction.hash));
         }
     }
@@ -686,269 +691,367 @@ enum Written {
 
 fn replay(network: &Network, report: &mut Report) {
     let mut contracts = Contracts::default();
-    let mut moderated = documents_moderated(network);
+    let mut moderated = ModeratedDocuments::named_in(network);
     for transaction in &network.transactions {
-        let height = transaction.height();
-        let protocol_version = network.protocol_version_at(height);
-        let platform_version =
-            PlatformVersion::get(protocol_version).expect("expected a known protocol version");
-        let Some(data) = &transaction.data else {
-            report.unreadable(&network.name, transaction, "no bytes served");
-            continue;
-        };
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
-            report.unreadable(&network.name, transaction, "bytes not base64");
-            continue;
-        };
-        let state_transition = match StateTransition::deserialize_from_bytes_untrusted(&bytes) {
-            Ok(state_transition) => state_transition,
-            Err(error) => {
-                report.unreadable(
-                    &network.name,
-                    transaction,
-                    format!("{}: {error}", transaction.kind),
-                );
-                continue;
-            }
-        };
-        let succeeded = transaction.status == "SUCCESS";
-        match &state_transition {
-            StateTransition::DataContractCreate(create) => registration(
-                network,
+        replay_transaction(network, transaction, &mut contracts, &mut moderated, report);
+        let protocol_version = network.protocol_version_at(transaction.height());
+        report.compare_with_the_node(&network.name, protocol_version, transaction);
+    }
+}
+
+/// Replays every check of one transition.
+fn replay_transaction(
+    network: &Network,
+    transaction: &Transaction,
+    contracts: &mut Contracts,
+    moderated: &mut ModeratedDocuments,
+    report: &mut Report,
+) {
+    let height = transaction.height();
+    let protocol_version = network.protocol_version_at(height);
+    let platform_version =
+        PlatformVersion::get(protocol_version).expect("expected a known protocol version");
+    let Some(data) = &transaction.data else {
+        report.unreadable(&network.name, transaction, "no bytes served");
+        return;
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+        report.unreadable(&network.name, transaction, "bytes not base64");
+        return;
+    };
+    let state_transition = match StateTransition::deserialize_from_bytes_untrusted(&bytes) {
+        Ok(state_transition) => state_transition,
+        Err(error) => {
+            report.unreadable(
+                &network.name,
                 transaction,
-                create.data_contract(),
-                succeeded,
-                platform_version,
-                &mut contracts,
-                report,
-            ),
-            StateTransition::DataContractUpdate(update) => registration(
-                network,
-                transaction,
-                update.data_contract(),
-                succeeded,
-                platform_version,
-                &mut contracts,
-                report,
-            ),
-            StateTransition::Batch(batch) if protocol_version <= LAST_CRATE_PROTOCOL_VERSION => {
-                let owner_id = batch.owner_id();
-                let block_time_ms = transaction.block_time_ms();
-                for batched in batch.transitions_iter() {
-                    let BatchedTransitionRef::Document(document_transition) = batched else {
+                format!("{}: {error}", transaction.kind),
+            );
+            return;
+        }
+    };
+    let succeeded = transaction.status == "SUCCESS";
+    match &state_transition {
+        StateTransition::DataContractCreate(create) => registration(
+            network,
+            transaction,
+            create.data_contract(),
+            succeeded,
+            platform_version,
+            contracts,
+            report,
+        ),
+        StateTransition::DataContractUpdate(update) => registration(
+            network,
+            transaction,
+            update.data_contract(),
+            succeeded,
+            platform_version,
+            contracts,
+            report,
+        ),
+        StateTransition::Batch(batch) if protocol_version <= LAST_CRATE_PROTOCOL_VERSION => {
+            let owner_id = batch.owner_id();
+            let block_time_ms = transaction.block_time_ms();
+            for batched in batch.transitions_iter() {
+                let BatchedTransitionRef::Document(document_transition) = batched else {
+                    continue;
+                };
+                let (written, mut data) = match document_transition {
+                    DocumentTransition::Create(create) => (Written::Create, create.data().clone()),
+                    DocumentTransition::Replace(replace) => {
+                        (Written::Replace(replace.revision()), replace.data().clone())
+                    }
+                    DocumentTransition::IndexOnlyDelete(delete) => {
+                        (Written::DeleteByValue, delete.data().clone())
+                    }
+                    // Deleted, or changed in what this replay does not follow (its owner,
+                    // its price)
+                    _ => {
+                        if succeeded {
+                            moderated.forget(&document_transition.base().id());
+                        }
                         continue;
-                    };
-                    let (written, mut data) = match document_transition {
-                        DocumentTransition::Create(create) => {
-                            (Written::Create, create.data().clone())
-                        }
-                        DocumentTransition::Replace(replace) => {
-                            (Written::Replace(replace.revision()), replace.data().clone())
-                        }
-                        DocumentTransition::IndexOnlyDelete(delete) => {
-                            (Written::DeleteByValue, delete.data().clone())
-                        }
-                        _ => continue,
-                    };
+                    }
+                };
+                report
+                    .read_for_shapes
+                    .entry(network.name.clone())
+                    .or_default()
+                    .1 += 1;
+                report.shape(
+                    &network.name,
+                    Shape::BothZeros,
+                    data.values().any(holds_both_zeros),
+                );
+                if succeeded {
                     report
-                        .read_for_shapes
-                        .entry(network.name.clone())
-                        .or_default()
-                        .1 += 1;
-                    report.shape(
-                        &network.name,
-                        Shape::BothZeros,
-                        data.values().any(holds_both_zeros),
-                    );
-                    if succeeded {
-                        report
-                            .documents_held
-                            .insert((network.name.clone(), protocol_version));
+                        .documents_held
+                        .insert((network.name.clone(), protocol_version));
+                }
+                let base = document_transition.base();
+                let type_name = base.document_type_name().clone();
+                let contract = match contracts.get(base.data_contract_id(), platform_version) {
+                    Ok(contract) => contract,
+                    Err(reason) => {
+                        report.skip(&network.name, reason);
+                        continue;
                     }
-                    let base = document_transition.base();
-                    let type_name = base.document_type_name().clone();
-                    let contract = match contracts.get(base.data_contract_id(), platform_version) {
-                        Ok(contract) => contract,
-                        Err(reason) => {
-                            report.skip(&network.name, reason);
-                            continue;
-                        }
-                    };
-                    let mut with_rules = false;
-                    if let Some(document_type) =
-                        contract.document_type_optional_for_name(&type_name)
-                    {
-                        with_rules = !document_type.property_constraints().is_empty();
-                        // As the action transformer does before anything reads the data
-                        if !matches!(
-                            document_type.fill_generated_properties(&mut data, platform_version),
-                            Ok(None)
-                        ) {
-                            report.skip(&network.name, "generated properties not filled");
-                            continue;
-                        }
+                };
+                let mut with_rules = false;
+                if let Some(document_type) = contract.document_type_optional_for_name(&type_name) {
+                    with_rules = !document_type.property_constraints().is_empty();
+                    // As the action transformer does before anything reads the data
+                    if !matches!(
+                        document_type.fill_generated_properties(&mut data, platform_version),
+                        Ok(None)
+                    ) {
+                        report.skip(&network.name, "generated properties not filled");
+                        continue;
                     }
-                    let replaced_revision = match written {
-                        Written::Replace(revision) => Some(revision),
-                        _ => None,
-                    };
-                    let (kind, system) = match written {
-                        // The node judges the values without `$createdAt`, with no system
-                        // value known, as a client judges a document. It judges them only once
-                        // the delete passes its own checks (of the type, and of `$createdAt`),
-                        // so a delete in a refused batch, which may have failed one, is a
-                        // comparison of what was sent, tallied apart.
-                        Written::DeleteByValue => {
-                            data.remove("$createdAt");
-                            let kind = if succeeded {
-                                "delete by value"
-                            } else {
-                                "refused delete"
-                            };
-                            (kind, DocumentSystemValues::default())
-                        }
-                        Written::Create | Written::Replace(_) => {
-                            let kind = match (replaced_revision.is_none(), with_rules) {
-                                (true, false) => "document create",
-                                (false, false) => "document replace",
-                                (true, true) => "create, rules",
-                                (false, true) => "replace, rules",
-                            };
-                            // Property constraints read totals and the stored document from
-                            // state, which the history does not hold: a type with them is
-                            // judged as a client judges it, which skips a rule reading what
-                            // it does not know.
-                            let system = document_system_values(
-                                owner_id,
-                                height,
-                                block_time_ms,
-                                replaced_revision,
-                                !with_rules,
-                            );
-                            (kind, system)
-                        }
-                    };
-                    if let Some(moderated) = moderated.get_mut(&base.id()) {
-                        if succeeded && !matches!(kind, "delete by value") {
-                            *moderated = Some(Moderated {
+                }
+                let replaced_revision = match written {
+                    Written::Replace(revision) => Some(revision),
+                    _ => None,
+                };
+                let (kind, system) = match written {
+                    // The node judges the values without `$createdAt`, with no system
+                    // value known, as a client judges a document. It judges them only once
+                    // the delete passes its own checks (of the type, and of `$createdAt`),
+                    // so a delete in a refused batch, which may have failed one, is a
+                    // comparison of what was sent, tallied apart.
+                    Written::DeleteByValue => {
+                        data.remove("$createdAt");
+                        let kind = if succeeded {
+                            "delete by value"
+                        } else {
+                            "refused delete"
+                        };
+                        (kind, DocumentSystemValues::default())
+                    }
+                    Written::Create | Written::Replace(_) => {
+                        let kind = match (replaced_revision.is_none(), with_rules) {
+                            (true, false) => "document create",
+                            (false, false) => "document replace",
+                            (true, true) => "create, rules",
+                            (false, true) => "replace, rules",
+                        };
+                        // Property constraints read totals and the stored document from
+                        // state, which the history does not hold: a type with them is
+                        // judged as a client judges it, which skips a rule reading what
+                        // it does not know.
+                        let system = document_system_values(
+                            owner_id,
+                            height,
+                            block_time_ms,
+                            replaced_revision,
+                            !with_rules,
+                        );
+                        (kind, system)
+                    }
+                };
+                if succeeded {
+                    match kind {
+                        "delete by value" => moderated.forget(&base.id()),
+                        _ => moderated.write(
+                            &base.id(),
+                            Moderated {
                                 owner_id,
                                 properties: data.clone(),
                                 revision: replaced_revision.unwrap_or(INITIAL_REVISION),
-                            });
-                        }
+                            },
+                        ),
                     }
-                    judge(
-                        network,
-                        transaction,
-                        &mut contracts,
-                        Judged {
-                            contract_id: base.data_contract_id(),
-                            type_name,
-                            kind,
-                            properties: Value::from(data),
-                            system,
-                        },
-                        platform_version,
-                        report,
-                    );
-                }
-            }
-            StateTransition::ContractUserModeration(moderation)
-                if protocol_version <= LAST_CRATE_PROTOCOL_VERSION =>
-            {
-                let ContractUserModerationAction::ChangeDocumentFields {
-                    document_type_name,
-                    document_id,
-                    fields,
-                    ..
-                } = moderation.action()
-                else {
-                    continue;
-                };
-                // The document as the history last wrote it, with the change made as the node
-                // makes it: a `null` removes a field, any other value takes its place
-                let Some(Some(document)) = moderated.get_mut(document_id) else {
-                    report.skip(
-                        &network.name,
-                        "moderator change of a document not in history",
-                    );
-                    continue;
-                };
-                let mut properties = document.properties.clone();
-                for (field, value) in fields {
-                    if value.is_null() {
-                        properties.remove(field);
-                    } else {
-                        properties.insert(field.clone(), value.clone());
-                    }
-                }
-                let revision = document.revision + 1;
-                let owner_id = document.owner_id;
-                if succeeded {
-                    document.properties = properties.clone();
-                    document.revision = revision;
                 }
                 judge(
                     network,
                     transaction,
-                    &mut contracts,
+                    contracts,
                     Judged {
-                        contract_id: moderation.data_contract_id(),
-                        type_name: document_type_name.clone(),
-                        // Only a change that passes its own checks reaches the schema check
-                        kind: if succeeded {
-                            "moderator change"
-                        } else {
-                            "refused change"
-                        },
-                        properties: Value::from(properties),
-                        // The rules a change is held to read state, so none is judged
-                        system: document_system_values(
-                            owner_id,
-                            height,
-                            transaction.block_time_ms(),
-                            Some(revision),
-                            false,
-                        ),
+                        contract_id: base.data_contract_id(),
+                        type_name,
+                        kind,
+                        properties: Value::from(data),
+                        system,
                     },
                     platform_version,
                     report,
                 );
             }
-            _ => {}
         }
-        report.compare_with_the_node(&network.name, protocol_version, transaction);
+        StateTransition::ContractUserModeration(moderation)
+            if protocol_version <= LAST_CRATE_PROTOCOL_VERSION =>
+        {
+            let (document_type_name, document_id, fields) = match moderation.action() {
+                ContractUserModerationAction::ChangeDocumentFields {
+                    document_type_name,
+                    document_id,
+                    fields,
+                    ..
+                } => (document_type_name, document_id, fields),
+                ContractUserModerationAction::DeleteDocument { document_id, .. } => {
+                    if succeeded {
+                        moderated.forget(document_id);
+                    }
+                    return;
+                }
+                ContractUserModerationAction::RestoreDocument {
+                    document_type_name,
+                    document,
+                } => {
+                    let restored = contracts
+                        .get(moderation.data_contract_id(), platform_version)
+                        .ok()
+                        .and_then(|contract| {
+                            contract.document_type_optional_for_name(document_type_name)
+                        })
+                        .and_then(|document_type| {
+                            Document::from_bytes(
+                                document.as_slice(),
+                                document_type,
+                                platform_version,
+                            )
+                            .ok()
+                        });
+                    match restored {
+                        Some(document) if succeeded => moderated.write(
+                            &document.id(),
+                            Moderated {
+                                owner_id: document.owner_id(),
+                                properties: document.properties().clone(),
+                                revision: document.revision().unwrap_or(INITIAL_REVISION),
+                            },
+                        ),
+                        Some(_) => {}
+                        None => report.skip(&network.name, "restored document not read"),
+                    }
+                    return;
+                }
+                _ => return,
+            };
+            if succeeded {
+                report.moderator_changes.0 += 1;
+            }
+            let Some(document) = moderated.change(document_id, fields, succeeded) else {
+                report.skip(
+                    &network.name,
+                    "moderator change of a document this replay does not hold",
+                );
+                return;
+            };
+            if succeeded {
+                report.moderator_changes.1 += 1;
+            }
+            judge(
+                network,
+                transaction,
+                contracts,
+                Judged {
+                    contract_id: moderation.data_contract_id(),
+                    type_name: document_type_name.clone(),
+                    // Only a change that passes its own checks reaches the schema check
+                    kind: if succeeded {
+                        "moderator change"
+                    } else {
+                        "refused change"
+                    },
+                    properties: Value::from(document.properties),
+                    // The rules a change is held to read state, so none is judged
+                    system: document_system_values(
+                        document.owner_id,
+                        height,
+                        transaction.block_time_ms(),
+                        Some(document.revision),
+                        false,
+                    ),
+                },
+                platform_version,
+                report,
+            );
+        }
+        _ => {}
     }
 }
 
-/// A document a moderator changed later, as the history last wrote it.
+/// A document as the history last wrote it.
+#[derive(Clone)]
 struct Moderated {
     owner_id: Identifier,
     properties: BTreeMap<String, Value>,
     revision: Revision,
 }
 
-/// The documents a moderator's change to a document's fields names, none written yet.
-fn documents_moderated(network: &Network) -> HashMap<Identifier, Option<Moderated>> {
-    network
-        .transactions
-        .iter()
-        .filter(|transaction| transaction.kind == "CONTRACT_USER_MODERATION")
-        .filter_map(|transaction| {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(transaction.data.as_ref()?)
-                .ok()?;
-            match StateTransition::deserialize_from_bytes_untrusted(&bytes).ok()? {
-                StateTransition::ContractUserModeration(moderation) => match moderation.action() {
+/// The documents a moderator's change to a document's fields names, each as the history last
+/// wrote it: `None` before it is written, once it is deleted, and once a transition changed it
+/// in what this replay does not follow.
+#[derive(Default)]
+struct ModeratedDocuments(HashMap<Identifier, Option<Moderated>>);
+
+impl ModeratedDocuments {
+    /// Those `network`'s history changes, none written yet. A change this does not find is
+    /// one [`Self::change`] has no document for, which the replay counts and refuses.
+    fn named_in(network: &Network) -> Self {
+        let named = network
+            .transactions
+            .iter()
+            .filter(|transaction| transaction.kind == "CONTRACT_USER_MODERATION")
+            .filter_map(|transaction| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(transaction.data.as_ref()?)
+                    .ok()?;
+                let StateTransition::ContractUserModeration(moderation) =
+                    StateTransition::deserialize_from_bytes_untrusted(&bytes).ok()?
+                else {
+                    return None;
+                };
+                match moderation.action() {
                     ContractUserModerationAction::ChangeDocumentFields { document_id, .. } => {
                         Some((*document_id, None))
                     }
                     _ => None,
-                },
-                _ => None,
+                }
+            });
+        Self(named.collect())
+    }
+
+    /// The history wrote `document`.
+    fn write(&mut self, id: &Identifier, document: Moderated) {
+        if let Some(held) = self.0.get_mut(id) {
+            *held = Some(document);
+        }
+    }
+
+    /// The history deleted the document, or changed it in what this does not follow.
+    fn forget(&mut self, id: &Identifier) {
+        if let Some(held) = self.0.get_mut(id) {
+            *held = None;
+        }
+    }
+
+    /// The document with a moderator's change of `fields` made as the node makes it: a `null`
+    /// removes a field, any other value takes its place, and the revision is the next. Kept
+    /// as the document's when the change `succeeded`. `None` when it is not held.
+    fn change(
+        &mut self,
+        id: &Identifier,
+        fields: &BTreeMap<String, Value>,
+        succeeded: bool,
+    ) -> Option<Moderated> {
+        let held = self.0.get_mut(id)?;
+        let mut changed = held.clone()?;
+        for (field, value) in fields {
+            if value.is_null() {
+                changed.properties.remove(field);
+            } else {
+                changed.properties.insert(field.clone(), value.clone());
             }
-        })
-        .collect()
+        }
+        changed.revision += 1;
+        if succeeded {
+            *held = Some(changed.clone());
+        }
+        Some(changed)
+    }
 }
 
 /// A document's properties to hold to its type's schema.
@@ -1223,10 +1326,20 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
         eprintln!("DIVERGED {divergence}");
     }
     assert!(
-        report.unreadable_contract_writes.is_empty(),
-        "contract writes that succeeded could not be read, so the documents after them would \
-         be checked against contracts the node no longer held: {:?}",
-        report.unreadable_contract_writes
+        report.unreadable_though_succeeded.is_empty(),
+        "transitions that succeeded could not be read: {:?}",
+        report.unreadable_though_succeeded
+    );
+    let (changes, checked) = report.moderator_changes;
+    eprintln!("{changes} moderator changes of a document's fields, {checked} of them checked");
+    assert_eq!(
+        checked, changes,
+        "a moderator's change that succeeded was not checked"
+    );
+    assert_eq!(
+        report.census.not_read_whole(),
+        Vec::<String>::new(),
+        "the keywords of these document types are not all counted"
     );
     assert!(
         report.failures.is_empty(),
@@ -1665,6 +1778,53 @@ fn should_judge_a_replace_by_its_own_revision_and_skip_what_reads_the_stored_doc
     // A create has no stored document, which is known: `neverCheaper` reads 10 in place of the
     // stored price and refuses 5
     assert!(matches!(judged(None), Verdict::Refused(_)));
+}
+
+/// A moderator's change is judged on the document as it stands at that change: with the
+/// changes before it that succeeded, and on none once the document is deleted.
+#[test]
+fn should_change_a_moderated_document_as_the_history_last_wrote_it() {
+    let (id, other) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+    let mut documents = ModeratedDocuments(HashMap::from([(id, None)]));
+    let fields = |fields: &[(&str, Value)]| -> BTreeMap<String, Value> {
+        fields
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
+    };
+    let hidden = fields(&[("hidden", Value::Bool(true))]);
+    let written = Moderated {
+        owner_id: other,
+        properties: fields(&[("text", Value::U64(1)), ("note", Value::U64(2))]),
+        revision: 3,
+    };
+
+    // Not written yet
+    assert!(documents.change(&id, &hidden, true).is_none());
+
+    documents.write(&id, written.clone());
+    // A document no change names is not kept
+    documents.write(&other, written);
+    assert!(documents.change(&other, &hidden, true).is_none());
+
+    // A refused change is judged, and leaves the document as it was
+    let refused = documents.change(&id, &hidden, false).expect("held");
+    assert_eq!(refused.revision, 4);
+    let changed = documents
+        .change(&id, &fields(&[("note", Value::Null)]), true)
+        .expect("held");
+    assert_eq!(changed.revision, 4);
+    assert_eq!(changed.properties, fields(&[("text", Value::U64(1))]));
+    let changed_again = documents.change(&id, &hidden, true).expect("held");
+    assert_eq!(changed_again.revision, 5);
+    assert_eq!(changed_again.owner_id, other);
+    assert_eq!(
+        changed_again.properties,
+        fields(&[("text", Value::U64(1)), ("hidden", Value::Bool(true))])
+    );
+
+    documents.forget(&id);
+    assert!(documents.change(&id, &hidden, true).is_none());
 }
 
 /// A block time the history does not tell is left unknown rather than taken as zero.

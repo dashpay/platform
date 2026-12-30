@@ -279,11 +279,12 @@ def assemble(network, directory, top):
         'every_block_used_the_gas_of_its_transitions': True,
     }
     versions = {'latest_height': top, 'latest_version': running, 'first_height': first}
-    # The version map first: transactions an older snapshot left beside it are all below its
-    # height, so a fetch stopped between the two writes leaves a history the map covers
-    write_atomically(directory / 'protocol_versions.json', json.dumps(versions, indent=2))
+    # The version map after the transactions: a fetch stopped between the two leaves the
+    # transitions beside no map, or beside an older one they run past, and the replay refuses
+    # both, where it would take an older, shorter history under a newer map for a whole one
     write_atomically(directory / 'transactions.jsonl',
                      ''.join(json.dumps(row) + '\n' for row in ordered))
+    write_atomically(directory / 'protocol_versions.json', json.dumps(versions, indent=2))
     write_atomically(directory / 'coverage.json', json.dumps(coverage, indent=2))
     print(network, json.dumps(coverage, indent=2), json.dumps(versions), file=sys.stderr)
 
