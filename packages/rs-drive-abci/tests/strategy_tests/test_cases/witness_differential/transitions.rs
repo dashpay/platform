@@ -61,27 +61,49 @@ pub(super) async fn transfers(
     recipient: &Identity,
     signer: &SimpleSigner,
 ) -> [RawStateTransition; 2] {
-    let key = owner.get_public_key_by_id(2).unwrap();
-    let transfer = async |nonce| {
-        IdentityCreditTransferTransition::try_from_identity(
-            owner,
-            recipient.id(),
-            1_000_000,
-            0,
-            signer.clone(),
-            Some(key),
-            nonce,
-            VERSION,
-            None,
-        )
-        .await
-        .unwrap()
-    };
+    let transfer = transfer(owner, recipient, signer, 1_000_000, 1).await;
     let legacy = RawStateTransition {
-        transaction: transfer(1).await.serialize_to_bytes().unwrap(),
+        transaction: transfer.serialize_to_bytes().unwrap(),
         witness: None,
     };
-    [legacy, signed(transfer(2).await, key, signer).await]
+    [
+        legacy,
+        split_transfer(owner, recipient, signer, 1_000_000, 2).await,
+    ]
+}
+
+async fn transfer(
+    owner: &Identity,
+    recipient: &Identity,
+    signer: &SimpleSigner,
+    amount: u64,
+    nonce: u64,
+) -> StateTransition {
+    IdentityCreditTransferTransition::try_from_identity(
+        owner,
+        recipient.id(),
+        amount,
+        0,
+        signer.clone(),
+        owner.get_public_key_by_id(2),
+        nonce,
+        VERSION,
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+pub(super) async fn split_transfer(
+    owner: &Identity,
+    recipient: &Identity,
+    signer: &SimpleSigner,
+    amount: u64,
+    nonce: u64,
+) -> RawStateTransition {
+    let key = owner.get_public_key_by_id(2).unwrap();
+    let transfer = transfer(owner, recipient, signer, amount, nonce).await;
+    signed(transfer, key, signer).await
 }
 
 pub(super) async fn update(

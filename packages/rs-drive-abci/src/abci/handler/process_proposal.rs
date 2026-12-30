@@ -97,6 +97,47 @@ fn prepared_proposal_difference(
     None
 }
 
+/// Whether the round and the block hash of `request` are the ones of the block execution
+/// context `info` is of. Before Tenderdash computes a hash only the execution inputs
+/// identify our proposal ([`prepared_proposal_difference`]). Once known, the hash must
+/// match too.
+fn is_of_the_round_and_block(
+    info: &BlockStateInfo,
+    request: &proto::RequestProcessProposal,
+) -> bool {
+    info.round() == request.round as u32
+        && info
+            .block_hash()
+            .is_none_or(|hash| hash.as_slice() == request.hash)
+}
+
+/// Whether [`execute_proposal`] answers `request` from the results the block execution
+/// context holds, executing nothing: those of the proposal this node prepared itself, or
+/// of a proposal with a sidecar that it accepted before.
+///
+/// It reads the context and changes nothing. Shadow mode asks it before the request, to
+/// know whether the fee calculations of the block are the ones of that execution.
+pub(crate) fn answers_from_a_cached_proposal<A>(
+    app: &A,
+    request: &proto::RequestProcessProposal,
+) -> bool
+where
+    A: BlockExecutionApplication,
+{
+    let block_execution_context_guard = app
+        .block_execution_context()
+        .read()
+        .expect("poisoned only after a panic, which stops the node");
+    let Some(block_execution_context) = block_execution_context_guard.as_ref() else {
+        return false;
+    };
+    let info = block_execution_context.block_state_info();
+    is_of_the_round_and_block(info, request)
+        && block_execution_context
+            .proposer_results()
+            .is_some_and(|cached| prepared_proposal_difference(info, cached, request).is_none())
+}
+
 pub fn process_proposal<'a, A, C>(
     app: &A,
     request: proto::RequestProcessProposal,
@@ -189,11 +230,7 @@ where
         if let Some(context) = guard.as_mut() {
             let info = context.block_state_info();
             let hash = info.block_hash();
-            // Before Tenderdash computes a hash only the execution inputs
-            // identify our proposal. Once known, the hash must match too.
-            if info.round() == request.round as u32
-                && hash.is_none_or(|hash| hash.as_slice() == request.hash)
-            {
+            if is_of_the_round_and_block(info, &request) {
                 if let Some(cached) = context.proposer_results() {
                     if let Some(difference) = prepared_proposal_difference(info, cached, &request) {
                         tracing::debug!(difference, "discarding mismatched cached proposal");
