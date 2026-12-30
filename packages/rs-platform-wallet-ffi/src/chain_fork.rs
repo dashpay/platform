@@ -8,8 +8,9 @@ use std::slice;
 
 use dashcore::{OutPoint, Txid};
 use platform_wallet::changeset::{
-    ChainForkPlan, ChainForkPlanner, ChainTruncation, PersistenceErrorKind,
-    PlatformWalletPersistence, ReplacedTransaction, SpenderTransaction, StoredLock, StoredSpender,
+    shared_row_keeps_block, ChainForkPlan, ChainForkPlanner, ChainTruncation, PersistenceErrorKind,
+    PlatformWalletPersistence, ReplacedTransaction, SharedTransaction, SpenderTransaction,
+    StoredContext, StoredLock, StoredSpender,
 };
 
 use crate::check_ptr;
@@ -19,6 +20,8 @@ use crate::manager::host_persister;
 use crate::persistence::{
     PersistenceCallbacks, PersistenceCallbacksExtension, PersistenceCapabilitiesFFI,
     PLATFORM_WALLET_PERSIST_RC_CONSTRAINT, PLATFORM_WALLET_PERSIST_RC_TRANSIENT,
+    TX_CONTEXT_RAW_INSTANT_SEND, TX_CONTEXT_RAW_IN_BLOCK, TX_CONTEXT_RAW_IN_CHAIN_LOCKED_BLOCK,
+    TX_CONTEXT_RAW_MEMPOOL,
 };
 use crate::types::IdentifierArray;
 
@@ -48,15 +51,116 @@ pub struct ReplacedTransactionFFI {
     pub funds_locked_asset_lock: bool,
 }
 
+/// What a stored transaction says to one wallet.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedTransactionContextFFI {
+    /// 0=mempool, 1=InstantSend, 2=in a block, 3=in a chain-locked block.
+    pub context: u32,
+    /// The stored block is one the wallet can believe.
+    pub in_block: bool,
+    /// What the transaction spends is gone for good.
+    pub settled: bool,
+}
+
+impl From<StoredContext> for SharedTransactionContextFFI {
+    fn from(context: StoredContext) -> Self {
+        Self {
+            context: match context {
+                StoredContext::Mempool => TX_CONTEXT_RAW_MEMPOOL,
+                StoredContext::InstantSend => TX_CONTEXT_RAW_INSTANT_SEND,
+                StoredContext::InBlock => TX_CONTEXT_RAW_IN_BLOCK,
+                StoredContext::InChainLockedBlock => TX_CONTEXT_RAW_IN_CHAIN_LOCKED_BLOCK,
+            },
+            in_block: context.is_in_block(),
+            settled: context.is_settled(),
+        }
+    }
+}
+
+/// The context a host stores as `raw`. One this build does not know counts as
+/// InstantSend: it is no evidence of a block, and it frees no coin.
+fn stored_context(raw: u32) -> StoredContext {
+    match raw {
+        TX_CONTEXT_RAW_MEMPOOL => StoredContext::Mempool,
+        TX_CONTEXT_RAW_IN_BLOCK => StoredContext::InBlock,
+        TX_CONTEXT_RAW_IN_CHAIN_LOCKED_BLOCK => StoredContext::InChainLockedBlock,
+        _ => StoredContext::InstantSend,
+    }
+}
+
+/// What a transaction a host stores once for all its wallets says to one of
+/// them ([`SharedTransaction::context_for_wallet`]).
+///
+/// The host asks before it takes the stored block for evidence: a chain fork
+/// can have taken that block from this wallet while the row keeps it for
+/// another.
+///
+/// - `stored_context`: the raw context on the row. One this build does not
+///   know counts as InstantSend, so it shows no block and frees no coin.
+/// - `wallet_has_part`: the row has a coin the wallet created or spent, or the
+///   wallet's own record.
+/// - the lock facts: as in [`ReplacedTransactionFFI`].
+///
+/// Takes no wallet lock, so a persistence callback can call it.
+#[no_mangle]
+pub extern "C" fn platform_wallet_shared_transaction_context(
+    stored_context: u32,
+    wallet_has_part: bool,
+    has_instant_lock: bool,
+    funds_locked_asset_lock: bool,
+) -> SharedTransactionContextFFI {
+    SharedTransaction {
+        context: self::stored_context(stored_context),
+        has_part: wallet_has_part,
+        lock: StoredLock {
+            recorded: has_instant_lock,
+            by_asset_lock: funds_locked_asset_lock,
+        },
+    }
+    .context_for_wallet()
+    .into()
+}
+
+/// Whether a shared row keeps its block after a fork at `fork_height` took one
+/// wallet's part out of it, while others still have theirs
+/// ([`shared_row_keeps_block`]).
+///
+/// `others_synced_height` is the highest sync height the host stores for one
+/// of the others, 0 when it stores none. When the block goes, the row takes
+/// the context [`platform_wallet_shared_transaction_context`] gives for a
+/// wallet without a part.
+///
+/// Takes no wallet lock, so a persistence callback can call it.
+#[no_mangle]
+pub extern "C" fn platform_wallet_shared_transaction_keeps_block(
+    stored_context: u32,
+    block_height: u32,
+    fork_height: u32,
+    others_synced_height: u32,
+) -> bool {
+    shared_row_keeps_block(
+        self::stored_context(stored_context),
+        block_height,
+        fork_height,
+        others_synced_height,
+    )
+}
+
 /// A stored transaction that may spend a restored coin, whichever wallet it
-/// is of.
+/// is of. The host states what its row says; whether that settles a spend for
+/// the forking wallet is decided here.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct StoredSpenderFFI {
     pub txid: [u8; 32],
-    /// Whether the host stores it in a block, at `block_height`.
-    pub has_block: bool,
+    /// The raw context on the row, as for
+    /// [`platform_wallet_shared_transaction_context`].
+    pub context: u32,
+    /// The height on the row, 0 outside a block.
     pub block_height: u32,
+    /// The forking wallet has a part in it.
+    pub wallet_has_part: bool,
     /// As in [`ReplacedTransactionFFI`].
     pub has_instant_lock: bool,
     /// As in [`ReplacedTransactionFFI`].
@@ -244,12 +348,22 @@ pub unsafe extern "C" fn platform_wallet_plan_chain_fork(
             return null_list("tx_bytes");
         };
         let linked_coins: Vec<OutPoint> = linked_coins.iter().map(OutPoint::from).collect();
+        let lock = StoredLock {
+            recorded: row.has_instant_lock,
+            by_asset_lock: row.funds_locked_asset_lock,
+        };
+        let context = SharedTransaction {
+            context: stored_context(row.context),
+            has_part: row.wallet_has_part,
+            lock,
+        }
+        .context_for_wallet();
         fork.add_spender(&StoredSpender {
             txid: Txid::from_byte_array(row.txid),
-            block_height: row.has_block.then_some(row.block_height),
+            block_height: context.is_in_block().then_some(row.block_height),
             lock: StoredLock {
-                recorded: row.has_instant_lock,
-                by_asset_lock: row.funds_locked_asset_lock,
+                recorded: lock.recorded || context == StoredContext::InstantSend,
+                ..lock
             },
             linked_coins: &linked_coins,
             transaction: SpenderTransaction::Encoded(tx_bytes),

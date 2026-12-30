@@ -19,6 +19,7 @@ pub mod platform_address_sync_start_state;
 pub mod provider_key_account;
 #[cfg(feature = "serde")]
 pub mod serde_adapters;
+pub mod shared_transaction;
 #[cfg(feature = "shielded")]
 pub mod shielded_changeset;
 #[cfg(not(feature = "shielded"))]
@@ -71,6 +72,7 @@ pub use platform_address_recipients::{
     PlatformAddressRecipientsEncodeError, PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE,
 };
 pub use platform_address_sync_start_state::PlatformAddressSyncStartState;
+pub use shared_transaction::{shared_row_keeps_block, SharedTransaction, StoredContext};
 #[cfg(feature = "shielded")]
 pub use shielded_changeset::ShieldedChangeSet;
 #[cfg(not(feature = "shielded"))]

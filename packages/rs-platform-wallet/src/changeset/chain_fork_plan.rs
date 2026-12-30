@@ -21,7 +21,7 @@ pub struct StoredLock {
 }
 
 impl StoredLock {
-    fn is_known(self) -> bool {
+    pub(crate) fn is_known(self) -> bool {
         self.recorded || self.by_asset_lock
     }
 }

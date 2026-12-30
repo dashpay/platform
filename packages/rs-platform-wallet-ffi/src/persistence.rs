@@ -116,6 +116,8 @@ pub(crate) const TX_CONTEXT_RAW_IN_BLOCK: u32 = 2;
 pub(crate) const TX_CONTEXT_RAW_IN_CHAIN_LOCKED_BLOCK: u32 = 3;
 /// The InstantSend discriminant of the same encoding.
 pub(crate) const TX_CONTEXT_RAW_INSTANT_SEND: u32 = 1;
+/// The mempool discriminant of the same encoding.
+pub(crate) const TX_CONTEXT_RAW_MEMPOOL: u32 = 0;
 
 /// Byte budget for decoding a host-supplied account extended public key.
 ///
@@ -679,7 +681,11 @@ pub type LoadAssetLockPlatformAddressRecipientsFn = unsafe extern "C" fn(
 /// 1. reads its rows and passes them to
 ///    [`platform_wallet_plan_chain_fork`](crate::chain_fork::platform_wallet_plan_chain_fork)
 ///    with `planner`, exactly once,
-/// 2. writes the plan it gets back,
+/// 2. writes the plan it gets back. A hold a sweep left goes when its winner
+///    is removed or its coin becomes unspent; other holds stay. Where wallets
+///    share a transaction's row, only this wallet's part goes, and
+///    [`platform_wallet_shared_transaction_keeps_block`](crate::chain_fork::platform_wallet_shared_transaction_keeps_block)
+///    says whether the row keeps its block for the others,
 /// 3. gives a DashPay payment it stores for a removed transaction the status
 ///    of `platform_wallet_dashpay_payment_status_after_fork`,
 /// 4. lowers the stored sync heights to `truncation->height`, never raising
