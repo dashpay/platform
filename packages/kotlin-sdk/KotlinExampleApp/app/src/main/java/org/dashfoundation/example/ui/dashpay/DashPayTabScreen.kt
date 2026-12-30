@@ -584,13 +584,21 @@ private fun BalanceRow(
         // Credits in the identity's own shielded account, never coins: they
         // stand on their own and are not added to the line above.
         val payments = received.received
-        if (payments != null) {
+        if (payments != null || received.isBusy) {
             LabeledContent(
                 label = "Received privately from contacts",
-                value = fromContactsText(payments),
+                value = payments?.let(::fromContactsText) ?: "Not known yet",
                 modifier = Modifier.testTag("dashpay.receivedPrivately"),
             )
-            if (payments.leavesPaymentsOut) {
+            received.busyText?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.receivedPrivately.busy"),
+                )
+            }
+            if (payments?.leavesPaymentsOut == true) {
                 Text(
                     UNKNOWN_CONTACT_NOTE,
                     style = MaterialTheme.typography.bodySmall,
