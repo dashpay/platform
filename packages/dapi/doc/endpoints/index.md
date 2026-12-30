@@ -70,6 +70,7 @@ The following endpoints are defined in the gRPC service but are served by Drive 
 - `getContractFeePots`
 - `getContractFeeShareHolding`
 - `getContractFeeShareHolders`
+- `getContractFeeShareOffers`
 - `getIdentityByPublicKeyHash`
 - `getIdentitiesByPublicKeyHashes`
 - `getProofs`

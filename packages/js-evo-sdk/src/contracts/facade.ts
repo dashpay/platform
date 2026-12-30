@@ -459,6 +459,43 @@ export class ContractsFacade {
   }
 
   /**
+   * One page of the open offers of a contract's fee shares for sale (protocol version 16),
+   * each with its seller, the shares offered and the price of one share in credits. The page
+   * is in seller id order, the only order the offers are stored in: it is not sorted by price,
+   * so the cheapest offer is found by reading every page. Pass the page's `nextStartAfter` as
+   * the next query's `startAfter`; a page without one (it holds fewer offers than the limit)
+   * is the last. A contract that declares no fee shares has an empty page.
+   */
+  async feeShareOffers(query: wasm.ContractFeeShareOffersQuery): Promise<wasm.ContractFeeShareOffersPage> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOffers(query);
+  }
+
+  async feeShareOffersWithProof(
+    query: wasm.ContractFeeShareOffersQuery,
+  ): Promise<wasm.ProofMetadataResponseTyped<wasm.ContractFeeShareOffersPage>> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOffersWithProofInfo(query);
+  }
+
+  /**
+   * The offer one identity has open of a contract's fee shares (protocol version 16), or
+   * undefined when it has none, proved either way. It is what the network held when it
+   * answered: whoever buys from it names the price it agrees to itself.
+   */
+  async feeShareOffer(query: wasm.ContractFeeShareOfferQuery): Promise<wasm.ContractFeeShareOpenOffer | undefined> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOffer(query);
+  }
+
+  async feeShareOfferWithProof(
+    query: wasm.ContractFeeShareOfferQuery,
+  ): Promise<wasm.ProofMetadataResponseTyped<wasm.ContractFeeShareOpenOffer | undefined>> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOfferWithProofInfo(query);
+  }
+
+  /**
    * Pays out a fee pot of a contract: the `owner` pot whole to the contract owner, who alone
    * may claim it, and the `moderators` pot in equal shares to the contract's moderation team
    * (by the proposal's reward split for an elected contract's seated team), any member of

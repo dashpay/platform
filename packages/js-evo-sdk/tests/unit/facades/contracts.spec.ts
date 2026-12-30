@@ -712,6 +712,62 @@ describe('ContractsFacade', () => {
       expect(result).to.equal(response);
     });
 
+    it('should fetch a page of the offers of the fee shares as it comes, in seller order', async function run() {
+      // The dearer offer is first: the page is in the order of the sellers, and the facade
+      // sorts nothing.
+      const page = {
+        offers: [
+          { sellerId: contractId, shares: 200000, pricePerShare: BigInt(2) ** BigInt(64) - BigInt(1) },
+          { sellerId: moderatorId, shares: 5, pricePerShare: BigInt(1000) },
+        ],
+        nextStartAfter: moderatorId,
+      };
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareOffers').resolves(page);
+      const query = { contractId, startAfter: contractId, limit: 2 };
+
+      const result = await client.contracts.feeShareOffers(query);
+
+      expect(stub).to.be.calledOnceWithExactly(query);
+      expect(result.offers).to.deep.equal(page.offers);
+      expect(result.offers[0].pricePerShare).to.equal(BigInt('18446744073709551615'));
+      expect(result.nextStartAfter).to.equal(moderatorId);
+    });
+
+    it('should fetch a page of the offers of the fee shares with proof', async function run() {
+      const response = { data: { offers: [] }, proof: {}, metadata: {} };
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareOffersWithProofInfo').resolves(response);
+      const query = { contractId };
+
+      const result = await client.contracts.feeShareOffersWithProof(query);
+
+      expect(stub).to.be.calledOnceWithExactly(query);
+      expect(result).to.equal(response);
+    });
+
+    it('should fetch the offer of one seller, and nothing for a seller without one', async function run() {
+      const offer = { sellerId: moderatorId, shares: 200000, pricePerShare: BigInt(1000) };
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareOffer');
+      stub.onFirstCall().resolves(offer);
+      stub.onSecondCall().resolves(undefined);
+      const query = { contractId, sellerId: moderatorId };
+
+      expect(await client.contracts.feeShareOffer(query)).to.equal(offer);
+      expect(await client.contracts.feeShareOffer(query)).to.equal(undefined);
+      expect(stub).to.be.calledTwice();
+      expect(stub).to.be.always.calledWithExactly(query);
+    });
+
+    it('should fetch the offer of one seller with proof', async function run() {
+      const response = { data: undefined, proof: {}, metadata: {} };
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareOfferWithProofInfo').resolves(response);
+      const query = { contractId, sellerId: moderatorId };
+
+      const result = await client.contracts.feeShareOfferWithProof(query);
+
+      expect(stub).to.be.calledOnceWithExactly(query);
+      expect(result).to.equal(response);
+    });
+
     it('should forward claimFees() to contractClaimFees() and return the pot it paid out', async function run() {
       const claimed = {
         contractId,

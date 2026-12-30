@@ -103,6 +103,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_contract_fee_share_holding_state: None,
         verify_contract_fee_share_holders: None,
         verify_contract_fee_share_offer: None,
+        verify_contract_fee_share_offers: None,
     },
     token: DriveVerifyTokenMethodVersions {
         verify_token_balances_for_identity_ids: 0,

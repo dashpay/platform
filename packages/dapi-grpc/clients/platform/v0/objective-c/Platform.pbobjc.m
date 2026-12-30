@@ -142,6 +142,12 @@ GPBObjCClassDeclaration(GetContractFeeShareHoldingRequest_GetContractFeeShareHol
 GPBObjCClassDeclaration(GetContractFeeShareHoldingResponse);
 GPBObjCClassDeclaration(GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState);
 GPBObjCClassDeclaration(GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0);
+GPBObjCClassDeclaration(GetContractFeeShareOffersRequest);
+GPBObjCClassDeclaration(GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0);
+GPBObjCClassDeclaration(GetContractFeeShareOffersResponse);
+GPBObjCClassDeclaration(GetContractFeeShareOffersResponse_ContractFeeShareOffer);
+GPBObjCClassDeclaration(GetContractFeeShareOffersResponse_ContractFeeShareOffers);
+GPBObjCClassDeclaration(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0);
 GPBObjCClassDeclaration(GetContractGroupInfoRequest);
 GPBObjCClassDeclaration(GetContractGroupInfoRequest_GetContractGroupInfoRequestV0);
 GPBObjCClassDeclaration(GetContractGroupInfoResponse);
@@ -11751,6 +11757,392 @@ typedef struct GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResp
 
 void GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_ClearResultOneOfCase(GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0 *message) {
   GPBDescriptor *descriptor = [GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetContractFeeShareOffersRequest
+
+@implementation GetContractFeeShareOffersRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetContractFeeShareOffersRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0 *v0;
+} GetContractFeeShareOffersRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0),
+        .number = GetContractFeeShareOffersRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractFeeShareOffersRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractFeeShareOffersRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractFeeShareOffersRequest_ClearVersionOneOfCase(GetContractFeeShareOffersRequest *message) {
+  GPBDescriptor *descriptor = [GetContractFeeShareOffersRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0
+
+@implementation GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0
+
+@dynamic contractId;
+@dynamic hasStartAfter, startAfter;
+@dynamic hasLimit, limit;
+@dynamic prove;
+
+typedef struct GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t limit;
+  NSData *contractId;
+  NSData *startAfter;
+} GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_StartAfter,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_Limit,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_Prove,
+        .hasIndex = 3,
+        .offset = 4,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractFeeShareOffersRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractFeeShareOffersResponse
+
+@implementation GetContractFeeShareOffersResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetContractFeeShareOffersResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0 *v0;
+} GetContractFeeShareOffersResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0),
+        .number = GetContractFeeShareOffersResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractFeeShareOffersResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractFeeShareOffersResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractFeeShareOffersResponse_ClearVersionOneOfCase(GetContractFeeShareOffersResponse *message) {
+  GPBDescriptor *descriptor = [GetContractFeeShareOffersResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetContractFeeShareOffersResponse_ContractFeeShareOffer
+
+@implementation GetContractFeeShareOffersResponse_ContractFeeShareOffer
+
+@dynamic sellerId;
+@dynamic shares;
+@dynamic pricePerShare;
+
+typedef struct GetContractFeeShareOffersResponse_ContractFeeShareOffer__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t shares;
+  NSData *sellerId;
+  uint64_t pricePerShare;
+} GetContractFeeShareOffersResponse_ContractFeeShareOffer__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "sellerId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractFeeShareOffersResponse_ContractFeeShareOffer_FieldNumber_SellerId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse_ContractFeeShareOffer__storage_, sellerId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "shares",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractFeeShareOffersResponse_ContractFeeShareOffer_FieldNumber_Shares,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse_ContractFeeShareOffer__storage_, shares),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "pricePerShare",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractFeeShareOffersResponse_ContractFeeShareOffer_FieldNumber_PricePerShare,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse_ContractFeeShareOffer__storage_, pricePerShare),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractFeeShareOffersResponse_ContractFeeShareOffer class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractFeeShareOffersResponse_ContractFeeShareOffer__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractFeeShareOffersResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractFeeShareOffersResponse_ContractFeeShareOffers
+
+@implementation GetContractFeeShareOffersResponse_ContractFeeShareOffers
+
+@dynamic offersArray, offersArray_Count;
+
+typedef struct GetContractFeeShareOffersResponse_ContractFeeShareOffers__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *offersArray;
+} GetContractFeeShareOffersResponse_ContractFeeShareOffers__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "offersArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractFeeShareOffersResponse_ContractFeeShareOffer),
+        .number = GetContractFeeShareOffersResponse_ContractFeeShareOffers_FieldNumber_OffersArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse_ContractFeeShareOffers__storage_, offersArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractFeeShareOffersResponse_ContractFeeShareOffers class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractFeeShareOffersResponse_ContractFeeShareOffers__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractFeeShareOffersResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0
+
+@implementation GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic offers;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractFeeShareOffersResponse_ContractFeeShareOffers *offers;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "offers",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractFeeShareOffersResponse_ContractFeeShareOffers),
+        .number = GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_FieldNumber_Offers,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0__storage_, offers),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractFeeShareOffersResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_ClearResultOneOfCase(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0 descriptor];
   GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
   GPBClearOneof(message, oneof);
 }

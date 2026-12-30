@@ -71,6 +71,9 @@ pub struct DriveVerifyContractModerationMethodVersions {
     /// fee shares shows it. `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version
     /// 16), `None` before.
     pub verify_contract_fee_share_offer: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_offers`: one page of the open offers of a contract's fee
+    /// shares for sale, for the query. `None` before protocol version 16.
+    pub verify_contract_fee_share_offers: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

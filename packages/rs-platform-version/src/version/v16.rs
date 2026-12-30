@@ -1467,9 +1467,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       balance when the transition insists on it, and passed over for the signer when it does
 ///       not, with the amounts those refusals named. This covers the moderators part too, which
 ///       a sponsor owes on every contract and which reached the same error.
-///     - The queries `getContractFeeShareHolding` and `getContractFeeShareHolders` are answered,
-///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). For a
-///       contract that declares no fee shares they answer that there are none.
+///     - The queries `getContractFeeShareHolding`, `getContractFeeShareHolders` and
+///       `getContractFeeShareOffers` are answered, with proofs, from this version on (the Drive
+///       reads they serve are `Some(0)`). For a contract that declares no fee shares they
+///       answer that there are none. The offers come in seller id order, the only order they
+///       are stored in: none by price exists.
 ///     - A batch may carry a third kind of item, `share`, beside `document` and `token`, whose
 ///       first action is `transfer`: the signer hands shares of a contract's fee shares to another
 ///       identity. Decoding refuses a batch carrying one as not active wherever

@@ -4,6 +4,7 @@ mod verify_contract_fee_share_holders;
 mod verify_contract_fee_share_holding;
 mod verify_contract_fee_share_holding_state;
 mod verify_contract_fee_share_offer;
+mod verify_contract_fee_share_offers;
 mod verify_contract_moderation_action_counts;
 mod verify_contract_moderation_entries;
 mod verify_contract_moderation_status;

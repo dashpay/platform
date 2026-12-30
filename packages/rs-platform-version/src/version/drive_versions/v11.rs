@@ -168,6 +168,12 @@ use crate::version::drive_versions::{
 ///   and `share_purchase_transition` build them, and its `share_transfer_transition` for the
 ///   offer a transfer lowers. `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
 ///   `verify_contract_fee_share_offer` `Some(0)` verifies an offer on its own.
+/// * **The offers query**: two more `fee_shares` methods are `Some(0)`, `None` in every
+///   earlier table: `fetch_contract_fee_share_offers` and `prove_contract_fee_share_offers`
+///   read and prove one page of a contract's open offers, in seller id order, the only order
+///   the offers are stored in. `DRIVE_VERIFY_METHOD_VERSIONS_V5`'s
+///   `verify_contract_fee_share_offers` `Some(0)` verifies the page. Block execution calls
+///   none of them.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -216,6 +222,8 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 prove_contract_fee_share_holding_state: Some(0),
                 fetch_contract_fee_share_holders: Some(0),
                 prove_contract_fee_share_holders: Some(0),
+                fetch_contract_fee_share_offers: Some(0), // changed in v11: the offers query
+                prove_contract_fee_share_offers: Some(0),
                 fetch_contract_fee_share_offer: Some(0), // changed in v11: the sale of fee shares
                 set_contract_fee_share_offer: Some(0),
                 remove_contract_fee_share_offer: Some(0),

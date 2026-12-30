@@ -2,12 +2,14 @@
 //! contract's banlist, suspension list or warning list, the records of the documents its
 //! moderators deleted, the actions its seated team votes on, how many moderation actions each
 //! member of that team signed since the last payout, the fee pots a contract's document
-//! action fees collect in, and who holds the shares a contract divides its owner fee pot into.
+//! action fees collect in, who holds the shares a contract divides its owner fee pot into, and
+//! which of them are offered for sale.
 
 mod contract_document_removals;
 mod contract_fee_pots;
 mod contract_fee_share_holders;
 mod contract_fee_share_holding;
+mod contract_fee_share_offers;
 mod contract_moderation_action_counts;
 mod contract_moderation_entries;
 mod contract_moderation_status;
@@ -309,8 +311,10 @@ pub(super) mod tests {
     use dpp::tests::fixtures::get_data_contract_fixture;
     use dpp::version::PlatformVersion;
     use dpp::version::LATEST_VERSION;
+    use drive::drive::contract::fee_pots::types::ContractFeeShareOffer;
     use drive::drive::contract::moderation::types::ContractTeamActionWrite;
     use drive::drive::Drive;
+    use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
     use drive::util::batch::{ContractModerationOperationType, DriveOperation};
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -351,6 +355,32 @@ pub(super) mod tests {
         contract.set_config(contract.config().clone().with_fee_shares(Some(fee_shares)));
         store_data_contract(platform, &contract, platform_version);
         contract
+    }
+
+    /// Stores the offer of `seller` of fee shares of `contract` for sale.
+    pub fn store_fee_share_offer(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        contract: &DataContract,
+        seller: [u8; 32],
+        offer: ContractFeeShareOffer,
+        platform_version: &PlatformVersion,
+    ) {
+        platform
+            .drive
+            .apply_drive_operations(
+                vec![DriveOperation::ContractFeePotOperation(
+                    ContractFeePotOperationType::SetFeeShareOffer {
+                        contract_id: contract.id(),
+                        seller_id: Identifier::from(seller),
+                        offer,
+                    },
+                )],
+                true,
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to store the offer");
     }
 
     /// Stores a contract that keeps the lists asked for (none: an unmoderated contract).
