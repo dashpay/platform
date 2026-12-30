@@ -45,7 +45,7 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
     /// Wallets to search once nothing pauses the searches.
     private var due: Set<Data> = []
     /// Wallets whose failed search was started again by itself. Not a second
-    /// time, until a search is asked for or does not fail.
+    /// time, until a search is asked for or reaches an end of its own.
     private var retried: Set<Data> = []
     private var syncEvents: AnyCancellable?
     private var isInBackground = false
@@ -100,9 +100,11 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
     /// regular balance pass succeeded for them.
     ///
     /// With SPV as the only quorum source no proof verifies until SPV can
-    /// serve the keys, so the search at launch fails. Whether it can is
-    /// Rust's to judge, and a pass that succeeded is Rust's answer: it
-    /// verified proofs for the wallet.
+    /// serve the keys, so the search at launch fails. A pass that succeeded is
+    /// the best sign the app gets that it can now, and no proof of it: Rust
+    /// lets a pass succeed whose query for the recent changes failed. A retry
+    /// spent on such a pass leaves the wallet as `.failed`, with the warning
+    /// and the button to search again.
     func balancePassSucceeded(for walletIds: [Data]) {
         for walletId in walletIds {
             guard case .failed = states[walletId], retried.insert(walletId).inserted else { continue }
@@ -125,8 +127,9 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         let isDueAgain: Bool
         switch state {
         case .ended(let discovery):
-            retried.remove(run.walletId)
             isDueAgain = discovery.end == .stopped
+            // A stopped one goes on later, and is still the same retry.
+            if !isDueAgain { retried.remove(run.walletId) }
         // A pass can fail before the search sees its stop.
         case .failed: isDueAgain = true
         case .searching: isDueAgain = false

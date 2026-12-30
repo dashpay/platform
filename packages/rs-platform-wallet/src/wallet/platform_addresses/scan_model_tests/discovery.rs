@@ -1235,6 +1235,47 @@ async fn should_end_a_search_started_while_a_reset_of_the_sync_state_runs() {
     );
 }
 
+/// A reset that begins while a search waits for the pass under way ends it, also when that pass
+/// left nothing to do: the wallet is about to hold none of what the search would vouch for.
+#[tokio::test]
+async fn should_not_read_as_complete_when_a_reset_began_while_it_looked_at_the_wallet() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(0);
+    let found = search(&wallet, &chain, Plan::default(), &no_seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+
+    let pass_under_way = platform.provider.write().await;
+    let stop = no_stop();
+    let looks_again = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        ends(&stop),
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        no_pass,
+    );
+    let (ended, reset, ()) = tokio::join!(
+        looks_again,
+        async {
+            let_the_others_run().await;
+            platform.reset_sync_state().await
+        },
+        async {
+            // Both wait by now: the search for this lock, the reset for the search.
+            let_the_others_run().await;
+            let_the_others_run().await;
+            drop(pass_under_way);
+        },
+    );
+    reset.expect("the reset");
+    assert_eq!(
+        ended.expect("the search ends well").end,
+        P2pqkhDiscoveryEnd::SyncClosed
+    );
+}
+
 /// A search in a step that takes long does not hold a reset up for good: the reset gives up,
 /// says the state is busy and resets nothing, and the search still ends.
 #[tokio::test(start_paused = true)]
