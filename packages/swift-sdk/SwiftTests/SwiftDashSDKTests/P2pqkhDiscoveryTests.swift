@@ -381,4 +381,35 @@ final class P2pqkhDiscoveryTests: XCTestCase {
         XCTAssertEqual(fixture.storage.requests, 1, "it got as far as deriving")
         await manager.shutdown()
     }
+
+    /// A locked wallet must not leave a search behind that holds its seed.
+    func testShouldEndTheSearchesOfAWalletThatIsLocked() async throws {
+        let fixture = try await makeFixture()
+        let manager = fixture.manager
+        let held = HeldSearch()
+        manager.nativeDiscoverP2pqkhCall = held.call
+        let keyType = otherKeyType
+        let search = Task {
+            try await manager.discoverP2pqkhAddresses(
+                walletId: fixture.wallet.walletId, keyType: keyType, storage: fixture.storage)
+        }
+        await waitUntil("the search") { held.begun == 1 }
+        manager.lockWallet(walletId: fixture.wallet.walletId)
+        held.release()
+        let found = try await search.value
+        XCTAssertEqual(found.end, .stopped)
+        XCTAssertEqual(fixture.storage.requests, 0)
+
+        // Another wallet's lock is not this one's.
+        let other = Task {
+            try await manager.discoverP2pqkhAddresses(
+                walletId: fixture.wallet.walletId, keyType: keyType, storage: fixture.storage)
+        }
+        await waitUntil("the second search") { held.begun == 2 }
+        manager.lockWallet(walletId: Data(repeating: 9, count: 32))
+        held.release()
+        await assertThrows({ try await other.value }, { _ in true })
+        XCTAssertEqual(fixture.storage.requests, 1, "it got as far as deriving")
+        await manager.shutdown()
+    }
 }
