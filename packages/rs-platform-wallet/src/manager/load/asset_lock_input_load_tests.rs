@@ -23,6 +23,7 @@ use key_wallet_manager::WalletInterface;
 
 use crate::changeset::{ClientWalletStartState, CoreChangeSet, IdentityManagerStartState};
 use crate::test_support::block_rescan::{process_block_once, see_in_mempool, transaction_spending};
+use crate::test_support::core_fixtures::{owned_pubkey, signed_by};
 use crate::test_support::{NoopTestEventHandler, RecordingPersister, WalletSigner};
 use crate::wallet::asset_lock::restored_record::held_output_details;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -864,6 +865,53 @@ async fn should_not_store_a_replayed_lock_before_the_network_reports_it() {
         assert!(first.account_records[0].is_confirmed());
         assert_eq!(outpoints_of(&first.spent_utxos)[0], coins[0]);
         assert_eq!(outpoints_of(&first.new_utxos)[0], change_of(&lock));
+    }
+}
+
+/// The host leaves a spent coin out of the load, so the wallet counts only the change of the lock
+/// that spent it. The host has the right amount already and must keep it.
+#[tokio::test]
+async fn should_not_store_an_amount_for_a_lock_whose_input_the_load_left_out() {
+    for (coins, left_out) in [(1, 1), (2, 2), (2, 1)] {
+        let (mut host, inputs) = Host::holding(coins).await;
+        let total = COIN * coins as u64;
+        let funding = host.account().transactions()[&inputs[0].txid]
+            .transaction
+            .clone();
+        let own_key = owned_pubkey(&host.ctx.managed_wallet, &host.ctx.receive_address);
+        let unsigned = host.lock_spending(&inputs, total, 0);
+        let lock = (0..coins).fold(unsigned, |lock, index| signed_by(lock, index, &own_key));
+        for coin in &inputs[..left_out] {
+            host.account().utxos.remove(coin);
+        }
+        host.account().transactions_mut().clear();
+        host.store_change(&lock);
+        host.locks = vec![proven_row(&lock, AssetLockStatus::InstantSendLocked)];
+
+        let loaded = host.load().await;
+        loaded.mine(&lock, 101).await;
+
+        let names_the_lock =
+            |core: &CoreChangeSet| core.records.iter().any(|r| r.txid == lock.txid());
+        let amounts = |core: &CoreChangeSet| -> Vec<i64> {
+            let rows = core.accounting().filter(|row| row.txid == lock.txid());
+            rows.map(|row| row.net_amount).collect()
+        };
+        let mined = loaded.stored(names_the_lock).await;
+        assert!(
+            amounts(&mined).is_empty(),
+            "{left_out} of {coins} left out: {:?}",
+            amounts(&mined)
+        );
+
+        // The wallet learns the value of the input once it sees the coin's transaction again.
+        loaded.mine(&funding, 100).await;
+        let corrected = loaded.stored(|core| !amounts(core).is_empty()).await;
+        assert_eq!(
+            amounts(&corrected),
+            [(total - CREDIT - FEE) as i64 - total as i64],
+            "{left_out} of {coins} left out"
+        );
     }
 }
 

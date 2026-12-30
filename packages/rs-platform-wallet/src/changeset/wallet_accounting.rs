@@ -185,6 +185,29 @@ pub fn record_accounting(record: &TransactionRecord) -> Option<WalletAccounting>
     })
 }
 
+/// Whether `record`'s transaction spends a coin of `wallet` that the record does not name.
+///
+/// The wallet signed for the input, but did not hold the coin any more when it saw the transaction:
+/// a host leaves a spent coin out of a load, and the wallet then sees the spender as a new one. The
+/// record counts less than the wallet paid, so a spend with change reads as a receipt of the
+/// change. An own input is told from a foreign one as in [`history_accounting`].
+pub(crate) fn lacks_an_owned_input(wallet: &ManagedWalletInfo, record: &TransactionRecord) -> bool {
+    let named: BTreeSet<u32> = record
+        .input_details
+        .iter()
+        .map(|detail| detail.index)
+        .collect();
+    (0u32..)
+        .zip(&record.transaction.input)
+        .filter(|(index, _)| !named.contains(index))
+        .any(|(_, input)| {
+            is_signed_by_owner(input, |script| {
+                wallet_funds(wallet)
+                    .any(|funds| ManagedAccountRef::Funds(funds).contains_script_pub_key(script))
+            })
+        })
+}
+
 /// The txids whose transactions [`history_accounting`] needs, beyond
 /// `unaccounted` itself, to resolve the inputs of `unaccounted`: every
 /// prevout that is neither one of those transactions' outputs nor one of the
@@ -274,11 +297,10 @@ pub fn history_accounting(
         for input in &transaction.input {
             match prevouts.get(&input.previous_output) {
                 Some(value) => spent.push(*value),
-                None if !input.previous_output.is_null() => {
-                    owned_but_unresolved |= p2pkh_redeemed_script(input)
-                        .is_some_and(|script| owned_scripts.contains(&script));
+                None => {
+                    owned_but_unresolved |=
+                        is_signed_by_owner(input, |script| owned_scripts.contains(script));
                 }
-                None => {}
             }
         }
         if owned_but_unresolved {
@@ -352,6 +374,13 @@ impl HistoryAccounting {
     pub fn is_complete(&self) -> bool {
         self.unresolved.is_empty()
     }
+}
+
+/// Whether the wallet signed `input`, so the coin it spends was the wallet's even when nothing
+/// names that coin any more. `owns` tells whether a script belongs to the wallet's funds accounts.
+fn is_signed_by_owner(input: &TxIn, owns: impl Fn(&ScriptBuf) -> bool) -> bool {
+    !input.previous_output.is_null()
+        && p2pkh_redeemed_script(input).is_some_and(|script| owns(&script))
 }
 
 /// The P2PKH script `input` redeems, when its scriptSig ends with a public
@@ -479,14 +508,15 @@ mod tests {
     use super::*;
     use crate::changeset::changeset::fold_same_txid_records;
     use crate::test_support::core_fixtures::{
-        block, foreign_address, outside, pay, records_of, spend_of, wallet_with_receive_address,
+        block, foreign_address, outside, owned_pubkey, pay, records_of, signed_by, spend_of,
+        wallet_with_receive_address,
     };
     use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
     use dashcore::transaction::special_transaction::TransactionPayload;
     use dashcore::{Network, TxOut};
     use key_wallet::account::{Account, AccountType, StandardAccountType};
     use key_wallet::bip32::ChildIndex;
-    use key_wallet::managed_account::address_pool::PublicKeyType;
+    use key_wallet::managed_account::transaction_record::InputDetail;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Wallet;
 
@@ -747,28 +777,6 @@ mod tests {
         assert_eq!(rows[0].direction, TransactionDirection::Outgoing);
     }
 
-    /// `tx` with input `index` redeemed the P2PKH way, `<sig> <pubkey>`.
-    fn signed_by(mut tx: Transaction, index: usize, pubkey: &[u8]) -> Transaction {
-        let signature = [0x30; 71];
-        tx.input[index].script_sig = dashcore::script::Builder::new()
-            .push_slice(<&dashcore::script::PushBytes>::try_from(&signature[..]).unwrap())
-            .push_slice(<&dashcore::script::PushBytes>::try_from(pubkey).unwrap())
-            .into_script();
-        tx
-    }
-
-    /// The compressed public key behind one of the wallet's own addresses.
-    fn owned_pubkey(info: &ManagedWalletInfo, address: &Address) -> Vec<u8> {
-        let account = &info.accounts.standard_bip44_accounts[&ChildIndex::ZERO];
-        match ManagedAccountRef::Funds(account)
-            .get_address_info(address)
-            .and_then(|info| info.public_key)
-        {
-            Some(PublicKeyType::ECDSA(bytes)) => bytes,
-            other => panic!("the wallet derived {address} from an ECDSA key, got {other:?}"),
-        }
-    }
-
     /// A spend signed by the wallet's own key whose coin the host no longer
     /// holds (funding transaction gone, no longer a UTXO) cannot be accounted:
     /// reading the input as foreign would turn a payment with change into
@@ -842,6 +850,53 @@ mod tests {
                 unresolved: Vec::new(),
             }
         );
+    }
+
+    /// A record lacks an input when the wallet signed for one it does not name, whether it names
+    /// others or not. An input of someone else is no gap.
+    #[test]
+    fn should_tell_an_own_input_a_record_does_not_name_from_a_foreign_one() {
+        let (_, info, receive) = wallet_with_receive_address();
+        let own_key = owned_pubkey(&info, &receive);
+        let foreign_key = [&[0x02][..], &[7u8; 32]].concat();
+        let spend = spend_of(&[outside(1), outside(2)], vec![pay(CHANGE, &receive)]);
+        let record = |keys: [&[u8]; 2], named: &[u32]| {
+            let transaction = signed_by(signed_by(spend.clone(), 0, keys[0]), 1, keys[1]);
+            let inputs = named.iter().map(|&index| InputDetail {
+                index,
+                value: FUNDING,
+                address: receive.clone(),
+            });
+            TransactionRecord::new(
+                transaction,
+                AccountType::Standard {
+                    index: ChildIndex::ZERO,
+                    standard_account_type: StandardAccountType::BIP44Account,
+                },
+                block(10),
+                TransactionType::Standard,
+                TransactionDirection::Incoming,
+                inputs.collect(),
+                Vec::new(),
+                0,
+            )
+        };
+        let own: &[u8] = &own_key;
+        for (keys, named, lacks) in [
+            ([own, own], &[][..], true),
+            ([own, own], &[0][..], true),
+            ([own, own], &[0, 1][..], false),
+            ([own, &foreign_key], &[0][..], false),
+            ([&foreign_key, own], &[][..], true),
+            ([&foreign_key, &foreign_key], &[][..], false),
+        ] {
+            assert_eq!(
+                lacks_an_owned_input(&info, &record(keys, named)),
+                lacks,
+                "own inputs {:?}, named {named:?}",
+                keys.map(|key| key == own)
+            );
+        }
     }
 
     #[test]
