@@ -64,7 +64,8 @@ internal object TransactionsNative {
         signerHandle: Long,
         externalKeyIds: IntArray,
         mnemonicResolverHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null

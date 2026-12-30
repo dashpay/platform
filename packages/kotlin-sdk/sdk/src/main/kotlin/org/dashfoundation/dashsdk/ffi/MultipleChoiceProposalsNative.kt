@@ -14,6 +14,11 @@ package org.dashfoundation.dashsdk.ffi
  * `Sdk.handle`, `walletHandle` a `ManagedPlatformWallet` handle and `signerHandle` the
  * manager's `PlatformWalletManager.signerHandle`. Ids are base58 strings except where a
  * `ByteArray` is named. Errors throw [DashSDKException].
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
  */
 internal object MultipleChoiceProposalsNative {
 
@@ -47,6 +52,7 @@ internal object MultipleChoiceProposalsNative {
         open: Boolean,
         signerHandle: Long,
         outProposalId: ByteArray,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -79,6 +85,7 @@ internal object MultipleChoiceProposalsNative {
         url: String?,
         removeUrl: Boolean,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -103,6 +110,7 @@ internal object MultipleChoiceProposalsNative {
         description: String?,
         signerHandle: Long,
         outChoiceId: ByteArray,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**

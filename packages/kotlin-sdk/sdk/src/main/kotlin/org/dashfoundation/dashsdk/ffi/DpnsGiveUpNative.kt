@@ -8,6 +8,11 @@ package org.dashfoundation.dashsdk.ffi
  * `rs-unified-sdk-jni/src/dpns_give_up.rs`. The method descriptors there are
  * checked only at runtime: change both sides together and keep
  * `FfiSmokeTest.dpnsGiveUpSymbolsBindAndRejectInvalidInput` passing.
+ *
+ * [giveUp] takes the evidence of its wait as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): `waitResultOut` is null for none
+ * or a one-element array that receives the text on success. No text means
+ * none was asked for or none was written.
  */
 internal object DpnsGiveUpNative {
     init { NativeLoader.ensureLoaded() }
@@ -23,6 +28,7 @@ internal object DpnsGiveUpNative {
         expectedDocumentId: ByteArray,
         method: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     external fun clearsMainName(mainName: String?, givenUpName: String): Boolean

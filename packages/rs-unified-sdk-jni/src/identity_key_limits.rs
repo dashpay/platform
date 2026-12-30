@@ -24,13 +24,14 @@
 
 use crate::decision_proposals::read_fixed_bytes;
 use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::wait_result::WaitResultOut;
 use jni::objects::{JByteArray, JClass, JLongArray};
-use jni::sys::{jboolean, jint, jlong, jlongArray};
+use jni::sys::{jboolean, jint, jlong, jlongArray, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_key_limits::{
     platform_wallet_latest_key_expiry, platform_wallet_preview_identity_key_limits_update,
-    platform_wallet_update_identity_key_limits_as_reviewed_with_signer,
+    platform_wallet_update_identity_key_limits_as_reviewed_with_signer_with_wait_result,
     IdentityKeyLimitsUpdatePreviewFFI,
 };
 use platform_wallet_ffi::platform_wallet_refresh_identity;
@@ -190,6 +191,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNati
 /// before a nonce is taken, when the wallet's copy moved so the same change would now sign
 /// other limits or another key. Throws on any failure; the key row reaches Room through the
 /// persistence changeset.
+/// Calls the `_with_wait_result` form and returns the write's evidence JSON
+/// when `wantWaitResult` is set and the wallet wrote it, null otherwise.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNative_updateKeyLimitsAsReviewed(
     mut env: JNIEnv,
@@ -199,17 +202,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNati
     key_id: jint,
     reviewed: JLongArray,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_fixed_bytes::<32>(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signer) = read_signer(env, signer_handle) else {
-            return;
+            return ptr::null_mut();
         };
         if reviewed.is_null() {
             throw_sdk_exception(env, 1, "reviewed must not be null");
-            return;
+            return ptr::null_mut();
         }
         let mut slots = [0i64; PREVIEW_SLOTS];
         let length = match env.get_array_length(&reviewed) {
@@ -217,7 +221,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNati
             Err(_) => {
                 let _ = env.exception_clear();
                 throw_sdk_exception(env, 1, "reviewed long[] could not be read");
-                return;
+                return ptr::null_mut();
             }
         };
         if length as usize != PREVIEW_SLOTS {
@@ -226,28 +230,33 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNati
                 1,
                 &format!("reviewed preview must hold {PREVIEW_SLOTS} values, got {length}"),
             );
-            return;
+            return ptr::null_mut();
         }
         if env.get_long_array_region(&reviewed, 0, &mut slots).is_err() {
             let _ = env.exception_clear();
             throw_sdk_exception(env, 1, "reviewed long[] could not be read");
-            return;
+            return ptr::null_mut();
         }
         let preview = match preview_from_slots(id, key_id as u32, &slots) {
             Ok(preview) => preview,
             Err(reason) => {
                 throw_sdk_exception(env, 1, &reason);
-                return;
+                return ptr::null_mut();
             }
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_update_identity_key_limits_as_reviewed_with_signer(
+            platform_wallet_update_identity_key_limits_as_reviewed_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 &preview,
                 signer,
+                evidence.slot(want_wait_result),
             )
         };
-        take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -358,8 +367,8 @@ mod tests {
         assert_eq!(
             kotlin_signature_in(IDENTITY_KEY_LIMITS_NATIVE_KT, "updateKeyLimitsAsReviewed"),
             (
-                types(&["Long", "ByteArray", "Int", "LongArray", "Long"]),
-                "Unit".to_string()
+                types(&["Long", "ByteArray", "Int", "LongArray", "Long", "Boolean"]),
+                "String?".to_string()
             )
         );
         assert_eq!(

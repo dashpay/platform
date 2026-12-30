@@ -22,7 +22,8 @@ use crate::support::{
     guard, read_jcstring, take_pwffi_error, throw_handback_failure, throw_sdk_exception,
     JCStringError, HANDBACK_MESSAGE,
 };
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
@@ -31,7 +32,7 @@ use platform_wallet_ffi::identity_withdrawal::{
     platform_wallet_manager_identity_withdrawal_amounts, IdentityWithdrawalAmountsFFI,
 };
 use platform_wallet_ffi::masternode_withdrawal::{
-    platform_wallet_manager_masternode_withdraw,
+    platform_wallet_manager_masternode_withdraw_with_wait_result,
     platform_wallet_manager_masternode_withdrawal_keys, MasternodeWithdrawalKeysFFI,
 };
 use platform_wallet_ffi::{MasternodeEntryFFI, MasternodeEntryV2FFI};
@@ -384,6 +385,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_wit
 /// remaining balance. A negative amount is refused here, before the FFI;
 /// every other rule (the owner key pays the payout address only, the
 /// destination's network) is Rust's.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_withdraw(
     mut env: JNIEnv,
@@ -397,6 +400,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_wit
     has_owner_key_index_hint: jboolean,
     owner_key_index_hint: jlong,
     resolver_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0, |env| {
         let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
@@ -423,8 +427,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_wit
             return 0;
         }
         let mut remaining: u64 = 0;
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_masternode_withdraw(
+            platform_wallet_manager_masternode_withdraw_with_wait_result(
                 manager_handle as Handle,
                 wallet_id.as_ptr(),
                 pro_tx_hash.as_ptr(),
@@ -437,6 +445,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_wit
                 hint,
                 resolver_handle as *mut MnemonicResolverHandle,
                 &mut remaining,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -444,6 +453,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_wit
         }
         // The claim went through: a balance Kotlin can not hold is a
         // handback failure, never a refusal.
+        evidence.deliver(env, &wait_result_out);
         match jlong::try_from(remaining) {
             Ok(remaining) => remaining,
             Err(_) => {
