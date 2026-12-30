@@ -360,15 +360,23 @@ pub unsafe extern "C" fn platform_wallet_store_dashpay_payments_again(
     wallet_handle: Handle,
     identity_id: *const u8,
 ) -> PlatformWalletFFIResult {
-    let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
-    // Out of the handle table first: a slow store must not hold it.
-    let option =
-        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
-    let identity = unwrap_option_or_return!(option);
-    unwrap_result_or_return!(block_on_worker(async move {
-        identity.dashpay().store_payments_again(&identity_id).await
-    }));
-    PlatformWalletFFIResult::ok()
+    catch_panic_to_code(
+        "storing the DashPay payments again",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "The payments may or may not be stored. Storing them again is safe.",
+        || {
+            let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+            // Out of the handle table first: a slow store must not hold it.
+            let option = PLATFORM_WALLET_STORAGE
+                .with_item(wallet_handle, |wallet| wallet.identity().clone());
+            let identity = unwrap_option_or_return!(option);
+            unwrap_result_or_return!(block_on_worker(async move {
+                identity.dashpay().store_payments_again(&identity_id).await
+            }));
+            PlatformWalletFFIResult::ok()
+        },
+    )
 }
 
 /// Release an array returned by [`managed_identity_get_dashpay_payments`],
