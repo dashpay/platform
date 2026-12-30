@@ -295,7 +295,6 @@ mod tests {
             kind: PendingOperationKindFFI::IdentityTopUpFromAddresses,
             kind_tag: 0,
             identity_id: [2; 32],
-            counterparty_id: [0; 32],
             status: PendingOperationStatusFFI::Dispatched,
             height: 0,
             error_code: 0,
