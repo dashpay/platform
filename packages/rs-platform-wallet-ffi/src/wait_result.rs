@@ -59,16 +59,25 @@
 //!
 //! # A panic
 //!
-//! A write whose two forms run their inner function through [`guarded_write`] reports a panic
-//! in it the same way from both: as a result, where panics unwind, and never as an unwind
-//! into the caller's C frame, which would end the host's process. The result says the write
-//! may have been sent ([`WritePanic`]), because a panic can come after the broadcast, and
-//! `wait_result_json_out` is null, as on every failure.
+//! Both forms of a write report a panic in it the same way: as a result, where panics unwind,
+//! and never as an unwind into the caller's C frame, which would end the host's process. The
+//! result says the write may have been sent, because a panic can come after the broadcast,
+//! and `wait_result_json_out` is null, as on every failure. An iOS build aborts on a panic
+//! (`panic = "abort"`), so no guard has an effect there.
 //!
-//! Not every write is there yet. A pair added since the helper goes through it; of the pairs
-//! exported before it, some have a guard of their own and some have none. The test in
-//! `wait_result::tests::guard` names both groups, and fails for a pair that is in neither and
-//! not on the helper.
+//! Every pair runs its inner function through [`guarded_write`], under the plain form's name,
+//! with the report its family gives ([`WritePanic`]): [`WRITE_PANIC_GUIDANCE`], or a text of
+//! its own where there is more to say (a pending operation, a registration paid from
+//! addresses, an app transition, a claim, a purchase of fee shares).
+//!
+//! Six pairs keep a guard of their own instead, in the files that export them: the writes
+//! paid by an asset lock (a registration, a top-up and their resumes, in
+//! `identity_registration_funded_with_signer` and `identity_top_up`). Their guard names the
+//! operation and the lock's resume, and the top-up of another identity writes the outpoint of
+//! the lock it built once the guard has returned.
+//!
+//! The test in `wait_result::tests::guard` reads the sources and holds every exported pair to
+//! this: it names the six, and fails for any other pair that is not on the helper.
 
 use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use platform_wallet::{
@@ -116,8 +125,8 @@ impl WritePanic {
     }
 }
 
-/// The body of both exported forms of a wallet write that is guarded here (the module's
-/// documentation says which are). `call` is the inner function the two forms share; the plain
+/// The body of both exported forms of a wallet write (the module's documentation names the
+/// six pairs that keep a guard of their own). `call` is the inner function the two forms share; the plain
 /// form passes a null `out`, the `_with_wait_result` form its `wait_result_json_out`. On
 /// success with a non-null `out` the evidence `call` kept is written there
 /// ([`with_wait_result`]).

@@ -2,19 +2,20 @@
 //! choosing the inputs among its P2PQKH addresses as well as its P2PKH ones.
 
 use std::os::raw::c_char;
+use std::ptr;
 
 use dpp::prelude::Identifier;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
-use super::catch_address_top_up_panic;
+use super::ADDRESS_TOP_UP_PANIC_GUIDANCE;
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 #[cfg(test)]
 mod tests;
@@ -94,16 +95,23 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_account_addresses_
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    top_up_identity_from_account_addresses(
-        wallet_handle,
-        identity_id,
-        account_index,
-        amount,
-        fee_reserve,
-        signer_address_handle,
-        mnemonic_resolver_handle,
-        out_new_balance,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            top_up_identity_from_account_addresses(
+                wallet_handle,
+                identity_id,
+                account_index,
+                amount,
+                fee_reserve,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
     )
 }
 
@@ -129,19 +137,24 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_account_addresses_
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        top_up_identity_from_account_addresses(
-            wallet_handle,
-            identity_id,
-            account_index,
-            amount,
-            fee_reserve,
-            signer_address_handle,
-            mnemonic_resolver_handle,
-            out_new_balance,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            top_up_identity_from_account_addresses(
+                wallet_handle,
+                identity_id,
+                account_index,
+                amount,
+                fee_reserve,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -162,65 +175,58 @@ unsafe fn top_up_identity_from_account_addresses(
     out_new_balance: *mut u64,
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic(
-        "platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver",
-        || {
-            check_ptr!(identity_id);
-            check_ptr!(signer_address_handle);
-            check_ptr!(mnemonic_resolver_handle);
-            check_ptr!(out_new_balance);
-            // Blocking on the runtime panics inside a Tokio context (a wallet
-            // callback runs on it): refused before anything is read or signed.
-            if let Err(result) = ensure_not_on_runtime("identity top-up from account addresses") {
-                return result;
-            }
-            let identity_id = Identifier::from(*identity_id);
+    check_ptr!(identity_id);
+    check_ptr!(signer_address_handle);
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(out_new_balance);
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it): refused before anything is read or signed.
+    if let Err(result) = ensure_not_on_runtime("identity top-up from account addresses") {
+        return result;
+    }
+    let identity_id = Identifier::from(*identity_id);
 
-            // Take the wallet out of the registry in a short read, so the
-            // registry is not locked while the host signs.
-            let wallet = unwrap_option_or_return!(
-                PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone())
-            );
+    // Take the wallet out of the registry in a short read, so the
+    // registry is not locked while the host signs.
+    let wallet =
+        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
 
-            // Before the seed is read: a top-up that needs none, or is
-            // refused, leaves the host's keychain alone.
-            let asked = wallet.clone();
-            let needed = block_on_worker(async move {
-                asked
-                    .platform()
-                    .identity_funding_needs_p2pqkh_seed(account_index)
-                    .await
-            });
-            let seed = if unwrap_result_or_return!(needed) {
-                Some(unwrap_result_or_return!(resolve_seed_from_resolver(
-                    mnemonic_resolver_handle,
-                    &wallet.wallet_id()
-                )))
-            } else {
-                None
-            };
+    // Before the seed is read: a top-up that needs none, or is
+    // refused, leaves the host's keychain alone.
+    let asked = wallet.clone();
+    let needed = block_on_worker(async move {
+        asked
+            .platform()
+            .identity_funding_needs_p2pqkh_seed(account_index)
+            .await
+    });
+    let seed = if unwrap_result_or_return!(needed) {
+        Some(unwrap_result_or_return!(resolve_seed_from_resolver(
+            mnemonic_resolver_handle,
+            &wallet.wallet_id()
+        )))
+    } else {
+        None
+    };
 
-            // The signer pointer goes through `usize` so the future's capture
-            // is `Send + 'static`; the caller guarantees the handle outlives
-            // this synchronously awaited call.
-            let signer_addr = signer_address_handle as usize;
-            let result = block_on_worker(async move {
-                let address_signer: &VTableSigner =
-                    unsafe { &*(signer_addr as *const VTableSigner) };
-                wallet
-                    .top_up_identity_from_account_addresses_with_p2pqkh_seed(
-                        &identity_id,
-                        account_index,
-                        amount,
-                        Some(fee_reserve),
-                        seed,
-                        address_signer,
-                        None,
-                    )
-                    .await
-            });
-            *out_new_balance = keep(evidence, unwrap_result_or_return!(result));
-            PlatformWalletFFIResult::ok()
-        },
-    )
+    // The signer pointer goes through `usize` so the future's capture
+    // is `Send + 'static`; the caller guarantees the handle outlives
+    // this synchronously awaited call.
+    let signer_addr = signer_address_handle as usize;
+    let result = block_on_worker(async move {
+        let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
+        wallet
+            .top_up_identity_from_account_addresses_with_p2pqkh_seed(
+                &identity_id,
+                account_index,
+                amount,
+                Some(fee_reserve),
+                seed,
+                address_signer,
+                None,
+            )
+            .await
+    });
+    *out_new_balance = keep(evidence, unwrap_result_or_return!(result));
+    PlatformWalletFFIResult::ok()
 }

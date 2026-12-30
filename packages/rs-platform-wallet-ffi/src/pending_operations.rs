@@ -19,6 +19,15 @@ use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletF
 use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
+/// What a host should know after a write the wallet keeps as a pending operation panicked (a
+/// credit transfer to an identity, a credit withdrawal): where the record is and that the
+/// wallet goes on looking.
+pub(crate) const PENDING_OPERATION_PANIC_GUIDANCE: &str = "The write may have been signed and \
+     broadcast and may still execute: do NOT send it again. If it was sent, the wallet holds a \
+     record of it among its pending operations and looks for its outcome itself; until then a \
+     second write of its kind for this identity is refused. Read the pending operations to see \
+     where it stands.";
+
 /// What kind of operation a pending operation is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

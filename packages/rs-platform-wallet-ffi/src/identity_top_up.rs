@@ -31,6 +31,7 @@
 //! re-read the balance via `ManagedIdentity` once this returns.
 
 use std::os::raw::{c_char, c_void};
+use std::ptr;
 use std::slice;
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +48,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_registration::IdentityFundingInputFFI;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
@@ -65,26 +66,6 @@ const ADDRESS_TOP_UP_PANIC_GUIDANCE: &str = "The top-up may have been signed and
      and may still execute: do NOT submit it again. If it was sent, the wallet holds a \
      record of it and looks for its outcome itself; until then a second top-up of this \
      identity is refused.";
-
-/// [`catch_panic_to_code`] for the address top-up exports. A panic can strike
-/// in the identity lookup, the signing, after the broadcast or in the
-/// reconciliation, so it is reported as
-/// [`PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed`],
-/// the code of a top-up whose execution is not proved, never as a definitive
-/// unsent failure.
-fn catch_address_top_up_panic(
-    operation: &str,
-    body: impl FnOnce() -> PlatformWalletFFIResult,
-) -> PlatformWalletFFIResult {
-    catch_panic_to_code(
-        operation,
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The panic may come after the broadcast: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        ADDRESS_TOP_UP_PANIC_GUIDANCE,
-        body,
-    )
-}
 
 /// Top up an identity's credit balance from one or more Platform
 /// addresses, whoever owns the identity, using an external `SignerHandle`
@@ -167,9 +148,11 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_addresses_with_sig
     signer_address_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic(
+    guarded_write(
         "platform_wallet_top_up_identity_from_addresses_with_signer",
-        || {
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             address_top_up(
                 wallet_handle,
                 identity_id,
@@ -178,7 +161,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_addresses_with_sig
                 signer_address_handle,
                 out_new_balance,
                 AddressTopUpRoute::AnyIdentity,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -203,23 +186,23 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_addresses_with_sig
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        catch_address_top_up_panic(
-            "platform_wallet_top_up_identity_from_addresses_with_signer",
-            || {
-                address_top_up(
-                    wallet_handle,
-                    identity_id,
-                    inputs,
-                    inputs_count,
-                    signer_address_handle,
-                    out_new_balance,
-                    AddressTopUpRoute::AnyIdentity,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_top_up_identity_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            address_top_up(
+                wallet_handle,
+                identity_id,
+                inputs,
+                inputs_count,
+                signer_address_handle,
+                out_new_balance,
+                AddressTopUpRoute::AnyIdentity,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Top up an identity the wallet manages from one or more Platform
@@ -265,18 +248,23 @@ pub unsafe extern "C" fn platform_wallet_top_up_from_addresses_with_signer(
     signer_address_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic("platform_wallet_top_up_from_addresses_with_signer", || {
-        address_top_up(
-            wallet_handle,
-            identity_id,
-            inputs,
-            inputs_count,
-            signer_address_handle,
-            out_new_balance,
-            AddressTopUpRoute::ManagedOnly,
-            &mut WaitEvidence::discard(),
-        )
-    })
+    guarded_write(
+        "platform_wallet_top_up_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            address_top_up(
+                wallet_handle,
+                identity_id,
+                inputs,
+                inputs_count,
+                signer_address_handle,
+                out_new_balance,
+                AddressTopUpRoute::ManagedOnly,
+                evidence,
+            )
+        },
+    )
 }
 
 /// [`platform_wallet_top_up_from_addresses_with_signer`]
@@ -298,8 +286,11 @@ pub unsafe extern "C" fn platform_wallet_top_up_from_addresses_with_signer_with_
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        catch_address_top_up_panic("platform_wallet_top_up_from_addresses_with_signer", || {
+    guarded_write(
+        "platform_wallet_top_up_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
             address_top_up(
                 wallet_handle,
                 identity_id,
@@ -310,8 +301,8 @@ pub unsafe extern "C" fn platform_wallet_top_up_from_addresses_with_signer_with_
                 AddressTopUpRoute::ManagedOnly,
                 evidence,
             )
-        })
-    })
+        },
+    )
 }
 
 /// Top up an identity this wallet does **not** manage (someone else's)
@@ -339,9 +330,11 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_from_addresses
     signer_address_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic(
+    guarded_write(
         "platform_wallet_top_up_external_identity_from_addresses_with_signer",
-        || {
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             address_top_up(
                 wallet_handle,
                 identity_id,
@@ -350,7 +343,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_from_addresses
                 signer_address_handle,
                 out_new_balance,
                 AddressTopUpRoute::AnyIdentity,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -375,23 +368,23 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_from_addresses
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        catch_address_top_up_panic(
-            "platform_wallet_top_up_external_identity_from_addresses_with_signer",
-            || {
-                address_top_up(
-                    wallet_handle,
-                    identity_id,
-                    inputs,
-                    inputs_count,
-                    signer_address_handle,
-                    out_new_balance,
-                    AddressTopUpRoute::AnyIdentity,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_top_up_external_identity_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            address_top_up(
+                wallet_handle,
+                identity_id,
+                inputs,
+                inputs_count,
+                signer_address_handle,
+                out_new_balance,
+                AddressTopUpRoute::AnyIdentity,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Which library operation an address top-up export hands its arguments to.

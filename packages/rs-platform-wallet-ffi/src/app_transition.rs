@@ -31,9 +31,9 @@ use crate::parse_state_transition::{
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::utils::platform_wallet_bytes_free;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// `AppTransitionRefusalFFI::status`: not refused.
 pub const APP_TRANSITION_STATUS_OK: u8 = 0;
@@ -279,6 +279,14 @@ fn submit_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
     }
 }
 
+/// What a host should know after a submission panicked. An error from the submit call
+/// otherwise means nothing was sent, and this one does not: it is to be read as `PENDING`.
+pub(crate) const SUBMIT_PANIC_GUIDANCE: &str =
+    "The transition may or may not have been sent, so this is not \
+     NOT_SENT. Treat it as PENDING: submit the same signed bytes again with may_have_been_sent \
+     set, which looks up what became of the earlier copy. Do not sign a new transition for the \
+     same change before that.";
+
 /// Check the unsigned transition in `transition_bytes` (tagged
 /// `StateTransition` bytes) and describe it for approval, with the key that
 /// would sign it. Signs and sends nothing. Reads Platform.
@@ -374,9 +382,15 @@ pub unsafe extern "C" fn platform_wallet_sign_app_transition(
 /// submission of these bytes: a refusal then says nothing about the earlier
 /// copy, so its result is looked up, and `PENDING` is what remains unknown.
 ///
-/// An error result means nothing was sent: `NotFound` when the wallet was
-/// removed. On `Success`, release
-/// `*out_outcome` with [`platform_wallet_app_transition_outcome_free`].
+/// An error result means nothing was sent (`NotFound` when the wallet was
+/// removed), with one exception: `ErrorTransactionBroadcastUnconfirmed`
+/// (20), classed as maybe sent, is a panic in the submission, where panics
+/// unwind. The bytes may or may not have reached a node then, so it is what
+/// `PENDING` is: submit the same bytes again with `may_have_been_sent` set,
+/// and do not sign a new transition for the same change before that. On
+/// `Success`, release `*out_outcome` with
+/// [`platform_wallet_app_transition_outcome_free`]; after an error it holds
+/// nothing to release.
 ///
 /// # Safety
 /// `signed_bytes` must point to `signed_len` readable bytes and `out_outcome`
@@ -389,13 +403,20 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition(
     may_have_been_sent: bool,
     out_outcome: *mut AppTransitionOutcomeFFI,
 ) -> PlatformWalletFFIResult {
-    submit_app_transition(
-        wallet_handle,
-        signed_bytes,
-        signed_len,
-        may_have_been_sent,
-        out_outcome,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_submit_app_transition",
+        WritePanic::maybe_sent(SUBMIT_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            submit_app_transition(
+                wallet_handle,
+                signed_bytes,
+                signed_len,
+                may_have_been_sent,
+                out_outcome,
+                evidence,
+            )
+        },
     )
 }
 
@@ -417,16 +438,21 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition_with_wait_result(
     out_outcome: *mut AppTransitionOutcomeFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        submit_app_transition(
-            wallet_handle,
-            signed_bytes,
-            signed_len,
-            may_have_been_sent,
-            out_outcome,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_submit_app_transition",
+        WritePanic::maybe_sent(SUBMIT_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            submit_app_transition(
+                wallet_handle,
+                signed_bytes,
+                signed_len,
+                may_have_been_sent,
+                out_outcome,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
