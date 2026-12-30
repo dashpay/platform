@@ -85,7 +85,6 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
             proposer_silence_ms: 600,
             message_delay_ms: 800,
             precision_ms: 100,
-            batch_rewind_limit: 8,
             // Provisional. Measured on 4 cores at 2.6 GHz with 8 GB, where 95 of 100 full orders stay
             // within the limit while the state has 60,000 identities and 300,000 documents.
             costs: OrderCosts {

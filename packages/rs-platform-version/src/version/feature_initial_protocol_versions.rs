@@ -133,6 +133,14 @@ pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVers
 /// that names the buckets it appends to, one or several (version 1), is not active before it, as
 /// software that predates it cannot decode one.
 pub const PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Fee shares of a contract (`config.feeShares`) exist from protocol version 16: a contract
+/// may divide its owner fee pot into shares held by identities, and a batch may carry a `share`
+/// item that transfers, offers or buys them. The version tables decide it
+/// (`validate_fee_shares` is `Some` from protocol version 16 and `None` before it). A contract
+/// create or update declaring fee shares, and a batch carrying a `share` item, are not active
+/// before it and are refused, unpaid, as software that predates them cannot decode one. This
+/// is the version that refusal names as the one to reach.
+pub const CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// The `generatedFrom` function `sys.random.uniform` is a name of a contract's typed
 /// definitions from protocol version 17: a contract create or update transition whose
 /// definitions use it is not active before it, as software that predates the name cannot decode

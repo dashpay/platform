@@ -73,9 +73,9 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
   [_impl buildAutoAcceptQr:managerId walletId:walletId identityId:identityId username:username resolve:resolve reject:reject];
 }
 
-- (void)sendContactRequestFromQr:(NSString *)managerId walletId:(NSString *)walletId senderIdentityId:(NSString *)senderIdentityId uri:(NSString *)uri resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)sendContactRequestFromQr:(NSString *)managerId walletId:(NSString *)walletId senderIdentityId:(NSString *)senderIdentityId uri:(NSString *)uri intent:(NSString *)intent resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl sendContactRequestFromQr:managerId walletId:walletId senderIdentityId:senderIdentityId uri:uri resolve:resolve reject:reject];
+  [_impl sendContactRequestFromQr:managerId walletId:walletId senderIdentityId:senderIdentityId uri:uri intent:intent resolve:resolve reject:reject];
 }
 
 - (void)showContactCode:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId username:(NSString *)username resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

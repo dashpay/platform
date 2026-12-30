@@ -172,7 +172,6 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     // Load-bearing for state correctness, not just for throughput — see
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.
     max_transitions_in_documents_batch: 1,
-    max_paid_rewinds_per_block: None,
     max_batch_proof_keys: 0,
     max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
@@ -288,4 +287,6 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_random_draw_work_per_document: None, // no type draws a value before protocol version 17
     max_document_generated_bytes: None,  // read only from protocol version 16
     max_referenced_contracts_per_document: None, // read only from protocol version 16
+    max_contract_fee_shares: 1_000_000,  // read only by validate_fee_shares 0
+    max_contract_fee_share_allocations: 64, // read only by validate_fee_shares 0
 };

@@ -448,6 +448,11 @@ fn summarize_batch(
                 summarize_document_transition(document, budget)
             }
             BatchedTransitionRef::Token(token) => summarize_token_transition(token, budget),
+            // A fee share transition (from protocol version 16). The caller signs what the
+            // user was shown, and nothing here describes one, so it is refused
+            BatchedTransitionRef::Share(_) => Err(PlatformWalletError::InvalidParameter(
+                "a fee share transition is not supported yet".to_string(),
+            )),
         })
         .collect()
 }

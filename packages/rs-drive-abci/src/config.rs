@@ -747,13 +747,9 @@ impl PlatformConfig {
     /// Validators who order a block before anybody ran it find no such difference in time, so a node
     /// must not take part with any. They exist for tests.
     pub fn settings_apart(&self) -> Vec<&'static str> {
-        let (abci, drive) = (AbciConfig::default(), DriveConfig::default());
+        let drive = DriveConfig::default();
         let execution = ExecutionConfig::default();
         let is_apart = [
-            (
-                "proposer_batch_rewind_limit",
-                self.abci.proposer_batch_rewind_limit != abci.proposer_batch_rewind_limit,
-            ),
             (
                 "has_raw_enabled",
                 self.drive.has_raw_enabled != drive.has_raw_enabled,

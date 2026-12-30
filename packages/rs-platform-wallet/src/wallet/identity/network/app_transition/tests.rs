@@ -653,7 +653,7 @@ async fn should_review_what_the_network_takes_at_the_version_it_runs() {
 
     for (transition, network_version) in [
         (adds(temporary_key(most, latest)), latest_version),
-        // A secp256k1 key is still taken below MASTER, so neither bound holds one.
+        // A secp256k1 key is still taken without an expiry, so neither bound holds one.
         (
             adds(limited_secp256k1_key(most + 1, latest + 1)),
             latest_version,
@@ -968,6 +968,7 @@ fn refused_in_its_block(cause: Option<ConsensusError>) -> dash_sdk::Error {
         message: "refused".to_string(),
         cause,
         receipt: None,
+        state_around_block: None,
     }
     .into()
 }

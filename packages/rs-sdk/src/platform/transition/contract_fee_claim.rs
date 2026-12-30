@@ -37,6 +37,9 @@ use crate::{Error, Sdk};
 
 use super::waitable::Waitable;
 
+/// What a claim of a holding of a contract's fee shares is answered with.
+const FEE_SHARE_CLAIM_NOT_SUPPORTED: &str = "the claim of a fee share holding is not supported yet";
+
 /// A contract fee pot after a claim, as the proof of the claim shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedContractFees {
@@ -74,6 +77,12 @@ impl TryFrom<StateTransitionProofResult> for ClaimedContractFees {
                 remaining_credits,
                 balances,
             }),
+            // The claim of a holding of a contract's fee shares (from protocol version 16): it
+            // pays the claimant alone and records no last claim, so it is not this result. The
+            // SDK takes fee shares in a later change.
+            StateTransitionProofResult::VerifiedContractFeeShareClaim(..) => {
+                Err(Error::Generic(FEE_SHARE_CLAIM_NOT_SUPPORTED.to_string()))
+            }
             other => Err(Error::Generic(format!(
                 "expected a contract fee claim proof result, got {other}"
             ))),
@@ -207,7 +216,13 @@ impl ClaimContractFeesWithWaitResult for Identity {
         // that names the old team would ask for other balances than the node proved and refuse
         // a claim that executed and was paid for. So the contract is fetched again, whatever
         // copy the provider holds.
-        ensure_provider_resolves_contract(sdk, contract_id, true).await?;
+        let contract = ensure_provider_resolves_contract(sdk, contract_id, true).await?;
+        // The owner pot of a contract that declares fee shares pays holdings, and this SDK does
+        // not read the result of such a claim yet. It is refused before the nonce is taken, so
+        // that nobody pays for a claim that executes and is then reported as an error.
+        if contract.is_some_and(|contract| pot.claims_fee_share_holding(&contract)) {
+            return Err(Error::Generic(FEE_SHARE_CLAIM_NOT_SUPPORTED.to_string()));
+        }
 
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
         let signer = &signer;

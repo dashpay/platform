@@ -12,8 +12,9 @@ describe('ProtocolFacade', () => {
   let getProtocolVersionUpgradeVoteStatusStub: SinonStub;
   let getProtocolVersionUpgradeVoteStatusWithProofInfoStub: SinonStub;
 
+  before(() => init());
+
   beforeEach(async function setup() {
-    await init();
     const builder = wasmSDKPackage.WasmSdkBuilder.testnet();
     wasmSdk = await builder.build();
     client = EvoSDK.fromWasm(wasmSdk);

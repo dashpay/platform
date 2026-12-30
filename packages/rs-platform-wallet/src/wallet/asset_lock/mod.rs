@@ -28,6 +28,7 @@ pub(crate) mod sync;
 mod top_up_floor;
 pub mod tracked;
 pub(crate) mod unfinished;
+pub(crate) mod unsettled_spends;
 
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
 pub(crate) use build::{HeldLifecycleGate, InvitationTerms};

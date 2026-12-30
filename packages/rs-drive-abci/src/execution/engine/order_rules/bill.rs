@@ -15,6 +15,10 @@ use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV
 use dpp::identity::{KeyID, PartialIdentity};
 use dpp::platform_value::Identifier;
 use dpp::prelude::{TimestampMillis, UserFeeIncrease};
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::batch_transition::share_purchase_transition::v0::v0_methods::SharePurchaseTransitionV0Methods;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
@@ -23,6 +27,10 @@ use dpp::version::PlatformVersion;
 use drive::drive::identity::key::fetch::{IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap};
 use drive::drive::Drive;
 use drive::state_transition_action::batch::action_fees_total;
+use drive::state_transition_action::batch::batched_transition::share_transition::ShareTransitionAction;
+use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
+use drive::state_transition_action::batch::batched_transition::share_transition::share_purchase_transition_action::v0::SharePurchaseTransitionActionAccessorsV0;
+use drive::state_transition_action::StateTransitionAction;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -176,6 +184,7 @@ impl Bill {
                 let bid = increase.saturating_add(raise);
                 let gas = total.saturating_add(spare).saturating_add(raise);
                 let principal = removed_balance.unwrap_or_default();
+                let rise = agreed_for_shares(transition).saturating_sub(principal);
 
                 let mut sponsor = None;
                 if let Some(one) = gas_sponsor {
@@ -213,13 +222,13 @@ impl Bill {
                 let mut owed = vec![Owed {
                     payer: signer,
                     asked: own.saturating_sub(surplus).max(least),
-                    needs: own,
+                    needs: own.saturating_add(rise),
                 }];
                 if let Some(id) = key.budgeted {
                     owed.push(Owed {
                         payer: Payer::Key(signer.id(), id),
                         asked: of_key.saturating_sub(raise),
-                        needs: of_key,
+                        needs: of_key.saturating_add(rise),
                     });
                 }
                 // The metered part may take a key over its budget here too.
@@ -333,11 +342,13 @@ impl Bill {
     }
 
     /// The same for a batch of several items, which may have several sponsors. Its signer has to hold
-    /// what a refusal costs, however much sponsors pay when all goes well.
+    /// what a refusal costs, however much sponsors pay when all goes well. `shares` is what the shares
+    /// that it buys cost by the offers of now.
     pub(in crate::execution) fn of_batch(
         drive: &Drive,
         transition: &StateTransition,
         charges: BatchCharges,
+        shares: Credits,
         reads: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<Self, Error> {
@@ -352,19 +363,24 @@ impl Bill {
         let metered = sponsored.fold(charges.own.metered, u64::saturating_add);
         let raised = raised(spare(metered), charges.increase);
         let raise = raised.saturating_sub(spare(metered));
+        let rise = agreed_for_shares(transition).saturating_sub(shares);
         let least = least_balance(transition, charges.signer, platform_version)?;
         let key = signing_key(drive, transition, charges.signer, platform_version)?;
         let signer = Payer::Identity(charges.signer.to_buffer());
         let own = Owed {
             payer: signer,
             asked: charges.asked.max(least),
-            needs: charges.asked.max(least).saturating_add(raised),
+            needs: charges
+                .asked
+                .max(least)
+                .saturating_add(raised)
+                .saturating_add(rise),
         };
         let mut owed = vec![own];
         owed.extend(key.budgeted.map(|id| Owed {
             payer: Payer::Key(signer.id(), id),
             asked: charges.budget,
-            needs: charges.budget.saturating_add(raise),
+            needs: charges.budget.saturating_add(raise).saturating_add(rise),
         }));
         let refusal = match charges.sponsors.is_empty() {
             true => Vec::new(),
@@ -429,6 +445,35 @@ fn carrying_out(transition: &StateTransition, platform_version: &PlatformVersion
             .saturating_mul(WRITES_OF_A_DELETION),
         _ => 0,
     }
+}
+
+/// The most that a signer agrees to pay for shares of the fees of contracts. Until the block runs their
+/// sellers can ask for as much, and nobody pays for the refusal when the signer does not have it.
+fn agreed_for_shares(transition: &StateTransition) -> Credits {
+    let StateTransition::Batch(batch) = transition else {
+        return 0;
+    };
+    let agreed = batch.transitions_iter().filter_map(|one| match one {
+        BatchedTransitionRef::Share(ShareTransition::Purchase(purchase)) => {
+            Some(purchase.total_agreed_price())
+        }
+        _ => None,
+    });
+    agreed.fold(0, Credits::saturating_add)
+}
+
+/// What such shares cost by the offers that `check_tx` found.
+pub(crate) fn price_of_shares(action: &StateTransitionAction) -> Credits {
+    let StateTransitionAction::BatchAction(batch) = action else {
+        return 0;
+    };
+    let prices = batch.transitions().iter().filter_map(|one| match one {
+        BatchedTransitionAction::ShareAction(ShareTransitionAction::PurchaseAction(purchase)) => {
+            Some(purchase.price())
+        }
+        _ => None,
+    });
+    prices.fold(0, Credits::saturating_add)
 }
 
 /// What a signer adds to a fee.

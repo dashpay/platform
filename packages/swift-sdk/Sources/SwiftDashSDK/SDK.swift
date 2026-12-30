@@ -807,7 +807,19 @@ public enum SDKError: Error {
   /// block's result records for it. It settles nothing: the outcome stays
   /// unconfirmed, receipt or not, and the original operation still has to be
   /// reconciled. `nil` when the SDK verified none.
-  case stateTransitionResultUnconfirmed(String, receipt: VerifiedTransactionReceipt? = nil)
+  ///
+  /// `stateAroundBlock` is the verified state of the transition's keys around
+  /// that receipt's block, which rs-sdk-ffi wrote beside it
+  /// (`DashSDKError.refusal_state_around_block`), read as written: what those
+  /// keys held at the block before (`before`) and at that block (`after`). It
+  /// shows what the block changed in them, the other transitions of that
+  /// block included; it settles nothing either. `nil` when the node sent no
+  /// pair, and always without a receipt.
+  case stateTransitionResultUnconfirmed(
+    String,
+    receipt: VerifiedTransactionReceipt? = nil,
+    stateAroundBlock: RefusalStateAroundBlock? = nil
+  )
   /// The new identity was refused before anything was built, signed or sent:
   /// Platform at the network's protocol version would refuse its keys (and
   /// charge the asset lock or the input addresses for the refusal), or this
@@ -844,11 +856,32 @@ public enum SDKError: Error {
   /// verified none.
   public var refusalReceipt: VerifiedTransactionReceipt? {
     switch self {
-    case .stateTransitionResultUnconfirmed(_, let receipt): return receipt
+    case .stateTransitionResultUnconfirmed(_, let receipt, _): return receipt
     case .consensusRejection(let consensus, _): return consensus.receipt
     case .invalidParameter, .invalidState, .networkError, .serializationError, .protocolError,
          .cryptoError, .notFound, .timeout, .notImplemented, .internalError,
          .identityCreateKeysRefused, .randomValuesNotWritten, .unknown:
+      return nil
+    }
+  }
+
+  /// The verified state of a refused transition's keys around the block of
+  /// `refusalReceipt`, as rs-sdk-ffi wrote it beside this error: on
+  /// `.consensusRejection` (the same value as
+  /// `consensusError?.stateAroundBlock`) or with
+  /// `.stateTransitionResultUnconfirmed`. `before` is what those keys held at
+  /// the block before the receipt's block, `after` what they held at that
+  /// block; the pair shows what the block changed in them, the other
+  /// transitions of that block included, and the cost of the refusal alone is
+  /// `refusalReceipt?.gasUsed`. It settles nothing, as the receipt does not.
+  /// `nil` for every other case and when the node sent no pair.
+  public var refusalStateAroundBlock: RefusalStateAroundBlock? {
+    switch self {
+    case .stateTransitionResultUnconfirmed(_, _, let stateAroundBlock): return stateAroundBlock
+    case .consensusRejection(let consensus, _): return consensus.stateAroundBlock
+    case .invalidParameter, .invalidState, .networkError, .serializationError, .protocolError,
+         .cryptoError, .notFound, .timeout, .notImplemented, .internalError,
+         .identityCreateKeysRefused, .unknown:
       return nil
     }
   }
@@ -897,7 +930,9 @@ public enum SDKError: Error {
     if error.code == StateTransitionResultUnconfirmed {
       // A receipt beside it stays beside it: the outcome is still unconfirmed.
       return .stateTransitionResultUnconfirmed(
-        message, receipt: VerifiedTransactionReceipt(refusalReceipt: error.refusal_receipt))
+        message, receipt: VerifiedTransactionReceipt(refusalReceipt: error.refusal_receipt),
+        stateAroundBlock: RefusalStateAroundBlock(
+          refusalStateAroundBlock: error.refusal_state_around_block))
     }
     if error.code == IdentityCreateKeysRefused {
       return .identityCreateKeysRefused(message)
@@ -954,7 +989,9 @@ public enum SDKError: Error {
   ) -> SDKError {
     if let ffiError, ffiError.code == StateTransitionResultUnconfirmed {
       return .stateTransitionResultUnconfirmed(
-        message, receipt: VerifiedTransactionReceipt(refusalReceipt: ffiError.refusal_receipt))
+        message, receipt: VerifiedTransactionReceipt(refusalReceipt: ffiError.refusal_receipt),
+        stateAroundBlock: RefusalStateAroundBlock(
+          refusalStateAroundBlock: ffiError.refusal_state_around_block))
     }
     if let ffiError, ffiError.code == IdentityCreateKeysRefused {
       return .identityCreateKeysRefused(message)
@@ -989,7 +1026,7 @@ extension SDKError: LocalizedError {
       return "Feature Not Implemented: \(message)"
     case .internalError(let message):
       return "Internal Error: \(message)"
-    case .stateTransitionResultUnconfirmed(let message, _):
+    case .stateTransitionResultUnconfirmed(let message, _, _):
       return "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again. \(message)"
     case .identityCreateKeysRefused(let message):
       return "Identity keys refused before sending (nothing was paid): \(message)"

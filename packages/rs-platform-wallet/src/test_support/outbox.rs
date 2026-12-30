@@ -1,13 +1,19 @@
 //! Scripted proved reads and record lookups for tests of pending operations.
 
-use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionResponse, ExecutionResult};
+use dash_sdk::dapi_client::transport::TransportError;
+use dash_sdk::dapi_client::{
+    DapiClientError, DumpData, ExecutionError, ExecutionResponse, ExecutionResult,
+};
 use dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::outcome::TransitionOutcome;
+use dpp::consensus::ConsensusError;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
+use dpp::version::v15::PROTOCOL_VERSION_15;
 
+use crate::broadcast_outcome::test_sdks::refusal_status;
 use crate::outbox::now;
 use crate::outbox::record::{Attempt, DispatchState, NewOperation, OperationId, PendingOperation};
 use crate::outbox::resolve::OutcomeSource;
@@ -21,6 +27,8 @@ pub(crate) struct ScriptedReads {
     /// The transition the receipt must be asked for, when the test named it.
     attempt: Option<[u8; 32]>,
     outcome: Result<TransitionOutcome, &'static str>,
+    /// Whether the network serves the lookup by hash.
+    lookup_served: bool,
 }
 
 impl ScriptedReads {
@@ -31,6 +39,7 @@ impl ScriptedReads {
             receipt: None,
             attempt: None,
             outcome: Ok(outcome),
+            lookup_served: true,
         }
     }
 
@@ -40,6 +49,7 @@ impl ScriptedReads {
             receipt: None,
             attempt: None,
             outcome: Err("no available addresses to use"),
+            lookup_served: true,
         }
     }
 
@@ -53,7 +63,14 @@ impl ScriptedReads {
             }),
             attempt: None,
             outcome: Err("what the transition consumes is not asked once a block decided"),
+            lookup_served: true,
         }
+    }
+
+    /// The network is below the protocol version that serves the lookup by hash.
+    pub(crate) fn without_lookup_by_hash(mut self) -> Self {
+        self.lookup_served = false;
+        self
     }
 
     /// The receipt is asked for the last attempt of `record` and no other transition.
@@ -75,12 +92,32 @@ impl OutcomeSource for ScriptedReads {
                 "asked for the last attempt of the record"
             );
         }
+        if !self.lookup_served {
+            return Err(lookup_refused(None));
+        }
         Ok(self.receipt)
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
         self.outcome
             .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
+    }
+}
+
+/// The SDK's refusal of the lookup by hash: the network is proved at the protocol version before
+/// the one that serves it, or, with a `cause`, its version could not be learned.
+pub(crate) fn lookup_refused(cause: Option<dash_sdk::Error>) -> dash_sdk::Error {
+    dash_sdk::Error::ProtocolVersionNotActive {
+        method: "get_recent_state_transition_status",
+        required: PROTOCOL_VERSION_15,
+        feature: None,
+        network: if cause.is_some() {
+            0
+        } else {
+            PROTOCOL_VERSION_15 - 1
+        },
+        pinned: false,
+        cause: cause.map(Box::new),
     }
 }
 
@@ -104,6 +141,36 @@ pub(crate) fn consumed_by(height: u64) -> TransitionOutcome {
 /// when they are broadcast. A mock that was told nothing of them answers no broadcast, which
 /// leaves a send as one that may have been delivered.
 pub(crate) fn admit_broadcasts_of(sdk: &mut dash_sdk::Sdk, record: &PendingOperation) {
+    answer_broadcasts_of(sdk, record, &Ok(ExecutionResponse::default()));
+}
+
+/// The same with a node that refuses the bytes with `refusal` as they arrive.
+pub(crate) fn refuse_broadcasts_of(
+    sdk: &mut dash_sdk::Sdk,
+    record: &PendingOperation,
+    refusal: &ConsensusError,
+) {
+    answer_broadcasts_of(sdk, record, &consensus_refusal(refusal));
+}
+
+/// A node's answer to a broadcast.
+type BroadcastAnswer = ExecutionResult<BroadcastStateTransitionResponse, DapiClientError>;
+
+/// A node's answer to a broadcast it refuses with `refusal`, as it arrives.
+pub(crate) fn consensus_refusal(refusal: &ConsensusError) -> BroadcastAnswer {
+    Err(ExecutionError {
+        inner: DapiClientError::Transport(TransportError::Grpc(refusal_status(refusal))),
+        possibly_accepted: false,
+        retries: 0,
+        address: None,
+    })
+}
+
+fn answer_broadcasts_of(
+    sdk: &mut dash_sdk::Sdk,
+    record: &PendingOperation,
+    answer: &BroadcastAnswer,
+) {
     let attempt = record.attempts.last().expect("an attempt");
     let request = RawStateTransition {
         transaction: attempt.bytes.clone(),
@@ -111,9 +178,7 @@ pub(crate) fn admit_broadcasts_of(sdk: &mut dash_sdk::Sdk, record: &PendingOpera
     }
     .broadcast_request_for_state_transition()
     .expect("a broadcast request");
-    let admitted: ExecutionResult<BroadcastStateTransitionResponse, DapiClientError> =
-        Ok(ExecutionResponse::default());
-    let dump = DumpData::new(&request, &admitted);
+    let dump = DumpData::new(&request, answer);
     let directory = tempfile::tempdir().expect("a directory");
     dump.save(&directory.path().join(dump.filename().expect("a file name")))
         .expect("saved");

@@ -2,9 +2,11 @@ use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
+use crate::util::storage_flags::StorageFlags;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::DataContract;
 use dpp::version::PlatformVersion;
 use grovedb::{Element, TransactionArg};
@@ -22,6 +24,12 @@ impl Drive {
     /// What the search contract holds decides, not what `original_contract` listed: entries an
     /// update left behind before protocol version 16 are deleted by the next update of their
     /// contract that does not list them. A contract without entries gets no operation for it.
+    ///
+    /// The update that adds fee shares (`config.feeShares`) to a contract that declared none
+    /// also creates the contract's fee shares tree, as `insert_contract` 4 does for a contract
+    /// created with them: one holding per allocation. A contract that already declared fee
+    /// shares keeps its tree as it is: the declaration never changes
+    /// (`DataContractConfig::validate_update` 3), and the holdings say who holds what since.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_contract_add_operations_v4(
         &self,
@@ -34,6 +42,16 @@ impl Drive {
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // The fee shares the update adds, with the flags its trees take: those of the
+        // contract's element, read before the element moves, and only for such an update.
+        let added_fee_shares = match contract.config().fee_shares() {
+            Some(fee_shares) if original_contract.config().fee_shares().is_none() => Some((
+                fee_shares,
+                StorageFlags::map_some_element_flags_ref(contract_element.get_flags())?,
+            )),
+            _ => None,
+        };
+
         self.update_contract_add_operations_v3(
             contract_element,
             contract,
@@ -52,6 +70,17 @@ impl Drive {
             transaction,
             platform_version,
         )?);
+
+        if let Some((fee_shares, storage_flags)) = added_fee_shares {
+            self.insert_contract_fee_shares_operations(
+                contract.id().to_buffer(),
+                fee_shares,
+                storage_flags.as_ref(),
+                estimated_costs_only_with_layer_info,
+                drive_operations,
+                platform_version,
+            )?;
+        }
 
         Ok(())
     }

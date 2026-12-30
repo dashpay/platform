@@ -47,8 +47,8 @@ export const tipArgs = {
 const transferArgs = { walletId: W, account: 1, recipient: ADDR, amount: '1000', memo: 'rent' };
 const shieldPlatformArgs = { walletId: W, shieldedAccount: 0, paymentAccount: 2, amount: '5000' };
 const shieldIdentityArgs = { walletId: W, shieldedAccount: 0, identityId: I, amount: '7000' };
-const contactArgs = { senderId: I, recipientId: C, accountLabel: 'Alice', autoAcceptProof: '0102' };
-const privateContactArgs = { ...contactArgs, account: 3 };
+const contactArgs = { senderId: I, recipientId: C, intent: 'first' as const, accountLabel: 'Alice', autoAcceptProof: '0102' };
+const privateContactArgs = { ...contactArgs, intent: 'again' as const, account: 3 };
 
 /** The calls of `core.ts`, over the native module `DashSdk`. */
 export const cases: ForwardCase[] = [
@@ -124,6 +124,7 @@ export const cases: ForwardCase[] = [
       counterparty: ADDR,
       memo: null,
       memoText: null,
+      noteCommitments: ['0a'.repeat(32), '0b'.repeat(32)],
     },
     {
       account: 0,
@@ -140,6 +141,7 @@ export const cases: ForwardCase[] = [
       // A text memo "rent": kind 1 (little-endian), then the zero-padded text.
       memo: `0100000072656e74${'00'.repeat(28)}`,
       memoText: 'rent',
+      noteCommitments: ['0c'.repeat(32)],
     },
   ]),
   forward('shieldedDefaultAddress', [M, W, 0], 'shieldedDefaultAddress', [M, W, 0], ADDR),
@@ -148,6 +150,25 @@ export const cases: ForwardCase[] = [
     kind: 'available',
     account: 3,
     credits: '5000',
+  }),
+  forward('receivedShieldedPayments', [M, W, I], 'receivedShieldedPayments', [M, W, I], {
+    isEstablished: true,
+    isAccountProved: true,
+    isEveryContactKnown: false,
+    loneTransferFee: '150000000',
+    movableCredits: '0',
+    unspentFromContacts: '123000000',
+    payments: [
+      {
+        noteCommitment: '0c'.repeat(32),
+        paidTo: { kind: 'contact', contactId: C },
+        credits: '123000000',
+        seenAtHeight: '777',
+        firstSeenMs: null,
+        isSpent: false,
+        needsOthersToSpend: true,
+      },
+    ],
   }),
   forward('parseShieldedTipAmount', [M, '1.5'], 'parseShieldedTipAmount', [M, '1.5'], '150000000000'),
   forward('reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], 'reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], {
@@ -169,13 +190,13 @@ export const cases: ForwardCase[] = [
   forward('stopDashPaySync', [M], 'stopDashPaySync', [M], undefined),
   forward('setDashPaySyncInterval', [M, '30'], 'setDashPaySyncInterval', [M, '30'], undefined),
   forward('dashPaySyncNow', [M], 'dashPaySyncNow', [M], { success: 2, errors: 0, syncUnixSeconds: '1797600000' }),
-  forward('sendContactRequest', [M, W, contactArgs], 'sendContactRequest', [M, W, contactArgs], undefined),
+  forward('sendContactRequest', [M, W, contactArgs], 'sendContactRequest', [M, W, contactArgs], 'alreadySent'),
   forward(
     'sendPrivateContactRequest',
     [M, W, privateContactArgs],
     'sendPrivateContactRequest',
     [M, W, privateContactArgs],
-    undefined,
+    'sent',
   ),
   forward('syncContactRequests', [M, W], 'syncContactRequests', [M, W], undefined),
   forward('syncPrivateContactRequests', [M, W, 5], 'syncPrivateContactRequests', [M, W, 5], {

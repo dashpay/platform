@@ -1,5 +1,5 @@
 use super::super::pair_decode_error::pair_decode_error;
-use super::super::process_batch::{eligible, BatchRewinds};
+use super::super::process_batch::eligible;
 use super::super::StateTransitionAwareError;
 use super::random_draws::{random_draw_work_limit, RandomDraws};
 #[cfg(test)]
@@ -62,7 +62,6 @@ impl<C: CoreRPCLike> Platform<C> {
         // At later heights each round starts a fresh transaction and can keep savepoints.
         let rollback = proposing && block_info.height != self.config.abci.genesis_height;
         let mut results = StateTransitionsProcessingResult::default();
-        let mut rewinds = BatchRewinds::default();
         let phase = BatchPhase::from_block(block, proposing);
         let mut mints = 0;
         // Empty entries also count once any kept transaction needs a sidecar.
@@ -199,7 +198,6 @@ impl<C: CoreRPCLike> Platform<C> {
                     phase,
                     block.ordered.is_some(),
                     witness_budget_exceeded,
-                    &mut rewinds,
                     block_info,
                     transaction,
                     platform_version,

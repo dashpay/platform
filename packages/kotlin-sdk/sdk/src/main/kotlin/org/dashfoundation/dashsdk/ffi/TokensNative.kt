@@ -263,19 +263,23 @@ internal object TokensNative {
      * Send a contact request. [accountLabel] / [autoAcceptProof] may be null.
      * [coreSignerHandle] is the manager's `MnemonicResolverHandle` — the
      * friendship xpub / ECDH / DIP-15 accountReference derivations all
-     * route through it Rust-side. Returns a native `ContactRequest` handle
-     * (release via [contactRequestDestroy]).
+     * route through it Rust-side. [intent] is an
+     * [org.dashfoundation.dashsdk.tokens.ContactRequestIntent]'s number. Returns
+     * two longs: a native `ContactRequest` handle (release via
+     * [contactRequestDestroy]), then an
+     * [org.dashfoundation.dashsdk.tokens.ContactRequestOutcome]'s number.
      */
     @Suppress("LongParameterList")
     external fun sendContactRequest(
         walletHandle: Long,
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: Int,
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): Long
+    ): LongArray?
 
     /**
      * Accept an incoming contact request (by its handle), keying the

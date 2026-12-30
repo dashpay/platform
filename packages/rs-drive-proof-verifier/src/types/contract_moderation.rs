@@ -238,7 +238,7 @@ pub fn identifier_from_request(bytes: &[u8], what: &str) -> Result<Identifier, E
 }
 
 /// The 32 byte identifier a response field holds, naming the field in the error.
-fn identifier_from_response(bytes: &[u8], what: &str) -> Result<Identifier, Error> {
+pub(super) fn identifier_from_response(bytes: &[u8], what: &str) -> Result<Identifier, Error> {
     Identifier::from_bytes(bytes).map_err(|_| Error::ProtocolError {
         error: format!(
             "{what} must be a 32 byte identifier, got {} bytes",

@@ -1,13 +1,18 @@
 use super::ledger::new_keys;
 use crate::execution::validation::state_transition::authorization::shielded_bundle_sizes;
 use dpp::address_funds::{AddressWitness, P2pqshKeyWitness};
+use dpp::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::state_transition::AssetLockProved;
 use dpp::prelude::AssetLockProof;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::address_funds_transfer_transition::accessors::AddressFundsTransferTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
+use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
@@ -131,15 +136,26 @@ fn addresses(transition: &StateTransition) -> usize {
         StateTransition::IdentityCreditTransferToAddresses(one) => one.recipient_addresses().len(),
         StateTransition::AddressFundsTransfer(one) => one.outputs().len(),
         StateTransition::AddressFundingFromAssetLock(one) => one.outputs().len(),
-        // A share for each goes to its balance, which costs as much.
+        // A share for each goes to its balance, which costs as much. What one alone claims of the pot
+        // of the owner takes longer than a payment by the time for an address.
         StateTransition::ContractFeeClaim(one) => match one.pot() {
-            ContractFeePot::Owner => 0,
+            ContractFeePot::Owner => 3,
             ContractFeePot::Moderators => MOST_MODERATORS,
         },
+        StateTransition::DataContractCreate(one) => holders(one.data_contract()),
+        StateTransition::DataContractUpdate(one) => holders(one.data_contract()),
         _ => 0,
     };
     let all = paid + transition.inputs().map_or(0, |inputs| inputs.len());
     all.saturating_sub(2)
+}
+
+/// How many identities a contract gives shares of its fees. Each is looked up and gets a holding, which
+/// takes little more than an address, and any contract counts far more than it takes. One that declares
+/// none yet may add them with an update.
+fn holders(contract: &DataContractInSerializationFormat) -> usize {
+    let shares = contract.config().fee_shares();
+    shares.map_or(0, |shares| shares.allocations().len())
 }
 
 /// How many keys it adds to an identity and disables.

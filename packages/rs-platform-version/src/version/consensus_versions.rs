@@ -47,8 +47,6 @@ pub struct ConsensusOrderingParams {
     pub message_delay_ms: u32,
     /// How far the clocks of validators may be apart.
     pub precision_ms: u32,
-    /// How many batches that ran in part may be rolled back while a block is built from its order.
-    pub batch_rewind_limit: u16,
     /// What the transitions of an order may cost to run.
     pub costs: OrderCosts,
 }

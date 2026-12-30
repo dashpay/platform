@@ -1,6 +1,7 @@
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::drive::Drive;
 use crate::util::estimated_layers::EstimatedLayers;
@@ -122,7 +123,7 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
-            // v2 (platform v15+): keeps the v1 shared-prefix index fixes
+            // v2 (platform v15): keeps the v1 shared-prefix index fixes
             // and addresses current keep-history documents directly in the
             // primary-key tree, handing unchanged index references to a new owner.
             2 => self.update_document_for_contract_operations_v2(
@@ -133,9 +134,19 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            // v3 (platform v16+): v2, with the indexes over windows that expire seeing each
+            // other's operations.
+            3 => self.update_document_for_contract_operations_v3(
+                document_and_contract_info,
+                block_info,
+                previous_batch_operations,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "update_document_for_contract_operations".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

@@ -111,7 +111,7 @@ impl<'a> BatchBuilder<'a> {
         };
         BatchTransition::V1(batch.clone())
             .validate_batch_count_v1(platform_version)
-            .map_err(|e| BatchError::refusal(e.into(), None, None))?;
+            .map_err(|e| BatchError::refusal(e.into(), None, None, None))?;
         let first_contract = first.borrow_as_ref().data_contract_id();
         let mut positions = BTreeMap::<Identifier, Vec<usize>>::new();
         for (index, item) in batch.transitions.iter().enumerate() {
@@ -231,7 +231,7 @@ impl SigningPlan<'_> {
                         found: self.balance,
                     }
                 }
-                other => BatchError::refusal(other, None, None),
+                other => BatchError::refusal(other, None, None, None),
             });
         }
         Ok(())

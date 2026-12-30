@@ -42,7 +42,10 @@ use dpp::prelude::Identifier;
 use platform_encryption::{auto_accept_proof_expiry, AutoAcceptKey, AUTO_ACCEPT_LEN};
 
 use super::contact_requests::bounded;
-use super::{AutoAcceptProofSource, ContactCryptoProvider, ContactRequestRoute, DashPayView};
+use super::{
+    AutoAcceptProofSource, ContactCryptoProvider, ContactRequestIntent, ContactRequestOutcome,
+    ContactRequestRoute, DashPayView,
+};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::util::now_secs;
@@ -252,7 +255,9 @@ impl DashPayView<'_> {
     ///
     /// The request carries a proof that it came from the code, where the code holds a key for the older
     /// types. From a code for requests through a key exchange it is sent without one. The request that
-    /// is returned tells ([`ContactRequest::has_contact_code_proof`]).
+    /// is returned tells ([`ContactRequest::has_contact_code_proof`]). `intent` is as for
+    /// [`Self::send_contact_request_with_external_signer`], and one already sent is returned as it was
+    /// sent, with or without a proof.
     ///
     /// Refused before anything is signed (`NotSent`): a code that cannot be read, or whose username
     /// resolves to no identity, and a request that has to go through a key exchange, which
@@ -262,13 +267,17 @@ impl DashPayView<'_> {
         &self,
         sender_identity_id: &Identifier,
         code: &str,
+        intent: ContactRequestIntent,
         signer: &S,
         crypto: &C,
-    ) -> WalletResult<ContactRequest>
+    ) -> WalletResult<ContactRequestOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
+        let before = self
+            .older_requests_before(sender_identity_id, intent)
+            .await?;
         let (recipient_id, key) = self
             .read_scanned_code(
                 sender_identity_id,
@@ -278,9 +287,10 @@ impl DashPayView<'_> {
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        self.send_contact_request_with_external_signer(
+        self.send_public_contact_request(
             sender_identity_id,
             &recipient_id,
+            before.asked_for(&recipient_id),
             None,
             older_proof(key),
             signer,

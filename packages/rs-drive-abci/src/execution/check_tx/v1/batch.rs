@@ -7,7 +7,7 @@ use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::v0::{committed_nonce, gas_wanted_without_reservations};
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::gates;
-use crate::execution::engine::order_rules::Bill;
+use crate::execution::engine::order_rules::{price_of_shares, Bill};
 use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{
@@ -174,6 +174,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut bounds = vec![];
         let mut first_shortfall = None;
         let mut state_reads: Credits = 0;
+        let mut shares: Credits = 0;
         for view in views {
             let index = view.member_index;
             result.item_index = Some(
@@ -233,6 +234,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 platform_version,
             )?;
             let action = prepared.into_data()?;
+            shares = shares.saturating_add(price_of_shares(&action));
             let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
             bounds.extend(reservation.bounds.iter().cloned());
             state_reads = state_reads.saturating_add(reservation.state_reads);
@@ -269,6 +271,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 platform.drive,
                 input.state_transition(),
                 settlement.charges(),
+                shares,
                 state_reads,
                 platform_version,
             )?);

@@ -16,6 +16,8 @@ import NativeDashSdkDashPay from './NativeDashSdkDashPay';
 import { call } from './internal/call';
 import type { IdentityKey } from './identities';
 import type {
+  ContactRequestIntent,
+  ContactRequestOutcome,
   Credits,
   DashPayProfile,
   Hex,
@@ -730,16 +732,20 @@ export function contactCodeKind(code: string): Promise<ContactCodeKind> {
  * Sends a contact request of one of DashPay's older types from `senderIdentityId` to
  * the owner of a scanned or pasted contact code. Where {@link contactRequestRoute}
  * answers `keyExchange` for them, {@link sendKeyExchangeContactRequestFromCode} sends it.
- * iOS: `ManagedPlatformWallet.sendContactRequestFromQR(senderIdentityId:uri:signer:)`.
- * Android: `dashpay.sendContactRequestFromQr(senderIdentityId, uri, signerHandle, mnemonicResolverHandle)`.
+ * `intent` and the outcome are as for {@link sendContactRequest}.
+ * iOS: `ManagedPlatformWallet.sendContactRequestFromQR(senderIdentityId:uri:intent:signer:)`.
+ * Android: `dashpay.sendContactRequestFromQr(senderIdentityId, uri, intent, signerHandle, mnemonicResolverHandle)`.
  */
 export function sendContactRequestFromQr(
   managerId: ManagerId,
   walletId: WalletId,
   senderIdentityId: IdentityId,
   uri: string,
-): Promise<void> {
-  return call(() => NativeDashSdkDashPay.sendContactRequestFromQr(managerId, walletId, senderIdentityId, uri));
+  intent: ContactRequestIntent,
+): Promise<ContactRequestOutcome> {
+  return call(
+    () => NativeDashSdkDashPay.sendContactRequestFromQr(managerId, walletId, senderIdentityId, uri, intent),
+  ) as Promise<ContactRequestOutcome>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1271,9 +1277,9 @@ export function contactPaymentSpendableBalance(managerId: ManagerId, walletId: W
 
 /**
  * Stores the identity's DashPay payment history from the wallet's state, so
- * {@link dashPayPayments} reads it, and returns it. The recurring DashPay sync
- * does not store payments: call this after a send and when showing a
- * contact's history.
+ * {@link dashPayPayments} reads it, and returns it. The wallet stores a payment
+ * by itself when it records or changes one: call this when rows may be missing,
+ * such as before showing a contact's history.
  * iOS: `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`,
  * which rejects for an identity no loaded wallet holds.
  * Android: `PlatformWalletManager.refreshDashPayPayments(walletId, identityId)`,

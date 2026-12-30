@@ -38,6 +38,7 @@ pub const CONTRACT_VERSIONS_V3: DPPContractVersions = DPPContractVersions {
         validate_no_transient_summed_property: None,
         validate_distinct_index_properties: None,
         validate_added_tokens: None,
+        validate_fee_shares: None,
         validate_other_contracts_named: None,
         validate_gained_requirements: None,
         validate_compiled_size: 0,

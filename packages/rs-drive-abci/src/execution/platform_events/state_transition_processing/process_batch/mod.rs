@@ -7,20 +7,11 @@ use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::identifier::Identifier;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::Transaction;
-use std::collections::BTreeSet;
-
-#[derive(Default)]
-pub(super) struct BatchRewinds {
-    paid: u16,
-    local: u16,
-    owners: BTreeSet<Identifier>,
-}
 
 pub(crate) fn enabled(platform_version: &PlatformVersion) -> bool {
     platform_version
@@ -55,7 +46,7 @@ impl<C: CoreRPCLike> Platform<C> {
     ///
     /// # Parameters
     /// The decoded transaction, its wire length, optional split envelope, block phase, whether a
-    /// quorum ordered the block before, rewind counters and transaction.
+    /// quorum ordered the block before, witness budget status and transaction.
     ///
     /// # Returns
     /// One execution result, or a fatal error if the candidate transaction cannot be reused.
@@ -69,7 +60,6 @@ impl<C: CoreRPCLike> Platform<C> {
         phase: BatchPhase<'_>,
         ordered: bool,
         witness_budget_exceeded: bool,
-        rewinds: &mut BatchRewinds,
         block_info: &BlockInfo,
         tx: &Transaction,
         platform_version: &PlatformVersion,
@@ -88,7 +78,6 @@ impl<C: CoreRPCLike> Platform<C> {
                 phase,
                 ordered,
                 witness_budget_exceeded,
-                rewinds,
                 block_info,
                 tx,
                 platform_version,

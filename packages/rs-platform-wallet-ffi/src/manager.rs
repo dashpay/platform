@@ -19,14 +19,15 @@ use crate::persistence::{
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
     PersistAssetLockOperationIdFn, PersistAssetLockPlatformAddressRecipientsFn,
-    PersistAssetLockShieldedRecipientFn, PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn,
-    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
-    PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
+    PersistAssetLockShieldedRecipientFn, PersistChainTruncationFn, PersistCoreHistoryAccountedFn,
+    PersistDpnsNameStatesFn, PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn,
+    PersistPrivateContactScanStateFn, PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
     PersistWalletChangesetAccountBalancesFn, PersistWalletChangesetChainLockHeightFn,
-    PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
-    PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
-    PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistWalletChangesetInstantLocksFn, PersistWalletChangesetOutpointLocksFn,
+    PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
+    PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
+    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, ResetAccountAddressPoolsFn,
+    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -413,12 +414,23 @@ pub unsafe fn effective_persistence_capabilities(
     declared: &PersistenceCapabilitiesFFI,
     extension: *const PersistenceCallbacksExtension,
 ) -> PersistenceCapabilities {
+    host_persister(persistence, declared, extension).persistence_capabilities()
+}
+
+/// The persister a manager created from these callbacks would write through.
+///
+/// # Safety
+/// As for [`effective_persistence_capabilities`].
+pub(crate) unsafe fn host_persister(
+    persistence: PersistenceCallbacks,
+    declared: &PersistenceCapabilitiesFFI,
+    extension: *const PersistenceCallbacksExtension,
+) -> FFIPersister {
     FFIPersister::new_with_persistence_capabilities_and_extensions(
         persistence,
         persistence_capabilities_declaration(declared),
         persistence_extension_callbacks(extension),
     )
-    .persistence_capabilities()
 }
 
 /// Read one negotiated slot out of a size/version-tagged extension struct
@@ -624,6 +636,11 @@ unsafe fn persistence_extension_callbacks(
         load_asset_lock_platform_address_recipients: slot!(
             on_load_asset_lock_platform_address_recipients_fn,
             LoadAssetLockPlatformAddressRecipientsFn
+        ),
+        persist_chain_truncation: slot!(on_persist_chain_truncation_fn, PersistChainTruncationFn),
+        wallet_changeset_instant_locks: slot!(
+            on_persist_wallet_changeset_instant_locks_fn,
+            PersistWalletChangesetInstantLocksFn
         ),
     }
 }
@@ -1350,6 +1367,7 @@ pub unsafe extern "C" fn platform_wallet_manager_remove_wallet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain_fork::{ChainForkPlannerFFI, ChainTruncationFFI};
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     };
@@ -2060,6 +2078,53 @@ mod tests {
         };
         let read = unsafe { persistence_extension_callbacks(&with) };
         assert!(read.wallet_dashpay_backfill.is_some());
+    }
+
+    /// A host built before the fork slot existed keeps every slot before it.
+    /// The slot is never read there, even with something in its place.
+    #[test]
+    fn should_not_read_the_fork_slot_of_a_host_whose_extension_stops_before_it() {
+        unsafe extern "C" fn follow(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const ChainTruncationFFI,
+            _: *mut ChainForkPlannerFFI,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn locks(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const [u8; 32],
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let mut extension = PersistenceCallbacksExtension {
+            on_persist_wallet_changeset_sweeps_fn: Some(persist_wallet_changeset_sweeps),
+            on_persist_chain_truncation_fn: Some(follow),
+            on_persist_wallet_changeset_instant_locks_fn: Some(locks),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_some());
+        assert!(read.wallet_changeset_instant_locks.is_some());
+
+        extension.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_wallet_changeset_instant_locks_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_some());
+        assert!(read.wallet_changeset_instant_locks.is_none());
+
+        extension.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_chain_truncation_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_none());
+        assert!(read.wallet_changeset_sweeps.is_some());
     }
 
     #[test]

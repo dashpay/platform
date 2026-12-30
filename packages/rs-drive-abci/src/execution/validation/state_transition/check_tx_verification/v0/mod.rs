@@ -40,7 +40,9 @@ use crate::execution::validation::state_transition::batch::choose_first_reservat
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
+use crate::execution::validation::state_transition::batch::share_transition_reservation;
 use crate::execution::validation::state_transition::batch::transfer_recipient_reservation;
+use crate::execution::validation::state_transition::data_contract_common::fee_shares_reservation::fee_shares_reservation;
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
 use crate::execution::validation::state_transition::processor::address_witnesses::{StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0};
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
@@ -168,6 +170,29 @@ pub(in crate::execution) fn next_block_info(last_block_info: &BlockInfo) -> Bloc
     BlockInfo {
         height: last_block_info.height.saturating_add(1),
         ..*last_block_info
+    }
+}
+
+/// The block check tx judges the state of `state_transition` at, or `None` where it leaves the
+/// state to the block. The first check and every recheck ask here, so what one admits the other
+/// does not evict for being judged differently.
+///
+/// The state is validated for a transition a block refuses without a fee
+/// (`validates_full_state_on_check_tx`), and for a batch whose signer relies on a gas sponsor.
+/// Such a batch joins the next block, so it is judged at that block's height: judged at the last
+/// block's, a reveal exactly old enough for the next block would be refused although that block
+/// accepts it.
+fn block_info_for_state_validation(
+    state_transition: &StateTransition,
+    relies_on_gas_sponsor_to_pay: bool,
+    last_block_info: &BlockInfo,
+) -> Option<BlockInfo> {
+    if relies_on_gas_sponsor_to_pay {
+        Some(next_block_info(last_block_info))
+    } else {
+        state_transition
+            .validates_full_state_on_check_tx()
+            .then_some(*last_block_info)
     }
 }
 
@@ -784,20 +809,12 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
             }
 
-            let validates_state = state_transition
-                .validates_full_state_on_check_tx(platform_version)
-                || relies_on_gas_sponsor_to_pay;
-            let action = if validates_state {
-                // A sponsored batch joins the next block, so its state is judged at that
-                // block's height (see `next_block_info`)
-                let last_block_info = platform.state.last_block_info();
-                let next_block_info = next_block_info(last_block_info);
-                let block_info = if relies_on_gas_sponsor_to_pay {
-                    &next_block_info
-                } else {
-                    last_block_info
-                };
-                // Validating structure
+            let state_block_info = block_info_for_state_validation(
+                state_transition,
+                relies_on_gas_sponsor_to_pay,
+                platform.state.last_block_info(),
+            );
+            let action = if let Some(block_info) = &state_block_info {
                 let result = state_transition.validate_state(
                     action,
                     platform,
@@ -926,7 +943,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
             // Work a block bills for state check tx did not validate is reserved on top of the
             // estimate: an erase's refund work is inert before protocol version 15, where basic
             // structure validation above refuses the erase kind
-            let reservation = if validates_state {
+            let reservation = if state_block_info.is_some() {
                 CheckTxReservation::default()
             } else {
                 reserve_unvalidated_state_work(&action, platform, platform_version)?
@@ -1233,48 +1250,37 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     }
                 }
 
-                // Nobody pays for a transfer to an identity that does not exist
-                if matches!(state_transition, StateTransition::IdentityCreditTransfer(_))
-                    && state_transition.validates_full_state_on_check_tx(platform_version)
-                {
-                    let result = state_transition.validate_state(
-                        None,
-                        platform,
-                        ValidationMode::RecheckTx,
-                        platform.state.last_block_info(),
-                        &mut state_transition_execution_context,
-                        None,
-                    )?;
-                    if !result.is_valid() {
-                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
-                    }
-                }
-
-                let action = if relies_on_gas_sponsor_to_pay {
-                    // A block judges the totals `propertyConstraints` read in its advanced
-                    // structure validation, and other writes move them while a batch waits.
-                    // What it meters is no part of the recheck's estimate
-                    let result = state_transition.validate_advanced_structure_from_state(
-                        &next_block_info(platform.state.last_block_info()),
-                        platform.config.network,
-                        &action,
-                        signer.as_ref(),
-                        &mut StateTransitionExecutionContext::default_for_platform_version(
+                // As on the first check: what a block would refuse without a fee leaves the
+                // mempool, where it would hold its sender's nonce until it expires
+                let state_block_info = block_info_for_state_validation(
+                    state_transition,
+                    relies_on_gas_sponsor_to_pay,
+                    platform.state.last_block_info(),
+                );
+                let action = if let Some(block_info) = &state_block_info {
+                    if relies_on_gas_sponsor_to_pay {
+                        // A block judges the totals `propertyConstraints` read in its advanced
+                        // structure validation, and other writes move them while a batch waits.
+                        // What it meters is no part of the recheck's estimate
+                        let result = state_transition.validate_advanced_structure_from_state(
+                            block_info,
+                            platform.config.network,
+                            &action,
+                            signer.as_ref(),
+                            &mut StateTransitionExecutionContext::default_for_platform_version(
+                                platform_version,
+                            )?,
                             platform_version,
-                        )?,
-                        platform_version,
-                    )?;
-                    if !result.is_valid() {
-                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        )?;
+                        if !result.is_valid() {
+                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        }
                     }
-                    // At the next block's height, as on the first check: judged at the last
-                    // block's, a reveal exactly old enough for the next block would leave the
-                    // mempool although that block accepts it
                     let result = state_transition.validate_state(
                         Some(action),
                         platform,
                         ValidationMode::RecheckTx,
-                        &next_block_info(platform.state.last_block_info()),
+                        block_info,
                         &mut state_transition_execution_context,
                         None,
                     )?;
@@ -1299,7 +1305,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
 
                 // As on the first check, for a batch whose state was not validated
-                let reservation = if relies_on_gas_sponsor_to_pay {
+                let reservation = if state_block_info.is_some() {
                     CheckTxReservation::default()
                 } else {
                     reserve_unvalidated_state_work(&action, platform, platform_version)?
@@ -1346,6 +1352,9 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// of each of its transfers is an identity (`transfer_recipient_reservation`), and an allowance
 /// for each repeated unique index the write may probe. From protocol version 12, each create
 /// also reserves one allowance for its by-id read or, for an index-only type, its index probes.
+/// A contract create or update reserves the reads that judge the fee shares it declares
+/// (`fee_shares_reservation`), and a fee share item of a batch the reads of its state rules
+/// (`share_transition_reservation`).
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
@@ -1450,6 +1459,18 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
         platform.state.last_block_info(),
         platform_version,
     )?);
+    // Reserves nothing at a protocol version whose contract state validation reads no fee shares,
+    // which is every one before 16
+    reserved.extend(fee_shares_reservation(
+        action,
+        platform.drive,
+        platform.state.last_committed_block_epoch_ref(),
+        platform_version,
+    )?);
+    // Reserves nothing for a batch without a fee share item, which is every batch a network
+    // takes on protocol versions up to 15: decoding refuses one carrying such an item as not
+    // active there
+    reserved.extend(share_transition_reservation(action, platform_version)?);
     Ok(reserved)
 }
 

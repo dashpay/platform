@@ -242,3 +242,55 @@ fn should_refuse_a_vote_query_with_an_offset() {
         assert!(error.contains("offset"), "{error}");
     }
 }
+
+/// Given two pages of the holders of a contract's fee shares, when I fetch page after page using
+/// mock API, then I get every holder once, in order, and the short page ends the paging
+#[tokio::test]
+async fn should_page_over_mocked_contract_fee_share_holders() {
+    use dash_sdk::platform::contract_fee_shares::{
+        ContractFeeShareHolders, ContractFeeShareHoldersPageQuery, ContractFeeShareHolding,
+    };
+
+    let mut sdk = Sdk::new_mock();
+    let contract_id = Identifier::from([7u8; 32]);
+    let page = |seeds: &[u8]| -> ContractFeeShareHolders {
+        seeds
+            .iter()
+            .map(|seed| {
+                (
+                    Identifier::from([*seed; 32]),
+                    Some(ContractFeeShareHolding {
+                        shares: u32::from(*seed),
+                        settled_index: 3,
+                        unclaimed: 4,
+                    }),
+                )
+            })
+            .collect()
+    };
+
+    let first = ContractFeeShareHoldersPageQuery::new(contract_id, sdk.version()).with_limit(2);
+    let second = first.with_start_after(Identifier::from([5u8; 32]));
+    for (query, holders) in [(first, page(&[3, 5])), (second, page(&[9]))] {
+        sdk.mock()
+            .expect_fetch_many(query, Some(holders))
+            .await
+            .unwrap();
+    }
+
+    let mut found = vec![];
+    let mut next = Some(first);
+    while let Some(query) = next {
+        let holders = ContractFeeShareHolding::fetch_many(&sdk, query)
+            .await
+            .unwrap();
+        next = query.after(&holders);
+        found.extend(holders);
+    }
+    assert_eq!(found, page(&[3, 5, 9]).into_iter().collect::<Vec<_>>());
+
+    // A full page may be the last one: the page after it is then empty, and ends the paging.
+    let third = second.with_start_after(Identifier::from([9u8; 32]));
+    assert_eq!(second.after(&page(&[6, 9])), Some(third));
+    assert_eq!(third.after(&page(&[])), None);
+}

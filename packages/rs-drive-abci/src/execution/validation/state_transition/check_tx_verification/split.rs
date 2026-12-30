@@ -402,7 +402,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
         action = result.into_data()?;
-    } else if st.validates_full_state_on_check_tx(platform_version) {
+    } else if st.validates_full_state_on_check_tx() {
         let result = st.validate_state(
             Some(action),
             platform,

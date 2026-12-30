@@ -502,6 +502,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         "we should not have a bump identity contract nonce at this stage",
                     )));
                 }
+                // A fee share action has no rule left to judge here: its pure-data rules ran
+                // with the batch's, and its state rules while it was built
+                BatchedTransitionAction::ShareAction(_) => {}
             }
         }
         Ok(ConsensusValidationResult::new())

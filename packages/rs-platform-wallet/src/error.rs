@@ -804,7 +804,8 @@ pub enum PlatformWalletError {
     /// The wallet recorded it as sent, and signed and paid for nothing: a `contactRequest`
     /// document already names both identities on chain, which a private request sent after it
     /// cannot undo, so the user is told before they pay for one. The pair is free again: a
-    /// private request asked for after this is sent, beside the public one.
+    /// private request asked for after this with [`crate::ContactRequestIntent::Again`] is sent,
+    /// beside the public one.
     #[error(
         "a public contact request to {0} was delivered, so the two identities are already \
          linked on chain; no private request was signed or paid for"
@@ -2928,6 +2929,7 @@ mod platform_verdict_tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             }),
             dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
         ];
@@ -2963,6 +2965,7 @@ mod platform_verdict_tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -3031,6 +3034,7 @@ mod token_operation_failed_tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -3239,6 +3243,7 @@ mod identity_insufficient_balance_tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         });
         assert_promoted(promote_identity_insufficient_balance_or(err, |_| {
             panic!("a balance refusal must not reach the fallback")

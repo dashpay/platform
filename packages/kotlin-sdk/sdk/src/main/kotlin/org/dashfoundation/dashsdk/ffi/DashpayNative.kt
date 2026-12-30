@@ -25,6 +25,14 @@ internal object DashpayNative {
     external fun managedIdentityDashPayPayments(identityHandle: Long): String?
 
     /**
+     * Have Rust store the payment history the wallet holds of [identityId]
+     * again, through [NativePersistenceBridge.onPersistDashpayPayment]
+     * (`platform_wallet_store_dashpay_payments_again`). Returns once the round
+     * is stored, so the caller must hold nothing the persistence callbacks need.
+     */
+    external fun storeDashPayPaymentsAgain(walletHandle: Long, identityId: ByteArray)
+
+    /**
      * Cached profile of [contactIdentityId] as seen by
      * [ownerIdentityId], or null when none is cached. Same JSON shape as
      * [TokensNative.getDashPayProfile].
@@ -290,18 +298,19 @@ internal object DashpayNative {
     /**
      * Scan-to-send: parse a DIP-15 auto-accept QR [uri] and send the
      * contact request it describes from [senderIdentityId] (the embedded
-     * proof key lets the owner auto-accept). Blocking (network). Returns
-     * the created `ContactRequest` handle — destroy via
-     * [TokensNative.contactRequestDestroy].
+     * proof key lets the owner auto-accept). Blocking (network). Takes
+     * [intent] and returns two longs as [TokensNative.sendContactRequest]
+     * does.
      * ← Swift `ManagedPlatformWallet.sendContactRequestFromQR`.
      */
     external fun sendContactRequestFromQr(
         walletHandle: Long,
         senderIdentityId: ByteArray,
         uri: String,
+        intent: Int,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): Long
+    ): LongArray?
 
     // ── DIP-13 invitations ────────────────────────────────────────────
     //
@@ -436,9 +445,8 @@ internal object DashpayNative {
      * spend authority and the DashPay keys; [signerHandle] is the identity
      * signer [TokensNative.sendContactRequest] takes. The wallet derives
      * the Orchard address the request carries, one for this contact alone.
-     * Needs the `shielded` native feature. Returns the created
-     * `ContactRequest` handle (destroy via
-     * [TokensNative.contactRequestDestroy]).
+     * Needs the `shielded` native feature. Takes [intent] and returns two
+     * longs as [TokensNative.sendContactRequest] does.
      * ← Swift `PlatformWalletManager.sendPrivateContactRequest`.
      */
     @Suppress("LongParameterList")
@@ -449,10 +457,11 @@ internal object DashpayNative {
         account: Int,
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: Int,
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
         signerHandle: Long,
-    ): Long
+    ): LongArray?
 
     /**
      * Accept the incoming contact request [requestHandle] with a private

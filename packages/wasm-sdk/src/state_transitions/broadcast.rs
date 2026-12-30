@@ -174,7 +174,16 @@ impl WasmSdk {
     ///
     /// A refusal is settled as `broadcastAndWait` settles it: only a batch, a contract create or
     /// update, an identity update, a key limits update, a contract moderation or a contract fee
-    /// claim is Platform's refusal; any other kind's is unconfirmed (`isResultUnconfirmed`).
+    /// claim is Platform's refusal; any other kind's is unconfirmed (`isResultUnconfirmed`). It
+    /// reaches JavaScript as the same error `broadcastAndWait` gives: the refusal's own `kind` and
+    /// `code`, its `refusalReceipt` and `refusalStateAroundBlock`, `isResultUnconfirmed` saying
+    /// whether it is settled, and `isRetriable` false. Only the message differs: it names no
+    /// broadcast, as this call did not broadcast.
+    ///
+    /// One case differs in `isResultUnconfirmed`: from protocol version 16, a refusal no receipt
+    /// proves ends this strict wait with `ExecutionNotProved` and code -1, as it ends
+    /// `broadcastAndWait`, but with `isResultUnconfirmed` false here and true there. Treat
+    /// `ExecutionNotProved` as an unknown outcome in both.
     ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
@@ -193,7 +202,8 @@ impl WasmSdk {
             StateTransitionProofGuarantee::ExecutionProved,
             put_settings,
         )
-        .await?
+        .await
+        .map_err(WasmSdkError::wait_after_send)?
         .try_into()
     }
 
@@ -243,7 +253,11 @@ impl WasmSdk {
     ///
     /// A refusal is settled as `broadcastAndWait` settles it: only a batch, a contract create or
     /// update, an identity update, a key limits update, a contract moderation or a contract fee
-    /// claim is Platform's refusal; any other kind's is unconfirmed (`isResultUnconfirmed`).
+    /// claim is Platform's refusal; any other kind's is unconfirmed (`isResultUnconfirmed`). It
+    /// reaches JavaScript as the same error `broadcastAndWait` gives: the refusal's own `kind` and
+    /// `code`, its `refusalReceipt` and `refusalStateAroundBlock`, `isResultUnconfirmed` saying
+    /// whether it is settled, and `isRetriable` false. Only the message differs: it names no
+    /// broadcast, as this call did not broadcast.
     ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
@@ -262,7 +276,8 @@ impl WasmSdk {
             StateTransitionProofGuarantee::AffectedState,
             put_settings,
         )
-        .await?
+        .await
+        .map_err(WasmSdkError::wait_after_send)?
         .try_into()
     }
 

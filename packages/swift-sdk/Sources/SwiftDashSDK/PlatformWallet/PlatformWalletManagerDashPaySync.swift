@@ -149,11 +149,12 @@ extension PlatformWalletManager {
 
     // MARK: - DashPay payment history refresh
 
-    /// Refresh the persisted DashPay payment history for one
-    /// identity: one FFI read
-    /// (`managed_identity_get_dashpay_payments`) + one persistence
-    /// pass upserting `PersistentDashpayPayment` rows, so the UI can
-    /// `@Query` them.
+    /// Store the DashPay payment history of one identity again, so its
+    /// `PersistentDashpayPayment` rows are what the wallet holds, and return it.
+    ///
+    /// Rust writes the rows, in order with the chain forks that take a
+    /// confirmation back. Written from here, a history read before a fork could
+    /// land after it.
     ///
     /// Requires the manager to have been configured with a
     /// `ModelContainer` (no-persistence mode has nowhere to land the
@@ -172,17 +173,15 @@ extension PlatformWalletManager {
                 "no loaded wallet with id \(walletId.toHexString())"
             )
         }
-        guard let persistenceHandler = persistence else {
+        guard persistence != nil else {
             throw PlatformWalletError.invalidHandle(
                 "refreshDashPayPayments requires a persistence handler — configure the manager with a ModelContainer"
             )
         }
-        let payments = try wallet.getDashPayPayments(identityId: identityId)
-        persistenceHandler.persistDashpayPayments(
-            ownerIdentityId: identityId,
-            payments: payments
-        )
-        return payments
+        try identityId.withFFIBytes {
+            platform_wallet_store_dashpay_payments_again(wallet.handle, $0)
+        }.check()
+        return try wallet.getDashPayPayments(identityId: identityId)
     }
 
     // MARK: - DashPay profile read

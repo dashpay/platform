@@ -4,9 +4,23 @@ use super::*;
 use dpp::consensus::basic::state_transition::{
     StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxExpiringWeightExceededError,
 };
+use dpp::data_contract::accessors::v0::DataContractV0Setters;
+use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+use dpp::data_contract::config::fee_shares::{
+    ContractFeeShareAllocation, ContractFeeShareOffer, ContractFeeShares,
+};
 use dpp::document::DocumentV0Getters;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
+use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
+use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+use dpp::state_transition::batch_transition::share_purchase_transition::v0::SharePurchaseTransitionV0;
+use dpp::state_transition::batch_transition::share_purchase_transition::SharePurchaseTransition;
+use dpp::state_transition::batch_transition::share_set_price_transition::v0::ShareSetPriceTransitionV0;
+use dpp::state_transition::batch_transition::share_set_price_transition::ShareSetPriceTransition;
 use dpp::ProtocolError;
 use drive::drive::RootTree;
+use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
+use drive::util::batch::DriveOperation;
 use tenderdash_abci::proto::google::protobuf::Timestamp;
 
 /// An index over 24 windows with nine properties below creates 504 trees and entries.
@@ -461,50 +475,194 @@ async fn failing_batches(p: &mut Platform, contract: &DataContract, count: u64) 
     all
 }
 
-/// After seven it had to undo a block runs no more batches of several items. Whoever sent those, or the
-/// ones that were undone without a fee, is not to blame, and all of them go again.
+/// A block that had to undo many batches of several items runs all the others too, also one of the same
+/// owner, and each that failed pays.
 #[tokio::test]
-async fn should_blame_nobody_for_a_batch_after_those_a_block_had_to_undo() {
+async fn should_run_every_batch_after_those_a_block_had_to_undo() {
     let mut p = platform_with_lock();
     let contract = forum(&p);
-    let mut all = failing_batches(&mut p, &contract, 7).await;
-    for seed in 0..3 {
-        let who = sender(&mut p, 300 + 15 * seed, dash_to_credits!(5.0));
-        let names = [format!("a{seed}"), format!("b{seed}")];
-        all.push(posts(&contract, &who, &names).await);
+    let mut all = failing_batches(&mut p, &contract, 9).await;
+    let who = sender(&mut p, 300, dash_to_credits!(5.0));
+    for (first, names) in [(1, ["a", "b"]), (3, ["c", "c"]), (5, ["d", "e"])] {
+        let items = post_items(&contract, &who, &names.map(String::from), first).await;
+        all.push(signed(&who, items).await);
     }
     let order = order_of(&mut p, &all);
     let app = ConsensusAbciApplication::new(&p.platform);
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
-    assert_eq!(kept(&built), [0, 1, 2, 3]);
-    let mut results: Vec<_> = built.tx_results.iter().map(|one| Some(one.code)).collect();
-    assert!(results.iter().all(|code| *code != Some(0)));
-    results.resize(all.len(), None);
-    assert_eq!(crowded_out_after(&p, 2, &all, &results), [4, 5, 6, 7, 8, 9]);
-    // The next block has room, and those that got away pay there.
-    drop(app);
-    let order = order_of(&mut p, &all[4..]);
-    let app = ConsensusAbciApplication::new(&p.platform);
-    let next = complete(&app, &order, &NOTHING, &go_on).unwrap();
-    let codes: Vec<_> = next.tx_results.iter().map(|one| one.code == 0).collect();
-    assert_eq!(kept(&next), [0, 1, 2, 3, 4, 5]);
-    assert_eq!(codes, [false, false, false, true, true, true]);
+    assert_eq!(kept(&built), (0..all.len()).collect::<Vec<_>>());
+    let ran: Vec<_> = built.tx_results.iter().map(|one| one.code == 0).collect();
+    let mut expected = vec![false; 9];
+    expected.extend([true, false, true]);
+    assert_eq!(ran, expected);
+    assert!(built.tx_results.iter().all(|one| one.gas_used > 0));
+}
 
-    // Fewer that failed are no reason, nor are those that come after it, or run.
-    let mut fewer = results.clone();
-    fewer[0] = Some(0);
-    assert_eq!(crowded_out_after(&p, 2, &all, &fewer), [] as [usize; 0]);
-    let mut turned = all.clone();
-    turned.rotate_left(4);
-    results.rotate_left(4);
-    assert_eq!(
-        crowded_out_after(&p, 2, &turned, &results),
-        [] as [usize; 0]
-    );
-    // The next one of the same owner does not run either.
-    let twice = [all[0].clone(), all[0].clone(), all[7].clone()];
-    let results = [Some(1), None, None];
-    assert_eq!(crowded_out_after(&p, 2, &twice, &results), [1]);
+/// A contract whose owner has all shares of its fees and offers them for this price each.
+fn shares_for_sale(p: &Platform, seller: &Sender, price: Credits) -> DataContract {
+    let mut contract = forum(p);
+    let seller = seller.identity.id();
+    contract.set_id(Identifier::from([2; 32]));
+    contract.set_owner_id(seller);
+    let shares = ContractFeeShares::V0(ContractFeeSharesV0 {
+        total: 100,
+        locked_until: None,
+        allocations: vec![ContractFeeShareAllocation {
+            identity: seller,
+            shares: 100,
+            release: None,
+        }],
+    });
+    contract.set_config(contract.config().clone().with_fee_shares(Some(shares)));
+    let inserted = p
+        .drive
+        .insert_contract(&contract, BlockInfo::default(), true, None, VERSION);
+    inserted.unwrap();
+    let offer = ContractFeePotOperationType::SetFeeShareOffer {
+        contract_id: contract.id(),
+        seller_id: seller,
+        offer: ContractFeeShareOffer {
+            shares: 100,
+            price_per_share: price,
+        },
+    };
+    let offer = vec![DriveOperation::ContractFeePotOperation(offer)];
+    let written = p
+        .drive
+        .apply_drive_operations(offer, true, &BlockInfo::default(), None, VERSION);
+    written.unwrap();
+    contract
+}
+
+/// Of the shares of its owner.
+fn share_item(contract: &DataContract, nonce: IdentityNonce) -> ShareBaseTransition {
+    ShareBaseTransition::V0(ShareBaseTransitionV0 {
+        identity_contract_nonce: nonce,
+        data_contract_id: contract.id(),
+    })
+}
+
+/// One share in each item, for which its buyer agrees to pay so much.
+async fn purchases(
+    contract: &DataContract,
+    who: &Sender,
+    agreed: Credits,
+    nonces: std::ops::Range<IdentityNonce>,
+) -> Vec<u8> {
+    let items = nonces.map(|nonce| {
+        let purchase = SharePurchaseTransition::V0(SharePurchaseTransitionV0 {
+            base: share_item(contract, nonce),
+            seller_id: contract.owner_id(),
+            shares: 1,
+            total_agreed_price: agreed,
+        });
+        BatchedTransition::Share(ShareTransition::from(purchase))
+    });
+    signed(who, items.collect()).await
+}
+
+const SHARE: Credits = 10_000_000_000;
+
+/// Whoever buys shares of fees needs their price too, whether in one item or in several.
+#[tokio::test]
+async fn should_count_the_price_of_the_shares_that_somebody_buys() {
+    let mut p = platform_with_lock();
+    let seller = sender(&mut p, 45, dash_to_credits!(5.0));
+    let contract = shares_for_sale(&p, &seller, SHARE);
+    let rich = sender(&mut p, 60, dash_to_credits!(5.0));
+    let mut seed = 60;
+    for count in [1, 2] {
+        let nonces = 1..1 + count;
+        let one = purchases(&contract, &rich, SHARE, nonces.clone()).await;
+        let (least, enough) = (asked(&p, &one), cost(&p, &one));
+        assert!(least > count * SHARE && enough > least);
+        let cases = [
+            (enough, Some(Standing::Funded)),
+            (enough - 1, Some(Standing::Doubtful)),
+            (least, Some(Standing::Doubtful)),
+            // The fees, but not the price.
+            (least - 1, None),
+            (enough - count * SHARE, None),
+        ];
+        for (balance, expected) in cases {
+            seed += 15;
+            let who = sender(&mut p, seed, balance);
+            let one = purchases(&contract, &who, SHARE, nonces.clone()).await;
+            match expected {
+                Some(expected) => assert_eq!(standing(&p, &one), expected, "{count} {balance}"),
+                None => assert_eq!(check_transaction(&p, &one, false).0, 40210, "{balance}"),
+            }
+        }
+    }
+    // Both together need twice as much.
+    let one = purchases(&contract, &rich, SHARE, 1..2).await;
+    let (least, enough) = (asked(&p, &one), cost(&p, &one));
+    for (balance, expected) in [
+        (enough, [true, false]),
+        (2 * least - 1, [true, false]),
+        (2 * enough, [true, true]),
+    ] {
+        seed += 15;
+        let who = sender(&mut p, seed, balance);
+        let both = [
+            purchases(&contract, &who, SHARE, 1..2).await,
+            purchases(&contract, &who, SHARE, 2..3).await,
+        ];
+        assert_eq!(picks(&p, &both, &[], &[]), expected, "{balance}");
+    }
+}
+
+/// The seller may ask for as much as the buyer agreed to until the block runs, and nobody pays for the
+/// refusal if the buyer does not have it. So the buyer needs that much to be sure.
+#[tokio::test]
+async fn should_need_all_that_a_buyer_of_shares_agreed_to_pay() {
+    let mut p = platform_with_lock();
+    let seller = sender(&mut p, 45, dash_to_credits!(5.0));
+    let contract = shares_for_sale(&p, &seller, SHARE);
+    let rich = sender(&mut p, 60, dash_to_credits!(5.0));
+    let mut seed = 60;
+    for count in [1, 2] {
+        let nonces = 1..1 + count;
+        let same = purchases(&contract, &rich, SHARE, nonces.clone()).await;
+        let enough = cost(&p, &same);
+        let more = purchases(&contract, &rich, 3 * SHARE, nonces.clone()).await;
+        // The number is longer, so its byte costs something too.
+        let rise = cost(&p, &more) - enough;
+        assert!((2 * count * SHARE..2 * count * SHARE + 10_000_000).contains(&rise));
+        assert!(asked(&p, &more) < asked(&p, &same) + 10_000_000);
+        let cases = [
+            (enough + rise, Standing::Funded),
+            (enough + rise - 1, Standing::Doubtful),
+            (enough + 10_000_000, Standing::Doubtful),
+        ];
+        for (balance, expected) in cases {
+            seed += 15;
+            let who = sender(&mut p, seed, balance);
+            let one = purchases(&contract, &who, 3 * SHARE, nonces.clone()).await;
+            assert_eq!(standing(&p, &one), expected, "{count} {balance}");
+        }
+    }
+
+    // What happens to one that is not sure.
+    let one = purchases(&contract, &rich, SHARE, 1..2).await;
+    let enough = cost(&p, &one);
+    let poor = sender(&mut p, 900, enough + 10_000_000);
+    let purchase = purchases(&contract, &poor, 3 * SHARE, 1..2).await;
+    let dearer = ShareSetPriceTransition::V0(ShareSetPriceTransitionV0 {
+        base: share_item(&contract, 1),
+        offer: Some(ContractFeeShareOffer {
+            shares: 100,
+            price_per_share: 3 * SHARE,
+        }),
+    });
+    let dearer = signed(
+        &seller,
+        vec![BatchedTransition::Share(ShareTransition::from(dearer))],
+    )
+    .await;
+    assert_eq!(standing(&p, &dearer), Standing::Funded);
+    assert_eq!(order_and_run(&p, &[purchase.clone()], 0), (1, 0));
+    assert_eq!(order_and_run(&p, &[dearer, purchase], 0), (2, 1));
 }
 
 /// Batches that fail cost the others no more than a part of the order.
@@ -1023,7 +1181,7 @@ async fn ten_blocks(bid: u16) -> TenBlocks {
 
 /// Whoever comes back with a failing batch each time stands behind the others who came before, so these
 /// wait for one block. With a higher bid the others wait, unless they bid more too, for as long as
-/// somebody pays for four refusals in each block. The payments go on either way.
+/// somebody pays for as many refusals as an order has room for. The payments go on either way.
 #[tokio::test]
 async fn should_let_failing_batches_delay_others_only_for_as_long_as_they_pay() {
     let same = ten_blocks(0).await;
@@ -1032,7 +1190,7 @@ async fn should_let_failing_batches_delay_others_only_for_as_long_as_they_pay() 
     let (last, others) = same.waited.split_last().unwrap();
     assert!(others.iter().all(|waited| *waited == Some(1)), "{same:?}");
     assert!(last.is_none() && higher.waited.iter().all(Option::is_none));
-    assert_eq!((same.refused, higher.refused), (40, 40));
+    assert_eq!((same.refused, higher.refused), (51, 60));
     assert!(same.paid > 0 && higher.paid > same.paid, "{higher:?}");
     assert!(same.fewest_payments.min(higher.fewest_payments) > 50);
 }

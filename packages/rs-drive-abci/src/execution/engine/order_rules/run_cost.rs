@@ -12,7 +12,6 @@ use super::v0::{
 };
 use super::RanOrder;
 use crate::error::Error;
-use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::validation::state_transition::check_tx_verification::{
     named_by_deletion, named_by_document_type, named_by_role, role_leaves,
 };
@@ -58,6 +57,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_index_
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::{
     TokenTransition, TokenTransitionV0Methods,
 };
@@ -848,9 +848,7 @@ impl<C> Reads<'_, C> {
 
 impl<C> Platform<C> {
     /// Which transactions of an order, by their places, its block had no room for. That is no fault
-    /// of whoever sent them. A batch of several items also counts when the block had undone as many
-    /// before it as may pay for that, or one of the same owner. One that failed with its first item
-    /// was not undone and counts all the same: to fail with the second costs no more.
+    /// of whoever sent them.
     pub(super) fn crowded_out_v0(
         &self,
         ran: &RanOrder<'_>,
@@ -859,9 +857,6 @@ impl<C> Platform<C> {
         let costs = costs(platform_version)?;
         let order = &ran.order;
         let mut room = RunRoom::new(costs, ran.height, platform_version);
-        let most_paid = platform_version.system_limits.max_paid_rewinds_per_block;
-        let most_paid = most_paid.map_or(usize::MAX, usize::from);
-        let mut undone = Vec::new();
         let mut crowded_out = Vec::new();
         for (place, transaction) in order.transactions.iter().enumerate() {
             let witness = order.witnesses.get(place).map(Vec::as_slice);
@@ -869,18 +864,14 @@ impl<C> Platform<C> {
                 continue;
             };
             let size = transaction.len() + witness.map_or(0, <[u8]>::len);
-            let owner = eligible(&transition, platform_version).then(|| transition.owner_id());
-            if let Some(code) = ran.results.get(place).copied().flatten() {
+            if ran.results.get(place).copied().flatten().is_some() {
                 room.add_ran(&self.run_cost_v0(&transition, size, platform_version)?);
-                undone.extend(owner.filter(|_| code != 0));
                 continue;
             }
             let entry = room.enter(static_cost(&transition, size, &costs), |most| {
                 self.read_cost_v0(&transition, most, None, &costs, platform_version)
             })?;
-            let may_not_run =
-                owner.is_some_and(|owner| undone.len() >= most_paid || undone.contains(&owner));
-            if entry == Entry::LeftOut || may_not_run {
+            if entry == Entry::LeftOut {
                 crowded_out.push(place);
             }
         }
@@ -944,6 +935,10 @@ impl<C> Platform<C> {
                     match transition {
                         BatchedTransitionRef::Document(transition) => reads.document(transition)?,
                         BatchedTransitionRef::Token(transition) => reads.token(transition)?,
+                        // It settles two holdings at most, whoever else has some.
+                        BatchedTransitionRef::Share(transition) => {
+                            reads.own(transition.data_contract_id())?;
+                        }
                     }
                     read = read.saturating_add(reads.cost.saturating_sub(covered));
                     if read.saturating_add(reads.contents) > most {
