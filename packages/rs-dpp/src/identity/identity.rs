@@ -38,9 +38,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The limit is a decode budget: it bounds what decoding a whole identity may allocate. Encoding
 /// is not limited, so a node sends an identity of any size and the budget decides whether the
 /// client that asked for it reads it. Drive stores an identity's keys one by one, each read
-/// under the budget of one key (4,096 bytes on `IdentityPublicKey`), and a node assembles a
-/// whole identity from at most `IDENTITY_MAX_KEYS` (15,000) of them, so the budget of the whole
-/// identity is the two multiplied: 61,440,000 bytes. The decoder counts each key at the size of
+/// under the budget of one key (4,096 bytes on `IdentityPublicKey`), and a node answers with a
+/// whole identity of at most `IDENTITY_MAX_KEYS` (1,000) of them, so the budget of the whole
+/// identity is the two multiplied: 4,096,000 bytes. The decoder counts each key at the size of
 /// its fields in memory when that is more than its encoded bytes, which is also well inside
 /// the budget of one key.
 ///
@@ -65,7 +65,7 @@ use std::collections::{BTreeMap, BTreeSet};
         PlatformDeserializeUntrusted,
         PlatformSerialize
     ),
-    platform_serialize(limit = 61_440_000, unversioned)
+    platform_serialize(limit = 4_096_000, unversioned)
 )]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
 pub enum Identity {
@@ -602,11 +602,11 @@ mod tests {
             }
         }
 
-        /// A node assembles a whole identity from at most `IDENTITY_MAX_KEYS` keys, each of
+        /// A node answers with a whole identity of at most `IDENTITY_MAX_KEYS` keys, each of
         /// which it read from storage under the budget of one key. The budget of the whole
         /// identity holds that many of the largest key there is.
         #[test]
-        fn should_decode_an_identity_holding_the_most_keys_a_node_assembles() {
+        fn should_decode_an_identity_holding_the_most_keys_one_answer_holds() {
             let largest_key_type = KeyType::all_key_types()
                 .into_iter()
                 .max_by_key(|key_type| key_type.default_size())
@@ -618,6 +618,32 @@ mod tests {
                 &identity,
                 &format!("{IDENTITY_MAX_KEYS} {largest_key_type} keys"),
             );
+        }
+
+        /// The budget follows from the most keys one answer holds: one that holds many times
+        /// more would let a client take an identity no node answers with.
+        #[test]
+        fn should_refuse_an_identity_of_twice_the_most_keys_one_answer_holds() {
+            let identity = identity_with_keys(
+                (0..2 * KeyID::from(IDENTITY_MAX_KEYS))
+                    .map(|id| largest_key(id, KeyType::ML_DSA_65_ECDSA_P384)),
+            );
+            let bytes = identity
+                .serialize_to_bytes()
+                .expect("encoding is not limited");
+            for decoded in [
+                Identity::deserialize_from_bytes_trusted(&bytes),
+                Identity::deserialize_from_bytes_untrusted(&bytes),
+            ] {
+                assert!(
+                    matches!(
+                        decoded,
+                        Err(ProtocolError::MaxEncodedBytesReachedError { .. })
+                    ),
+                    "an identity of {} keys was read",
+                    2 * IDENTITY_MAX_KEYS
+                );
+            }
         }
 
         /// The budget still bounds the decoder: bytes that claim more keys than the budget

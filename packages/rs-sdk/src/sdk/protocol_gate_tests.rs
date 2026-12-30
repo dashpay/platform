@@ -100,7 +100,9 @@ use dpp::data_contract::TokenConfiguration;
 use dpp::document::Document;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{
+    IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel, IDENTITY_MAX_KEYS,
+};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
@@ -119,6 +121,7 @@ use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use dpp::voting::vote_polls::yes_no_vote_poll::{
     YesNoMinimumVotingPower, YesNoVotePoll, YesNoVotePollPurpose,
 };
+use drive::error::query::QuerySyntaxError;
 use drive::query::vote_polls_by_document_type_query::VotePollsByDocumentTypeQuery;
 use drive::query::{
     HavingAggregate, HavingAggregateFunction, HavingClause, HavingOperator, HavingRightOperand,
@@ -1721,6 +1724,18 @@ fn too_large() -> Status {
     )
 }
 
+/// The status a node answers a request for a whole identity with when the identity holds more
+/// keys than one answer does: Drive's own text, under the code of a query syntax error.
+fn too_many_keys(identity_id: Identifier) -> Status {
+    Status::invalid_argument(
+        QuerySyntaxError::IdentityTooLargeForOneAnswer {
+            identity_id,
+            max_keys: IDENTITY_MAX_KEYS,
+        }
+        .to_string(),
+    )
+}
+
 /// An identity of one key, the request answered with it whole, and the request for the
 /// first page of its keys.
 fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityRequest) {
@@ -1763,11 +1778,21 @@ fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityR
 #[tokio::test]
 async fn should_read_an_identity_in_pages_when_one_answer_is_too_large_and_the_network_serves_pages(
 ) {
+    assert_read_in_pages_after(|_| too_large()).await;
+}
+
+/// The same when the node refuses to answer with that many keys.
+#[tokio::test]
+async fn should_read_an_identity_in_pages_when_a_node_refuses_it_for_its_keys_and_serves_pages() {
+    assert_read_in_pages_after(too_many_keys).await;
+}
+
+async fn assert_read_in_pages_after(refusal: fn(Identifier) -> Status) {
     let latest = PlatformVersion::latest().protocol_version;
     let mut sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
     let (identity, whole, first_page) = identity_and_its_requests(&sdk);
     answer_probe(&sdk, "newer").await;
-    answer(&sdk, &whole, Err(too_large())).await;
+    answer(&sdk, &whole, Err(refusal(identity.id()))).await;
     sdk.mock()
         .expect_fetch(
             first_page.clone(),

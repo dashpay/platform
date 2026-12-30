@@ -1,3 +1,4 @@
+mod check_identity_fits_one_answer;
 mod prove_full_identities;
 mod prove_full_identities_by_unique_public_key_hashes;
 mod prove_full_identity;

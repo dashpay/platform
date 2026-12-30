@@ -19,9 +19,9 @@ use versioned_feature_core::FeatureVersionBounds;
 /// only when they are all of one block, which the height of each answer's metadata tells.
 ///
 /// The earlier request versions stay accepted (`min_version` 0) and keep answering with the
-/// whole identity, because a client sends them until it has verified an answer signed by a
-/// version that accepts the new ones, and older clients only know them. Drop them only once
-/// no supported client sends them.
+/// whole identity, up to `IDENTITY_MAX_KEYS` keys, because a client sends them until it has
+/// verified an answer signed by a version that accepts the new ones, and older clients only
+/// know them. Drop them only once no supported client sends them.
 ///
 /// `private_document_entries` accepts request V1 (the default), which names the bucket of a
 /// private document type whose store a page reads. Request V0 reads bucket 0, the one store a

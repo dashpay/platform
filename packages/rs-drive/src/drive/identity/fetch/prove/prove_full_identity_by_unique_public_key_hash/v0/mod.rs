@@ -20,6 +20,12 @@ impl Drive {
             platform_version,
         )?;
         if let Some(identity_id) = identity_id {
+            self.check_identity_fits_one_answer(
+                identity_id,
+                transaction,
+                &mut vec![],
+                &platform_version.drive,
+            )?;
             let query = Self::full_identity_with_public_key_hash_query(
                 public_key_hash,
                 identity_id,

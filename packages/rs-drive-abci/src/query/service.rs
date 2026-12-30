@@ -1823,6 +1823,8 @@ mod query_error_status_tests {
     use dapi_grpc::platform::v0::get_documents_request;
     use dapi_grpc::platform::v0::get_documents_request::GetDocumentsRequestV0;
     use dpp::dashcore::Network;
+    use dpp::identifier::Identifier;
+    use dpp::identity::IDENTITY_MAX_KEYS;
     use dpp::system_data_contracts::dpns_contract;
     use drive::error::query::QuerySyntaxError;
     use rs_dapi_client::CanRetry;
@@ -1848,6 +1850,23 @@ mod query_error_status_tests {
         let from_validation =
             query_error_into_status(QueryError::Drive(DriveError::Query(syntax_error())));
         assert_eq!(from_validation.code(), Code::InvalidArgument);
+    }
+
+    /// The refusal of an identity too large for one answer reaches the client as Drive wrote it,
+    /// without a prefix and not cut: the SDK recognizes it by its text and reads the identity in
+    /// pages. Every node refuses it alike, so the status is not one that is retried.
+    #[test]
+    fn should_answer_an_identity_too_large_for_one_answer_with_drives_own_text() {
+        let refusal = || QuerySyntaxError::IdentityTooLargeForOneAnswer {
+            identity_id: Identifier::new([0xff; 32]),
+            max_keys: IDENTITY_MAX_KEYS,
+        };
+
+        let status = error_into_status(Error::Drive(DriveError::Query(refusal())));
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(status.message(), refusal().to_string());
+        assert!(status.message().starts_with("identity "));
+        assert!(status.message().contains(" keys one answer holds: "));
     }
 
     /// What the request did not cause stays retryable on another node: a fault inside the node,

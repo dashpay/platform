@@ -52,6 +52,14 @@ impl Drive {
                     )?;
                 #[cfg(test)]
                 selection_hook::run(self);
+                if let Some(identity_id) = identity_ids.first() {
+                    self.check_identity_fits_one_answer(
+                        *identity_id,
+                        transaction,
+                        drive_operations,
+                        &platform_version.drive,
+                    )?;
+                }
                 let query = match identity_ids.first() {
                     Some(identity_id) => Self::full_identity_with_non_unique_public_key_hash_query(
                         public_key_hash,

@@ -15,6 +15,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{
     Identity, IdentityPublicKey, IdentityV0, KeyID, KeyType, Purpose, SecurityLevel,
+    IDENTITY_MAX_KEYS,
 };
 use dpp::prelude::Identifier;
 use dpp::system_data_contracts::SystemDataContract;
@@ -272,6 +273,37 @@ async fn should_refuse_an_identity_of_more_keys_than_the_budget_and_not_cut_it()
         .await
         .expect("an identity within the budget is read");
     assert_eq!(fetched, Some(identity));
+}
+
+#[tokio::test]
+async fn should_fetch_a_whole_identity_of_as_many_keys_as_one_answer_holds_and_no_more() {
+    // A network that pages could serve more, but the plain fetch reads the same identities
+    // whole on every network: a caller that means to read a larger one says so.
+    let most_keys = KeyID::from(IDENTITY_MAX_KEYS);
+    let largest = identity_of(most_keys);
+    let mut sdk = sdk_on(Some(16));
+    register_pages(&mut sdk, &largest, |_| 5).await;
+    assert_eq!(
+        Identity::fetch(&sdk, largest.id())
+            .await
+            .expect("an identity of the most keys is read"),
+        Some(largest)
+    );
+
+    let too_large = identity_of(most_keys + 1);
+    register_pages(&mut sdk, &too_large, |_| 5).await;
+    let error = Identity::fetch(&sdk, too_large.id())
+        .await
+        .expect_err("an identity of more keys is refused");
+    assert!(
+        matches!(&error, Error::InvalidRequest(message) if message.contains("holds more than")),
+        "{error:?}"
+    );
+    let (fetched, _) =
+        fetch_whole_identity_within(&sdk, too_large.id(), too_large.public_keys().len(), None)
+            .await
+            .expect("a larger budget reads it in pages");
+    assert_eq!(fetched, Some(too_large));
 }
 
 #[tokio::test]
