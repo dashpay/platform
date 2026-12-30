@@ -250,7 +250,8 @@ impl Drive {
         is_the_document_written: WrittenDocumentComparison,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
-        // The balance a document batch's proof carried, set by its arm.
+        // The balance the proof of a document batch, or of a fee share item, carried: set by
+        // its arm, which read it in its one strict verification.
         let mut document_owner_balance: Option<Credits> = None;
         let (root_hash, result) = match state_transition {
             StateTransition::DataContractCreate(data_contract_create) => {
@@ -1579,13 +1580,15 @@ impl Drive {
                                 contract_id
                             )),
                         ))?;
-                        Self::verify_fee_share_item_v0(
+                        let (root_hash, result, owner_balance) = Self::verify_fee_share_item_v0(
                             proof,
                             share,
                             owner_id,
                             carries_owner_balance,
                             platform_version,
-                        )
+                        )?;
+                        document_owner_balance = owner_balance;
+                        Ok((root_hash, result))
                     }
                 }
             }
@@ -3423,8 +3426,8 @@ impl Drive {
     }
 
     /// The owner's credit balance a version 1 proof carries for an owned,
-    /// fee-paying transition: a document batch's came out of its strict merged
-    /// verification, and the others (contract creates and updates, identity
+    /// fee-paying transition: a document batch's and a fee share item's came out
+    /// of their strict merged verification, and the others (contract creates and updates, identity
     /// updates and key limit updates, contract moderation, token batches) are
     /// read as a subset of the merged proof and must come from the same state
     /// as the result. `None` for a transition whose proof does not carry it.
@@ -3437,10 +3440,11 @@ impl Drive {
     ) -> Result<Option<Credits>, Error> {
         let subset_owner = match state_transition {
             StateTransition::Batch(batch) => match batch.first_transition() {
-                Some(BatchedTransitionRef::Document(_)) => return Ok(document_owner_balance),
-                Some(BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_)) => {
-                    state_transition.owner_id()
+                // Read by the arm itself, in its one strict verification of the proof
+                Some(BatchedTransitionRef::Document(_) | BatchedTransitionRef::Share(_)) => {
+                    return Ok(document_owner_balance)
                 }
+                Some(BatchedTransitionRef::Token(_)) => state_transition.owner_id(),
                 None => None,
             },
             StateTransition::DataContractCreate(_)

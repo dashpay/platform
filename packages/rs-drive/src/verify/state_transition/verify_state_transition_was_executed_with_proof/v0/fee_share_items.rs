@@ -118,13 +118,16 @@ impl Drive {
     ///
     /// Nothing is compared with what the item writes: a later item or block changes the same
     /// keys again, so only the affected state is authenticated.
+    ///
+    /// The third value is the signer's credit balance, read in the same pass: `Some` with
+    /// `carries_owner_balance`, so that the caller does not verify the proof again for it.
     pub(super) fn verify_fee_share_item_v0(
         proof: &[u8],
         share: &ShareTransition,
         owner_id: Identifier,
         carries_owner_balance: bool,
         platform_version: &PlatformVersion,
-    ) -> Result<(RootHash, StateTransitionProofResult), Error> {
+    ) -> Result<(RootHash, StateTransitionProofResult, Option<Credits>), Error> {
         // A quorum signature on the root does not make a V0 envelope's item values trustworthy
         require_supported_grovedb_proof_envelope(proof, "fee share item proof")?;
 
@@ -144,6 +147,15 @@ impl Drive {
             }
         }
 
+        // Every identity that can sign a batch has a balance.
+        let missing_owner_balance = || {
+            Error::Proof(ProofError::IncorrectProof(format!(
+                "proof did not contain the balance of {}, the signer of a fee share item of \
+                 contract {}",
+                owner_id, contract_id
+            )))
+        };
+        let mut owner_balance = None;
         let result = match share {
             ShareTransition::Transfer(transfer) => {
                 let recipient_id = transfer.recipient_id();
@@ -165,18 +177,17 @@ impl Drive {
             }
             ShareTransition::Purchase(purchase) => {
                 let seller_id = purchase.seller_id();
+                // The buyer's balance is one of the purchase's own keys, whatever the
+                // producer proves beside a batch.
+                let buyer_balance = answers
+                    .balance(&owner_id)?
+                    .ok_or_else(missing_owner_balance)?;
+                owner_balance = Some(buyer_balance);
                 VerifiedContractFeeSharePurchase(ContractFeeSharePurchaseState {
                     contract_id,
                     buyer_id: owner_id,
                     buyer_holding: answers.holding(&contract_id, &owner_id)?,
-                    // Every identity that can sign a purchase has a balance.
-                    buyer_balance: answers.balance(&owner_id)?.ok_or_else(|| {
-                        Error::Proof(ProofError::IncorrectProof(format!(
-                            "proof did not contain the balance of {}, the buyer of fee shares \
-                             of contract {}",
-                            owner_id, contract_id
-                        )))
-                    })?,
+                    buyer_balance,
                     seller_id,
                     seller_holding: answers.holding(&contract_id, &seller_id)?,
                     seller_offer: answers.offer(&contract_id, &seller_id)?,
@@ -184,16 +195,24 @@ impl Drive {
                 })
             }
         };
-        // The signer's balance beside a transfer or the setting of a price, which the caller
-        // reads for itself. A purchase has taken it above.
-        if carries_owner_balance && !matches!(share, ShareTransition::Purchase(_)) {
-            answers.balance(&owner_id)?;
+        // The signer's balance beside a transfer or the setting of a price. A purchase has
+        // taken it above.
+        if carries_owner_balance && owner_balance.is_none() {
+            owner_balance = Some(
+                answers
+                    .balance(&owner_id)?
+                    .ok_or_else(missing_owner_balance)?,
+            );
         }
         if !answers.0.is_empty() {
             return Err(corrupted(
                 "the proof of a fee share item holds an entry that is not one of the item's keys",
             ));
         }
-        Ok((root_hash, result))
+        Ok((
+            root_hash,
+            result,
+            owner_balance.filter(|_| carries_owner_balance),
+        ))
     }
 }
