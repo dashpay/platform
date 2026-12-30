@@ -121,7 +121,8 @@ impl P2pqkhDiscoveryEnds<'_> {
 pub type P2pqkhSeedResolver<'a> = &'a (dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync);
 
 /// How a search for a wallet's `P2pqkh` addresses ended. Only [`Self::Complete`] says that the
-/// wallet holds every address it should and knows what each holds.
+/// wallet holds every address it should and knows what each holds, of the key types the search
+/// covers: the one it was asked for, and each one the wallet already held an address of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum P2pqkhDiscoveryEnd {
     /// The wallet holds every address up to the gap limit past the highest used one in each
@@ -177,6 +178,10 @@ impl P2pqkhDiscovery {
     /// `false` after a complete search, and on a network that does not have the address type
     /// yet ([`P2pqkhDiscoveryEnd::NetworkWithoutAddressType`]): no credit can be at such an
     /// address there. `true` for every other end.
+    ///
+    /// It speaks for the key types the search covers ([`P2pqkhDiscoveryEnd`]). A wallet restored
+    /// from its phrase holds addresses of the default key type only, so credits at addresses
+    /// of another one are not looked for until a search names that key type.
     pub fn may_miss_credits(&self) -> bool {
         !matches!(
             self.end,
