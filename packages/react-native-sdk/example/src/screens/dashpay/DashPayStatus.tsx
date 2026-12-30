@@ -31,6 +31,7 @@ import type {
 import { Section } from '../../components/fields';
 import { useScoped, useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
+import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { Flow, Line, rowsOf } from '../wallet/parts';
 import {
   fromContactsText,
@@ -148,6 +149,7 @@ export function DashPayStatus() {
                 "this wallet's mnemonic is not on this device, so contact setup cannot be finished here",
               );
             }
+            postQuantumSearches.searchAgain(managerId, walletId);
             return unlocked;
           }}
         />

@@ -8,5 +8,6 @@ mod purchase;
 mod set_price;
 mod transfer;
 mod update_config;
+mod write_step;
 
 pub use update_config::TokenConfigUpdateOutcome;
