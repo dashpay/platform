@@ -230,41 +230,7 @@ struct SendTransactionView: View {
     @ViewBuilder
     private var heldShieldedTransferSection: some View {
         if viewModel.showsShieldedTransfer {
-            Section {
-                if let failure = shieldedTransfers.failure(of: wallet.walletId) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label(failure.title, systemImage: failure.mark.icon)
-                            .font(.headline)
-                            .foregroundColor(failure.mark.tint)
-                        if let transfer = shieldedTransfers.heldTransfer(of: wallet.walletId) {
-                            Text(transfer.title)
-                                .font(.callout)
-                            Text(transfer.details)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Text(failure.message)
-                            .font(.callout)
-                            .foregroundColor(.secondary)
-                        Text("You can close this form to check Shielded Activity. Shielded transfers from "
-                            + "this wallet stay off until you release this one here.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("send.shieldedTransfer.held")
-                    ReleasePaymentHoldButton(failure: failure) {
-                        shieldedTransfers.release(wallet.walletId)
-                    }
-                } else {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Another shielded transfer from this wallet is being sent. Wait until it ended.")
-                            .font(.callout)
-                            .accessibilityIdentifier("send.shieldedTransfer.running")
-                    }
-                }
-            }
+            Section { ShieldedTransferHoldRows(walletId: wallet.walletId) }
         }
     }
 
@@ -1431,5 +1397,46 @@ private struct BalanceInfoRow: View {
             return "\(formatted) DASH"
         }
         return String(format: "%.8f DASH", dash)
+    }
+}
+
+/// The shielded transfer of `walletId` that runs or may have gone through, and
+/// its confirmed release. Nothing where there is none.
+struct ShieldedTransferHoldRows: View {
+    let walletId: Data
+    @ObservedObject private var transfers = ShieldedTransfers.shared
+
+    var body: some View {
+        if let failure = transfers.failure(of: walletId) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(failure.title, systemImage: failure.mark.icon)
+                    .font(.headline)
+                    .foregroundColor(failure.mark.tint)
+                if let transfer = transfers.heldTransfer(of: walletId) {
+                    Text(transfer.title)
+                        .font(.callout)
+                    Text(transfer.details)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Text(failure.message)
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+                Text("Check it in Shielded Activity. Shielded transfers from this wallet stay off until you "
+                    + "release this one here.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("send.shieldedTransfer.held")
+            ReleasePaymentHoldButton(failure: failure) { transfers.release(walletId) }
+        } else if transfers.isRunning(walletId) {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Another shielded transfer from this wallet is being sent. Wait until it ended.")
+                    .font(.callout)
+                    .accessibilityIdentifier("send.shieldedTransfer.running")
+            }
+        }
     }
 }

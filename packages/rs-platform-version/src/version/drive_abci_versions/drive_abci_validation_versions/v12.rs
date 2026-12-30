@@ -135,6 +135,15 @@ use super::{
 /// - the private document create from shielded pool `transform_into_action`, 1 rather than 0:
 ///   an append to a private type that declares `creationRestrictionMode` 2 (nobody creates,
 ///   which a private type may declare from this protocol version) is refused without a fee.
+/// - fee shares (not active): the contract create `basic_structure`, 4 rather than 3, and the
+///   contract update `basic_structure` 3 hold a contract's fee shares declaration
+///   (`config.feeShares`) to its pure-data rules (`ContractFeeShares::validate`), without a
+///   fee. The contract create `state`, 3 rather than 2, and the contract update `state`, 2
+///   rather than 1, refuse with a fee a declaration naming an identity that does not exist
+///   (`ContractFeeShareIdentityNotFoundError`, 41125): the create for every allocation, the
+///   update only when it adds the declaration. No protocol version admits a contract declaring
+///   fee shares (the contract tables' `validate_fee_shares` is `None`), so on a network each
+///   does what the generation before it does.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         process_state_transition: 1,
@@ -248,8 +257,16 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .state_transitions
                     .masternode_vote_state_transition
             },
+            contract_create_state_transition: DriveAbciStateTransitionValidationVersion {
+                basic_structure: Some(4), // holds a fee shares declaration to its pure-data rules; no protocol version admits one yet
+                state: 3,                 // every identity a fee shares declaration names exists
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .contract_create_state_transition
+            },
             contract_update_state_transition: DriveAbciStateTransitionValidationVersion {
-                basic_structure: Some(3), // the state validation checks the tokens an update adds
+                basic_structure: Some(3), // the state validation checks the tokens an update adds; holds a fee shares declaration to its pure-data rules
+                state: 2, // every identity the fee shares declaration an update adds names exists
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .contract_update_state_transition

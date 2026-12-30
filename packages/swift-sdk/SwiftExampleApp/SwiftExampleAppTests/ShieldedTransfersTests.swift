@@ -136,6 +136,28 @@ final class ShieldedTransfersTests: XCTestCase {
         }
     }
 
+    /// The SDK refuses a call of a manager that is closing, and arguments it cannot pass
+    /// on, before the wallet is asked. Any other failure without a class holds.
+    func testShouldNotHoldATransferThatWasRefusedBeforeTheWalletWasAsked() async throws {
+        for refusal in [PlatformWalletError.invalidHandle("closing"), .invalidParameter("too long")] {
+            let transfers = started()
+            do {
+                _ = try await transfers.run(record, from: walletId) { throw refusal }
+                XCTFail("it was refused")
+            } catch {
+                XCTAssertNil(PaymentFailure.ofPayment(error), "the form does not hold either")
+                XCTAssertTrue(error.localizedDescription.lowercased().contains("nothing was sent"))
+            }
+            XCTAssertTrue(openForm(transfers, of: walletId).canSend)
+            XCTAssertTrue(openForm(started(), of: walletId).canSend, "also after a restart")
+        }
+        for failure in [PlatformWalletError.invalidHandle("x", payment: .maybeSent), .walletOperation("x")] {
+            let transfers = ShieldedTransfers()
+            await send(transfers, throwing: failure)
+            XCTAssertNotNil(transfers.failure(of: walletId))
+        }
+    }
+
     // MARK: - After a restart
 
     /// It may be paid already, and the wallet would pay it again. Only the user's

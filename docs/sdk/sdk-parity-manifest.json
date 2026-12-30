@@ -9465,9 +9465,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.receivedShieldedPayments wraps the call. No screen of SwiftExampleApp shows the payments yet."
+          "reason": null
         },
         "kotlin": {
           "sdk": "supported",
@@ -9507,6 +9507,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ReceivedShieldedPaymentsTests.swift",
           "id": "testShouldReadEachPaymentWithWhomItsAddressWasGivenTo",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ReceivedShieldedPaymentsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ReceivedPrivatePaymentsTests.swift",
+          "id": "testShouldListThePrivatePaymentsOfTheContactAloneAmongItsCorePaymentsNewestFirst",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ReceivedPrivatePaymentsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ReceivedPrivatePaymentsTests.swift",
+          "id": "testShouldSendExactlyWhatWasConfirmedAndOnlyOnce",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ReceivedPrivatePaymentsTests",
           "covers_restart": false
         },
         {
