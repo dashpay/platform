@@ -104,9 +104,13 @@ receipt and, from protocol version 16, the state before the block.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. A
-write that succeeded and sent nothing to wait for has evidence with no steps:
+call that returns a value and no result of a write has evidence with no steps:
 an erase that submitted nothing, or an app transition whose outcome is not
-confirmed. That is evidence, not missing evidence; the write's value says which.
+confirmed. No steps means this call holds no result of a wait. It does not mean
+that nothing was sent: an app transition that is `pending` may have reached a
+node. That is evidence, not missing evidence, and it never decides a retry: read
+the write's value (`DocumentEraseOutcome`, `AppTransitionOutcome`) for whether
+anything was sent and whether to submit again.
 
 For example:
 

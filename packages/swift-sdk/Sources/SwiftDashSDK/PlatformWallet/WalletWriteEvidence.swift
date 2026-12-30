@@ -17,9 +17,12 @@ public struct WalletWriteEvidence: Sendable, Equatable {
     /// Empty when the call succeeded and holds no result of a write: an
     /// erase that submitted nothing (`eraseDocumentAndObserve`), or an app
     /// transition whose outcome is not confirmed (`submitAppTransition`).
-    /// The write's value says which. An empty list is evidence that nothing
-    /// was sent or that the transition is not known to have executed, not
-    /// missing evidence.
+    /// An empty list is evidence, not missing evidence: this call holds no
+    /// result of a wait. It does not say that nothing was sent. An app
+    /// transition that is `pending` may have reached a node, so the write's
+    /// value (``DocumentEraseOutcome``, ``AppTransitionOutcome``) decides
+    /// whether anything was sent and whether to submit again, never the
+    /// empty list.
     public let steps: [WalletWriteStepEvidence]
 
     public init(steps: [WalletWriteStepEvidence]) {

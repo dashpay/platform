@@ -256,7 +256,10 @@ extension ManagedPlatformWallet {
     /// the outcome is confirmed: what the wait established, or
     /// ``WalletWriteAbsentWait/provedByLaterRead`` when proved reads showed
     /// that the transition executed. For any other outcome its steps are
-    /// empty: the transition is not known to have executed.
+    /// empty: the transition is not known to have executed. Empty steps do
+    /// not mean nothing was sent (``AppTransitionOutcome/pending`` may have
+    /// reached a node): decide a retry from the outcome, as for the plain
+    /// call.
     public func submitAppTransitionWithWaitResult(
         _ signedBytes: Data,
         mayHaveBeenSent: Bool
