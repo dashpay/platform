@@ -324,7 +324,10 @@ export default function configureCoreTaskFactory(
               // A masternode that gets the first block of a DKG before the spork skips that DKG
               title: 'Wait for nodes to have the same sporks',
               enabled: () => !single,
-              task: () => waitForNodesToHaveTheSameSporks(ctx.coreServices),
+              task: () => waitForNodesToHaveTheSameSporks(
+                ctx.coreServices,
+                WAIT_FOR_NODES_TIMEOUT,
+              ),
             },
             {
               title: 'Wait for nodes to have the same height',

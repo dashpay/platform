@@ -16,7 +16,9 @@ const QUORUMS = [
   { type: 103, name: 'llmq_test_dip0024', index: 1, size: 4 },
 ];
 
+// Nodes that have just started can take minutes to find each other on a slow host
 const WAIT_FOR_NODES_TIMEOUT = 60 * 5 * 1000;
+const DKG_STEP_TIMEOUT = 60 * 1000;
 
 const PHASE_BLOCKS = 2;
 const PHASE_INITIALIZED = 1;
@@ -95,10 +97,17 @@ export default function enableRotatingQuorumsTaskFactory(generateBlocks) {
    * @typedef {enableRotatingQuorumsTask}
    * @param {CoreService} seedCoreService - the node that mines
    * @param {CoreService[]} coreServices - every node of the network
-   * @param {number} [timeout] - how long to wait for one step of a DKG
+   * @param {Object} [timeouts]
+   * @param {number} [timeouts.connections] - how long to wait for the masternodes to be
+   *  ready and for the members of a quorum to connect
+   * @param {number} [timeouts.step] - how long to wait for any later step of a DKG
    * @return {Promise<void>}
    */
-  async function enableRotatingQuorumsTask(seedCoreService, coreServices, timeout = 60000) {
+  async function enableRotatingQuorumsTask(
+    seedCoreService,
+    coreServices,
+    { connections = WAIT_FOR_NODES_TIMEOUT, step = DKG_STEP_TIMEOUT } = {},
+  ) {
     const seedRpcClient = seedCoreService.getRpcClient();
     const rpcClients = coreServices.map((coreService) => coreService.getRpcClient());
     const masternodeRpcClients = coreServices
@@ -120,14 +129,14 @@ export default function enableRotatingQuorumsTaskFactory(generateBlocks) {
       const statuses = await Promise.all(masternodeRpcClients.map((rpc) => rpc.masternode('status')));
 
       return statuses.every(({ result }) => result.state === 'READY');
-    }, 'Waiting for the masternodes to be ready', timeout);
+    }, 'Waiting for the masternodes to be ready', connections);
 
     const waitForPhase = (quorum, phase) => waitUntil(async () => {
       const statuses = await Promise.all(masternodeRpcClients.map((rpc) => rpc.quorum('dkgstatus')));
       const members = statuses.filter(({ result }) => isMemberReady(result, quorum, phase));
 
       return members.length === quorum.size;
-    }, `DKG phase ${phase} of ${quorum.name} index ${quorum.index}`, timeout);
+    }, `DKG phase ${phase} of ${quorum.name} index ${quorum.index}`, phase === PHASE_INITIALIZED ? connections : step);
 
     // A block that is mined before the miner has the commitments goes without
     // them, so wait for the miner and not for the members.
@@ -140,7 +149,7 @@ export default function enableRotatingQuorumsTaskFactory(generateBlocks) {
         && commitment.quorumHash === quorum.hash
         && commitment.signersCount > 0
       )));
-    }, `Final commitments of ${[...new Set(quorums.map(({ name }) => name))].join(', ')}`, timeout);
+    }, `Final commitments of ${[...new Set(quorums.map(({ name }) => name))].join(', ')}`, step);
 
     const runCycle = async (cycleHeight) => {
       const { result: enabledTypes } = await seedRpcClient.quorum('list');

@@ -132,7 +132,9 @@ function createNetwork({
     mined,
     visited,
     getHeight: () => height,
-    run: () => enableRotatingQuorums(coreServices[0], coreServices, 0),
+    run: (timeouts = { connections: 0, step: 0 }) => (
+      enableRotatingQuorums(coreServices[0], coreServices, timeouts)
+    ),
   };
 }
 
@@ -278,6 +280,23 @@ describe('enableRotatingQuorumsTask', () => {
       expect(network.visited).to.include.members([936, 960, 984]);
       expect(network.getHeight()).to.be.below(1000);
     });
+  });
+
+  it('should give members longer to connect than to finish a later step', async () => {
+    let answers = 0;
+    const network = createNetwork({
+      change: ({ node, command, result }) => {
+        if (command === 'dkgstatus' && node === 1 && answers < 2) {
+          answers += 1;
+          Object.assign(result.quorumConnections[0].quorumConnections[0], { connected: false });
+        }
+      },
+    });
+
+    // No later step may wait at all, so only the connections can use the time
+    await network.run({ connections: 5000, step: 0 });
+
+    expect(network.mined[ROTATING]).to.deep.equal(['hash-937', 'hash-936']);
   });
 
   it('should form the quorums in the next cycle after a failed one', async () => {
