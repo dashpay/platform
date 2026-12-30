@@ -124,15 +124,48 @@ internal object BatchJson {
     }
 
     /** The evidence a `dash_sdk_*_with_wait_result` call wrote. */
-    fun waitEvidence(text: String): WaitEvidence = with(json.parseToJsonElement(text).jsonObject) {
-        WaitEvidence(
-            guarantee = field<JsonObject>("guarantee").guarantee(),
-            executionProved = field("execution_proved"),
-            ownerBalance = field("owner_balance"),
-            metadata = field("metadata"),
-            receipt = field("receipt"),
-            stateBeforeBlock = field<JsonObject>("state_before_block").stateBeforeBlock(),
+    fun waitEvidence(text: String): WaitEvidence = json.parseToJsonElement(text).jsonObject.waitEvidence()
+
+    private fun JsonObject.waitEvidence(): WaitEvidence = WaitEvidence(
+        guarantee = field<JsonObject>("guarantee").guarantee(),
+        executionProved = field("execution_proved"),
+        ownerBalance = field("owner_balance"),
+        metadata = field("metadata"),
+        receipt = field("receipt"),
+        stateBeforeBlock = field<JsonObject>("state_before_block").stateBeforeBlock(),
+    )
+
+    /**
+     * The evidence a `platform_wallet_*_with_wait_result` call wrote: its `steps` in the order
+     * they were sent. A step's `wait_result` is read by the parser of [waitEvidence], the one
+     * every typed write's evidence goes through. A step name or an absent reason this version
+     * does not know is kept as written. An object that breaks the contract throws: no `steps`
+     * list, a step without its `step` name or without both `wait_result` and `absent`, a step
+     * with both or neither set, or a wait or reason that does not read.
+     */
+    fun walletWriteEvidence(text: String): WalletWriteEvidence = WalletWriteEvidence(
+        json.parseToJsonElement(text).jsonObject.getValue("steps").jsonArray.map { it.jsonObject.stepEvidence() },
+    )
+
+    private fun JsonObject.stepEvidence(): StepEvidence {
+        val wait = getValue("wait_result")
+        val absent = getValue("absent")
+        val waited = wait != JsonNull
+        require(waited != (absent != JsonNull)) { "a step carries exactly one of wait_result and absent" }
+        return StepEvidence(
+            step = WriteStep.named(field("step")),
+            wait = if (waited) {
+                StepWait.Waited(wait.jsonObject.waitEvidence())
+            } else {
+                StepWait.Absent(absent.jsonObject.absentWait())
+            },
         )
+    }
+
+    private fun JsonObject.absentWait(): AbsentWait = when (val id = kind) {
+        0 to "earlier_result_adopted" -> AbsentWait.EarlierResultAdopted
+        1 to "proved_by_later_read" -> AbsentWait.ProvedByLaterRead
+        else -> AbsentWait.Other(id.first, this)
     }
 
     // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT
