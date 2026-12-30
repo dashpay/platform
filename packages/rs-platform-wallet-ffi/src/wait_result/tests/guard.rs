@@ -201,12 +201,15 @@ fn rust_sources(directory: &Path, found: &mut Vec<PathBuf>) {
 }
 
 /// The body of every exported function of `source`, by its name: from the end of its
-/// signature to the brace that closes it.
+/// signature to the brace that closes it. The lines of `source` end as its checkout wrote
+/// them, with a line feed or with a carriage return before it, and a body is the same either
+/// way: it is returned with line feeds.
 fn exported_bodies(source: &str) -> BTreeMap<String, String> {
     const EXPORT: &str = "pub unsafe extern \"C\" fn ";
     const BODY: &str = ") -> PlatformWalletFFIResult {";
+    let source = source.replace("\r\n", "\n");
     let mut bodies = BTreeMap::new();
-    let mut rest = source;
+    let mut rest = source.as_str();
     while let Some(at) = rest.find(EXPORT) {
         rest = &rest[at + EXPORT.len()..];
         let name = rest.split('(').next().unwrap_or_default().to_string();
@@ -218,6 +221,54 @@ fn exported_bodies(source: &str) -> BTreeMap<String, String> {
         bodies.insert(name, body[..end].to_string());
     }
     bodies
+}
+
+/// Two exported functions as a checkout with line feeds holds them: a pair on the helper.
+const A_PAIR: &str = "/// The plain form.
+#[no_mangle]
+pub unsafe extern \"C\" fn platform_wallet_x(
+    handle: Handle,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        \"platform_wallet_x\",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe { x(handle, evidence) },
+    )
+}
+
+#[no_mangle]
+pub unsafe extern \"C\" fn platform_wallet_x_with_wait_result(
+    handle: Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        \"platform_wallet_x\",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe { x(handle, evidence) },
+    )
+}
+";
+
+/// A checkout that ends its lines with a carriage return and a line feed is read as one that
+/// ends them with a line feed: the same functions, with the same bodies.
+#[test]
+fn should_read_the_same_bodies_whatever_ends_the_lines_of_a_source() {
+    let with_line_feeds = exported_bodies(A_PAIR);
+    let with_carriage_returns = exported_bodies(&A_PAIR.replace('\n', "\r\n"));
+
+    assert_eq!(with_carriage_returns, with_line_feeds);
+    assert_eq!(
+        with_line_feeds.keys().collect::<Vec<_>>(),
+        ["platform_wallet_x", "platform_wallet_x_with_wait_result"]
+    );
+    for body in with_line_feeds.values() {
+        assert!(body
+            .trim_start()
+            .starts_with("guarded_write(\n        \"platform_wallet_x\","));
+        assert!(body.trim_end().ends_with(')'), "the body is whole: {body}");
+    }
 }
 
 /// Every exported write with a `_with_wait_result` form runs both its forms through
