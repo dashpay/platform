@@ -1069,9 +1069,9 @@ Not every wallet write has the form yet:
 - The identity key updates, the name writes (registration, marketplace,
   give-up), creating and editing a proposal, entering a choice, the
   moderation and fee share writes, the masternode vote the wallet casts and
-  the masternode withdrawals: the Swift SDK has their forms and this package
-  does not bridge them yet. The three votes listed above are separate calls
-  and have theirs.
+  the masternode withdrawals: this package does not bridge their
+  `...WithWaitResult` forms yet. The three votes listed above are separate
+  calls and have theirs.
 
 The Swift SDK's app transition submit has the form too; this package has no
 call for app transitions.
