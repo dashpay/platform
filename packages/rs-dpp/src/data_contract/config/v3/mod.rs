@@ -299,6 +299,7 @@ mod tests {
     use crate::data_contract::config::fee_shares::{
         ContractFeeShareAllocation, FeeShareReleaseRule, GradualFeeShareRelease,
     };
+    use crate::data_contract::config::v1::DataContractConfigGettersV1;
     use crate::data_contract::config::v3::DataContractConfigGettersV3;
     use crate::data_contract::config::DataContractConfig;
     use crate::version::PlatformVersion;
@@ -616,6 +617,40 @@ mod tests {
         assert!(config
             .roles()
             .is_some_and(|roles| roles.contains_key("member")));
+    }
+
+    /// Declaring fee shares raises a config below V3 to V3, the only version that holds them,
+    /// keeping what it held; given none, a config below V3 stays as it is. A V3 config stays
+    /// V3 either way, its roles kept.
+    #[test]
+    fn should_raise_a_config_to_v3_only_when_it_declares_fee_shares() {
+        let lower_configs = [
+            DataContractConfig::V0(Default::default()),
+            DataContractConfig::V1(Default::default()),
+            DataContractConfig::V2(Default::default()),
+        ];
+        for lower in lower_configs {
+            assert_eq!(lower.clone().with_fee_shares(None), lower);
+
+            let declaring = lower.clone().with_fee_shares(Some(fee_shares()));
+            assert_eq!(declaring.version(), 3);
+            assert_eq!(declaring.fee_shares(), Some(&fee_shares()));
+            assert!(declaring.roles().is_some_and(|roles| roles.is_empty()));
+            assert_eq!(declaring.moderation(), lower.moderation());
+            assert_eq!(declaring.sized_integer_types(), lower.sized_integer_types());
+            // Once raised it stays V3, with or without the declaration.
+            let cleared = declaring.with_fee_shares(None);
+            assert_eq!(cleared.version(), 3);
+            assert_eq!(cleared.fee_shares(), None);
+        }
+
+        let declaring = with_a_role().with_fee_shares(Some(fee_shares()));
+        assert_eq!(declaring.version(), 3);
+        assert_eq!(declaring.fee_shares(), Some(&fee_shares()));
+        assert!(declaring
+            .roles()
+            .is_some_and(|roles| roles.contains_key("member")));
+        assert_eq!(declaring.with_fee_shares(None), with_a_role());
     }
 
     fn fee_shares() -> ContractFeeShares {

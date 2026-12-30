@@ -9,12 +9,27 @@
 //!
 //! [64] DataContractDocuments -> <contract id> -> [2] the contract's other tree
 //!     ├── [32] last claim of the owner pot       Item(epoch u16 BE | time u64 BE | claimant id)
+//!     ├── [80] fee shares, only for a contract that declares them (`config.feeShares`)
+//!     │   ├── [H] holdings -> <identity id> -> Item(shares u32 BE | settled index u64 BE |
+//!     │   │                                         unclaimed credits u64 BE)
+//!     │   ├── [O] offers   (empty tree)
+//!     │   └── [P] paid out Item(credits u64 BE)
 //!     └── [96] last claim of the moderators pot  Item(epoch u16 BE | time u64 BE | claimant id)
 //! ```
 //!
 //! The pots sit under a root sum tree on purpose: the credits they hold left an identity's
 //! balance and have not reached another one yet, so they must stay inside the sum of all
 //! credits that `calculate_total_credits_balance` checks every block.
+//!
+//! Fee shares divide a contract's owner pot between the identities that hold its shares. The
+//! pot itself does not move: what the fee shares tree holds is who holds how many shares and
+//! what each was settled up to, never credits a balance could be paid from, so it is outside
+//! every sum. It is written when a contract declaring fee shares is created, and by the update
+//! that adds the declaration to a contract that had none: one holding per allocation, with its
+//! shares, a settled index of 0 and nothing unclaimed, and 0 paid out. A holding stores no
+//! dates: what a release rule still locks is read from the contract, whose declaration never
+//! changes. No protocol version admits a contract that declares fee shares yet, and nothing
+//! settles, pays or moves a share.
 
 #[cfg(feature = "server")]
 mod add_to_contract_fee_pot;
@@ -23,11 +38,19 @@ mod deduct_from_contract_fee_pot;
 #[cfg(feature = "server")]
 mod estimated_costs;
 #[cfg(feature = "server")]
+mod fee_shares_estimated_costs;
+#[cfg(feature = "server")]
 mod fetch_action_fee_multiplier;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_pot;
 #[cfg(feature = "server")]
+mod fetch_contract_fee_share_holding;
+#[cfg(feature = "server")]
+mod fetch_contract_fee_shares_paid_out;
+#[cfg(feature = "server")]
 mod insert_contract_fee_pot_trees;
+#[cfg(feature = "server")]
+mod insert_contract_fee_shares;
 #[cfg(feature = "server")]
 mod prove_contract_fee_pots;
 mod queries;
@@ -36,6 +59,9 @@ mod set_contract_last_fee_claim;
 /// Result types shared by the fetch and verify sides.
 pub mod types;
 
+#[cfg(test)]
+#[cfg(feature = "server")]
+mod fee_shares_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod tests;

@@ -1,7 +1,7 @@
 use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractApplyMethodVersions, DriveContractCostsMethodVersions,
-    DriveContractFeePotMethodVersions, DriveContractGetMethodVersions,
-    DriveContractInsertMethodVersions, DriveContractMethodVersions,
+    DriveContractFeePotMethodVersions, DriveContractFeeShareMethodVersions,
+    DriveContractGetMethodVersions, DriveContractInsertMethodVersions, DriveContractMethodVersions,
     DriveContractModerationMethodVersions, DriveContractProveMethodVersions,
     DriveContractUpdateMethodVersions,
 };
@@ -99,5 +99,11 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V3: DriveContractMethodVersions =
             set_contract_last_fee_claim: 0,
             prove_contract_fee_pots: 0,
             add_estimation_costs_for_contract_fee_pot_update: 0,
+        },
+        fee_shares: DriveContractFeeShareMethodVersions {
+            insert_contract_fee_shares: None,
+            fetch_contract_fee_share_holding: None,
+            fetch_contract_fee_shares_paid_out: None,
+            add_estimation_costs_for_contract_fee_shares: None,
         },
     };

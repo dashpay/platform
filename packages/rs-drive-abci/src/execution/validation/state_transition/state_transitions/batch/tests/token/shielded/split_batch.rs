@@ -1115,7 +1115,6 @@ fn legacy_signed_bytes_hash_fee(transition: &StateTransition) -> u64 {
 fn batch_version() -> PlatformVersion {
     let mut version = TEST_PLATFORM_V8;
     version.system_limits.max_transitions_in_documents_batch = 3;
-    version.system_limits.max_paid_rewinds_per_block = Some(1);
     version
         .drive_abci
         .methods

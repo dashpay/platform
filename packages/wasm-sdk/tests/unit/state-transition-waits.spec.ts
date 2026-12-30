@@ -362,6 +362,8 @@ describe('Verified state transition waits', () => {
   for (const method of [
     'broadcastAndWait', 'waitForResponse', 'broadcastAndWaitForAffectedState', 'waitForAffectedState',
   ] as const) {
+    const isCombined = method.startsWith('broadcast');
+
     it(`should use Wait V0 on protocol 15 through ${method}`, async () => {
       await withFixture(async (client, transition, counts) => {
         const error = await client[method](transition).catch((e: unknown) => e);
@@ -378,13 +380,13 @@ describe('Verified state transition waits', () => {
           expect(error.isRetriable).to.equal(false);
           expect(error.refusalReceipt).to.equal(undefined);
           expect(error.refusalStateAroundBlock).to.equal(undefined);
-          if (method.startsWith('broadcast')) {
+          if (isCombined) {
             expect(error.message).to.include('Failed to wait for state transition result: broadcast accepted');
           } else {
             expect(error.message).to.match(/^state transition outcome is unconfirmed: /);
             expect(error.message).not.to.include('broadcast accepted');
           }
-          expect(counts).to.deep.equal({ broadcasts: Number(method.startsWith('broadcast')), waits: 1 });
+          expect(counts).to.deep.equal({ broadcasts: Number(isCombined), waits: 1 });
         } finally {
           error.free();
         }
