@@ -217,29 +217,44 @@ size: signed.payload.length,
     mediaType: 'application/vnd.dev.cosign.simplesigning.v1+json',
     annotations: { 'dev.cosignproject.cosign/signature': signed.signature },
   };
-  for (const [name, host, secondHop] of [
-    ['accept one CDN redirect without auth', 'production.cloudfront.docker.com', false],
-    ['reject a foreign blob host', 'docker.com.example.org', false],
-    ['reject a second redirect', 'cloud.docker.com', true],
+  const r2 = 'docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com';
+  const redirecting = (location, secondHop = false) => async (target, options) => {
+    const url = new URL(target);
+    assert.equal(options.redirect, 'manual');
+    if (url.hostname === 'auth.docker.io') { return Response.json({ token: 'token' }); }
+    if (url.hostname === 'registry-1.docker.io') {
+      assert.equal(options.headers.Authorization, 'Bearer token');
+      return url.pathname.includes('/manifests/') ? Response.json({ layers: [layer] })
+        : new Response(null, { status: 307, headers: { location } });
+    }
+    assert.equal(url.href, location);
+    assert.equal(options.headers, undefined);
+    return secondHop ? Response.redirect(`https://${url.hostname}/again`, 307) : new Response(signed.payload);
+  };
+  for (const host of ['production.cloudfront.docker.com', 'production.cloudflare.docker.com', r2]) {
+    it(`should accept one blob redirect to ${host} without auth`, async () => {
+      const client = await registryClient(repository, redirecting(`https://${host}/object?X-Amz-Signature=secret`));
+      assert.deepEqual(await client.signatures(digest), [signed]);
+    });
+  }
+  it('should reject a second redirect', async () => {
+    const client = await registryClient(repository, redirecting('https://cloud.docker.com/object', true));
+    await assert.rejects(client.signatures(digest), /HTTP 307/);
+  });
+  for (const [name, location, rejected] of [
+    ['a foreign blob host', 'https://docker.com.example.org/object', 'docker.com.example.org'],
+    ['another R2 account', 'https://docker-images-prod.00000000000000000000000000000000.r2.cloudflarestorage.com/object',
+      'docker-images-prod.00000000000000000000000000000000.r2.cloudflarestorage.com'],
+    ['a name under the R2 blob host', `https://evil.${r2}/object`, `evil.${r2}`],
+    ['a name ending in the R2 blob host', `https://evil-${r2}/object`, `evil-${r2}`],
+    ['a private address', 'https://127.0.0.1/object', '127.0.0.1'],
+    ['a plaintext redirect', `http://${r2}/object`, r2],
+    ['a redirect to another port', `https://${r2}:8443/object`, `${r2}:8443`],
+    ['a redirect carrying credentials', `https://user:password@${r2}/object`, r2],
   ]) {
-    it(`should ${name}`, async () => {
-      const request = async (target, options) => {
-        const url = new URL(target);
-        assert.equal(options.redirect, 'manual');
-        if (url.hostname === 'auth.docker.io') { return Response.json({ token: 'token' }); }
-        if (url.hostname === 'registry-1.docker.io') {
-          assert.equal(options.headers.Authorization, 'Bearer token');
-          return url.pathname.includes('/manifests/') ? Response.json({ layers: [layer] })
-            : Response.redirect(`https://${host}/object`, 307);
-        }
-        assert.ok(url.hostname.endsWith('.docker.com'));
-        assert.equal(options.headers, undefined);
-        return secondHop ? Response.redirect(`https://${host}/again`, 307) : new Response(signed.payload);
-      };
-      const client = await registryClient(repository, request);
-      if (name.startsWith('accept')) { assert.deepEqual(await client.signatures(digest), [signed]); } else {
-        await assert.rejects(client.signatures(digest), /redirect|307/);
-      }
+    it(`should reject ${name} and name only its host`, async () => {
+      const client = await registryClient(repository, redirecting(`${location}?X-Amz-Signature=secret`));
+      await assert.rejects(client.signatures(digest), { message: `Invalid registry blob redirect to ${rejected}` });
     });
   }
 });

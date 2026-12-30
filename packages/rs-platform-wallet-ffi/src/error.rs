@@ -1180,8 +1180,8 @@ pub enum PlatformWalletFFIResultCode {
     /// and reports the lock's class instead: `LockHeld` with the lock while it
     /// can still fund a registration. The host registers the identity without
     /// the pair. (A protocol version 15 key set that crosses the activation of
-    /// 16 while its lock waits is refused first for its secp256k1 master key,
-    /// not with this code: that host derives the whole key set again.) It asks before adding the pair
+    /// 16 while its lock waits carries the pair too, and is refused with this
+    /// code: its secp256k1 keys are still taken at 16.) It asks before adding the pair
     /// (`platform_wallet_new_identity_takes_classical_dashpay_keys`, or
     /// `NewIdentityKeysFFI::takes_classical_dashpay_keys`) and never infers
     /// it.

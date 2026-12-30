@@ -194,8 +194,9 @@ mod tests {
         );
     }
 
-    /// The three types Platform takes at MASTER, the one a new identity registers first, and none
-    /// before the post-quantum types exist but the classical ones.
+    /// The types Platform takes at MASTER: the three post-quantum ones, the one a new identity
+    /// registers first, then ECDSA_SECP256K1, still taken while identities move to post-quantum
+    /// keys. None before the post-quantum types exist but the classical ones.
     #[test]
     fn should_offer_only_the_types_platform_takes_at_master() {
         assert_eq!(
@@ -208,6 +209,7 @@ mod tests {
                 (KeyType::ML_DSA_65_ECDSA_P384, true, false),
                 (KeyType::SLH_DSA_SHA2_128S, true, false),
                 (KeyType::ML_DSA_65_ECDSA_P384_HASH256, true, false),
+                (KeyType::ECDSA_SECP256K1, true, false),
             ]
         );
         assert_eq!(

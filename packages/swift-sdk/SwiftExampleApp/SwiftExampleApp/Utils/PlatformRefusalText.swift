@@ -24,9 +24,9 @@ enum PlatformRefusalText {
     enum ConsensusCode {
         /// A document type that takes no new documents.
         static let documentCreationNotAllowed: UInt32 = 10416
-        /// A classical key that may no longer be added: a MASTER key, a type
-        /// other than ECDSA secp256k1 and P-384, or a P-384 key above MEDIUM
-        /// without an expiry.
+        /// A classical key that may no longer be added: a type other than
+        /// ECDSA secp256k1 and P-384, a P-384 key at MASTER, or one above
+        /// MEDIUM without an expiry.
         static let classicalIdentityPublicKeyNotAllowed: UInt32 = 10541
         /// A temporary classical key with no total budget, or one too high.
         static let temporaryIdentityPublicKeyBudget: UInt32 = 10542
@@ -252,9 +252,9 @@ enum PlatformRefusalText {
             return "The network no longer registers the classical DashPay keys with a new identity. "
                 + "Create the identity again without them."
         case .classicalKeyNotAllowed:
-            return "The network no longer accepts this key. Choose a post-quantum key type, or an ECDSA "
-                + "secp256k1 key below MASTER. An ECDSA P-384 key is taken for authentication only: at "
-                + "MEDIUM, or at HIGH or CRITICAL with an expiry and a budget."
+            return "The network no longer accepts this key. Choose a post-quantum key type or an ECDSA "
+                + "secp256k1 key. An ECDSA P-384 key is taken for authentication only: at MEDIUM, or at "
+                + "HIGH or CRITICAL with an expiry and a budget."
         case .temporaryKeyOutOfBounds:
             return "The network does not accept this expiry or spending limit for a temporary key."
         case .platformAddressTypeRetired:

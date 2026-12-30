@@ -3670,8 +3670,8 @@ mod tests {
             }
         }
 
-        /// An ECDSA_SECP256K1 key may still be added below MASTER at the latest protocol
-        /// version: without limits, and with an expiry beyond the longest a temporary classical
+        /// An ECDSA_SECP256K1 key may still be added at the latest protocol version: without
+        /// limits, and with an expiry beyond the longest a temporary classical
         /// key may last and no budget, since it is no temporary key.
         #[tokio::test]
         async fn should_register_a_lasting_secp256k1_key_and_one_with_any_expiry() {
@@ -8434,6 +8434,8 @@ mod tests {
                     KeyType::ML_DSA_65_ECDSA_P384,
                     KeyType::ML_DSA_65_ECDSA_P384_HASH256,
                     KeyType::SLH_DSA_SHA2_128S,
+                    // Still taken while identities move to post-quantum keys.
+                    ECDSA_SECP256K1,
                 ] {
                     let platform = new_platform(platform_version);
                     let (owner, transition) =
@@ -8461,8 +8463,8 @@ mod tests {
 
         /// A new master key that rests on ML-DSA alone fails basic structure validation: check_tx
         /// refuses the update and a block refuses it unpaid, with the error that names the key
-        /// and its type. A classical one keeps the error every classical key gets. The identity
-        /// is left as it was.
+        /// and its type. A classical one other than ECDSA_SECP256K1 keeps the error every
+        /// classical key gets. The identity is left as it was.
         #[tokio::test]
         async fn should_refuse_unpaid_a_new_master_key_of_another_type() {
             let platform_version = PlatformVersion::latest();
@@ -8470,7 +8472,6 @@ mod tests {
                 (KeyType::ML_DSA_65, 10543),
                 (KeyType::ML_DSA_65_HASH256, 10543),
                 (KeyType::ML_DSA_44, 10543),
-                (ECDSA_SECP256K1, 10541),
                 (KeyType::ECDSA_P384, 10541),
             ] {
                 let platform = new_platform(platform_version);

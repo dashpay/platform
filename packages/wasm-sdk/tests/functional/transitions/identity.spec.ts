@@ -102,8 +102,8 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       const newPrivateKey = sdk.PrivateKey.fromHex(newKeyPair.privateKeyHex, 'testnet');
       signer.addKey(newPrivateKey);
 
-      // Create a new public key to add. A secp256k1 key below MASTER may be added
-      // with or without limits, also from protocol version 16. This one carries
+      // Create a new public key to add. A secp256k1 key may be added at every
+      // level, below MASTER with or without limits, also from protocol version 16. This one carries
       // both limits: it expires in a week and may spend 1 Dash.
       const newPublicKeyInCreation = new sdk.IdentityPublicKeyInCreation({
         keyId: 0, // will be overwritten by SDK to next available
