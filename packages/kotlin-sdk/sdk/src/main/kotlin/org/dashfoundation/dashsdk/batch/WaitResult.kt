@@ -14,21 +14,44 @@ internal fun waitEvidenceOf(json: String?): WaitEvidence = readingPaidOutput("wa
 }
 
 /**
- * The evidence a successful wallet write returned when asked for it
- * (`platform_wallet_*_with_wait_result`), or `null` when it returned none.
- *
- * The write's success is its result code's, never this text's. A write that succeeded
- * normally writes its evidence; one that did not has a bug on the Rust side, which logs it,
- * and its value still stands: `null` here, never an exception. Text that breaks the contract
- * is a failure to hand back the outcome of a write that already went through: it is thrown
- * with Rust's handback class ([failure], by default [handbackFailure]: may have been sent,
- * not retryable) and the decode failure kept, as [waitEvidenceOf] does for a typed write's,
- * never as an error the app would take for a refusal and send again. A step name or an absent
- * reason this version does not know breaks nothing: it is kept as written.
+ * The evidence a successful wallet write handed back (`platform_wallet_*_with_wait_result`),
+ * or why there is none to read: [WalletWriteEvidenceResult.NotWritten] for no text,
+ * [WalletWriteEvidenceResult.Unreadable] for text that is not the object the contract
+ * describes. It never throws for the evidence: the write's success is its result code's, so
+ * nothing in the text turns it into a failure. A step name or an absent reason this version
+ * does not know is kept as written.
  */
-internal fun walletWriteEvidenceOf(
+internal fun walletWriteEvidenceOf(json: String?): WalletWriteEvidenceResult {
+    if (json == null) return WalletWriteEvidenceResult.NotWritten
+    return try {
+        WalletWriteEvidenceResult.Available(BatchJson.walletWriteEvidence(json))
+    } catch (e: Throwable) {
+        WalletWriteEvidenceResult.Unreadable(e.toString())
+    }
+}
+
+/**
+ * The evidence of a successful wallet write that returns nothing, from the text its native
+ * call returned. Built inside the handback guard ([readingPaidOutput]): only a failure to
+ * build the result itself (the heap cannot hold it) is thrown, with Rust's handback class
+ * ([failure]), since the write already went through.
+ */
+internal fun walletWriteEvidenceResult(
     json: String?,
     failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
-): WalletWriteEvidence? = json?.let { text ->
-    readingPaidOutput("wallet write evidence", failure) { BatchJson.walletWriteEvidence(text) }
+): WalletWriteEvidenceResult = readingPaidOutput("the write's evidence", failure) { walletWriteEvidenceOf(json) }
+
+/**
+ * [value], the output of a successful wallet write, with the evidence its native call put
+ * into [waitResultOut], read as [walletWriteEvidenceResult] reads it.
+ */
+internal fun <T> walletWriteResult(
+    value: T,
+    waitResultOut: Array<String?>,
+    failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
+): WalletWriteResult<T> = readingPaidOutput("the write's result", failure) {
+    WalletWriteResult(value, walletWriteEvidenceOf(waitResultOut[0]))
 }
+
+/** A slot for a wallet write's evidence: the JNI puts the text into its one element. */
+internal fun waitResultSlot(): Array<String?> = arrayOfNulls(1)

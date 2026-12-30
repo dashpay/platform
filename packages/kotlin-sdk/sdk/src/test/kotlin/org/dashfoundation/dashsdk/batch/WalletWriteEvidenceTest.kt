@@ -2,14 +2,10 @@ package org.dashfoundation.dashsdk.batch
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
-import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.errors.PaymentDelivery
-import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,19 +50,6 @@ class WalletWriteEvidenceTest {
             BatchResponseMetadata(41u, 7u, 3u, 1_800_000_000_041u, 16u, "dash-test-1"),
         ),
     )
-
-    /** The handback failure as Rust classes it; JVM tests never load the native library. */
-    private val handback = { what: String, cause: Throwable ->
-        DashSdkError.fromNative(
-            DashSDKException(
-                code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 5,
-                message = what,
-                consensusError = null,
-                paymentDelivery = PaymentDelivery.MAYBE_SENT,
-                retryable = false,
-            ),
-        ).also { it.addSuppressed(cause) }
-    }
 
     @Test
     fun should_read_a_step_the_call_waited_for_with_the_parser_of_a_typed_write() {
@@ -184,21 +167,31 @@ class WalletWriteEvidenceTest {
     }
 
     /**
-     * The write went through before its evidence is read: an object that does not read is
-     * thrown with the handback class (may have been sent, not retryable) and the decode failure
-     * kept, never as an error the app would send the write again for.
+     * The write went through before its evidence is read, and its result code says so: text
+     * that is not the object reads as unreadable evidence, with what did not read, and never
+     * as a failure of the write. A step that leaves out either of its keys is such text, not a
+     * step with no evidence.
      */
     @Test
-    fun should_report_unreadable_evidence_as_a_write_that_went_through() {
-        for (text in listOf("", "{}", steps("""{"step":"identity_top_up","wait_result":null,"absent":null}"""))) {
-            val error = assertThrows(DashSdkError::class.java) { walletWriteEvidenceOf(text, handback) }
-            assertEquals(PaymentDelivery.MAYBE_SENT, error.delivery)
-            assertFalse(error.isRetryable)
-            assertEquals(1, error.suppressed.size)
+    fun should_read_text_that_breaks_the_contract_as_unreadable_evidence() {
+        for (text in listOf(
+            "",
+            "not json",
+            "{}",
+            steps("""{"step":"identity_top_up","wait_result":null,"absent":null}"""),
+            steps("""{"step":"identity_top_up","wait_result":$waitResult}"""),
+            steps("""{"step":"identity_create","absent":{"type":"earlier_result_adopted","tag":0}}"""),
+        )) {
+            val read = walletWriteEvidenceOf(text)
+            assertTrue("$text: $read", read is WalletWriteEvidenceResult.Unreadable)
+            assertTrue((read as WalletWriteEvidenceResult.Unreadable).reason.isNotEmpty())
+            assertNull(read.evidenceOrNull)
         }
         assertEquals(
-            WalletWriteEvidence(listOf(StepEvidence(WriteStep.Other("token_mint"), StepWait.Waited(evidence)))),
-            walletWriteEvidenceOf(steps(waited.replace("identity_top_up", "token_mint")), handback),
+            WalletWriteEvidenceResult.Available(
+                WalletWriteEvidence(listOf(StepEvidence(WriteStep.Other("token_mint"), StepWait.Waited(evidence)))),
+            ),
+            walletWriteEvidenceOf(steps(waited.replace("identity_top_up", "token_mint"))),
         )
     }
 
@@ -208,11 +201,50 @@ class WalletWriteEvidenceTest {
      */
     @Test
     fun should_read_no_evidence_from_a_success_that_returned_none() {
+        assertEquals(WalletWriteEvidenceResult.NotWritten, walletWriteEvidenceOf(null))
+        assertNull(WalletWriteEvidenceResult.NotWritten.evidenceOrNull)
         val unexpected = { what: String, cause: Throwable ->
             throw AssertionError("no failure is made of a success without evidence: $what", cause)
         }
+        assertEquals(WalletWriteEvidenceResult.NotWritten, walletWriteEvidenceResult(null, unexpected))
+    }
 
-        assertNull(walletWriteEvidenceOf(null, unexpected))
-        assertNull(walletWriteEvidenceOf(null))
+    /** Rust writes no steps for a success that made no write; that is evidence, and empty. */
+    @Test
+    fun should_read_evidence_with_no_steps() {
+        assertEquals(
+            WalletWriteEvidenceResult.Available(WalletWriteEvidence(emptyList())),
+            walletWriteEvidenceOf("""{"steps": []}"""),
+        )
+    }
+
+    /** A value and unreadable evidence: the value comes back, and nothing is thrown. */
+    @Test
+    fun should_return_the_value_beside_unreadable_or_missing_evidence() {
+        val unexpected = { what: String, cause: Throwable ->
+            throw AssertionError("no failure is made of the evidence: $what", cause)
+        }
+        val unreadable = walletWriteResult(7L, arrayOf("{}"), unexpected)
+        assertEquals(7L, unreadable.value)
+        assertTrue(unreadable.evidence is WalletWriteEvidenceResult.Unreadable)
+
+        assertEquals(
+            WalletWriteResult(7L, WalletWriteEvidenceResult.NotWritten),
+            walletWriteResult(7L, arrayOf<String?>(null), unexpected),
+        )
+        assertEquals(
+            WalletWriteResult(7L, WalletWriteEvidenceResult.Available(WalletWriteEvidence(listOf(StepEvidence(WriteStep.IdentityTopUp, StepWait.Waited(evidence)))))),
+            walletWriteResult(7L, arrayOf<String?>(steps(waited)), unexpected),
+        )
+    }
+
+    /** Rust's `WriteEvidence::wait_of`: the first step of a name that this call waited for. */
+    @Test
+    fun should_find_the_wait_of_a_step() {
+        val read = BatchJson.walletWriteEvidence(steps(adopted, waited))
+
+        assertEquals(evidence, read.waitEvidenceFor(WriteStep.IdentityTopUp))
+        assertNull(read.waitEvidenceFor(WriteStep.IdentityCreate))
+        assertNull(read.waitEvidenceFor(WriteStep.IdentityCreditWithdrawal))
     }
 }

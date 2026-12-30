@@ -47,7 +47,7 @@ class TopUpToRecipientBindingTest {
 
     private fun resume(txid: ByteArray = ByteArray(32), vout: Int = 0): DashSDKException =
         assertThrows(DashSDKException::class.java) {
-            CreditsNative.resumeTopUpToRecordedRecipient(0L, txid, vout, 0L)
+            CreditsNative.resumeTopUpToRecordedRecipient(0L, txid, vout, 0L, null)
         }
 
     private fun assign(

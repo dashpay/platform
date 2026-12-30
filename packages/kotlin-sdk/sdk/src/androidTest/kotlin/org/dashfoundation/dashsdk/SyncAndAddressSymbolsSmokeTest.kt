@@ -221,13 +221,15 @@ class SyncAndAddressSymbolsSmokeTest {
         NativeLoader.ensureLoaded()
         fun refused(call: () -> Unit) = assertEquals(1, assertThrows(DashSDKException::class.java) { call() }.code)
         val id = ByteArray(32)
-        refused { P2pqkhFundingNative.topUpIdentity(0L, ByteArray(31), 0, 1L, 0L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, -1, 1L, 0L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, -1L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 0L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, -1, ByteArray(4), 1L, 1L, 0, 1L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 0L, 0, 1L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 1L, 0, 1L) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, ByteArray(31), 0, 1L, 0L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, -1, 1L, 0L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, -1L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 0L, null) }
+        // An evidence slot that is not a one-element array is refused before anything is sent.
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 1L, arrayOfNulls(2)) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, -1, ByteArray(4), 1L, 1L, 0, 1L, null) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 0L, 0, 1L, null) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 1L, 0, 1L, null) }
     }
 
     @Test

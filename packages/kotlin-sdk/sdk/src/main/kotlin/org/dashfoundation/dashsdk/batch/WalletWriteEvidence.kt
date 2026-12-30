@@ -6,19 +6,71 @@ import kotlinx.serialization.json.JsonObject
  * The evidence of a wallet write's waits, as a `platform_wallet_*_with_wait_result`
  * function writes it (`packages/rs-platform-wallet-ffi/src/wait_result.rs`, which states the
  * contract, over `platform_wallet::WriteEvidence`): one [StepEvidence] per state transition
- * the write is made of, in the order they were sent.
+ * the write is made of, in the order they were sent. Port of Swift's `WalletWriteEvidence`
+ * (`packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/WalletWriteEvidence.swift`).
  *
  * Each step is there, either with what this call's wait for it established
  * ([StepWait.Waited], the same [WaitEvidence] a typed write of the SDK returns) or with the
  * reason the call holds no result of a wait for it ([StepWait.Absent]). Rust verified the
  * waits and decided each entry; nothing was read from the network again to fill it in. This
  * type only carries it.
- *
- * A write that succeeded normally hands it back. Whether the write succeeded is its result
- * code's to say, never this evidence's: a success that comes with none (a bug on the Rust side,
- * which logs it) still returned its value.
  */
-data class WalletWriteEvidence(val steps: List<StepEvidence>)
+data class WalletWriteEvidence(val steps: List<StepEvidence>) {
+    /**
+     * What this call's wait for [step] established (the first step of that name), or null
+     * when the write has no such step or this call holds no result of a wait for it. Rust's
+     * `WriteEvidence::wait_of`.
+     */
+    fun waitEvidenceFor(step: WriteStep): WaitEvidence? =
+        (steps.firstOrNull { it.step == step }?.wait as? StepWait.Waited)?.evidence
+}
+
+/**
+ * A wallet write's value with the evidence of its waits (Rust's `platform_wallet::Written`).
+ * Each wallet `...WithWaitResult` method whose plain form returns a value returns one; one
+ * whose plain form returns nothing returns its [WalletWriteEvidenceResult] alone. Port of
+ * Swift's `WalletWriteResult`.
+ *
+ * A returned result means the write succeeded, and [value] is what the plain form returns.
+ * The evidence is read apart from it: [evidence] says why there is none to read when there is
+ * none, and [value] stands all the same. A thrown error is the plain form's: it does not by
+ * itself mean that nothing was sent. Read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery] and
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) and resolve the
+ * wallet's pending operation
+ * ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations]) before running
+ * the write again.
+ */
+data class WalletWriteResult<out T>(val value: T, val evidence: WalletWriteEvidenceResult)
+
+/**
+ * What a successful wallet write's `...WithWaitResult` call handed back of its evidence: the
+ * [WalletWriteEvidence], or why there is none to read. Port of Swift's
+ * `Result<WalletWriteEvidence, WalletWriteEvidenceError>`.
+ *
+ * It never fails the write: the call's result code alone says that the write succeeded, and
+ * nothing about its evidence takes that back.
+ */
+sealed interface WalletWriteEvidenceResult {
+    /** The evidence, or null for [NotWritten] and [Unreadable]. */
+    val evidenceOrNull: WalletWriteEvidence?
+        get() = (this as? Available)?.evidence
+
+    /** The evidence the call wrote. */
+    data class Available(val evidence: WalletWriteEvidence) : WalletWriteEvidenceResult
+
+    /**
+     * No evidence reached the SDK. Rust writes it for every successful write, so this is a bug
+     * on the Rust side, which logs it, or a JVM that could not hold its text.
+     */
+    data object NotWritten : WalletWriteEvidenceResult
+
+    /**
+     * The call wrote evidence this SDK version cannot read: not the object the contract
+     * describes. [reason] says what did not read.
+     */
+    data class Unreadable(val reason: String) : WalletWriteEvidenceResult
+}
 
 /** One state transition of a wallet write and what the call knows of the wait for it. */
 data class StepEvidence(val step: WriteStep, val wait: StepWait)
