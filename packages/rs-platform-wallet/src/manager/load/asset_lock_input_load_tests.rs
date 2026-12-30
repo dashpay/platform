@@ -597,41 +597,97 @@ async fn should_keep_a_contested_input_for_a_better_lock_that_waits_for_another(
     }
 }
 
+/// The network cannot take a lock without the locks whose change it spends, up the whole chain. So
+/// the first of them wins the coin whatever its own row says.
+#[tokio::test]
+async fn should_give_a_contested_input_to_the_lock_a_settled_one_was_built_on() {
+    use AssetLockStatus::{Broadcast, Built, Consumed};
+    for (parent_status, rival_status) in [
+        (Built, Built),
+        (Built, Broadcast),
+        (Broadcast, Built),
+        (Broadcast, Broadcast),
+    ] {
+        let mut orders = BTreeSet::new();
+        for nonce in 1..256 {
+            let (mut host, coins) = Host::holding(3).await;
+            let first = host.lock_spending(&coins[2..], COIN, 0);
+            let inputs = [coins[1], change_of(&first)];
+            let second = host.lock_spending(&inputs, COIN + CHANGE, 0);
+            let inputs = [coins[0], change_of(&second)];
+            let settled = host.lock_spending(&inputs, COIN + CHANGE + CHANGE, 0);
+            let rival = host.lock_spending(&coins[2..], COIN, nonce);
+            if !orders.insert(first.txid() < rival.txid()) {
+                continue;
+            }
+            host.locks = vec![
+                row(&first, parent_status.clone()),
+                row(&second, parent_status.clone()),
+                row(&settled, Consumed),
+                row(&rival, rival_status.clone()),
+            ];
+
+            let loaded = host.load().await;
+
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&settled)],
+                "{parent_status:?} {rival_status:?}"
+            );
+            if orders.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(orders.len(), 2, "both txid orders ran");
+    }
+}
+
 /// The host has the inputs of a lock the network took as spent, but the load applies the send that
-/// made one of them again, and that credits the coin.
+/// made one of them again, and that credits the coin. A dead lock on this coin has all its inputs
+/// then, and the settled one has not.
 #[tokio::test]
 async fn should_keep_the_change_of_a_send_spent_when_a_settled_lock_took_it() {
+    use AssetLockStatus::{Broadcast, Built};
     for status in [
         AssetLockStatus::InstantSendLocked,
         AssetLockStatus::ChainLocked,
         AssetLockStatus::RecoveredFromChain,
         AssetLockStatus::Consumed,
     ] {
-        let (mut host, coins) = Host::holding(2).await;
-        let change = host.change_address();
-        let send = transaction_spending(coins[1], &[change], COIN - FEE);
-        let spent_change = OutPoint::new(send.txid(), 0);
-        let lock = host.lock_spending(&[coins[0], spent_change], 2 * COIN, 0);
-        host.account().utxos.remove(&coins[0]);
-        host.store_change(&lock);
-        // No proof: a used lock keeps none.
-        host.locks = vec![row(&lock, status.clone())];
-        host.sends = vec![send.clone()];
+        for dead_status in [None, Some(Built), Some(Broadcast)] {
+            let (mut host, coins) = Host::holding(2).await;
+            let change = host.change_address();
+            let send = transaction_spending(coins[1], &[change], COIN - FEE);
+            let spent_change = OutPoint::new(send.txid(), 0);
+            let lock = host.lock_spending(&[coins[0], spent_change], 2 * COIN, 0);
+            let dead = host.lock_spending(&[spent_change], COIN - FEE, 0);
+            host.account().utxos.remove(&coins[0]);
+            host.store_change(&lock);
+            // No proof: a used lock keeps none.
+            host.locks = vec![row(&lock, status.clone())];
+            host.locks
+                .extend(dead_status.clone().map(|status| row(&dead, status)));
+            host.sends = vec![send.clone()];
 
-        let loaded = host.load().await;
-        assert_eq!(
-            loaded.outpoints().await,
-            [change_of(&lock)],
-            "{status:?}, loaded"
-        );
-        assert_eq!(loaded.total().await, 2 * COIN - CREDIT - FEE, "{status:?}");
+            let loaded = host.load().await;
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&lock)],
+                "{status:?} {dead_status:?}, loaded"
+            );
+            assert_eq!(
+                loaded.total().await,
+                2 * COIN - CREDIT - FEE,
+                "{status:?} {dead_status:?}"
+            );
 
-        loaded.mine(&send, 101).await;
-        assert_eq!(
-            loaded.outpoints().await,
-            [change_of(&lock)],
-            "{status:?}, the send is mined"
-        );
+            loaded.mine(&send, 101).await;
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&lock)],
+                "{status:?} {dead_status:?}, the send is mined"
+            );
+        }
     }
 }
 

@@ -42,7 +42,7 @@ pub(crate) struct LockSpendReplay {
 /// is left alone, because its transaction can no longer confirm and applying it would hold its
 /// other inputs for good.
 ///
-/// A lock the network took ([`network_took`]) did not lose its missing inputs: the store has them
+/// A lock the network took ([`accepted_by_network`]) did not lose its missing inputs: the store has them
 /// as spent by it. An input it still has came back at this load, with the transaction that made
 /// the coin (an unconfirmed send, or another lock applied here). Such a lock is applied with the
 /// inputs it has.
@@ -65,14 +65,15 @@ pub(crate) async fn replay_unsettled_lock_spends(
             *kept = lock;
         }
     }
+    let accepted = accepted_by_network(&transactions);
     let (settled, mut waiting): (Vec<_>, Vec<_>) = transactions
         .into_iter()
         .partition(|(txid, _)| wallet_info.transaction_is_settled(txid));
     outcome.settled = settled.len();
-    waiting.sort_by_key(|(_, lock)| order(lock));
+    waiting.sort_by_key(|(txid, lock)| (!accepted.contains(txid), order(lock)));
 
     let credit_accounts = credit_accounts(wallet_info);
-    while let Some(next) = next_to_apply(wallet_info, &waiting) {
+    while let Some(next) = next_to_apply(wallet_info, &waiting, &accepted) {
         let (txid, lock) = waiting.remove(next);
         forget_restored_record(wallet_info, &txid);
         let result = wallet_info
@@ -113,28 +114,49 @@ pub(crate) async fn replay_unsettled_lock_spends(
 fn next_to_apply(
     wallet_info: &ManagedWalletInfo,
     waiting: &[(Txid, &TrackedAssetLock)],
+    accepted: &BTreeSet<Txid>,
 ) -> Option<usize> {
     let taken: BTreeSet<OutPoint> = waiting
         .iter()
-        .filter(|(_, lock)| network_took(lock))
+        .filter(|(txid, _)| accepted.contains(txid))
         .flat_map(|(_, lock)| inputs(&lock.transaction))
         .collect();
     let mut with_some_inputs = None;
-    for (index, (_, lock)) in waiting.iter().enumerate() {
+    for (index, (txid, lock)) in waiting.iter().enumerate() {
         let held = held_inputs(wallet_info, &lock.transaction);
         let lost =
-            !network_took(lock) && inputs(&lock.transaction).any(|coin| taken.contains(&coin));
+            !accepted.contains(txid) && inputs(&lock.transaction).any(|coin| taken.contains(&coin));
         if held == 0 || lost {
             continue;
         }
         if held == lock.transaction.input.len() {
             return Some(index);
         }
-        if with_some_inputs.is_none() && network_took(lock) {
+        if with_some_inputs.is_none() && accepted.contains(txid) {
             with_some_inputs = Some(index);
         }
     }
     with_some_inputs
+}
+
+/// The locks the network has for good: their own row says it ([`network_took`]), or the row of a
+/// lock that spends their change does. The row of such a parent can be out of date. Visits each
+/// lock once.
+fn accepted_by_network(locks: &BTreeMap<Txid, &TrackedAssetLock>) -> BTreeSet<Txid> {
+    let mut accepted = BTreeSet::new();
+    let mut next: Vec<Txid> = locks
+        .iter()
+        .filter(|(_, lock)| network_took(lock))
+        .map(|(txid, _)| *txid)
+        .collect();
+    while let Some(txid) = next.pop() {
+        if let Some(lock) = locks.get(&txid) {
+            if accepted.insert(txid) {
+                next.extend(inputs(&lock.transaction).map(|coin| coin.txid));
+            }
+        }
+    }
+    accepted
 }
 
 /// Which of two locks built on one coin goes first: the one the network took, then one that was
@@ -146,10 +168,15 @@ fn order(lock: &TrackedAssetLock) -> (bool, bool) {
 /// Whether the network has the lock's transaction for good. The status says it, not the proof: a
 /// used lock keeps none.
 fn network_took(lock: &TrackedAssetLock) -> bool {
-    !matches!(
-        lock.status,
-        AssetLockStatus::Built | AssetLockStatus::Broadcast
-    )
+    match lock.status {
+        AssetLockStatus::Built | AssetLockStatus::Broadcast => false,
+        AssetLockStatus::InstantSendLocked
+        | AssetLockStatus::ChainLocked
+        | AssetLockStatus::Consumed
+        | AssetLockStatus::RecoveredFromChain
+        | AssetLockStatus::DrainCompleted
+        | AssetLockStatus::Refunded => true,
+    }
 }
 
 /// How many inputs of `transaction` are coins the wallet can still spend. The check is on `utxos`
