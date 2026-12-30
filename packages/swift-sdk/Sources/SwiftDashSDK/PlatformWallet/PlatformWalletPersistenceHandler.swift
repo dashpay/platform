@@ -2413,6 +2413,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let freedForThisWallet = releasedHere && !vetoed
 
         if let txo {
+            // A winner in a block the coin's own wallet has no record of holds
+            // nothing there: no fork of that wallet would lift the hold.
+            let winner = fetchTransactionRow(txid: supersededBy)
+            let winnerCounts: Bool
+            if let owner = Self.resolvedWalletId(of: txo), owner != walletId,
+               let winner, Self.spendIsInBlock(winner) {
+                winnerCounts = isSettled(winner, for: owner)
+            } else {
+                winnerCounts = true
+            }
             if txo.spendingTransaction?.txid == loserTxid {
                 txo.spendingTransaction = nil
                 txo.spendingInputIndex = nil
@@ -2425,7 +2435,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // Vetoed: the surviving claim that refused the release is
                 // the attribution — its link or stamp stays as it is.
                 txo.isSpent = true
-            } else {
+            } else if winnerCounts {
                 txo.isSpent = true
                 txo.supersededByTxid = supersededBy
             }

@@ -1481,6 +1481,52 @@ final class ChainTruncationPersistTests: XCTestCase {
         }
     }
 
+    /// Another wallet's sweep reaches the coin through the loser it recorded. A
+    /// winner mined for that wallet alone holds nothing here, as no fork of the
+    /// coin's wallet would lift the hold.
+    func testShouldNotHoldACoinForAWinnerMinedForAnotherWalletAlone() throws {
+        for (parts, context, held) in [
+            ([walletB], UInt32(2), false), ([walletB], 1, true), ([walletA, walletB], 2, true),
+        ] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: 95)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(txid(0x02), height: 0, spends: [outpoint(0x01)], of: [walletB])
+                seed.transaction(
+                    txid(0x03), height: context == 2 ? above : 0, context: context,
+                    spends: [outpoint(0x01)], of: parts
+                )
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+            }
+
+            sweep(store, txid(0x02), winner: txid(0x03), wallet: walletB)
+
+            XCTAssertNil(try transaction(store, 0x02))
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, held, "\(parts.count) wallets, \(context)")
+            XCTAssertEqual(try coin(store, 0x01)?.supersededByTxid, held ? txid(0x03) : nil)
+        }
+    }
+
+    /// A round that sweeps `loser` and frees nothing, through the C slot.
+    private func sweep(_ store: Store, _ loser: Data, winner: Data, wallet: Data) {
+        guard let slot = store.handler.makePersistenceCallbacksExtension()
+            .on_persist_wallet_changeset_sweeps_fn
+        else { return XCTFail("the store takes no sweeps") }
+        store.handler.beginChangeset(walletId: wallet)
+        withUnsafePointer(to: Self.raw(loser)) { losers in
+            var batch = SweepBatchFFI()
+            batch.superseded_by = Self.raw(winner)
+            batch.txids = losers
+            batch.txids_count = 1
+            XCTAssertEqual(slot(
+                Unmanaged.passUnretained(store.handler).toOpaque(), Array(wallet), &batch, 1
+            ), 0)
+        }
+        XCTAssertTrue(store.handler.endChangeset(walletId: wallet, success: true))
+    }
+
     /// A sweep round that only frees `outpoint`, through the C slot.
     private func release(_ store: Store, _ outpoint: Data, wallet: Data) {
         guard let slot = store.handler.makePersistenceCallbacksExtension()
