@@ -358,8 +358,10 @@ extension PlatformWalletManager {
     ///
     /// Ends every `discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`
     /// called before this returns, as `.syncClosed` or `.stopped`: none writes
-    /// after the reset. Throws, with nothing reset, when one does not end
-    /// within half a minute; call it again then.
+    /// after the reset. Throws when one does not end within half a minute. The
+    /// wallets are reset one after another, so the ones before it are reset
+    /// then and it and the later ones are not: call this again until it
+    /// succeeds before clearing any stored row.
     public func resetPlatformAddressSyncState() async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
