@@ -4,7 +4,7 @@ use super::broadcast::{BroadcastStateTransition, StateTransitionWaitResult, Type
 use super::broadcast_request::TransitionSubmission;
 use super::put_identity::identity_from_create_wait;
 use super::put_settings::PutSettings;
-use crate::platform::Fetch;
+use crate::platform::types::identity_with_keys::fetch_large_identity;
 use crate::Error;
 use crate::Sdk;
 use dapi_grpc::platform::v0::ResponseMetadata;
@@ -309,13 +309,10 @@ impl TransitionSubmission<'_> {
                     ?identity_id,
                     "attempt to create identity that already exists"
                 );
-                // Read as `Identity::fetch` reads it, keeping the metadata for the result
-                let (identity, metadata) = Identity::fetch_with_metadata(
-                    sdk,
-                    identity_id,
-                    Some(RequestSettings::default()),
-                )
-                .await?;
+                // Read with the metadata, for the result
+                let (identity, metadata) =
+                    fetch_large_identity(sdk, identity_id, Some(RequestSettings::default()))
+                        .await?;
                 let identity = identity.ok_or(Error::Generic(
                     "identity was proved to not exist but was said to exist".to_string(),
                 ))?;

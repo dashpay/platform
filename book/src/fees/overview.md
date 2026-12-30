@@ -394,6 +394,11 @@ which may be left out. The `owner` parts collect in the contract's **owner
 pot** and the `moderators` parts in its **moderators pot**, and a
 `ContractFeeClaim` state transition pays a pot out (see
 [Contract Moderation](../data-model/contract-moderation.md#fee-pots-and-the-claim)).
+The owner pot is the contract owner's. From protocol version 16 a contract may
+instead divide it into [fee shares](../data-model/fee-shares.md) held by
+identities, each of whom claims what its own shares earned. The pot itself
+stays where it is: charging an action fee writes the same single addition to
+it, with or without fee shares.
 A `moderators` part needs a contract that declares moderation
 (`DocumentActionFeesWithoutModerationError`, 10902): the moderation team is
 who that pot is for.
@@ -510,12 +515,18 @@ gas and the fees back to the signer. The gas is estimated for the payer:
 first with the sponsor paying, then, when the sponsor does not pay, with the
 signer paying. Fee validation settles the payer through one function
 (`gas_sponsor_pays`) and hands it to execution, which charges that payer, so
-they always name the same one. The contract owner never pays the `owner` part:
-it would travel through the owner pot back to them and only cost writes. A
-sponsor is always the contract owner, so a sponsored action pays into the
-moderators pot only, which a contract that sponsors gas should price in. The
-fee counts against the budget of a budgeted signing key when its identity pays
-it.
+they always name the same one. On a contract without fee shares the contract
+owner never pays the `owner` part: it would travel through the owner pot back
+to them and only cost writes. A sponsor is always the contract owner, so a
+sponsored action there pays into the moderators pot only, which a contract that
+sponsors gas should price in. On a contract that declares fee shares the owner
+pot belongs to the holders, so the contract owner pays the `owner` part in
+full, as the signer and as the sponsor, and a sponsor's balance has to cover
+it. One function decides it for fee validation and for execution
+(`ResolvedDocumentActionFee::owed_by`); see
+[What the contract owner pays](../data-model/fee-shares.md#what-the-contract-owner-pays).
+The fee counts against the budget of a budgeted signing key when its identity
+pays it.
 
 **Only an action that executes is charged.** A transition that fails, in the
 transformer or later in state validation, becomes a nonce bump, and a bump owes

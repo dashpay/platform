@@ -15,6 +15,7 @@
 //!   identity → platform addresses transfer (1+ recipients).
 
 use std::collections::BTreeMap;
+use std::os::raw::c_char;
 use std::slice;
 
 use dpp::address_funds::PlatformAddress;
@@ -30,7 +31,9 @@ use crate::platform_address_types::{
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 /// One recipient of a credit transfer-to-addresses call.
 ///
@@ -45,16 +48,41 @@ pub struct PlatformAddressCreditOutputFFI {
     pub credits: u64,
 }
 
-/// Transfer `amount` credits from `from_identity_id` to
-/// `to_identity_id` using the supplied `signer_handle` for the
-/// identity-state-transition signature.
+/// Transfer `amount` credits from `from_identity_id`, an identity the
+/// wallet manages, to `to_identity_id`, signing with `signer_handle`.
 ///
 /// Wraps
-/// [`IdentityWallet::transfer_credits_with_external_signer`](platform_wallet::IdentityWallet::transfer_credits_with_external_signer).
-/// On success the sender's local balance on `ManagedIdentity` is
-/// updated and a snapshot changeset is emitted via the persister so
-/// the Swift `PersistentIdentity` row refreshes through the
-/// `on_persist_identities_fn` callback.
+/// [`PlatformWallet::transfer_identity_credits`](platform_wallet::PlatformWallet::transfer_identity_credits).
+/// Success means the transfer executed. The sender's proved balance reaches
+/// the host through `on_persist_identities_fn`, usually before this returns.
+/// When reading or storing it fails, the operation stays open and does it
+/// later.
+///
+/// The transfer is a pending operation of the wallet
+/// (`platform_wallet_manager_pending_operations`): its signed bytes are
+/// kept before they are first sent, the same bytes are sent again after a
+/// restart, and the host hears through `on_pending_operation_resolved_fn`
+/// when its outcome is proved. So besides its own errors it answers:
+///
+/// - `ErrorPendingOperationInProgress` (101): an earlier credit transfer of
+///   this sender was sent and its outcome is not known yet, whoever it is
+///   to. Nothing was signed.
+/// - `ErrorEarlierOperationExecuted` (102): an earlier credit transfer of
+///   this sender turns out to have executed. Nothing was signed; calling
+///   again transfers again.
+/// - `ErrorPendingOperationStore` (103): the operation could not be
+///   recorded, so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier credit transfer of
+///   this sender was closed by this call with nothing to show whether it
+///   executed. Nothing was signed. The refusal is made once; calling again
+///   transfers.
+///
+/// An error whose delivery class is "maybe sent" usually leaves the
+/// operation open: the host must not transfer again on its own, and a
+/// second call is refused with 101 until the first is resolved. The class
+/// does not say whether the record is open; the pending-operations list
+/// does.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
@@ -71,6 +99,60 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_with_signer(
     amount: u64,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
+    transfer_credits(
+        wallet_handle,
+        from_identity_id,
+        to_identity_id,
+        amount,
+        signer_handle,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_transfer_credits_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_transfer_credits_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    from_identity_id: *const u8,
+    to_identity_id: *const u8,
+    amount: u64,
+    signer_handle: *mut SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        transfer_credits(
+            wallet_handle,
+            from_identity_id,
+            to_identity_id,
+            amount,
+            signer_handle,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_transfer_credits_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn transfer_credits(
+    wallet_handle: Handle,
+    from_identity_id: *const u8,
+    to_identity_id: *const u8,
+    amount: u64,
+    signer_handle: *mut SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
 
     let from_id = unwrap_result_or_return!(read_identifier(from_identity_id));
@@ -83,17 +165,15 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_with_signer(
     // `rs-sdk-ffi/src/signer.rs`).
     let signer_addr = signer_handle as usize;
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            identity_wallet
-                .transfer_credits_with_external_signer(&from_id, &to_id, amount, signer, None)
-                .await
-        })
+    let wallet =
+        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
+    let result = block_on_worker(async move {
+        let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        wallet
+            .transfer_identity_credits(&from_id, &to_id, amount, signer, None)
+            .await
     });
-    let result = unwrap_option_or_return!(option);
-    unwrap_result_or_return!(result);
+    keep(evidence, unwrap_result_or_return!(result));
     PlatformWalletFFIResult::ok()
 }
 
@@ -133,6 +213,64 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
     signer_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
+    transfer_credits_to_listed_addresses(
+        wallet_handle,
+        from_identity_id,
+        outputs,
+        outputs_count,
+        signer_handle,
+        out_new_balance,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_transfer_credits_to_addresses_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    from_identity_id: *const u8,
+    outputs: *const PlatformAddressCreditOutputFFI,
+    outputs_count: usize,
+    signer_handle: *mut SignerHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        transfer_credits_to_listed_addresses(
+            wallet_handle,
+            from_identity_id,
+            outputs,
+            outputs_count,
+            signer_handle,
+            out_new_balance,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_transfer_credits_to_addresses_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn transfer_credits_to_listed_addresses(
+    wallet_handle: Handle,
+    from_identity_id: *const u8,
+    outputs: *const PlatformAddressCreditOutputFFI,
+    outputs_count: usize,
+    signer_handle: *mut SignerHandle,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(outputs);
     if outputs_count == 0 {
@@ -166,6 +304,7 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
         output_map,
         signer_handle,
         out_new_balance,
+        evidence,
     )
 }
 
@@ -203,6 +342,64 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
     signer_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
+    transfer_credits_to_typed_addresses(
+        wallet_handle,
+        from_identity_id,
+        outputs,
+        outputs_count,
+        signer_handle,
+        out_new_balance,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_transfer_credits_to_addresses_with_signer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_signer_typed_with_wait_result(
+    wallet_handle: Handle,
+    from_identity_id: *const u8,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    signer_handle: *mut SignerHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        transfer_credits_to_typed_addresses(
+            wallet_handle,
+            from_identity_id,
+            outputs,
+            outputs_count,
+            signer_handle,
+            out_new_balance,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_transfer_credits_to_addresses_with_signer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn transfer_credits_to_typed_addresses(
+    wallet_handle: Handle,
+    from_identity_id: *const u8,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    signer_handle: *mut SignerHandle,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
 
     let from_id = unwrap_result_or_return!(read_identifier(from_identity_id));
@@ -214,6 +411,7 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
         output_map,
         signer_handle,
         out_new_balance,
+        evidence,
     )
 }
 
@@ -229,6 +427,7 @@ unsafe fn transfer_credits_to_addresses(
     output_map: BTreeMap<PlatformAddress, Credits>,
     signer_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // Blocking on the runtime panics inside a Tokio context (a wallet
     // callback runs on it), and the panic cannot unwind through `extern "C"`:
@@ -254,7 +453,7 @@ unsafe fn transfer_credits_to_addresses(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let new_balance = unwrap_result_or_return!(result);
+    let new_balance = keep(evidence, unwrap_result_or_return!(result));
     if !out_new_balance.is_null() {
         *out_new_balance = new_balance;
     }

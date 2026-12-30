@@ -136,6 +136,7 @@ pub mod tx_decode;
 pub mod txo_reconcile;
 pub mod types;
 pub mod utils;
+pub mod wait_result;
 pub mod wallet;
 pub mod wallet_registration_persistence;
 pub mod wallet_restore_types;

@@ -1,6 +1,6 @@
 # Action Fees (actionFees)
 
-`actionFees` charges a fixed fee in credits, on top of the gas, for an action on a document of the type. Each fee has two parts: one for the contract owner and one for the contract's moderators, each collected in a pot that its recipients claim. Reach for it when an app wants to earn from the documents written under it, or to pay the people who moderate it. The transition that pays must state the fee it agrees to, so a fee can never surprise a signer.
+`actionFees` charges a fixed fee in credits, on top of the gas, for an action on a document of the type. Each fee has two parts: one for the contract owner, or for the holders of the contract's [fee shares](../data-model/fee-shares.md) when it declares them, and one for the contract's moderators, each collected in a pot that its recipients claim. Reach for it when an app wants to earn from the documents written under it, or to pay the people who moderate it. The transition that pays must state the fee it agrees to, so a fee can never surprise a signer.
 
 | | |
 |---|---|
@@ -16,7 +16,7 @@ The keys:
 | Key | Value | Default | Meaning |
 |---|---|---|---|
 | `pricing` | `"feeMultiplier"` or `"fixed"` | `"feeMultiplier"` | Whether the amounts follow the network's fee multiplier or are charged as written |
-| `<action>.owner` | credits, 0 to 9223372036854775807 | 0 | Added to the contract's owner pot, which the contract owner claims |
+| `<action>.owner` | credits, 0 to 9223372036854775807 | 0 | Added to the contract's owner pot, which the contract owner claims. On a contract that declares fee shares, the holders of the shares claim it |
 | `<action>.moderators` | credits, 0 to 9223372036854775807 | 0 | Added to the contract's moderators pot, which the moderation team shares. Needs `moderation` in the contract config |
 
 Amounts are in credits: 1 Dash is 100,000,000,000 credits (1000 credits per duff).
@@ -43,7 +43,7 @@ In a contract that declares moderation, creating a post costs an extra 0.001 Das
 ## How it works
 
 - **What is charged.** With `fixed` pricing, the declared amounts. With `feeMultiplier`, the declared amounts scaled by the fee multiplier of the epoch the action executes in (`declared * multiplier_permille / 1000`, rounded down), so a fee follows the network's fees. A scaled amount is held at the maximum number of credits instead of overflowing; such a fee refuses the action for an insufficient balance.
-- **Who pays.** Whoever pays the gas pays the fee: the signer, or the contract owner when they pay the gas of a token-paid action (see [Token Costs](token-cost.md#who-pays-the-gas-gasfeespaidby)). The contract owner never pays the `owner` part, which would only travel through their pot back to them: a contract owner who pays, as the signer or as the gas sponsor, pays the `moderators` part only. A contract that sponsors gas should price that in: a sponsor's balance must cover the gas and those fees, or the transition falls back to the signer or is refused, as the token cost's rules say.
+- **Who pays.** Whoever pays the gas pays the fee: the signer, or the contract owner when they pay the gas of a token-paid action (see [Token Costs](token-cost.md#who-pays-the-gas-gasfeespaidby)). On a contract without fee shares the contract owner never pays the `owner` part, which would only travel through their pot back to them: a contract owner who pays, as the signer or as the gas sponsor, pays the `moderators` part only. On a contract that declares fee shares (from protocol version 16) the owner pot belongs to the holders, so the contract owner pays the `owner` part in full, as the signer and as the gas sponsor (see [What the contract owner pays](../data-model/fee-shares.md#what-the-contract-owner-pays)). A contract that sponsors gas should price that in: a sponsor's balance must cover the gas and those fees, or the transition falls back to the signer or is refused, as the token cost's rules say.
 - **Only executed actions pay.** A transition that fails, at any stage, owes no fee.
 - **Where it goes.** One removal from the payer's balance, and one addition to each pot the fee has a part for. The fee is not part of the gas: the fee pools and block proposers get none of it.
 
@@ -81,9 +81,9 @@ A client should build the agreement from the contract it showed its user, never 
 
 The `owner` parts collect in the contract's **owner pot** and the `moderators` parts in its **moderators pot**. A `ContractFeeClaim` state transition pays a pot out:
 
-- the owner pot goes whole to the contract owner, the only identity that may claim it;
+- the owner pot goes whole to the contract owner, the only identity that may claim it. On a contract that declares [fee shares](../data-model/fee-shares.md) each holder claims what its own shares earned, whenever it is owed something, and the owner has no claim beyond the shares it holds;
 - the moderators pot is split equally between the moderation team (the identities the contract appoints, or the owner alone when it appoints none), and any member of the team may claim it for all of them. A seated elected team splits it by its charter's reward split instead. What a split leaves over, less than a credit per member, stays in the pot;
-- each pot is paid out at most once per epoch, and the two are independent.
+- each pot is paid out at most once per epoch, and the two are independent. The claim of a fee share holding is not held to once per epoch.
 
 A claim is refused when the signer is not a recipient of the pot (`ContractFeeClaimNotAllowedError`, 41113), when the pot was already paid out this epoch (`ContractFeesAlreadyClaimedThisEpochError`, 41111), or when a recipient would get less than a credit (`ContractFeesNothingToClaimError`, 41112). The JavaScript SDK reads the pots with `contracts.feePots` and claims with `contracts.claimFees`.
 
@@ -97,6 +97,7 @@ A claim is refused when the signer is not a recipient of the pot (`ContractFeeCl
 
 - [Document action fees](../fees/overview.md#document-action-fees), the deep dive
 - [Fee Pots and the Claim](../data-model/contract-moderation.md#fee-pots-and-the-claim), for the pots, the claim and its proofs
+- [Fee Shares](../data-model/fee-shares.md), for dividing the owner pot between identities
 - [Token Costs (tokenCost)](token-cost.md), which prices the same six actions in tokens
 - [Contract-Level Keys and config](contract-config.md), for `moderation`
 - [Contract Keywords overview](../contract-keywords.md), for the conventions of these tables

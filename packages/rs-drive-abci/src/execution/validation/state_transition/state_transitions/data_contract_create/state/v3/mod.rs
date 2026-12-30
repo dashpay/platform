@@ -41,8 +41,7 @@ impl DataContractCreateStateTransitionStateValidationV3 for DataContractCreateTr
     /// `max_contract_fee_share_allocations` lookups, each billed; a miss is paid and bumps the
     /// identity nonce, like the other refusals of the state.
     ///
-    /// A contract declaring no fee shares is judged as by v2, with no read added. No protocol
-    /// version admits a contract that declares fee shares yet.
+    /// A contract declaring no fee shares is judged as by v2, with no read added.
     fn validate_state_v3<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
@@ -133,7 +132,6 @@ mod tests {
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
     use dpp::tests::fixtures::get_data_contract_fixture;
     use drive::state_transition_action::system::bump_identity_nonce_action::BumpIdentityNonceActionAccessorsV0;
-    use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
     use platform_version::DefaultForPlatformVersion;
 
     fn fixture_contract(platform_version: &PlatformVersion) -> DataContract {
@@ -243,31 +241,30 @@ mod tests {
     /// protocol version 15 runs: the same result and the same billed operations, no read added.
     #[test]
     fn should_judge_a_contract_declaring_no_fee_shares_as_generation_2_does() {
-        for platform_version in [PlatformVersion::latest(), &TEST_PLATFORM_V10] {
-            let data_contract = fixture_contract(platform_version);
-            let transition = create_transition(&data_contract, platform_version);
+        let platform_version = PlatformVersion::latest();
+        let data_contract = fixture_contract(platform_version);
+        let transition = create_transition(&data_contract, platform_version);
 
-            let (result_2, operations_2) = validate_state(&transition, false, platform_version);
-            let (result_3, operations_3) = validate_state(&transition, true, platform_version);
+        let (result_2, operations_2) = validate_state(&transition, false, platform_version);
+        let (result_3, operations_3) = validate_state(&transition, true, platform_version);
 
-            assert_matches!(result_3.errors.as_slice(), [], "{:?}", result_3.errors);
-            assert_eq!(result_3.errors, result_2.errors);
-            assert_matches!(
-                (&result_2.data, &result_3.data),
-                (
-                    Some(StateTransitionAction::DataContractCreateAction(before)),
-                    Some(StateTransitionAction::DataContractCreateAction(after))
-                ) if before.data_contract_ref() == after.data_contract_ref()
-            );
-            assert_eq!(operations_3, operations_2);
-        }
+        assert_matches!(result_3.errors.as_slice(), [], "{:?}", result_3.errors);
+        assert_eq!(result_3.errors, result_2.errors);
+        assert_matches!(
+            (&result_2.data, &result_3.data),
+            (
+                Some(StateTransitionAction::DataContractCreateAction(before)),
+                Some(StateTransitionAction::DataContractCreateAction(after))
+            ) if before.data_contract_ref() == after.data_contract_ref()
+        );
+        assert_eq!(operations_3, operations_2);
     }
 
     /// The owner signed the transition, so it is not looked up; everybody else is, in the order
     /// declared, each lookup billed, up to the first that does not exist.
     #[test]
     fn should_bill_a_lookup_for_each_allocated_identity_up_to_the_first_missing_one() {
-        let platform_version = &TEST_PLATFORM_V10;
+        let platform_version = PlatformVersion::latest();
         let owner_id = fixture_contract(platform_version).owner_id();
         let first_missing = Identifier::from([0x51; 32]);
         let second_missing = Identifier::from([0x52; 32]);

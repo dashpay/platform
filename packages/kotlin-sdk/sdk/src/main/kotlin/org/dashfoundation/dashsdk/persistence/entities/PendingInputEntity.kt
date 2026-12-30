@@ -112,4 +112,23 @@ data class PendingInputEntity(
      * pre-migration rows read as unstamped.
      */
     val winnerMinedHeight: Int? = null,
-)
+) {
+    /**
+     * Whether this is a claim of a transaction the store no longer has, kept
+     * for [walletId]'s own sweep: another wallet's sweep deleted the row while
+     * its winner said nothing to this wallet yet. The own sweep finds it by
+     * [spendingTxid] and holds or frees the coin.
+     *
+     * An ordinary claim is always written with its spender's row, and goes with
+     * it, so a missing key can mean nothing else. Until that sweep the claim
+     * says nothing about its coin, which can be there beside it: it neither
+     * links nor spends it.
+     *
+     * It also goes when the wallet records a spender of the coin or follows a
+     * fork that takes the loser. A wallet loaded again no longer knows the
+     * loser and records the winner instead. A claim on an input that is no coin
+     * of the wallet can stay for good, as an unstamped tombstone can: it does
+     * no harm, and is not worth a rule for when evidence may be thrown away.
+     */
+    val isDetached: Boolean get() = !isSweptTombstone && spendingTransactionTxid == null
+}

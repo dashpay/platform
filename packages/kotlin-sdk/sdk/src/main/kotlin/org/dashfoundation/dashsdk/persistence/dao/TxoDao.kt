@@ -149,9 +149,9 @@ interface TxoDao {
      * a link to the winner or to any other surviving record is kept, and
      * the stamp holds the coin regardless.
      *
-     * Global, not wallet-scoped: `supersededBy` is a txid fact, and the
-     * first callback that sees the sweep holds every wallet's rows for the
-     * loser's inputs; only the RELEASE is per wallet ([releaseByOutpoints]).
+     * Not scoped to a wallet here: the caller names the coins of the
+     * sweeping wallet, and those of another one only where the winner settles
+     * for that wallet too. The RELEASE is per wallet ([releaseByOutpoints]).
      * A stamped hold only ever comes free through a release or through the
      * wallet re-delivering the unlinked coin unspent. Chunked by the caller.
      */

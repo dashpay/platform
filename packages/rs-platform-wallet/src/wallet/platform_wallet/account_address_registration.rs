@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 use super::PlatformWallet;
 use crate::wallet::identity::network::IdentityFundingInputs;
 use crate::wallet::platform_addresses::WithP2pqkhSigner;
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 #[cfg(test)]
@@ -28,7 +29,9 @@ impl PlatformWallet {
     /// credits, and the first of them in canonical address order, in which `P2pkh` addresses
     /// sort before `P2pqkh` ones, pays the fee from what it keeps on top.
     ///
-    /// Returns the registered identity. The new balances of the `P2pqkh` addresses spent from
+    /// Returns the registered identity with what the wait for the identity create established
+    /// ([`WriteStep::IdentityCreateFromAddresses`](crate::WriteStep::IdentityCreateFromAddresses)).
+    /// The new balances of the `P2pqkh` addresses spent from
     /// are recorded by then
     /// ([`p2pqkh_addresses`](crate::wallet::platform_addresses::PlatformAddressWallet::p2pqkh_addresses)).
     ///
@@ -48,7 +51,7 @@ impl PlatformWallet {
         identity_signer: &IS,
         other: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,

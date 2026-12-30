@@ -122,8 +122,8 @@ impl BatchTransitionWasm {
             let js_value: JsValue = match tr.to_owned_transition() {
                 BatchedTransition::Token(doc) => TokenTransitionWasm::from(doc).into(),
                 BatchedTransition::Document(tok) => DocumentTransitionWasm::from(tok).into(),
-                // A fee share transition, which no protocol version admits yet. This legacy
-                // binding has no type for it.
+                // A fee share transition (from protocol version 16). This legacy binding has
+                // no type for it.
                 BatchedTransition::Share(_) => {
                     return Err(JsValue::from_str(
                         "a fee share transition is not supported yet",
