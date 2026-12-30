@@ -112,13 +112,25 @@ final class P2pqkhDiscoveryTests: XCTestCase {
         ]
         XCTAssertEqual(Set(ends.map(\.1)), Set(P2pqkhDiscoveryEnd.allCases))
         for (raw, end) in ends {
-            let discovery = P2pqkhDiscovery(
-                ffi: P2pqkhDiscoveryFFI(derived: 40, passes: 3, end: P2pqkhDiscoveryEndFFI(rawValue: raw)))
-            XCTAssertEqual(discovery, P2pqkhDiscovery(end: end, derived: 40, passes: 3), "\(raw)")
-            XCTAssertEqual(discovery.isComplete, raw == 1, "\(raw)")
+            for shows in [true, false] {
+                let discovery = P2pqkhDiscovery(
+                    ffi: P2pqkhDiscoveryFFI(
+                        derived: 40, passes: 3, end: P2pqkhDiscoveryEndFFI(rawValue: raw),
+                        shows_every_credit: shows))
+                // Rust's answer, except beside an end this SDK cannot read.
+                XCTAssertEqual(
+                    discovery,
+                    P2pqkhDiscovery(
+                        end: end, derived: 40, passes: 3,
+                        showsEveryCredit: shows && end != .notEnded),
+                    "\(raw)")
+                XCTAssertEqual(discovery.isComplete, raw == 1, "\(raw)")
+            }
         }
         // A struct the call did not fill in.
-        XCTAssertFalse(P2pqkhDiscovery(ffi: P2pqkhDiscoveryFFI()).isComplete)
+        let unfilled = P2pqkhDiscovery(ffi: P2pqkhDiscoveryFFI())
+        XCTAssertFalse(unfilled.isComplete)
+        XCTAssertFalse(unfilled.showsEveryCredit)
     }
 
     func testShouldFreeTheStopWithItsOwner() {
@@ -148,13 +160,15 @@ final class P2pqkhDiscoveryTests: XCTestCase {
             XCTAssertNotNil(resolver)
             XCTAssertEqual(stop, stopHandle)
             discovery?.pointee = P2pqkhDiscoveryFFI(
-                derived: 20, passes: 2, end: P2PQKH_DISCOVERY_END_FFI_COMPLETE)
+                derived: 20, passes: 2, end: P2PQKH_DISCOVERY_END_FFI_COMPLETE,
+                shows_every_credit: true)
             return PlatformWalletFFIResult(
                 code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
         let found = try await fixture.manager.discoverP2pqkhAddresses(
             walletId: walletId, storage: fixture.storage, stop: stop)
-        XCTAssertEqual(found, P2pqkhDiscovery(end: .complete, derived: 20, passes: 2))
+        XCTAssertEqual(found, P2pqkhDiscovery(
+            end: .complete, derived: 20, passes: 2, showsEveryCredit: true))
         await fixture.manager.shutdown()
     }
 
@@ -259,7 +273,8 @@ final class P2pqkhDiscoveryTests: XCTestCase {
         let found = try await fixture.manager.discoverP2pqkhAddresses(
             walletId: fixture.wallet.walletId, keyType: otherKeyType, storage: fixture.storage,
             stop: stop)
-        XCTAssertEqual(found, P2pqkhDiscovery(end: .stopped, derived: 0, passes: 0))
+        XCTAssertEqual(found, P2pqkhDiscovery(
+            end: .stopped, derived: 0, passes: 0, showsEveryCredit: false))
         XCTAssertEqual(fixture.storage.requests, 0)
         await fixture.manager.shutdown()
     }

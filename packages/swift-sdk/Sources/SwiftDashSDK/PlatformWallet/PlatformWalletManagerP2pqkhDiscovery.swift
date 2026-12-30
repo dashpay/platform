@@ -3,7 +3,9 @@ import Foundation
 
 /// How a search for a wallet's post-quantum (P2PQKH) Platform addresses ended
 /// (`PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`).
-/// Only `complete` says that nothing is missing.
+/// Only `complete` says that every address was found and looked at. Whether the
+/// balance may be short is `P2pqkhDiscovery.showsEveryCredit`, not a list of
+/// ends.
 public enum P2pqkhDiscoveryEnd: Sendable, Equatable, CaseIterable {
     /// No end was reported, or one this SDK does not know.
     case notEnded
@@ -52,20 +54,32 @@ public struct P2pqkhDiscovery: Sendable, Equatable {
     /// How many balance passes the search ran.
     public let passes: UInt32
 
+    /// Whether the credits the wallet shows for its P2PQKH addresses are all
+    /// it owns there, as far as the search can say. Rust's answer: true after
+    /// a complete search, and on a network that does not have the address type
+    /// yet, where no credit can be at such an address. When false, and when
+    /// the search threw, tell the user that the balance may be short.
+    public let showsEveryCredit: Bool
+
     /// Whether the wallet holds every address it should and a pass has looked
-    /// at each. When false, show the wallet's P2PQKH balance as incomplete and
-    /// search again later.
+    /// at each. When false, search again later.
     public var isComplete: Bool { end == .complete }
 
-    public init(end: P2pqkhDiscoveryEnd, derived: UInt64, passes: UInt32) {
+    public init(
+        end: P2pqkhDiscoveryEnd, derived: UInt64, passes: UInt32, showsEveryCredit: Bool
+    ) {
         self.end = end
+        self.showsEveryCredit = showsEveryCredit
         self.derived = derived
         self.passes = passes
     }
 
     init(ffi: P2pqkhDiscoveryFFI) {
+        let end = P2pqkhDiscoveryEnd(ffi: ffi.end)
         self.init(
-            end: P2pqkhDiscoveryEnd(ffi: ffi.end), derived: ffi.derived, passes: ffi.passes)
+            end: end, derived: ffi.derived, passes: ffi.passes,
+            // An end this SDK cannot read vouches for no balance.
+            showsEveryCredit: ffi.shows_every_credit && end != .notEnded)
     }
 }
 
@@ -121,9 +135,10 @@ extension PlatformWalletManager {
     /// `ManagedPlatformAddressWallet.deriveP2pqkhAddresses(keyType:storage:)`
     /// and a sync instead: when to derive more is Rust's to decide.
     ///
-    /// Only `P2pqkhDiscovery.isComplete` says that nothing is missing. After
-    /// any other end, and after an error, the wallet keeps what was derived
-    /// and found, and the same call continues from there.
+    /// Only `P2pqkhDiscovery.isComplete` says that every address was found and
+    /// looked at; `P2pqkhDiscovery.showsEveryCredit` says whether the balance
+    /// may be short. After any other end, and after an error, the wallet keeps
+    /// what was derived and found, and the same call continues from there.
     ///
     /// The mnemonic is read from `storage` at most once, when there first is
     /// an address to derive; Rust holds the seed until the search ends and
@@ -142,7 +157,7 @@ extension PlatformWalletManager {
     /// Throws `.p2pqkhAddressStorageUnsupported` on a manager that does not
     /// store these addresses, and when no wallet is loaded under `walletId`,
     /// the mnemonic cannot be read or is another wallet's, the store refuses
-    /// the addresses, or a balance pass fails.
+    /// the addresses or what a pass found, or a balance pass fails.
     public func discoverP2pqkhAddresses(
         walletId: Data,
         keyType: UInt8 = ManagedPlatformAddressWallet.defaultP2pqkhKeyType,

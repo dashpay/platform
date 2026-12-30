@@ -149,13 +149,16 @@ extension P2pqkhDiscoveryCoordinator.State {
         switch state {
         case nil: "Not run yet"
         case .searching: "Searching"
-        case .ended(let discovery): discovery.isComplete ? "Complete" : "Not complete"
+        case .ended(let discovery) where discovery.isComplete: "Complete"
+        case .ended(let discovery) where discovery.showsEveryCredit: "Nothing to find yet"
+        case .ended: "Not complete"
         case .failed: "Failed"
         }
     }
 
-    /// Why credits may be missing from the balance, or `nil` after a complete
-    /// search and while one runs.
+    /// The warning that credits may be missing from the balance, with the
+    /// reason. `nil` while a search runs, and when Rust says that the balance
+    /// shows every credit; the end only words the reason.
     static func hint(_ state: Self?) -> String? {
         let reason: String
         switch state {
@@ -166,11 +169,8 @@ extension P2pqkhDiscoveryCoordinator.State {
         case .failed(let message):
             reason = "the last search failed. \(message)"
         case .ended(let discovery):
+            guard !discovery.showsEveryCredit else { return nil }
             switch discovery.end {
-            case .complete:
-                return nil
-            case .networkWithoutAddressType:
-                reason = "this network does not have post-quantum addresses yet."
             case .unresolved:
                 reason = "the network did not answer for every address."
             case .passLimit:
@@ -179,11 +179,20 @@ extension P2pqkhDiscoveryCoordinator.State {
                 reason = "the search was stopped."
             case .syncClosed:
                 reason = "the Platform address sync was reset or shut down during the search."
-            case .notEnded:
-                reason = "the search did not say how it ended."
+            case .complete, .networkWithoutAddressType, .notEnded:
+                reason = "the search did not say that it found everything."
             }
         }
         return "Your post-quantum balance may be missing credits: \(reason)"
+    }
+
+    /// What to know about a search that is no reason to worry about the
+    /// balance.
+    static func note(_ state: Self?) -> String? {
+        guard case .ended(let discovery) = state, discovery.showsEveryCredit,
+            discovery.end == .networkWithoutAddressType
+        else { return nil }
+        return "This network does not have post-quantum addresses yet."
     }
 }
 

@@ -339,6 +339,12 @@ private struct PostQuantumAddressSearchSection: View {
                     .foregroundColor(.orange)
                     .accessibilityIdentifier("pqAddresses.search.hint")
             }
+            if let note = SearchState.note(state) {
+                Text(note)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("pqAddresses.search.note")
+            }
             Button {
                 coordinator.startSearch(walletId: walletId)
             } label: {

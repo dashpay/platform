@@ -19,7 +19,7 @@ import Foundation
 ///
 /// ```swift
 /// let found = try await manager.discoverP2pqkhAddresses(walletId: walletId)
-/// // Unless found.isComplete, credits may be missing: say so, and call again later.
+/// // Unless found.showsEveryCredit, credits may be missing: say so, and call again later.
 /// ```
 ///
 /// It derives what is missing and syncs until nothing is, so do not loop over

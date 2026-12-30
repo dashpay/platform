@@ -11,7 +11,7 @@ final class P2pqkhDiscoveryCoordinatorTests: XCTestCase {
 
     private let first = Data(repeating: 1, count: 32)
     private let second = Data(repeating: 2, count: 32)
-    private let complete = P2pqkhDiscovery(end: .complete, derived: 20, passes: 2)
+    private let complete = P2pqkhDiscovery(end: .complete, derived: 20, passes: 2, showsEveryCredit: true)
 
     @MainActor
     private final class Searches {
@@ -77,7 +77,7 @@ final class P2pqkhDiscoveryCoordinatorTests: XCTestCase {
 
     func testShouldStopInTheBackgroundAndStartAgainAfterIt() async {
         let (coordinator, searches) = make()
-        let stopped = P2pqkhDiscovery(end: .stopped, derived: 0, passes: 0)
+        let stopped = P2pqkhDiscovery(end: .stopped, derived: 0, passes: 0, showsEveryCredit: false)
         coordinator.startSearch(walletId: first)
         await waitUntil("the search") { searches.begun.count == 1 }
         coordinator.setInBackground(true)
@@ -110,7 +110,7 @@ final class P2pqkhDiscoveryCoordinatorTests: XCTestCase {
         let (coordinator, searches) = make()
         coordinator.searchOnce(walletIds: [first, second])
         await waitUntil("the search") { searches.begun.count == 1 }
-        let stopped = P2pqkhDiscovery(end: .stopped, derived: 0, passes: 0)
+        let stopped = P2pqkhDiscovery(end: .stopped, derived: 0, passes: 0, showsEveryCredit: false)
         searches.results = [.success(stopped), .success(stopped)]
         let gone = first
         await coordinator.withSearchesPaused {
@@ -125,14 +125,36 @@ final class P2pqkhDiscoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(searches.begun.count, 3)
     }
 
-    func testShouldHintAtMissingCreditsUnlessTheSearchWasComplete() {
+    /// Rust says whether the balance may be short, whatever the end.
+    func testShouldWarnOfMissingCreditsUnlessRustSaysTheBalanceShowsEveryOne() {
         for end in P2pqkhDiscoveryEnd.allCases {
-            let state = State.ended(P2pqkhDiscovery(end: end, derived: 0, passes: 0))
-            XCTAssertEqual(State.hint(state) == nil, end == .complete, "\(end)")
-            XCTAssertEqual(State.summary(state), end == .complete ? "Complete" : "Not complete")
+            for showsEveryCredit in [true, false] {
+                let state = State.ended(P2pqkhDiscovery(
+                    end: end, derived: 0, passes: 0, showsEveryCredit: showsEveryCredit))
+                XCTAssertEqual(State.hint(state) == nil, showsEveryCredit, "\(end)")
+                XCTAssertEqual(State.hint(state)?.contains("may be missing credits") ?? true, true)
+            }
         }
         XCTAssertNil(State.hint(.searching))
         XCTAssertNotNil(State.hint(nil))
         XCTAssertEqual(State.hint(.failed("no node answered"))?.hasSuffix("no node answered"), true)
+    }
+
+    func testShouldOnlyNoteThatTheNetworkHasNoPostQuantumAddressesYet() {
+        let dormant = State.ended(P2pqkhDiscovery(
+            end: .networkWithoutAddressType, derived: 0, passes: 0, showsEveryCredit: true))
+        XCTAssertEqual(State.note(dormant), "This network does not have post-quantum addresses yet.")
+        XCTAssertNil(State.hint(dormant))
+        XCTAssertEqual(State.summary(dormant), "Nothing to find yet")
+
+        XCTAssertNil(State.note(.ended(complete)))
+        XCTAssertEqual(State.summary(.ended(complete)), "Complete")
+        let stopped = State.ended(P2pqkhDiscovery(
+            end: .stopped, derived: 0, passes: 0, showsEveryCredit: false))
+        XCTAssertNil(State.note(stopped))
+        XCTAssertEqual(State.summary(stopped), "Not complete")
+        for state in [nil, .searching, .failed("no node answered")] as [State?] {
+            XCTAssertNil(State.note(state))
+        }
     }
 }

@@ -6597,7 +6597,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "tested",
-          "reason": "PlatformWalletManager.discoverP2pqkhAddresses marshals the one call, P2pqkhDiscoveryStop owns the stop, and cancelling the task or shutting the manager down stops the search; when to derive and sync is platform-wallet's. SwiftExampleApp searches once per loaded wallet at each start and after a wallet is restored (P2pqkhDiscoveryCoordinator) and shows how the last search ended in PostQuantumAddressesView. Partial because TEST_PLAN ADDR-23 has not been run: no public network runs protocol version 16."
+          "reason": "PlatformWalletManager.discoverP2pqkhAddresses marshals the one call, P2pqkhDiscoveryStop owns the stop, and cancelling the task or shutting the manager down stops the search; when to derive and sync is platform-wallet's. SwiftExampleApp searches once per loaded wallet at each start and after a wallet is restored (P2pqkhDiscoveryCoordinator) and shows how the last search ended in PostQuantumAddressesView, with a warning when Rust says that the balance may be short (shows_every_credit). Partial because TEST_PLAN ADDR-23 has not been run: no public network runs protocol version 16."
         },
         "kotlin": {
           "sdk": "unsupported",
