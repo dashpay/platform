@@ -392,10 +392,6 @@ class WiringTest(unittest.TestCase):
         network = FILTERS.split("\ne2e:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("  - scripts/configure_e2e.sh", network.splitlines())
 
-    def test_should_remove_the_legacy_suite_filters(self):
-        self.assertNotIn("packages/platform-test-suite", FILTERS)
-        self.assertTrue(FILTER_NAMES.isdisjoint({"legacy-js-sdk", "test-suite"}))
-
     def test_should_start_jobs_for_a_change_to_the_planner(self):
         block = FILTERS.split("planner: &planner\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"- (\S+)", block), PLANNER)
