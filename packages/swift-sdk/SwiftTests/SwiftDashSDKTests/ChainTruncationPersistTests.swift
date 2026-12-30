@@ -1188,6 +1188,147 @@ final class ChainTruncationPersistTests: XCTestCase {
         }
     }
 
+    /// A finished asset lock is often the only sign of its funding transaction's
+    /// lock, and the row stays at mempool for good. Rust answers a locked record
+    /// with a miss, so the row must go back as it is stored, with its body.
+    func testShouldHandBackAMempoolRecordWithItsBodyWhateverItsLock() throws {
+        for (stored, finished, coinLocked) in [
+            (UInt32(0), true, false), (0, false, true), (0, false, false), (1, true, false),
+        ] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(
+                    txid(0x02), height: 0, context: stored, spends: [outpoint(0x01)], of: [walletA]
+                )
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+                seed.coin(txid(0x02), of: walletA, locked: coinLocked)
+                if finished { seed.assetLock(fundedBy: txid(0x02), statusRaw: 2, of: walletA) }
+            }
+
+            let read = try XCTUnwrap(readRecord(store, 0x02, for: walletA))
+
+            XCTAssertEqual(read.context, stored, "finished \(finished), coin locked \(coinLocked)")
+            XCTAssertEqual(read.bytes, Seed.serialized(spends: [outpoint(0x01)]))
+        }
+    }
+
+    /// What the C slot hands Rust for a transaction, `nil` when it finds none.
+    private func readRecord(
+        _ store: Store, _ byte: UInt8, for wallet: Data
+    ) throws -> (context: UInt32, bytes: Data)? {
+        let callbacks = store.handler.makeCallbacks()
+        let read = try XCTUnwrap(callbacks.on_get_core_tx_record_fn)
+        let free = try XCTUnwrap(callbacks.on_get_core_tx_record_free_fn)
+        var kind: UInt8 = 0
+        var height: UInt32 = 0
+        var hash = [UInt8](repeating: 0, count: 32)
+        var time: UInt32 = 0
+        var bytes: UnsafePointer<UInt8>?
+        var count: UInt = 0
+        var found = false
+        XCTAssertEqual(read(
+            callbacks.context, Array(wallet), Array(txid(byte)),
+            &kind, &height, &hash, &time, &bytes, &count, &found
+        ), 0)
+        guard found, let bytes else { return nil }
+        defer { free(callbacks.context, bytes, count) }
+        return (UInt32(kind), Data(bytes: bytes, count: Int(count)))
+    }
+
+    /// The coin goes with its replaced block, while the transaction that spends
+    /// it stays. The claim left for it is of a wallet that recorded the spender:
+    /// tagged with this one, another wallet's block would spend the coin when it
+    /// is mined again.
+    func testShouldLeaveAClaimOnAGoneCoinToAWalletThatRecordedItsSpender() throws {
+        for (parts, owner, spent) in [([walletB], walletB, false), ([walletA, walletB], walletA, true)] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: above)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x01), height: above, of: [walletA])
+                // In a block the fork keeps for a wallet that recorded it.
+                seed.transaction(txid(0x02), height: fork, spends: [outpoint(0x01)], of: parts)
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02), isSpent: spent)
+                seed.coin(txid(0x02), 1, of: walletB)
+            }
+
+            follow(store, Fork(height: fork, txids: [txid(0x01)]), wallet: walletA)
+
+            XCTAssertNil(try coin(store, 0x01))
+            XCTAssertEqual(
+                try store.context.fetch(FetchDescriptor<PersistentPendingInput>()).map(\.walletId), [owner]
+            )
+
+            self.store(store, wallet: walletA, 0x01, context: 2, height: above + 1)
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, spent, "\(parts.count) wallets")
+
+            // Its own record settles it either way.
+            self.store(
+                store, wallet: walletA, 0x02, context: 2, height: above + 1, spends: [outpoint(0x01)],
+                coin: false
+            )
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
+            XCTAssertEqual(try store.context.fetchCount(FetchDescriptor<PersistentPendingInput>()), 0)
+        }
+    }
+
+    /// The accounting backfill writes a row for every stored transaction that
+    /// links a coin of the wallet, so such a row does not say who recorded it.
+    func testShouldNotTakeAnAccountingRowForTheWalletsOwnRecord() throws {
+        for (parts, spent) in [([walletB], false), ([walletA, walletB], true)] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: 95)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: parts)
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+            }
+            let slots = store.handler.makePersistenceCallbacksExtension()
+            let account = try XCTUnwrap(slots.on_persist_transaction_accounting_fn)
+            var row = TransactionAccountingFFI()
+            row.txid = Self.raw(txid(0x02))
+            store.handler.beginChangeset(walletId: walletA)
+            XCTAssertEqual(
+                account(Unmanaged.passUnretained(store.handler).toOpaque(), Array(walletA), &row, 1), 0
+            )
+            XCTAssertTrue(store.handler.endChangeset(walletId: walletA, success: true))
+            XCTAssertEqual(
+                try transaction(store, 0x02)?.walletAccounting.contains { $0.walletId == walletA }, true
+            )
+
+            self.store(store, wallet: walletA, 0x01, context: 2, height: 90)
+
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, spent, "\(parts.count) wallets")
+        }
+    }
+
+    /// Another wallet's sweep holds a coin that has yet to arrive. The hold is
+    /// as good as its winner is for the coin's wallet.
+    func testShouldNotSpendAnArrivingCoinOnAHoldWhoseWinnerIsMinedForAnotherWalletAlone() throws {
+        for (parts, context, spent) in [
+            ([walletB], UInt32(2), false), ([walletB], 3, true), ([walletA, walletB], 2, true),
+        ] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: 95)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x02), height: above, context: context, of: parts)
+                seed.tombstone(outpoint(0x01), winner: txid(0x02), of: walletB, minedAt: above)
+            }
+
+            self.store(store, wallet: walletA, 0x01, context: 2, height: 90)
+
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, spent, "\(parts.count) wallets, \(context)")
+            XCTAssertEqual(
+                try store.context.fetchCount(FetchDescriptor<PersistentPendingInput>()), spent ? 0 : 1,
+                "the other wallet keeps a hold that is not taken"
+            )
+        }
+    }
+
     /// The first wallet has yet to reach the block another one recorded, so no
     /// fork of its own comes to undo that spend.
     func testShouldNotSpendTheCoinOfAWalletThatHasYetToReachTheBlock() throws {

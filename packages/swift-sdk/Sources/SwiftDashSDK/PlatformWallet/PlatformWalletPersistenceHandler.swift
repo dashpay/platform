@@ -3523,15 +3523,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let ordinary = pendingRows
                 .sorted(by: { $0.createdAt < $1.createdAt })
                 .filter { !$0.isSweptTombstone }
-            // Another wallet's claim can stand on a block a fork took from this
-            // one. It stays that wallet's: a spend this wallet sees arrives with
-            // its own record.
+            // Another wallet's claim or hold can stand on a block a fork took
+            // from this one, or that this one has yet to reach. It stays that
+            // wallet's: a spend this wallet sees arrives with its own record.
+            func counts(_ pending: PersistentPendingInput, _ spender: PersistentTransaction?) -> Bool {
+                guard pending.walletId != resolvedWalletId, let spender, Self.spendIsInBlock(spender)
+                else { return true }
+                return isSettled(spender, for: resolvedWalletId)
+            }
             let claims = try ordinary.map { (pending: $0, spender: try resolveSpender($0)) }
-                .filter { claim in
-                    guard claim.pending.walletId != resolvedWalletId, let spender = claim.spender
-                    else { return true }
-                    return !Self.spendIsInBlock(spender) || isSettled(spender, for: resolvedWalletId)
-                }
+                .filter { counts($0.pending, $0.spender) }
             // A tombstone is not an observation — it is a sweep's settled
             // verdict that its winner consumed this coin — so it outranks
             // every ordinary row regardless of age, and a drained tombstone
@@ -3545,9 +3546,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // `supersededByTxid` is what makes the mark durable. Rows are
             // per (outpoint, winner, wallet): the tombstone tagged with the
             // delivering wallet is preferred, and failing that any
-            // tombstone on the outpoint still holds — the stamp is a txid
-            // fact, not a per-wallet fact.
-            let tombstones = pendingRows.filter(\.isSweptTombstone)
+            // tombstone on the outpoint still holds, as long as its winner
+            // `counts` here.
+            let tombstones = try pendingRows.filter(\.isSweptTombstone)
+                .filter { counts($0, try resolveSpender($0)) }
             if let tombstone = tombstones.first(where: { $0.walletId == resolvedWalletId })
                 ?? tombstones.max(by: { $0.createdAt < $1.createdAt })
             {
@@ -10799,6 +10801,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// a part in it (see `context(of:for:)`). Any other wallet gets
     /// the body as unconfirmed: the accounting backfill reads the bodies of
     /// transactions the wallet has no part in.
+    ///
+    /// A row outside every block goes back as it is stored. Rust answers a
+    /// locked record with a miss, and a finished asset lock would then hide its
+    /// funding transaction from the sent-payment sweep for good.
     func coreTxRecord(
         walletId: Data,
         txid: Data
@@ -10819,14 +10825,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 return nil
             }
             let transactionData = row.transactionData
-            let context = try context(of: row, for: walletId)
-            guard context.in_block else {
+            let judged = Self.spendIsInBlock(row) ? try context(of: row, for: walletId) : nil
+            guard let judged, judged.in_block else {
                 // Mempool / InstantSend — block fields not meaningful;
                 // the Rust side ignores them. Hand back zeroed
                 // placeholders so the caller's tuple shape stays
                 // uniform.
                 return (
-                    context: context.context,
+                    context: judged?.context ?? row.context,
                     blockHeight: 0,
                     blockHash: Data(count: 32),
                     blockTimestamp: 0,
@@ -10838,7 +10844,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 return nil
             }
             return (
-                context: context.context,
+                context: judged.context,
                 blockHeight: row.blockHeight,
                 blockHash: blockHash,
                 blockTimestamp: row.blockTimestamp,
@@ -14026,15 +14032,16 @@ extension PlatformWalletPersistenceHandler {
 
     /// Whether the shared `row` holds something `walletId` itself recorded, so
     /// that a fork of that wallet takes it away. A spend link alone is no such
-    /// thing: any wallet's record links every stored coin it spends. A row from
-    /// before accounts were recorded on it names none, and has only the link.
+    /// thing: any wallet's record links every stored coin it spends, and the
+    /// accounting backfill writes a row for every link. A row from before
+    /// accounts were recorded on it names none, and has only those two.
     private static func hasRecord(of row: PersistentTransaction, by walletId: Data) -> Bool {
         row.involvedAccounts.contains { Self.walletId(of: $0) == walletId }
             || row.outputs.contains { !$0.isDeleted && resolvedWalletId(of: $0) == walletId }
-            || row.walletAccounting.contains { !$0.isDeleted && $0.walletId == walletId }
             || row.pendingInputs.contains { !$0.isDeleted && $0.walletId == walletId }
             || row.involvedAccounts.isEmpty
-                && row.inputs.contains { !$0.isDeleted && resolvedWalletId(of: $0) == walletId }
+                && (row.inputs.contains { !$0.isDeleted && resolvedWalletId(of: $0) == walletId }
+                    || row.walletAccounting.contains { !$0.isDeleted && $0.walletId == walletId })
     }
 
     /// Read through an Optional, as in `resolvedWalletId(of:)`.
@@ -14066,14 +14073,21 @@ extension PlatformWalletPersistenceHandler {
 
         for coin in Array(row.outputs) where Self.resolvedWalletId(of: coin) == walletId {
             // A kept transaction that spends the coin still does when the coin
-            // is mined again. Without a coin to link, a pending input says so.
+            // is mined again. Without a coin to link, a pending input says so,
+            // for a wallet that recorded the spender: it counts as that
+            // wallet's own claim.
             if let spender = coin.spendingTransaction, !removed.contains(spender.txid) {
+                let recorder = Self.hasRecord(of: spender, by: walletId)
+                    ? walletId
+                    : Self.wallets(withAPartIn: spender).compactMap { $0 }
+                        .filter { Self.hasRecord(of: spender, by: $0) }
+                        .min { $0.lexicographicallyPrecedes($1) }
                 backgroundContext.insert(PersistentPendingInput(
                     outpoint: coin.outpoint,
                     inputIndex: coin.spendingInputIndex ?? 0,
                     spendingTxid: spender.txid,
                     spendingTransaction: spender,
-                    walletId: walletId
+                    walletId: recorder ?? walletId
                 ))
             }
             backgroundContext.delete(coin)

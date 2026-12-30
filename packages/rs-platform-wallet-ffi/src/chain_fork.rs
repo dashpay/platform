@@ -96,6 +96,10 @@ fn stored_context(raw: u32) -> StoredContext {
 /// can have taken that block from this wallet while the row keeps it for
 /// another.
 ///
+/// The answer is for judging a block or a spend. A host that hands the record
+/// itself back (`on_get_core_tx_record_fn`) reports a row outside every block
+/// as it is stored: Rust answers a locked record with a miss.
+///
 /// - `stored_context`: the raw context on the row. One this build does not
 ///   know counts as InstantSend, so it shows no block and frees no coin.
 /// - `wallet_has_part`: the row holds the wallet's own record, or a coin the
@@ -130,7 +134,9 @@ pub extern "C" fn platform_wallet_shared_transaction_context(
 /// `others_synced_height` is the highest sync height the host stores for one
 /// of the others, 0 when it stores none. When the block goes, the row takes
 /// the context [`platform_wallet_shared_transaction_context`] gives for a
-/// wallet without a part.
+/// wallet without a part. A store that marks a coin spent by its spender's
+/// block also takes that mark back from the other wallets' coins the row
+/// spends, unless the row is still settled.
 ///
 /// Takes no wallet lock, so a persistence callback can call it.
 #[no_mangle]
