@@ -141,7 +141,10 @@ impl WasmSdkError {
     /// A wait after a separate send did not broadcast, so it keeps the message `?` gives the
     /// error: a settled refusal's own text, or the SDK's own words on an unconfirmed outcome,
     /// which say that a node may hold the transition; its failures that are no refusal keep the
-    /// whole conversion `?` gives them.
+    /// whole conversion `?` gives them. One of those differs between the two in more than its
+    /// message: the SDK's `ExecutionNotProved` for a strict wait's refusal that no receipt proves
+    /// is marked unconfirmed only for the call that sent the transition, so `isResultUnconfirmed`
+    /// is true from a call that broadcasts and waits and false from a wait after a separate send.
     fn wait_failed(error: SdkError, sent_by: SentBy) -> Self {
         let witnesses_forbidden = error.is_witnesses_forbidden();
         // Read before the cause is unwrapped, like the verdict below: the cause alone no longer

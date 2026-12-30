@@ -29,6 +29,10 @@ impl WasmSdk {
     /// refusal is settled as `broadcastRawStateTransitionAndWait` settles it (see
     /// `WasmSdkError.isResultUnconfirmed`), and reaches JavaScript as the same error, with the
     /// refusal's own kind and code; only the message differs, as this call did not broadcast.
+    /// One case differs in `isResultUnconfirmed`: from protocol version 16, a refusal no receipt
+    /// proves ends a wait that asks for proved execution with `ExecutionNotProved` and code -1,
+    /// as it ends the call that broadcasts and waits, but with `isResultUnconfirmed` false here
+    /// and true there. Treat `ExecutionNotProved` as an unknown outcome in both.
     #[wasm_bindgen(js_name = waitForRawStateTransition)]
     pub async fn wait_for_raw_state_transition(
         &self,

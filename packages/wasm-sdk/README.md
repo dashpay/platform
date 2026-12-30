@@ -374,6 +374,13 @@ kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
 `isResultUnconfirmed`, `refusalReceipt`, `refusalStateAroundBlock` and
 `isRetriable` (`false`) are those `broadcastAndWait` gives for the same answer.
 Only `message` differs: it names no broadcast, as the wait did not send.
+One case differs in `isResultUnconfirmed`. From protocol version 16 a strict
+wait (`waitForResponse`, or `waitForRawStateTransition` asking for proved
+execution) whose refusal no receipt proves ends with kind `ExecutionNotProved`
+and code -1 either way, and that error has `isResultUnconfirmed` `true` from
+`broadcastAndWait` but `false` from the wait after a separate broadcast. Treat
+`ExecutionNotProved` as an unknown outcome in both: reconcile the transition
+before sending another.
 
 When the SDK also verified the state of the refused transition's keys around
 the block that refused it, the error carries it as `refusalStateAroundBlock`

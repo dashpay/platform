@@ -180,6 +180,11 @@ impl WasmSdk {
     /// whether it is settled, and `isRetriable` false. Only the message differs: it names no
     /// broadcast, as this call did not broadcast.
     ///
+    /// One case differs in `isResultUnconfirmed`: from protocol version 16, a refusal no receipt
+    /// proves ends this strict wait with `ExecutionNotProved` and code -1, as it ends
+    /// `broadcastAndWait`, but with `isResultUnconfirmed` false here and true there. Treat
+    /// `ExecutionNotProved` as an unknown outcome in both.
+    ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
     /// @returns The execution-proved state transition result
