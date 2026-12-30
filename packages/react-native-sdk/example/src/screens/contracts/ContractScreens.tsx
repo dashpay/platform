@@ -342,6 +342,11 @@ export function ContractDetailScreen({ params }: ScreenProps) {
           onPress={() => push('contracts-moderation', { contractId: id })}
         />
         <Button
+          testID="contract-detail-feeShares-button"
+          title="Fee shares"
+          onPress={() => push('contracts-fee-shares', { contractId: id })}
+        />
+        <Button
           testID="contract-detail-update-button"
           title="Update"
           onPress={() => push('contracts-update', { contractId: id })}
