@@ -149,6 +149,28 @@ final class P2pqkhDiscoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(searches.begun.count, 5)
     }
 
+    func testShouldNotEarnASecondRetryByAPauseOfTheFirst() async {
+        let (coordinator, searches) = make()
+        let failed = State.failed("no node answered")
+        let stopped = P2pqkhDiscovery(end: .stopped, derived: 0, passes: 0, showsEveryCredit: false)
+        coordinator.startSearch(walletId: first)
+        searches.results = [.failure(Searches.Failure())]
+        await waitUntil("the failure") { coordinator.states[first] == failed }
+        coordinator.balancePassSucceeded(for: [first])
+        await waitUntil("the retry") { searches.begun.count == 2 }
+
+        coordinator.setInBackground(true)
+        searches.results = [.success(stopped)]
+        await waitUntil("the stop") { coordinator.states[first] == .ended(stopped) }
+        coordinator.setInBackground(false)
+        searches.results = [.failure(Searches.Failure())]
+        await waitUntil("the end of the retry") { coordinator.states[first] == failed }
+
+        coordinator.balancePassSucceeded(for: [first])
+        XCTAssertEqual(coordinator.states[first], failed)
+        XCTAssertEqual(searches.begun.count, 3)
+    }
+
     func testShouldDeleteAWalletWithNoSearchRunningAndForgetIt() async {
         let (coordinator, searches) = make()
         coordinator.searchOnce(walletIds: [first, second])
