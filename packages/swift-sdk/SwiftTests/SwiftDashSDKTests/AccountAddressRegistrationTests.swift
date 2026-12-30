@@ -38,6 +38,7 @@ final class AccountAddressRegistrationTests: XCTestCase {
         var addressSigner: OpaquePointer?
         var resolverWasNull = true
         var calls = 0
+        var waitResultOutWasNull = false
     }
 
     func testRejectsARegistrationWithoutKeysBeforeTheFFI() async throws {
@@ -47,8 +48,8 @@ final class AccountAddressRegistrationTests: XCTestCase {
                 accountIndex: 0, amountCredits: 1, identityIndex: 0,
                 identityPubkeys: [],
                 identitySigner: try signer(), addressSigner: try signer(),
-                storage: WalletStorage()
-            ) { _, _, _, _, _, _, _, _, _, _, _ in
+                storage: WalletStorage(), waitEvidence: .discard
+            ) { _, _, _, _, _, _, _, _, _, _, _, _ in
                 recorder.calls += 1
                 return PlatformWalletFFIResult(
                     code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
@@ -73,10 +74,11 @@ final class AccountAddressRegistrationTests: XCTestCase {
             accountIndex: 7, amountCredits: 123_456, identityIndex: 3,
             identityPubkeys: keys(),
             identitySigner: identitySigner, addressSigner: addressSigner,
-            storage: WalletStorage()
+            storage: WalletStorage(), waitEvidence: .discard
         ) {
             _, identityIndex, rows, rowsCount, identitySigner, addressSigner, resolver,
-            accountIndex, amount, outId, outHandle in
+            accountIndex, amount, outId, outHandle, waitResultOut in
+            recorder.waitResultOutWasNull = waitResultOut == nil
             recorder.calls += 1
             recorder.identityIndex = identityIndex
             for row in UnsafeBufferPointer(start: rows, count: Int(rowsCount)) {
@@ -94,9 +96,10 @@ final class AccountAddressRegistrationTests: XCTestCase {
             outHandle!.pointee = Handle.max
             return PlatformWalletFFIResult(
                 code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
-        }
+        }.value
 
         XCTAssertEqual(created.identityId, identityId)
+        XCTAssertTrue(recorder.waitResultOutWasNull, "the plain form asks for no evidence")
         XCTAssertEqual(recorder.calls, 1)
         XCTAssertEqual(recorder.identityIndex, 3)
         XCTAssertEqual(recorder.keyIds, [0, 1])
@@ -117,8 +120,8 @@ final class AccountAddressRegistrationTests: XCTestCase {
                 accountIndex: 0, amountCredits: 1, identityIndex: 0,
                 identityPubkeys: keys(),
                 identitySigner: try signer(), addressSigner: try signer(),
-                storage: WalletStorage()
-            ) { _, _, _, _, _, _, _, _, _, _, _ in
+                storage: WalletStorage(), waitEvidence: .discard
+            ) { _, _, _, _, _, _, _, _, _, _, _, _ in
                 PlatformWalletFFIResult(
                     code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
             }

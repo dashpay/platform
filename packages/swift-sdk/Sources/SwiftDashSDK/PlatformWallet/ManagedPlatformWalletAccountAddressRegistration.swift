@@ -56,8 +56,35 @@ extension ManagedPlatformWallet {
             identitySigner: identitySigner,
             addressSigner: addressSigner,
             storage: storage,
-            call: platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver
+            waitEvidence: .discard,
+            call: Self.accountAddressRegistrationExport
+        ).value
+    }
+
+    /// ``registerIdentityFromAccountAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:identitySigner:addressSigner:storage:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
+    /// identity. Refuses, fails and succeeds exactly as the plain call does.
+    public func registerIdentityFromAccountAddressesWithWaitResult(
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        let (value, evidence) = try await registerFromAccountAddresses(
+            accountIndex: accountIndex,
+            amountCredits: amountCredits,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: identitySigner,
+            addressSigner: addressSigner,
+            storage: storage,
+            waitEvidence: .keepWalletWrite,
+            call: Self.accountAddressRegistrationExport
         )
+        return WalletWriteResult(value: value, evidence: evidence)
     }
 
     /// Convenience overload: one `KeychainSigner` for both signing roles, as
@@ -81,8 +108,28 @@ extension ManagedPlatformWallet {
         )
     }
 
+    /// The one-signer convenience overload with the evidence of its waits.
+    public func registerIdentityFromAccountAddressesWithWaitResult(
+        accountIndex: UInt32,
+        amountCredits: UInt64,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<CreatedIdentity> {
+        try await registerIdentityFromAccountAddressesWithWaitResult(
+            accountIndex: accountIndex,
+            amountCredits: amountCredits,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: signer,
+            addressSigner: signer,
+            storage: storage
+        )
+    }
+
     /// Signature of the export `registerIdentityFromAccountAddresses`
-    /// bridges.
+    /// bridges, the last argument being `wait_result_json_out`.
     typealias AccountAddressRegistrationCall = @Sendable (
         Handle,
         UInt32,
@@ -94,13 +141,19 @@ extension ManagedPlatformWallet {
         UInt32,
         UInt64,
         UnsafeMutablePointer<IdentityIdBytes>?,
-        UnsafeMutablePointer<Handle>?
+        UnsafeMutablePointer<Handle>?,
+        UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
     ) -> PlatformWalletFFIResult
 
-    /// Marshalling of `registerIdentityFromAccountAddresses`; `call` is the
-    /// export to hand the marshalled arguments to. `internal` so tests can
-    /// observe the marshalling.
-    func registerFromAccountAddresses(
+    /// The export both forms bridge: its `_with_wait_result` form, which a
+    /// null `wait_result_json_out` turns into the plain form.
+    static let accountAddressRegistrationExport: AccountAddressRegistrationCall =
+        platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver_with_wait_result
+
+    /// Marshalling of `registerIdentityFromAccountAddresses` and its
+    /// `...WithWaitResult` form; `call` is the export to hand the marshalled
+    /// arguments to. `internal` so tests can observe the marshalling.
+    func registerFromAccountAddresses<Evidence>(
         accountIndex: UInt32,
         amountCredits: UInt64,
         identityIndex: UInt32,
@@ -108,17 +161,18 @@ extension ManagedPlatformWallet {
         identitySigner: KeychainSigner,
         addressSigner: KeychainSigner,
         storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>,
         call: @escaping AccountAddressRegistrationCall
-    ) async throws -> CreatedIdentity {
+    ) async throws -> (value: CreatedIdentity, evidence: Evidence) {
         guard !identityPubkeys.isEmpty else {
             throw PlatformWalletError.invalidParameter("identityPubkeys is empty")
         }
         let resolver = MnemonicResolver(storage: storage)
         let handle = self.handle
 
-        let (idData, identityHandle): (Data, Handle) = try await Task.detached(
+        return try await Task.detached(
             priority: .userInitiated
-        ) { () -> (Data, Handle) in
+        ) { () -> (value: CreatedIdentity, evidence: Evidence) in
             var outIdentityId: IdentityIdBytes = (
                 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0,
@@ -131,33 +185,32 @@ extension ManagedPlatformWallet {
             // Rust calls back into the signers and the resolver, which their
             // handles do not retain, and the wallet's `deinit` destroys
             // `handle`: all four are pinned across the synchronous call.
-            let result = try withExtendedLifetime(
-                (self, identitySigner, addressSigner, resolver)
-            ) {
-                try Self.withPubkeyFFIArray(
-                    identityPubkeys,
-                    buffers: pubkeyBuffers
-                ) { rowsPtr, rowsCount in
-                    call(
-                        handle, identityIndex, rowsPtr, UInt(rowsCount),
-                        identitySigner.handle, addressSigner.handle, resolver.handle,
-                        accountIndex, amountCredits,
-                        &outIdentityId, &outIdentityHandle
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime(
+                    (self, identitySigner, addressSigner, resolver)
+                ) {
+                    try Self.withPubkeyFFIArray(
+                        identityPubkeys,
+                        buffers: pubkeyBuffers
+                    ) { rowsPtr, rowsCount in
+                        call(
+                            handle, identityIndex, rowsPtr, UInt(rowsCount),
+                            identitySigner.handle, addressSigner.handle, resolver.handle,
+                            accountIndex, amountCredits,
+                            &outIdentityId, &outIdentityHandle, waitResultOut
+                        )
+                    }
                 }
-            }
-
-            try result.check()
-            guard outIdentityHandle != NULL_HANDLE else {
-                throw PlatformWalletError.walletOperation(
-                    "identity handle not returned", payment: .handbackFailure)
-            }
-            return (withUnsafeBytes(of: outIdentityId) { Data($0) }, outIdentityHandle)
+            }, value: {
+                guard outIdentityHandle != NULL_HANDLE else {
+                    throw PlatformWalletError.walletOperation(
+                        "identity handle not returned", payment: .handbackFailure)
+                }
+                return CreatedIdentity(
+                    identityId: withUnsafeBytes(of: outIdentityId) { Data($0) },
+                    identity: ManagedIdentity(handle: outIdentityHandle)
+                )
+            })
         }.value
-
-        return CreatedIdentity(
-            identityId: idData,
-            identity: ManagedIdentity(handle: identityHandle)
-        )
     }
 }
