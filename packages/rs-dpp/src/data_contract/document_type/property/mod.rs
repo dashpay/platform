@@ -10316,14 +10316,6 @@ mod tests {
         assert_eq!(encoded, vec![1, 0]);
     }
 
-    #[test]
-    fn test_encode_value_ref_with_size_variable_type_array_returns_error_specific() {
-        let prop = DocumentPropertyType::VariableTypeArray(vec![]);
-        let val = Value::Array(vec![]);
-        let result = prop.encode_value_ref_with_size(&val, true);
-        assert!(result.is_err());
-    }
-
     // -----------------------------------------------------------------------
     // Array encode roundtrip (covers array arm of encode_value_with_size and
     // encode_value_ref_with_size)

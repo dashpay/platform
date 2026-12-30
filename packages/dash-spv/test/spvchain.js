@@ -64,8 +64,6 @@ describe('SPVChain', () => {
     });
 
     it('should assemble headers chain if headers arriving out of order', async () => {
-      expect(true).to.equal(true);
-
       spvChain.initialize(testnet[0], 10000);
 
       spvChain.addHeaders(testnet.slice(400), 10400);

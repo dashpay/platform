@@ -491,11 +491,11 @@ fn should_gate_only_the_nested_claim_to_pool_version_that_states_an_amount() {
     }
 }
 
-// A fee share item of a batch (the `share` kind) did not decode in earlier binaries, and no
-// protocol version selects fee shares: a build without `validation` refuses a batch carrying
-// one at every version too, as a network does.
+// A fee share item of a batch (the `share` kind) did not decode in earlier binaries, and fee
+// shares exist from protocol version 16: a build without `validation` refuses a batch carrying
+// one at every version before it too, as a network does, and decodes it from 16.
 #[test]
-fn should_refuse_a_batch_carrying_a_fee_share_item_at_every_version() {
+fn should_decode_a_batch_carrying_a_fee_share_item_only_from_protocol_version_16() {
     let base = ShareBaseTransition::V0(ShareBaseTransitionV0 {
         identity_contract_nonce: 3,
         data_contract_id: Identifier::from([2; 32]),
@@ -546,10 +546,10 @@ fn should_refuse_a_batch_carrying_a_fee_share_item_at_every_version() {
         }));
         let active = batch.active_version_range();
         assert_eq!(
-            *active.start(),
-            CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+            active,
+            CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
         );
-        assert!(active.is_empty(), "{active:?} holds a protocol version");
+        assert_eq!(*active.start(), 16);
         assert_decoded_exactly_at(what, &batch, active);
     }
 }
