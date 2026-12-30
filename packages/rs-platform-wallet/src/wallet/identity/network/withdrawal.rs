@@ -29,12 +29,11 @@ use dpp::withdrawal::Pooling;
 
 use dpp::identity::signer::Signer;
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
+use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentityWithWaitResult;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
@@ -43,6 +42,7 @@ use crate::outbox::kind::{IdentityWithdrawal, OperationKind};
 use crate::outbox::record::{IntentKey, OperationId};
 use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
 use crate::wallet::PlatformWallet;
+use crate::write_evidence::{split_wait, WaitResult, WriteStep, Written};
 
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
@@ -301,11 +301,17 @@ impl IdentityWallet {
                 version,
             )
             .await
-            .map(|wait| match wait.outcome.result() {
-                StateTransitionProofResult::VerifiedPartialIdentity(partial) => {
-                    partial.balance.map(|balance| (balance, wait.metadata))
+            .map(|wait| {
+                let (result, wait) = split_wait(wait);
+                WaitedWithdrawal {
+                    proved_balance: match result {
+                        StateTransitionProofResult::VerifiedPartialIdentity(partial) => {
+                            partial.balance
+                        }
+                        _ => None,
+                    },
+                    wait,
                 }
-                _ => None,
             });
         Ok(SentWithdrawal {
             operation,
@@ -330,7 +336,9 @@ impl IdentityWallet {
             .await?)
     }
 
-    /// Withdraw credits using an externally-provided identity and signer.
+    /// Withdraw credits using an externally-provided identity and signer. Returns the identity's
+    /// balance with what the wait for the withdrawal established
+    /// ([`WriteStep::IdentityCreditWithdrawal`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
         &self,
@@ -340,7 +348,7 @@ impl IdentityWallet {
         signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<u64, dash_sdk::Error> {
+    ) -> Result<Written<u64>, dash_sdk::Error> {
         check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
 
         let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
@@ -363,7 +371,7 @@ impl IdentityWallet {
                 },
                 |signing_key| async move {
                     identity
-                        .withdraw(
+                        .withdraw_with_wait_result(
                             &self.core.sdk,
                             to_address.clone(),
                             amount,
@@ -376,6 +384,7 @@ impl IdentityWallet {
                 },
             )
             .await
+            .map(|waited| Written::waited(WriteStep::IdentityCreditWithdrawal, waited))
     }
 }
 
@@ -452,12 +461,19 @@ pub(crate) enum WithdrawalAnswer {
     /// Platform's rules refused it at the first node it reached, and no dispatch before that
     /// one may have been delivered ([`Sent::refusal`]). Its result was not waited for.
     RefusedOnArrival(dash_sdk::Error),
-    /// What the result wait answered: the identity's balance when its proof carried one, or
-    /// why there is no result.
+    /// What the result wait answered: what it established, or why there is no result.
     ///
     /// The error can be a consensus refusal too, as the node that answered the wait reports
     /// it. Another node may hold the withdrawal, so without a proof its outcome is not known.
-    Waited(Result<Option<(Credits, ResponseMetadata)>, dash_sdk::Error>),
+    Waited(Result<WaitedWithdrawal, dash_sdk::Error>),
+}
+
+/// What a withdrawal's result wait established.
+pub(crate) struct WaitedWithdrawal {
+    /// The identity's balance at the block of the wait's proof, when the proof carried one.
+    pub(crate) proved_balance: Option<Credits>,
+    /// The rest of what the wait established: the block of its proof among it.
+    pub(crate) wait: WaitResult,
 }
 
 impl WithdrawalAnswer {

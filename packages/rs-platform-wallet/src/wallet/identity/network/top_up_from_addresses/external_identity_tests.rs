@@ -12,6 +12,9 @@ use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use crate::write_evidence::test_waits::{full_wait, waited_at};
+use crate::write_evidence::{WriteEvidence, WriteStep};
+
 use dash_sdk::{
     dapi_client::{
         mock::MockResult,
@@ -313,6 +316,7 @@ impl Fixture {
         self.wallet
             .top_up_identity_from_addresses(&self.target, inputs, &self.signer, settings())
             .await
+            .map(|topped_up| topped_up.value)
     }
 
     #[allow(deprecated)]
@@ -320,6 +324,7 @@ impl Fixture {
         self.wallet
             .top_up_external_identity_from_addresses(&self.target, inputs, &self.signer, settings())
             .await
+            .map(|topped_up| topped_up.value)
     }
 
     #[allow(deprecated)]
@@ -336,6 +341,7 @@ impl Fixture {
                 settings(),
             )
             .await
+            .map(|topped_up| topped_up.value)
     }
 
     async fn top_up_own_with(&self, inputs: Vec<(PlatformAddress, u64)>) -> WalletResult<u64> {
@@ -777,7 +783,7 @@ async fn should_report_a_top_up_confirmed_after_its_wallet_was_removed() {
                         Ok(ConfirmedTopUp {
                             address_infos: AddressInfos::default(),
                             new_balance: BALANCE,
-                            metadata: ResponseMetadata::default(),
+                            wait: waited_at(ResponseMetadata::default()),
                             operation,
                         })
                     },
@@ -807,7 +813,7 @@ async fn should_report_a_top_up_confirmed_after_its_wallet_was_removed() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(topped_up.unwrap(), BALANCE);
+    assert_eq!(topped_up.unwrap().value, BALANCE);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -920,12 +926,13 @@ async fn confirm_top_up_of(
             Ok(ConfirmedTopUp {
                 address_infos: confirmed,
                 new_balance: NEW_BALANCE,
-                metadata,
+                wait: waited_at(metadata),
                 operation,
             })
         })
         .await
         .unwrap()
+        .value
 }
 
 /// A top-up of `identity_id` from `address`, signed with nonce 1 at
@@ -972,6 +979,39 @@ async fn assert_spent_address_reconciled(
             entry.funds.as_of_height
         ),
         (5, 4, PROOF_HEIGHT)
+    );
+}
+
+/// What the top-up's wait established reaches the caller whole, beside the balance.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_the_evidence_of_a_confirmed_top_ups_wait() {
+    let (_manager, wallet, _persister, spent) = confirmed_top_up_wallet(true).await;
+    let identity_id = Identifier::from(OWN_IDENTITY);
+    let operation = dispatched_top_up(&wallet, identity_id, spent);
+
+    let topped_up = wallet
+        .top_up_identity_with(&identity_id, async { Ok(()) }, async |()| {
+            Ok(ConfirmedTopUp {
+                address_infos: AddressInfos::from_iter([(
+                    spent,
+                    Some(AddressInfo {
+                        address: spent,
+                        nonce: 4,
+                        balance: 5,
+                    }),
+                )]),
+                new_balance: NEW_BALANCE,
+                wait: full_wait(()),
+                operation,
+            })
+        })
+        .await
+        .expect("the top-up is confirmed");
+
+    assert_eq!(topped_up.value, NEW_BALANCE);
+    assert_eq!(
+        topped_up.evidence,
+        WriteEvidence::waited(WriteStep::IdentityTopUpFromAddresses, full_wait(()))
     );
 }
 

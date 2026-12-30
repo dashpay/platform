@@ -31,8 +31,9 @@ use crate::outbox::record::{DispatchState, OperationId, OperationState, PendingO
 use crate::outbox::resolve::{OutcomeSource, Resolution};
 use crate::wallet::identity::network::{
     unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key, SentWithdrawal,
-    WithdrawalAnswer,
+    WaitedWithdrawal, WithdrawalAnswer,
 };
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 
 /// How long after the bytes of a withdrawal no node admitted were last handed to the network
@@ -94,6 +95,13 @@ impl PlatformWallet {
     ///   identity's next transition signs over the refused withdrawal's nonce
     ///   ([`Self::unadmitted_withdrawal_nonce`]), and once that one executed the reads
     ///   show that the withdrawal no longer can.
+    ///
+    /// # The evidence
+    ///
+    /// A withdrawal succeeds once proved reads show that it executed; its result wait decides
+    /// nothing. The evidence ([`WriteStep::IdentityCreditWithdrawal`]) is what that wait
+    /// established when it returned a verified result, and
+    /// [`AbsentWait::ProvedByLaterRead`] when it returned none.
     pub async fn withdraw_identity_credits<S>(
         &self,
         identity_id: &Identifier,
@@ -101,7 +109,7 @@ impl PlatformWallet {
         to_address: &DashAddress,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -128,7 +136,7 @@ impl PlatformWallet {
         identity_id: &Identifier,
         sign: impl Future<Output = WalletResult<T>>,
         send: impl AsyncFnOnce(T) -> WalletResult<SentWithdrawal>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
         if !self.core().is_current_generation().await {
@@ -160,7 +168,21 @@ impl PlatformWallet {
                     outcome: OperationState::Landed { .. },
                     ..
                 },
-            ) => return Ok(()),
+            ) => {
+                let step = WriteStep::IdentityCreditWithdrawal;
+                return Ok(Written {
+                    value: (),
+                    evidence: match answer {
+                        WithdrawalAnswer::Waited(Ok(waited)) => {
+                            WriteEvidence::waited(step, waited.wait)
+                        }
+                        WithdrawalAnswer::Waited(Err(_))
+                        | WithdrawalAnswer::RefusedOnArrival(_) => {
+                            WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+                        }
+                    },
+                });
+            }
             // Proved included with an error. As above, one whose balance is not stored yet
             // failed all the same.
             Ok(
@@ -208,8 +230,12 @@ impl PlatformWallet {
             // The node answered the wait, and no proved read shows the withdrawal yet (a node
             // behind the block). The wait's proof shows the identity's balance, which is
             // stored, not that this transition executed: the outcome is still unconfirmed.
-            WithdrawalAnswer::Waited(Ok(proved_balance)) => {
-                if let Some((balance, metadata)) = proved_balance {
+            WithdrawalAnswer::Waited(Ok(WaitedWithdrawal {
+                proved_balance,
+                wait,
+            })) => {
+                if let Some(balance) = proved_balance {
+                    let metadata = wait.metadata;
                     let lifecycle = self.core().generation_payment_guard().await;
                     if self.core().is_current_generation().await {
                         self.identity()

@@ -22,6 +22,11 @@
 //! execution, or a verified receipt reports code 0. `receipt` is null when the node sent none.
 //! `state_before_block` is written by [`state_before_block_to_json`], which lists its shapes.
 //! The pieces are the ones the batch outcome uses, in the same tagged style.
+//!
+//! The wallet's C interface (`platform-wallet-ffi`) hands out the evidence of its own writes
+//! the same way: it uses [`with_wait_result`] with its own result type ([`WriteOutcome`]) and
+//! keeps, through [`WaitEvidence::keep_json`], one object per state transition of the write,
+//! each written by [`wait_result_to_json`].
 
 use crate::DashSDKResult;
 use crate::{
@@ -45,16 +50,29 @@ pub fn wait_result_to_json<T>(wait: &TypedWaitResult<T>) -> Value {
     })
 }
 
+/// The result of a write's C function, as far as [`with_wait_result`] reads it: whether the
+/// write succeeded.
+pub trait WriteOutcome {
+    /// Whether the write succeeded. The evidence is handed out only then.
+    fn succeeded(&self) -> bool;
+}
+
+impl WriteOutcome for DashSDKResult {
+    fn succeeded(&self) -> bool {
+        self.error.is_null()
+    }
+}
+
 /// Where a write's inner function leaves the evidence of its wait. The plain form of a write
 /// passes [`WaitEvidence::discard`], which serializes nothing.
-pub(crate) struct WaitEvidence {
+pub struct WaitEvidence {
     wanted: bool,
     json: Option<Value>,
 }
 
 impl WaitEvidence {
     /// For the plain form of a write: the evidence is not kept.
-    pub(crate) fn discard() -> Self {
+    pub fn discard() -> Self {
         Self {
             wanted: false,
             json: None,
@@ -62,11 +80,18 @@ impl WaitEvidence {
     }
 
     /// Keeps the evidence of `wait` when it is wanted and returns the typed value.
-    pub(crate) fn keep<T>(&mut self, wait: TypedWaitResult<T>) -> T {
-        if self.wanted {
-            self.json = Some(wait_result_to_json(&wait));
-        }
+    pub fn keep<T>(&mut self, wait: TypedWaitResult<T>) -> T {
+        self.keep_json(|| wait_result_to_json(&wait));
         wait.value
+    }
+
+    /// Keeps `json()` as the evidence when it is wanted: for a write whose evidence is more
+    /// than one wait's, as a wallet write of several steps. `json` writes each wait with
+    /// [`wait_result_to_json`], so that one transition's evidence has one shape everywhere.
+    pub fn keep_json(&mut self, json: impl FnOnce() -> Value) {
+        if self.wanted {
+            self.json = Some(json());
+        }
     }
 }
 
@@ -76,10 +101,10 @@ impl WaitEvidence {
 ///
 /// # Safety
 /// `out` is null or points to a writable `*mut c_char`.
-pub(crate) unsafe fn with_wait_result(
+pub unsafe fn with_wait_result<R: WriteOutcome>(
     out: *mut *mut c_char,
-    call: impl FnOnce(&mut WaitEvidence) -> DashSDKResult,
-) -> DashSDKResult {
+    call: impl FnOnce(&mut WaitEvidence) -> R,
+) -> R {
     if out.is_null() {
         return call(&mut WaitEvidence::discard());
     }
@@ -89,7 +114,7 @@ pub(crate) unsafe fn with_wait_result(
         json: None,
     };
     let result = call(&mut evidence);
-    if result.error.is_null() {
+    if result.succeeded() {
         // JSON text never holds a NUL byte, so this conversion cannot fail.
         *out = evidence
             .json
