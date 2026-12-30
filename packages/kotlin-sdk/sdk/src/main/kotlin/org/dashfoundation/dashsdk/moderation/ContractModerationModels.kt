@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.feeshares.ContractFeeSharesJson
 
 // The values the contract moderation and fee pot reads return (protocol version 14), decoded
 // from the JSON rs-sdk-ffi writes (`packages/rs-sdk-ffi/src/contract_moderation/json.rs`,
@@ -389,6 +390,13 @@ internal object ContractModerationJson {
         ContractFeeClaimEligibility(
             contractId = o.string("contractId"),
             ownerPotClaimants = o.strings("ownerPotClaimants"),
+            feeShareOwed = o.array("feeShareOwed").map { element ->
+                val owed = objectOf(element, "feeShareOwed")
+                ContractFeeShareOwed(
+                    identityId = owed.string("identityId"),
+                    owed = with(ContractFeeSharesJson) { owed.credits("owed") },
+                )
+            },
             moderatorsPotClaimants = o.strings("moderatorsPotClaimants"),
             moderatorsPotTeam = named(o.string("moderatorsPotTeam"), "moderatorsPotTeam", ContractModeratorsPotTeam.entries) {
                 it.jsonName
@@ -408,6 +416,18 @@ internal object ContractModerationJson {
                     balance = numberContent(balance["balance"]).toULongOrNull() ?: throw malformed("balance"),
                 )
             },
+            sharedOwnerPot = o.optionalObj("sharedOwnerPot")?.let(::sharedOwnerPot),
+        )
+    }
+
+    /** The state of a shared owner pot a claim's JSON carries beside the pot, as Rust wrote it. */
+    private fun sharedOwnerPot(o: JsonObject) = with(ContractFeeSharesJson) {
+        ContractSharedOwnerPotClaim(
+            claimantId = o.string("claimantId"),
+            payout = named(o.string("payout"), "payout", ContractSharedOwnerPotPayout.entries) { it.jsonName },
+            holding = o.optionalObj("holding")?.let { holding(it) },
+            owed = o.credits("owed"),
+            paidOut = o.wide("paidOut"),
         )
     }
 

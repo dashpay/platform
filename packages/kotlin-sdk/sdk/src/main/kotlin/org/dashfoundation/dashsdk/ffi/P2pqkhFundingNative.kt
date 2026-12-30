@@ -9,6 +9,9 @@ package org.dashfoundation.dashsdk.ffi
  * implemented in `rs-unified-sdk-jni/src/platform_address_p2pqkh_funding.rs`.
  * The method descriptors there are checked only at runtime: change both sides
  * together and keep `SyncAndAddressSymbolsSmokeTest` passing.
+ *
+ * Both call the `_with_wait_result` form: `waitResultOut` is null, or a
+ * one-element array that receives the write's evidence on success.
  */
 internal object P2pqkhFundingNative {
     /** Returns the identity's new balance. */
@@ -20,6 +23,7 @@ internal object P2pqkhFundingNative {
         feeReserveCredits: Long,
         signerHandle: Long,
         resolverHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 
     /** [pubkeysBlob] as `IdentityNative.registerIdentityFromAddressesAuto` takes it; returns the 32-byte id. */
@@ -31,5 +35,6 @@ internal object P2pqkhFundingNative {
         resolverHandle: Long,
         accountIndex: Int,
         amountCredits: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 }

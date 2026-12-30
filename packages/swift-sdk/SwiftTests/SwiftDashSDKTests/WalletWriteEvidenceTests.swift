@@ -63,6 +63,10 @@ final class WalletWriteEvidenceTests: XCTestCase {
     private static let readLater = #"{"type": "proved_by_later_read", "tag": 1}"#
 
     private static func evidenceJSON(_ steps: String...) -> String {
+        evidenceJSON(steps)
+    }
+
+    private static func evidenceJSON(_ steps: [String]) -> String {
         #"{"steps": [\#(steps.joined(separator: ", "))]}"#
     }
 
@@ -129,20 +133,92 @@ final class WalletWriteEvidenceTests: XCTestCase {
         XCTAssertEqual(evidence.steps.map(\.step.name), ["identity_update", "identity_top_up_from_addresses"])
         XCTAssertEqual(evidence.waitEvidence(for: .other("identity_update")), Self.wait)
 
-        // Every name Rust's `WriteStep::name` writes reads as its own case.
-        let known: [String: WalletWriteStep] = [
-            "identity_create": .identityCreate,
-            "identity_create_from_addresses": .identityCreateFromAddresses,
-            "identity_top_up": .identityTopUp,
-            "identity_top_up_from_addresses": .identityTopUpFromAddresses,
-            "identity_credit_transfer": .identityCreditTransfer,
-            "identity_credit_transfer_to_addresses": .identityCreditTransferToAddresses,
-            "identity_credit_withdrawal": .identityCreditWithdrawal,
-        ]
-        for (name, step) in known {
+    }
+
+    /// Every name Rust's `WriteStep::name` writes, in the order of
+    /// `every_write_step()` in `rs-platform-wallet/src/write_evidence.rs`.
+    /// A name Rust adds is added here, and the test fails until this SDK has
+    /// a case for it.
+    private static let everyStepName: [(String, WalletWriteStep)] = [
+        ("identity_create", .identityCreate),
+        ("identity_create_from_addresses", .identityCreateFromAddresses),
+        ("identity_top_up", .identityTopUp),
+        ("identity_top_up_from_addresses", .identityTopUpFromAddresses),
+        ("identity_credit_transfer", .identityCreditTransfer),
+        ("identity_credit_transfer_to_addresses", .identityCreditTransferToAddresses),
+        ("identity_credit_withdrawal", .identityCreditWithdrawal),
+        ("document_create", .documentCreate),
+        ("document_replace", .documentReplace),
+        ("document_delete", .documentDelete),
+        ("document_erase", .documentErase),
+        ("document_transfer", .documentTransfer),
+        ("document_set_price", .documentSetPrice),
+        ("document_purchase", .documentPurchase),
+        ("token_claim", .tokenClaim),
+        ("token_mint", .tokenMint),
+        ("token_burn", .tokenBurn),
+        ("token_freeze", .tokenFreeze),
+        ("token_unfreeze", .tokenUnfreeze),
+        ("token_destroy_frozen_funds", .tokenDestroyFrozenFunds),
+        ("token_pause", .tokenPause),
+        ("token_resume", .tokenResume),
+        ("token_direct_purchase", .tokenDirectPurchase),
+        ("token_set_price", .tokenSetPrice),
+        ("token_transfer", .tokenTransfer),
+        ("token_config_update", .tokenConfigUpdate),
+        ("data_contract_create", .dataContractCreate),
+        ("data_contract_update", .dataContractUpdate),
+        ("contract_fee_claim", .contractFeeClaim),
+        ("app_transition", .appTransition),
+    ]
+
+    func testShouldReadEveryStepNameRustWritesAsItsOwnCase() throws {
+        for (name, step) in Self.everyStepName {
             XCTAssertEqual(WalletWriteStep(name: name), step, name)
             XCTAssertEqual(step.name, name)
         }
+        // Each case this SDK knows is one of Rust's names, and none is missing.
+        XCTAssertEqual(WalletWriteStep.known, Self.everyStepName.map(\.1))
+
+        // As steps of an evidence, in the order they were written.
+        let evidence = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
+            Self.everyStepName.enumerated().map { index, entry in
+                index.isMultiple(of: 2) ? Self.waitedStep(entry.0) : Self.absentStep(entry.0, Self.readLater)
+            }))
+        XCTAssertEqual(evidence.steps.map(\.step), Self.everyStepName.map(\.1))
+        // Even positions were written with a wait, odd ones as absent.
+        XCTAssertEqual(evidence.waitEvidence(for: .tokenClaim), Self.wait)
+        XCTAssertNil(evidence.waitEvidence(for: .tokenMint), "an absent step has no wait")
+    }
+
+    /// A write that succeeded and sent nothing to wait for: an erase that
+    /// submitted nothing, an app transition that is not confirmed.
+    func testShouldReadAnEvidenceWithNoStepsAsAnEmptyList() throws {
+        let none = #"{"steps": []}"#
+        XCTAssertEqual(try WalletWriteEvidence.decode(json: none), WalletWriteEvidence(steps: []))
+
+        // It is evidence, not missing or unreadable evidence.
+        let text = try XCTUnwrap(strdup(none))
+        defer { free(text) }
+        XCTAssertEqual(WalletWriteEvidence.read(text), .success(WalletWriteEvidence(steps: [])))
+
+        let fake = FakeCall()
+        let written = try WaitEvidenceRequest.keepWalletWrite.walletCall(
+            fake.call(writing: none), value: { 7 }, freeString: fake.freeString)
+        XCTAssertEqual(written.value, 7)
+        XCTAssertEqual(written.evidence, .success(WalletWriteEvidence(steps: [])))
+        XCTAssertEqual(fake.frees.count, 1, "the string is freed once")
+    }
+
+    /// An app transition whose wait returned no verified result, proved by
+    /// reads afterwards to have executed.
+    func testShouldReadAnAppTransitionProvedByALaterRead() throws {
+        let evidence = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
+            Self.absentStep("app_transition", Self.readLater)))
+        XCTAssertEqual(evidence, WalletWriteEvidence(steps: [
+            WalletWriteStepEvidence(step: .appTransition, wait: .absent(.provedByLaterRead)),
+        ]))
+        XCTAssertNil(evidence.waitEvidence(for: .appTransition))
     }
 
     func testShouldKeepAnAbsentReasonThisVersionDoesNotKnow() throws {

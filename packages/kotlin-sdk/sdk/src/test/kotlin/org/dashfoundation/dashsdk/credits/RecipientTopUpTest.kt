@@ -91,6 +91,7 @@ class RecipientTopUpTest {
             outpointTxid: ByteArray,
             outpointVout: Int,
             coreSignerHandle: Long,
+            waitResultOut: Array<String?>?,
         ): IdentityTopUpNativeResult {
             calls += listOf("resume", walletHandle, outpointTxid, outpointVout, coreSignerHandle)
             failure?.let { throw it }
@@ -635,6 +636,7 @@ class RecipientTopUpTest {
             outpointTxid: ByteArray,
             outpointVout: Int,
             coreSignerHandle: Long,
+            waitResultOut: Array<String?>?,
         ): IdentityTopUpNativeResult {
             block()
             return IdentityTopUpNativeResult(ByteArray(32) { 7 }, 4_000L)

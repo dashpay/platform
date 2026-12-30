@@ -16,7 +16,9 @@ mod balance_history;
 mod cursor_tests;
 mod fund_from_asset_lock;
 pub use fund_from_asset_lock::address_funding_fee_reserve;
-pub(crate) use fund_from_asset_lock::minimum_address_funding_asset_lock_duffs;
+pub(crate) use fund_from_asset_lock::{
+    funds_address_type, minimum_address_funding_asset_lock_duffs,
+};
 #[cfg(test)]
 mod lock_order_tests;
 pub mod p2pqkh;

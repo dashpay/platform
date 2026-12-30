@@ -36,6 +36,10 @@ const lifecycle = {
   erasingFromRevision: '0',
 };
 const moderationReason = { code: 7, text: 'spam', documents: null, reasonDocumentId: null };
+/** 2^64, the first value 64 bits do not hold: a 128-bit value crosses as a decimal string. */
+const WIDE = '18446744073709551616';
+const feeShareHolding = { shares: 600000, settledIndex: WIDE, unclaimed: '18446744073709551615' };
+const feeShareOffer = { shares: 200000, pricePerShare: '18446744073709551615' };
 const potState = { credits: '100000000000', lastClaimEpoch: null, lastClaimTimeMs: null, lastClaimantId: null };
 const removal = {
   documentId: DOC,
@@ -336,6 +340,7 @@ export const cases: ForwardCase[] = [
   forward('contractFeeClaimEligibility', [M, W, C], 'contractFeeClaimEligibility', [M, W, C], {
     contractId: B58,
     ownerPotClaimants: [B58],
+    feeShareOwed: [{ identityId: B58, owed: '7200000' }],
     moderatorsPotClaimants: [],
     moderatorsPotTeam: 'group',
   }),
@@ -344,7 +349,129 @@ export const cases: ForwardCase[] = [
     [M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }],
     'claimContractFees',
     [M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }],
-    { contractId: B58, pot: 'owner', potAfterClaim: potState, balances: [{ identityId: B58, balance: '5' }] },
+    {
+      contractId: B58,
+      pot: 'owner',
+      potAfterClaim: potState,
+      balances: [{ identityId: B58, balance: '5' }],
+      sharedOwnerPot: null,
+    },
+  ),
+  forward(
+    'claimContractFees',
+    [M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }],
+    'claimContractFees',
+    [M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }],
+    {
+      contractId: B58,
+      pot: 'owner',
+      potAfterClaim: potState,
+      balances: [{ identityId: B58, balance: '5' }],
+      sharedOwnerPot: { claimantId: B58, payout: 'holding', holding: feeShareHolding, owed: '0', paidOut: WIDE },
+    },
+    'a shared owner pot',
+  ),
+
+  // Contract fee shares (protocol version 16)
+  forward('contractFeeShareHolding', [M, B58, DOC], 'contractFeeShareHolding', [M, B58, DOC], {
+    contractId: B58,
+    holding: feeShareHolding,
+    potCredits: '18446744073709551615',
+    paidOut: WIDE,
+  }),
+  forward('contractFeeShareHolding', [M, B58, DOC], 'contractFeeShareHolding', [M, B58, DOC], {
+    contractId: B58,
+    holding: null,
+    potCredits: '0',
+    paidOut: null,
+  }, 'no holding, no fee shares'),
+  forward('contractFeeShareHolders', [M, B58], 'contractFeeShareHolders', [M, B58, null], {
+    holders: [{ identityId: B58, ...feeShareHolding }],
+    nextStartAfter: null,
+  }),
+  forward(
+    'contractFeeShareHolders',
+    [M, B58, { startAfter: DOC, limit: 20 }],
+    'contractFeeShareHolders',
+    [M, B58, { startAfter: DOC, limit: 20 }],
+    { holders: [], nextStartAfter: B58 },
+    'a later page',
+  ),
+  forward('contractFeeShareOffers', [M, B58], 'contractFeeShareOffers', [M, B58, null], {
+    offers: [{ sellerId: B58, ...feeShareOffer }],
+    nextStartAfter: null,
+  }),
+  forward(
+    'contractFeeShareOffers',
+    [M, B58, { startAfter: DOC, limit: 0 }],
+    'contractFeeShareOffers',
+    [M, B58, { startAfter: DOC, limit: 0 }],
+    { offers: [], nextStartAfter: null },
+    'a limit of 0 passed on as it is',
+  ),
+  forward('contractFeeShareOffer', [M, B58, DOC], 'contractFeeShareOffer', [M, B58, DOC], {
+    sellerId: DOC,
+    ...feeShareOffer,
+  }),
+  forward('contractFeeShareOffer', [M, B58, DOC], 'contractFeeShareOffer', [M, B58, DOC], null, 'no offer'),
+  forward(
+    'transferFeeShares',
+    [M, W, { senderId: I, contractId: C, recipientId: D, shares: 100000 }],
+    'transferFeeShares',
+    [M, W, { senderId: I, contractId: C, recipientId: D, shares: 100000 }],
+    {
+      contractId: B58,
+      senderId: B58,
+      senderHolding: feeShareHolding,
+      senderOffer: null,
+      recipientId: DOC,
+      recipientHolding: feeShareHolding,
+    },
+  ),
+  forward(
+    'transferFeeShares',
+    [M, W, { senderId: I, contractId: C, recipientId: I, shares: 0 }],
+    'transferFeeShares',
+    [M, W, { senderId: I, contractId: C, recipientId: I, shares: 0 }],
+    {
+      contractId: B58,
+      senderId: B58,
+      senderHolding: null,
+      senderOffer: null,
+      recipientId: B58,
+      recipientHolding: null,
+    },
+    'numbers the SDK refuses are passed on as they are',
+  ),
+  forward(
+    'offerFeeShares',
+    [M, W, { sellerId: I, contractId: C, shares: 200000, pricePerShare: '1000' }],
+    'offerFeeShares',
+    [M, W, { sellerId: I, contractId: C, shares: 200000, pricePerShare: '1000' }],
+    { contractId: B58, sellerId: B58, offer: feeShareOffer },
+  ),
+  forward(
+    'withdrawFeeShareOffer',
+    [M, W, { sellerId: I, contractId: C }],
+    'withdrawFeeShareOffer',
+    [M, W, { sellerId: I, contractId: C }],
+    { contractId: B58, sellerId: B58, offer: null },
+  ),
+  forward(
+    'purchaseFeeShares',
+    [M, W, { buyerId: I, contractId: C, sellerId: D, shares: 50000, totalAgreedPrice: '18446744073709551615' }],
+    'purchaseFeeShares',
+    [M, W, { buyerId: I, contractId: C, sellerId: D, shares: 50000, totalAgreedPrice: '18446744073709551615' }],
+    {
+      contractId: B58,
+      buyerId: B58,
+      buyerHolding: feeShareHolding,
+      buyerBalance: '18446744073709551615',
+      sellerId: DOC,
+      sellerHolding: feeShareHolding,
+      sellerOffer: feeShareOffer,
+      sellerBalance: null,
+    },
   ),
   forward('contractModerationOffer', [M, W, C], 'contractModerationOffer', [M, W, C], {
     contractId: B58,

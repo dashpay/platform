@@ -31,6 +31,7 @@ class InvitationReclaimTest {
                     identityId: ByteArray,
                     coreSignerHandle: Long,
                     consumeInvitationVoucher: Boolean,
+                    waitResultOut: Array<String?>?,
                 ): Long {
                     capturedTxid = outpointTxid.copyOf()
                     capturedVout = outpointVout
@@ -60,7 +61,7 @@ class InvitationReclaimTest {
         var capturedConsume = false
         var capturedIndex = -1
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, _, _, index, _, _, _, consume ->
+            resumeNative = ResumeIdentityNativeCall { _, _, _, index, _, _, _, consume, _ ->
                 capturedIndex = index
                 capturedConsume = consume
                 IdentityRegistrationNativeResult(ByteArray(32) { 8 }, 77L)
@@ -88,7 +89,7 @@ class InvitationReclaimTest {
     fun `reclaim as new identity rejects a wrong-slot key set before JNI`() = runTest {
         var called = false
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _ ->
+            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _, _ ->
                 called = true
                 IdentityRegistrationNativeResult(ByteArray(32), 1)
             },
