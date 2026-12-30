@@ -42,7 +42,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw(
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -96,7 +96,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_with_wait_result(
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -240,7 +240,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address(
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_wait_r
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -412,7 +412,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address(
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -452,7 +452,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -582,7 +582,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_mnemon
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -632,7 +632,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_mnemon
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -734,7 +734,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -776,7 +776,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address withdrawal",
+        WITHDRAWAL_OPERATION,
         WritePanic::maybe_sent(WITHDRAWAL_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -832,6 +832,10 @@ unsafe fn withdraw_amount_to_address_with_resolver(
         evidence,
     )
 }
+
+/// What the withdrawal exports are called in a refusal and in the report of a
+/// panic: one name, for the guard at each export and for the bodies they share.
+pub(crate) const WITHDRAWAL_OPERATION: &str = "platform address withdrawal";
 
 /// What a host does after a withdrawal panicked: the panic may have come
 /// after the broadcast.
@@ -908,7 +912,7 @@ unsafe fn withdraw_to_checked_address(
     out_changeset: *mut PlatformAddressChangeSetFFI,
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
-    if let Err(result) = ensure_not_on_runtime("platform address withdrawal") {
+    if let Err(result) = ensure_not_on_runtime(WITHDRAWAL_OPERATION) {
         return result;
     }
 

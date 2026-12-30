@@ -361,17 +361,6 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Apply proof-attested Platform address balances after a transition. Resolve owned addresses
-    /// through the persisted index mapping, falling back to live pools for newly derived addresses.
-    /// Skip external recipients. A stale registration cannot write to the replacement wallet.
-    ///
-    /// Pass the proof's authenticated `metadata.height` as `as_of_height`. A newer absolute balance
-    /// wins, with nonce breaking same-block ties. Sync ignores deltas at or below this height so it
-    /// cannot replay a credit already included in the proof.
-    ///
-    /// The provider write guard covers the committed sync baseline, account balances and
-    /// persistence, in provider → wallet manager lock order. Persistence failures are logged, not
-    /// returned: Platform already accepted the transition and a later sync reconciles it.
     /// Records the balances the wait of an address spend proved, at the block of that wait's
     /// proof ([`Self::reconcile_address_infos`]), and hands back what changed with what the
     /// wait established. `step` is the spend's transition.
@@ -391,6 +380,17 @@ impl PlatformAddressWallet {
         }
     }
 
+    /// Apply proof-attested Platform address balances after a transition. Resolve owned addresses
+    /// through the persisted index mapping, falling back to live pools for newly derived addresses.
+    /// Skip external recipients. A stale registration cannot write to the replacement wallet.
+    ///
+    /// Pass the proof's authenticated `metadata.height` as `as_of_height`. A newer absolute balance
+    /// wins, with nonce breaking same-block ties. Sync ignores deltas at or below this height so it
+    /// cannot replay a credit already included in the proof.
+    ///
+    /// The provider write guard covers the committed sync baseline, account balances and
+    /// persistence, in provider → wallet manager lock order. Persistence failures are logged, not
+    /// returned: Platform already accepted the transition and a later sync reconciles it.
     pub async fn reconcile_address_infos(
         &self,
         address_infos: &AddressInfos,

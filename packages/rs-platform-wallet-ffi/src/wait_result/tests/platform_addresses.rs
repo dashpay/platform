@@ -10,6 +10,164 @@ use crate::platform_address_types::{
 use crate::platform_addresses::*;
 use rs_sdk_ffi::MnemonicResolverHandle;
 
+/// One address export with the name it reports a panic under: the constant its source gives
+/// the panic guard, as written and as valued, and the name a host has seen in the message.
+struct AddressOperation {
+    export: &'static str,
+    constant: &'static str,
+    value: &'static str,
+    seen_by_hosts: &'static str,
+}
+
+macro_rules! operation {
+    ($export:literal, $constant:ident, $seen_by_hosts:literal) => {
+        AddressOperation {
+            export: $export,
+            constant: stringify!($constant),
+            value: $constant,
+            seen_by_hosts: $seen_by_hosts,
+        }
+    };
+}
+
+/// The address exports report a panic under the name of what they do, as they did before
+/// the panic guard was one helper, and not under their own name.
+const ADDRESS_OPERATIONS: &[AddressOperation] = &[
+    operation!(
+        "platform_address_wallet_transfer",
+        TRANSFER_OPERATION,
+        "platform address transfer"
+    ),
+    operation!(
+        "platform_address_wallet_transfer_typed",
+        TRANSFER_OPERATION,
+        "platform address transfer"
+    ),
+    operation!(
+        "platform_address_wallet_transfer_typed_with_mnemonic_resolver",
+        TRANSFER_OPERATION,
+        "platform address transfer"
+    ),
+    operation!(
+        "platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver",
+        TRANSFER_OPERATION,
+        "platform address transfer"
+    ),
+    operation!(
+        "platform_address_wallet_withdraw",
+        WITHDRAWAL_OPERATION,
+        "platform address withdrawal"
+    ),
+    operation!(
+        "platform_address_wallet_withdraw_to_address",
+        WITHDRAWAL_OPERATION,
+        "platform address withdrawal"
+    ),
+    operation!(
+        "platform_address_wallet_withdraw_amount_to_address",
+        WITHDRAWAL_OPERATION,
+        "platform address withdrawal"
+    ),
+    operation!(
+        "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver",
+        WITHDRAWAL_OPERATION,
+        "platform address withdrawal"
+    ),
+    operation!(
+        "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver",
+        WITHDRAWAL_OPERATION,
+        "platform address withdrawal"
+    ),
+    operation!(
+        "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver",
+        WITHDRAWAL_OPERATION,
+        "platform address withdrawal"
+    ),
+    operation!(
+        "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver",
+        WITHDRAWAL_OPERATION,
+        "platform address withdrawal"
+    ),
+    operation!(
+        "platform_address_wallet_fund_from_asset_lock_signer",
+        FUNDING_OPERATION,
+        "platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_fund_from_asset_lock_signer_typed",
+        FUNDING_OPERATION,
+        "platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_fund_from_asset_lock_external_signer",
+        EXTERNAL_FUNDING_OPERATION,
+        "external platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_fund_from_asset_lock_external_signer_typed",
+        EXTERNAL_FUNDING_OPERATION,
+        "external platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_resume_fund_from_asset_lock_signer",
+        RESUMED_FUNDING_OPERATION,
+        "resumed platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_resume_fund_from_asset_lock_signer_typed",
+        RESUMED_FUNDING_OPERATION,
+        "resumed platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_resume_fund_from_asset_lock_external_signer",
+        RESUMED_EXTERNAL_FUNDING_OPERATION,
+        "resumed external platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed",
+        RESUMED_EXTERNAL_FUNDING_OPERATION,
+        "resumed external platform-address funding"
+    ),
+    operation!(
+        "platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer",
+        RECORDED_RECIPIENTS_RESUME_OPERATION,
+        "resumed platform-address funding to recorded recipients"
+    ),
+    operation!(
+        "platform_address_wallet_refund_unpayable_external_funding_signer",
+        EXTERNAL_FUNDING_REFUND_OPERATION,
+        "refund of an external platform-address funding"
+    ),
+];
+
+/// What an exported write gives the panic guard as its operation, as its source writes it:
+/// for an address write the constant that holds the name, for any other its own name in
+/// quotes.
+pub(super) fn operation_of(plain: &str) -> String {
+    ADDRESS_OPERATIONS
+        .iter()
+        .find(|operation| operation.export == plain)
+        .map_or_else(
+            || format!("\"{plain}\""),
+            |operation| operation.constant.to_string(),
+        )
+}
+
+/// The name in a panic's message is read by hosts and by people: each address export keeps
+/// the one it had. The source check holds an export to its constant, and this holds the
+/// constant to the name.
+#[test]
+fn should_report_a_panic_in_each_address_write_under_the_name_hosts_have_seen() {
+    assert_eq!(ADDRESS_OPERATIONS.len(), 21);
+    for operation in ADDRESS_OPERATIONS {
+        assert_eq!(
+            operation.value, operation.seen_by_hosts,
+            "{} reports a panic as {}",
+            operation.export, operation.constant
+        );
+    }
+}
+
 /// A write of each of these families hands its host the evidence in the one shape, under its
 /// own step.
 #[test]
@@ -62,16 +220,12 @@ fn should_report_a_panicked_funding_as_a_lock_that_may_have_been_broadcast() {
     let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
 
     let mut guarded = unsafe {
-        guarded_write(
-            "platform-address funding",
-            WritePanic::funding(),
-            &mut out,
-            |_| panic!("the proof did not verify"),
-        )
+        guarded_write(FUNDING_OPERATION, WritePanic::funding(), &mut out, |_| {
+            panic!("the proof did not verify")
+        })
     };
-    let mut before = crate::error::catch_funding_panic("platform-address funding", || {
-        panic!("the proof did not verify")
-    });
+    let mut before =
+        crate::error::catch_funding_panic(FUNDING_OPERATION, || panic!("the proof did not verify"));
 
     assert!(out.is_null());
     assert_eq!(

@@ -272,17 +272,18 @@ fn should_read_the_same_bodies_whatever_ends_the_lines_of_a_source() {
 }
 
 /// What `body`, the body of an exported function, names its operation to [`guarded_write`]:
-/// the first argument. `None` when the body is not one call of it.
+/// the first argument, a name in quotes or the constant that holds one, as it is written.
+/// `None` when the body is not one call of it.
 fn guarded_operation(body: &str) -> Option<&str> {
     let operation = body.trim_start().strip_prefix("guarded_write(")?;
-    let operation = operation.trim_start().strip_prefix('"')?;
-    operation.split('"').next()
+    operation.trim_start().split(',').next()
 }
 
 /// Every exported write with a `_with_wait_result` form runs both its forms through
 /// [`guarded_write`] under one name, and reaches its inner function nowhere else, so the two
-/// forms differ in the out-pointer alone. The name is the plain form's, or the one a family
-/// reported its panics under before the helper. The pairs exported before the
+/// forms differ in the out-pointer alone. The name is the plain form's, or the constant with
+/// the name a family reported its panics under before the helper
+/// (`platform_addresses::operation_of`). The pairs exported before the
 /// helper are named above; a pair that is in neither list and not on the helper fails here.
 #[test]
 fn should_run_both_forms_of_every_write_through_the_panic_guard() {
@@ -317,6 +318,11 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
                     guarded_operation(body),
                     Some(operation),
                     "{form} does not run through guarded_write under the name of {plain}"
+                );
+                assert_eq!(
+                    operation,
+                    super::platform_addresses::operation_of(plain),
+                    "{form} reports a panic under another name than it is known by"
                 );
                 assert!(
                     body.contains(out),

@@ -56,7 +56,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address transfer",
+        TRANSFER_OPERATION,
         WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -108,7 +108,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_with_wait_result(
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address transfer",
+        TRANSFER_OPERATION,
         WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address transfer",
+        TRANSFER_OPERATION,
         WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -278,7 +278,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_wait_result
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address transfer",
+        TRANSFER_OPERATION,
         WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -432,7 +432,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address transfer",
+        TRANSFER_OPERATION,
         WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -482,7 +482,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform address transfer",
+        TRANSFER_OPERATION,
         WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
@@ -557,6 +557,10 @@ unsafe fn transfer_typed_with_resolver(
     )
 }
 
+/// What the transfer exports are called in a refusal and in the report of a
+/// panic: one name, for the guard at each export and for the body they share.
+pub(crate) const TRANSFER_OPERATION: &str = "platform address transfer";
+
 /// What a host does after a transfer panicked: the panic may have come after
 /// the broadcast.
 pub(super) const TRANSFER_PANIC_GUIDANCE: &str =
@@ -597,7 +601,7 @@ pub(super) unsafe fn transfer(
     // Blocking on the runtime panics inside a Tokio context (a wallet
     // callback runs on it), and the panic cannot unwind through `extern "C"`:
     // refused before anything is decoded or signed, the changeset left empty.
-    if let Err(result) = ensure_not_on_runtime("platform address transfer") {
+    if let Err(result) = ensure_not_on_runtime(TRANSFER_OPERATION) {
         return result;
     }
 

@@ -112,7 +112,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform-address funding",
+        FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -166,7 +166,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_wit
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform-address funding",
+        FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -269,7 +269,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typ
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform-address funding",
+        FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -319,7 +319,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typ
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "platform-address funding",
+        FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -436,7 +436,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed platform-address funding",
+        RESUMED_FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -482,7 +482,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed platform-address funding",
+        RESUMED_FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -563,7 +563,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed platform-address funding",
+        RESUMED_FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -605,7 +605,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed platform-address funding",
+        RESUMED_FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -797,7 +797,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "external platform-address funding",
+        EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -851,7 +851,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "external platform-address funding",
+        EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -950,7 +950,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "external platform-address funding",
+        EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -1000,7 +1000,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "external platform-address funding",
+        EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -1166,7 +1166,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed external platform-address funding",
+        RESUMED_EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -1212,7 +1212,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed external platform-address funding",
+        RESUMED_EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -1293,7 +1293,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed external platform-address funding",
+        RESUMED_EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -1335,7 +1335,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed external platform-address funding",
+        RESUMED_EXTERNAL_FUNDING_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -1440,7 +1440,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed platform-address funding to recorded recipients",
+        RECORDED_RECIPIENTS_RESUME_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -1475,7 +1475,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "resumed platform-address funding to recorded recipients",
+        RECORDED_RECIPIENTS_RESUME_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -1505,10 +1505,11 @@ unsafe fn resume_to_recorded_recipients(
     out_changeset: *mut PlatformAddressChangeSetFFI,
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
-    let operation = "resumed platform-address funding to recorded recipients";
-    // A panic must not reach this `extern "C"` frame. The resume may have
-    // broadcast the lock or submitted the funding before it, so the ambiguous
+    // A panic here unwinds into the `guarded_write` of the export that called,
+    // which reports it under the same name. The resume may have broadcast the
+    // lock or submitted the funding before it, so the ambiguous
     // broadcast-unconfirmed contract applies.
+    let operation = RECORDED_RECIPIENTS_RESUME_OPERATION;
     unsafe {
         check_ptr!(out_changeset);
         // Copied before the output is cleared: the buffers may alias.
@@ -1683,7 +1684,7 @@ pub unsafe extern "C" fn platform_address_wallet_refund_unpayable_external_fundi
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "refund of an external platform-address funding",
+        EXTERNAL_FUNDING_REFUND_OPERATION,
         WritePanic::funding(),
         ptr::null_mut(),
         |evidence| unsafe {
@@ -1723,7 +1724,7 @@ pub unsafe extern "C" fn platform_address_wallet_refund_unpayable_external_fundi
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     guarded_write(
-        "refund of an external platform-address funding",
+        EXTERNAL_FUNDING_REFUND_OPERATION,
         WritePanic::funding(),
         wait_result_json_out,
         |evidence| unsafe {
@@ -1758,9 +1759,9 @@ unsafe fn refund_unpayable_external_funding(
     out_changeset: *mut PlatformAddressChangeSetFFI,
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
-    let operation = "refund of an external platform-address funding";
-    // As for the resume: a panic may follow a broadcast, so it is reported as
-    // an unconfirmed one.
+    // As for the resume: a panic unwinds into the export's `guarded_write`, and
+    // may follow a broadcast, so it is reported as an unconfirmed one.
+    let operation = EXTERNAL_FUNDING_REFUND_OPERATION;
     unsafe {
         check_ptr!(out_changeset);
         // Read before the output is cleared: the buffers may alias.
@@ -1869,6 +1870,19 @@ impl FundingRecipients {
     }
 }
 
+/// What each funding is called in a refusal and in the report of a panic. An
+/// export gives its name to `guarded_write`, which catches a panic from the body,
+/// and the body gives the same name to its own refusals.
+pub(crate) const FUNDING_OPERATION: &str = "platform-address funding";
+pub(crate) const EXTERNAL_FUNDING_OPERATION: &str = "external platform-address funding";
+pub(crate) const RESUMED_FUNDING_OPERATION: &str = "resumed platform-address funding";
+pub(crate) const RESUMED_EXTERNAL_FUNDING_OPERATION: &str =
+    "resumed external platform-address funding";
+pub(crate) const RECORDED_RECIPIENTS_RESUME_OPERATION: &str =
+    "resumed platform-address funding to recorded recipients";
+pub(crate) const EXTERNAL_FUNDING_REFUND_OPERATION: &str =
+    "refund of an external platform-address funding";
+
 /// Which recipient rule an export asks `platform-wallet` to enforce, chosen
 /// by which export the host calls and never by a row.
 #[derive(Clone, Copy)]
@@ -1905,8 +1919,8 @@ unsafe fn fund_from_wallet_balance(
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     let operation = match scope {
-        RecipientScope::Owned => "platform-address funding",
-        RecipientScope::External => "external platform-address funding",
+        RecipientScope::Owned => FUNDING_OPERATION,
+        RecipientScope::External => EXTERNAL_FUNDING_OPERATION,
     };
     unsafe {
         check_ptr!(out_changeset);
@@ -2018,8 +2032,8 @@ unsafe fn fund_from_tracked_lock(
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     let operation = match scope {
-        RecipientScope::Owned => "resumed platform-address funding",
-        RecipientScope::External => "resumed external platform-address funding",
+        RecipientScope::Owned => RESUMED_FUNDING_OPERATION,
+        RecipientScope::External => RESUMED_EXTERNAL_FUNDING_OPERATION,
     };
     unsafe {
         check_ptr!(out_changeset);
