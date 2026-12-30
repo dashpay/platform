@@ -43,15 +43,58 @@ internal class SharedTransactionRows(
     }
 
     /**
-     * Whether the winner or spender of [claim] counts for [walletId]'s coin.
-     * Another wallet's can stand on a block a fork took from this one, or that
-     * this one has yet to reach. Such a claim stays that wallet's: a spend this
-     * wallet sees arrives with its own record.
+     * Whether [claim] counts for [walletId]'s coin when the coin arrives. One
+     * that does not stays where it is: it is another wallet's, or it waits for
+     * this wallet's own sweep.
      */
     suspend fun counts(db: DashDatabase, claim: PendingInputEntity, walletId: ByteArray): Boolean {
-        if (claim.walletId.contentEquals(walletId)) return true
-        val spender = db.transactionDao().getByTxid(claim.spendingTxid) ?: return true
-        return !isInBlock(spender) || contextFor(db, spender.txid, spender.context, walletId).settled
+        if (claim.isDetached) return false
+        val own = claim.walletId.contentEquals(walletId)
+        if (claim.isSweptTombstone) {
+            return winnerSettles(db, claim.spendingTxid, claim.winnerMinedHeight != null, walletId, own)
+        }
+        val spender = factsOf(db, claim.spendingTxid, walletId)
+        return rules.claimCounts(
+            own, spender.context, spender.recorded, spender.instantLocked, spender.fundsLockedAssetLock,
+        )
+    }
+
+    /**
+     * Whether what [winner] took is gone for [walletId]. [mined]: the sweep
+     * names its block. [ownSweep]: it is this wallet's sweep.
+     */
+    suspend fun winnerSettles(
+        db: DashDatabase,
+        winner: ByteArray,
+        mined: Boolean,
+        walletId: ByteArray,
+        ownSweep: Boolean,
+    ): Boolean {
+        val facts = factsOf(db, winner, walletId)
+        return rules.sweepWinnerSettles(
+            ownSweep, mined, facts.hasRow, facts.context, facts.recorded, facts.instantLocked,
+            facts.fundsLockedAssetLock,
+        )
+    }
+
+    /** What the store has of a transaction, as far as [StoreRules] ask. */
+    private class Facts(
+        val hasRow: Boolean,
+        val context: Int,
+        val recorded: Boolean,
+        val instantLocked: Boolean,
+        val fundsLockedAssetLock: Boolean,
+    )
+
+    private suspend fun factsOf(db: DashDatabase, txid: ByteArray, walletId: ByteArray): Facts {
+        val row = db.transactionDao().getByTxid(txid)
+        return Facts(
+            hasRow = row != null,
+            context = row?.context ?: 0,
+            recorded = db.chainForkDao().isRecordedBy(txid, walletId),
+            instantLocked = db.chainForkDao().isInstantLocked(txid),
+            fundsLockedAssetLock = fundsLockedAssetLock(db, txid),
+        )
     }
 
     /** The rows Rust plans a fork at [fork] from. A deleted wallet took its rows along. */
@@ -132,11 +175,11 @@ internal class SharedTransactionRows(
         }
         chunked(removed) {
             dao.dropHolds(it, walletId, now)
-            dao.deleteTombstonesOf(it, walletId)
+            dao.deleteHoldsAndDetachedClaims(it, walletId)
         }
         chunked(unspent) {
             dao.unspend(it, walletId, now)
-            db.documentDao().deleteWalletSweptTombstonesByOutpoints(walletId, it)
+            dao.deleteHoldsAndDetachedClaimsOn(it, walletId)
         }
         chunked(removed.map { it.reversedArray().toHex() }) { txids ->
             val pending = dao.paymentsOf(txids, walletId).mapNotNull { payment ->
@@ -167,19 +210,22 @@ internal class SharedTransactionRows(
 
         for (coin in dao.coinsCreatedBy(row.txid, walletId)) {
             // A kept transaction that spends the coin still does when the coin
-            // is mined again. Without a coin to link, a pending input says so,
-            // for a wallet that recorded the spender: it counts as that
-            // wallet's own claim.
+            // is mined again. So every wallet that recorded it gets the claim
+            // that recording it without the coin would have left. Somebody
+            // did: a row that names no account counts its links.
             val spender = coin.spendingTxid?.takeUnless { it.toHex() in removed } ?: continue
-            db.documentDao().upsertPendingInput(
-                PendingInputEntity(
-                    outpoint = coin.outpoint,
-                    inputIndex = coin.spendingInputIndex ?: 0,
-                    spendingTxid = spender,
-                    spendingTransactionTxid = spender,
-                    walletId = recorderOf(db, spender, walletId),
-                ),
-            )
+            for (recorder in dao.walletsNamedBy(spender).filter { dao.isRecordedBy(spender, it) }) {
+                if (db.documentDao().getPendingInput(coin.outpoint, spender, recorder) != null) continue
+                db.documentDao().upsertPendingInput(
+                    PendingInputEntity(
+                        outpoint = coin.outpoint,
+                        inputIndex = coin.spendingInputIndex ?: 0,
+                        spendingTxid = spender,
+                        spendingTransactionTxid = spender,
+                        walletId = recorder,
+                    ),
+                )
+            }
         }
         dao.deleteCoinsCreatedBy(row.txid, walletId)
         dao.unlinkSpends(row.txid, walletId, now)
@@ -199,13 +245,6 @@ internal class SharedTransactionRows(
             // The coins it spent for the others were marked by that block.
             if (!left.settled) dao.unmarkSpendsOfOthers(row.txid, walletId, now)
         }
-    }
-
-    /** [walletId] when it recorded [txid], else a wallet that did. */
-    private suspend fun recorderOf(db: DashDatabase, txid: ByteArray, walletId: ByteArray): ByteArray {
-        val dao = db.chainForkDao()
-        if (dao.isRecordedBy(txid, walletId)) return walletId
-        return dao.walletsNamedBy(txid).firstOrNull { dao.isRecordedBy(txid, it) } ?: walletId
     }
 
     companion object {

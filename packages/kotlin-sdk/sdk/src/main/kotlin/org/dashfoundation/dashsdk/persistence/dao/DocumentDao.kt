@@ -194,9 +194,10 @@ interface DocumentDao {
      * Every wallet's rows claimed by one of [spendingTxids] — the ordinary
      * rows a loser staged (`spendingTxid == spendingTransactionTxid`) and
      * the tombstones an earlier sweep re-pointed at it (`spendingTxid`
-     * alone, the FK already detached). One bulk read per sweep batch, all
-     * wallets, because the hold is global: the first callback that sees a
-     * sweep tombstones every wallet's claim on the loser's inputs. Chunked
+     * alone, the FK already detached) and the claims an earlier sweep of
+     * another wallet detached. One bulk read per sweep batch, all
+     * wallets: the first callback that sees a sweep deletes the loser's row,
+     * which every wallet's claims hang on. Chunked
      * by the caller (`SWEEP_BIND_CHUNK`) so the arity stays under the
      * 999-variable ceiling API 29's framework SQLite still carries.
      */
@@ -227,6 +228,24 @@ interface DocumentDao {
         hasWinnerMinedHeight: Boolean,
         winnerMinedHeight: Int,
     )
+
+    /**
+     * Keep these claims past the deletion of their spender's row, without a
+     * verdict ([PendingInputEntity.isDetached]). A tombstone is a verdict of
+     * its own wallet already, and stays as it is. Chunked by the caller.
+     */
+    @Query("UPDATE pending_inputs SET spendingTransactionTxid = NULL WHERE id IN (:ids) AND isSweptTombstone = 0")
+    suspend fun detachPendingInputs(ids: List<Long>)
+
+    /**
+     * The detached claims ([PendingInputEntity.isDetached]) of every wallet of
+     * the network, or of all wallets for null.
+     */
+    @Query(
+        "DELETE FROM pending_inputs WHERE spendingTransactionTxid IS NULL AND isSweptTombstone = 0 " +
+            "AND (:networkRaw IS NULL OR walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw))",
+    )
+    suspend fun deleteDetachedClaims(networkRaw: Int?)
 
     /** Rowid-keyed bulk delete; chunked by the caller. */
     @Query("DELETE FROM pending_inputs WHERE id IN (:ids)")

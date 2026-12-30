@@ -112,4 +112,21 @@ data class PendingInputEntity(
      * pre-migration rows read as unstamped.
      */
     val winnerMinedHeight: Int? = null,
-)
+) {
+    /**
+     * Whether this is a claim of a transaction the store no longer has, kept
+     * for [walletId]'s own sweep: another wallet's sweep deleted the row while
+     * its winner said nothing to this wallet yet. The own sweep finds it by
+     * [spendingTxid] and holds or frees the coin.
+     *
+     * An ordinary claim is always written with its spender's row, and goes with
+     * it, so a missing key can mean nothing else. Until that sweep the claim
+     * says nothing about its coin, which can be there beside it: it neither
+     * links nor spends it.
+     *
+     * It stands for what the running wallet still knows of a transaction the
+     * store has lost, so it is of no use to a wallet loaded again
+     * (`DocumentDao.deleteDetachedClaims`).
+     */
+    val isDetached: Boolean get() = !isSweptTombstone && spendingTransactionTxid == null
+}

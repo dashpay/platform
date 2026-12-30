@@ -167,11 +167,19 @@ interface ChainForkDao {
     )
     suspend fun unspend(outpoints: List<ByteArray>, walletId: ByteArray, now: Date)
 
+    /** The wallet's holds for [txids], and its detached claims of them. */
     @Query(
-        "DELETE FROM pending_inputs WHERE walletId = :walletId AND isSweptTombstone = 1 " +
-            "AND spendingTxid IN (:winners)",
+        "DELETE FROM pending_inputs WHERE walletId = :walletId AND spendingTransactionTxid IS NULL " +
+            "AND spendingTxid IN (:txids)",
     )
-    suspend fun deleteTombstonesOf(winners: List<ByteArray>, walletId: ByteArray)
+    suspend fun deleteHoldsAndDetachedClaims(txids: List<ByteArray>, walletId: ByteArray)
+
+    /** What is left of a spend on a coin the wallet has back. */
+    @Query(
+        "DELETE FROM pending_inputs WHERE walletId = :walletId AND spendingTransactionTxid IS NULL " +
+            "AND outpoint IN (:outpoints)",
+    )
+    suspend fun deleteHoldsAndDetachedClaimsOn(outpoints: List<ByteArray>, walletId: ByteArray)
 
     /** The payments the wallet's identities store under [txids], the display hex Rust keys them by. */
     @Query(
