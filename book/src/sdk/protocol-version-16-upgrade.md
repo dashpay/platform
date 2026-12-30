@@ -187,6 +187,29 @@ leave a user's balance room for the higher cost.
 - **A document can be transferred only to a registered identity.** Any other recipient is
   refused, with a fee (`RecipientIdentityDoesNotExistError`, 40216).
 
+### Fee shares
+
+A contract may now divide its owner pot, where the `owner` parts of its
+[action fees](../contract-keywords/action-fees.md) collect, into shares held by identities
+(`config.feeShares`). Each holder claims what its shares earned, and may transfer or sell them
+with the new `share` item of a batch. [Fee Shares](../data-model/fee-shares.md) describes all
+of it.
+
+Most apps have nothing to do. No existing contract has fee shares, and none gets them unless
+its owner adds them with a contract update. An app is affected only in these cases:
+
+- **Its contract declares fee shares.** The declaration can never be changed or removed, and
+  the credits in the owner pot at that moment go to the holders. From then on the contract owner
+  claims as a holder, for its own shares only.
+- **The contract owner pays action fees on such a contract.** It is charged the `owner` part,
+  which it does not pay on a contract without fee shares. An owner that sponsors gas has to
+  hold enough for it
+  ([What the contract owner pays](../data-model/fee-shares.md#what-the-contract-owner-pays)).
+- **It shows who earns a contract's owner pot.** On a contract with fee shares that is the
+  holders, read with `getContractFeeShareHolders`, not the contract owner.
+
+Client support for claiming, transferring and selling fee shares follows in the SDKs.
+
 ### DashPay
 
 A profile publishes its Platform address in a new property, and contacts can be made through a
@@ -202,8 +225,9 @@ These apply as soon as an app builds against 5.2, whatever version the network r
   `StateTransitionWaitResult`. The value they returned before is its `result`.
 - **JavaScript:** the query of `sdk.voting.votePollsByEndDate` no longer takes an `offset`.
 - **Rust:** a `match` that lists every variant of `KeyType`, `PlatformAddress`,
-  `AddressWitness`, `DataContractInSerializationFormat`, `FinalizedEpochInfo` or
-  `StateTransitionProofResult` needs arms for the new ones, or a wildcard arm.
+  `AddressWitness`, `DataContractInSerializationFormat`, `FinalizedEpochInfo`,
+  `BatchedTransition` or `StateTransitionProofResult` needs arms for the new ones, or a
+  wildcard arm.
 - **Swift and Kotlin:** use the native library and the SDK sources of the same release.
 
 The [changelog](https://github.com/dashpay/platform/blob/v5.2-dev/CHANGELOG.md) lists every

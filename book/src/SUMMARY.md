@@ -69,6 +69,7 @@
 - [Data Contracts](data-model/data-contracts.md)
 - [Contract Groups](data-model/contract-groups.md)
 - [Contract Moderation](data-model/contract-moderation.md)
+- [Fee Shares](data-model/fee-shares.md)
 - [Documents](data-model/documents.md)
 - [Document Time To Live](data-model/document-ttl.md)
 - [Contested Documents](data-model/contested-documents.md)

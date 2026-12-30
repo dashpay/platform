@@ -235,8 +235,8 @@ masternode is eligible to vote, and constructs the vote action.
 
 The `BatchTransition` is worth examining more closely because it demonstrates how
 transform_into_action handles multiple sub-operations. A single batch can contain
-dozens of document and token transitions targeting different contracts and document
-types.
+several document, token and fee share transitions targeting different contracts and
+document types.
 
 During transformation, the platform:
 
@@ -244,10 +244,12 @@ During transformation, the platform:
 2. **Fetches all needed contracts.** Each contract is loaded from Drive (with caching).
 3. **Resolves each sub-transition.** Document creates get validated against their
    type's schema. Replaces fetch the existing document. Token operations check
-   authorization rules.
+   authorization rules. Fee share operations are judged against the holdings and
+   offers while their action is built, because the action carries what it writes
+   (see [Fee Shares](../data-model/fee-shares.md)).
 4. **Produces a `BatchTransitionAction`** containing individual
-   `BatchedTransitionAction` items -- each of which is either a `DocumentAction`
-   or a `TokenAction`.
+   `BatchedTransitionAction` items -- each of which is a `DocumentAction`,
+   a `TokenAction` or a `ShareAction`.
 
 If any sub-transition fails validation, the entire batch fails, and the platform
 produces a `BumpIdentityDataContractNonceAction` instead (bumping the nonce to
