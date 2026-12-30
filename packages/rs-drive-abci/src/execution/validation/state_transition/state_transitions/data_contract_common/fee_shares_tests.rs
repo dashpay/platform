@@ -977,12 +977,22 @@ async fn should_refuse_fee_shares_as_not_active_before_protocol_version_16() {
 }
 
 /// An ordinary contract, declaring no fee shares, is created and updated on protocol version
-/// 16 and stores nothing of fee shares, and a second run charges the same.
+/// 16, stores nothing of fee shares, and is charged what the same version charges for it where
+/// it does not select fee shares.
 #[tokio::test]
 async fn should_create_and_update_an_ordinary_contract_as_before() {
+    let mut not_selecting = fee_shares_version().clone();
+    not_selecting
+        .dpp
+        .contract_versions
+        .methods
+        .validate_fee_shares = None;
+    let not_selecting: &'static PlatformVersion = Box::leak(Box::new(not_selecting));
+    assert!(!ContractFeeShares::is_active_at(not_selecting));
+
     let mut fees = vec![];
-    for _ in 0..2 {
-        let setup = Setup::new(fee_shares_version());
+    for platform_version in [not_selecting, fee_shares_version()] {
+        let setup = Setup::new(platform_version);
         let contract = setup.contract(None);
         let created = setup.create(contract.clone()).await;
         assert_admitted_and_executed(&created);
