@@ -69,8 +69,9 @@ use std::ptr;
 /// pending-operations list does.
 ///
 /// On success `out_changeset` is empty when the result of the transfer
-/// brought no balances and other proved reads showed that it executed. The
-/// wallet's own balances are then right, or become so with the next sync.
+/// brought no balances and other proved reads showed that it executed
+/// (`proved_by_later_read` in the evidence of the `_with_wait_result` form).
+/// The wallet's own balances are then right, or become so with the next sync.
 ///
 /// Free result with `platform_address_wallet_free_changeset`.
 #[no_mangle]
