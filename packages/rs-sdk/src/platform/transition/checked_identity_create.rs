@@ -3,8 +3,8 @@
 //!
 //! A registration whose keys Platform refuses costs the payer: an asset-lock-funded one is
 //! charged to the lock, an address-funded one to its input addresses. From protocol version 16
-//! Platform refuses new classical master and transfer keys, and before it the key types that
-//! start at 16.
+//! Platform refuses most new classical keys (an ECDSA_SECP256K1 key is still taken), and before
+//! it the key types that start at 16.
 //! [`CheckedIdentityCreate::check_now`](crate::platform::transition::checked_identity_create::CheckedIdentityCreate::check_now)
 //! refuses such keys first, and its puts are the only way to reach
 //! [`PutIdentity`](crate::platform::transition::put_identity::PutIdentity) through it, so a

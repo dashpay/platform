@@ -1323,7 +1323,7 @@ fn should_refuse_to_add_a_key_type_the_network_no_longer_takes() {
     assert_keys_update_refused(&result, "which may not be added");
 }
 
-/// The network still takes a secp256k1 key below MASTER while identities move to post-quantum
+/// The network still takes a secp256k1 key while identities move to post-quantum
 /// keys: without limits, and with limits beyond the bounds of a temporary key, which it is not.
 #[test]
 fn should_add_a_secp256k1_key_with_or_without_limits() {

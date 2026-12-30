@@ -34,7 +34,7 @@ import { EvoSDK, Identity, wallet } from '@dashevo/evo-sdk';
 const { publicKeys, signer } = await wallet.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
 
 // Check the keys at the protocol version the network runs before funding anything: a network
-// before protocol version 16 refuses post-quantum keys, and from 16 a classical master key.
+// before protocol version 16 refuses post-quantum keys, and from 16 most classical keys.
 await sdk.identities.checkCreateKeys(publicKeys);
 
 // Fund an asset lock in Dash Core, then:

@@ -927,9 +927,12 @@ async fn should_process_asset_lock_transitions_alike_under_both_generations() {
         signed_with_another_one_time_key(address_funding(560).await, 561),
         // Authorized, but with classical keys that may no longer be added: paid from the
         // asset lock
-        identity_create(570, KeyType::ECDSA_SECP256K1).await,
+        identity_create(570, KeyType::ECDSA_HASH160).await,
+        // The keys an application built for protocol version 15 registers, an ECDSA_SECP256K1
+        // master key included, are still taken
+        identity_create(580, KeyType::ECDSA_SECP256K1).await,
     ]);
-    for valid in [0, 2, 4] {
+    for valid in [0, 2, 4, 7] {
         assert_matches!(
             results[valid],
             StateTransitionExecutionResult::SuccessfulExecution { .. }
