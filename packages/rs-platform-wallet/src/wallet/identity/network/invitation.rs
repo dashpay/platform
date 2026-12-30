@@ -2,22 +2,20 @@
 
 use crate::WalletResult;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use zeroize::Zeroize;
 
+use dashcore::OutPoint;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::version::PlatformVersion;
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
-use crate::changeset::{
-    InvitationChangeSet, InvitationEntry, InvitationStatus, PersistenceCapabilities,
-    PlatformWalletChangeSet,
-};
+use crate::changeset::PersistenceCapabilities;
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
@@ -27,7 +25,10 @@ pub use dash_sdk::platform::dashpay::{
 };
 
 use crate::error::{invitation_claim_sdk_error, PlatformWalletError};
-use crate::wallet::asset_lock::HeldLifecycleGate;
+use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
+use crate::wallet::asset_lock::tracked::AssetLockStatus;
+use crate::wallet::asset_lock::unfinished::LockReconciliation;
+use crate::wallet::asset_lock::{HeldLifecycleGate, InvitationTerms};
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
 use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
@@ -43,7 +44,7 @@ pub struct Invitation {
     /// key** (WIF) — treat as a secret (never log or persist it).
     pub uri: String,
     /// The funding asset lock's outpoint (the tracked lock's identity).
-    pub out_point: dashcore::OutPoint,
+    pub out_point: OutPoint,
     /// Amount locked (duffs).
     pub amount_duffs: u64,
     /// Advisory expiry (unix seconds).
@@ -69,11 +70,55 @@ pub fn parse_invitation_link_for_claim(uri: &str) -> WalletResult<ParsedInvitati
         .map_err(|error| PlatformWalletError::from(error).before_dispatch())
 }
 
-fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
-    match path.as_ref().last().copied() {
-        Some(ChildNumber::Hardened(index)) | Some(ChildNumber::Normal(index)) => Some(index.get()),
-        _ => None,
+/// An invitation's link made again by [`IdentityWallet::invitation_link`].
+pub struct InvitationLink {
+    /// The `dashpay://invite?…` link. **Contains the voucher key**: a secret, as
+    /// [`Invitation::uri`] is.
+    pub uri: String,
+    /// Whether Platform proved, for this call, that the voucher is not used up, so that it can
+    /// still be claimed. A claim Platform refused may have taken part of it: it then holds less
+    /// than the invitation's amount. `false` when the read failed or the network does not serve
+    /// it: the voucher may already have been claimed.
+    pub state_checked: bool,
+}
+
+impl std::fmt::Debug for InvitationLink {
+    /// Redacts the URI, which embeds the bearer voucher key.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvitationLink")
+            .field("uri", &"<redacted>")
+            .field("state_checked", &self.state_checked)
+            .finish()
     }
+}
+
+/// Refuses a tracked lock that is no invitation voucher, or one that is used.
+fn refuse_unless_voucher(out_point: &OutPoint, lock: &TrackedResumeMetadata) -> WalletResult<()> {
+    if lock.funding_type != AssetLockFundingType::IdentityInvitation {
+        return Err(PlatformWalletError::AssetLockFundingMismatch {
+            out_point: *out_point,
+            expected_funding_type: AssetLockFundingType::IdentityInvitation,
+            expected_identity_index: 0,
+            actual_funding_type: lock.funding_type,
+            actual_identity_index: lock.identity_index,
+        });
+    }
+    if lock.status.is_consumed() {
+        return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+    }
+    Ok(())
+}
+
+/// Refuses, before anything is sent, a voucher above [`MAX_INVITATION_DUFFS`]: whoever gets hold
+/// of a link can take all of its voucher.
+fn refuse_over_cap(amount_duffs: u64) -> WalletResult<()> {
+    if amount_duffs <= MAX_INVITATION_DUFFS {
+        return Ok(());
+    }
+    Err(PlatformWalletError::InvalidIdentityData(format!(
+        "invitation amount {amount_duffs} exceeds the cap {MAX_INVITATION_DUFFS} duffs"
+    ))
+    .before_dispatch())
 }
 
 /// The smallest amount, in duffs, a new invitation voucher may hold when the network runs
@@ -137,22 +182,6 @@ pub fn invitation_amount_check(
 }
 
 impl IdentityWallet {
-    fn record_funded_invitation(&self, entry: InvitationEntry) -> WalletResult<()> {
-        let mut inv_cs = InvitationChangeSet::default();
-        inv_cs.invitations.insert(entry.out_point, entry);
-        let recorded = self.persister.store_or_owe(PlatformWalletChangeSet {
-            invitations: Some(inv_cs),
-            ..Default::default()
-        });
-        recorded.map_err(|e| {
-            PlatformWalletError::AssetLockTransaction(format!(
-                "the invitation voucher is funded but its record could not be \
-                 persisted (it would be missing from Sent invitations and \
-                 unreclaimable): {e}"
-            ))
-        })
-    }
-
     /// The smallest amount, in duffs, [`Self::create_invitation`] funds a voucher with: the one
     /// figure a screen shows and the create enforces. [`invitation_minimum_duffs`] at the
     /// protocol version the network proves now (one query). Needs no seed. Refused, as made
@@ -181,6 +210,15 @@ impl IdentityWallet {
     /// refused as [`PlatformWalletError::IdentityFundingBelowMinimum`], not sent. A wallet
     /// removed, or loaded again, while the network is asked is refused as
     /// [`PlatformWalletError::WalletRemovedBeforeSend`] before anything is funded.
+    ///
+    /// The invitation's entry is stored with its lock's row before the lock is broadcast, so an
+    /// invitation that was paid for is listed, even when the call was killed: it can be reclaimed,
+    /// or [`Self::invitation_link`] makes its link. What an error leaves is told by its
+    /// [`PlatformWalletError::payment_delivery`]:
+    /// - `NotSent`: no invitation is stored and nothing was sent;
+    /// - `MaybeSent`: look for the invitation among the listed ones before creating another, as it
+    ///   may be there;
+    /// - `LockHeld`: it is listed, and the error names its lock.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_invitation<AS, CP>(
         &self,
@@ -196,29 +234,15 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         CP: ContactCryptoProvider + Send + Sync,
     {
-        if amount_duffs > MAX_INVITATION_DUFFS {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "invitation amount {amount_duffs} exceeds the cap {MAX_INVITATION_DUFFS} duffs"
-            )));
-        }
+        refuse_over_cap(amount_duffs)?;
         if expiry_unix == 0 {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "invitation expiry_unix must be set (non-zero)".to_string(),
-            ));
+            )
+            .before_dispatch());
         }
 
-        let capabilities = self.persister.persistence_capabilities();
-        let required = PersistenceCapabilities::INVITATION_CREATION;
-        if !capabilities.contains(required) {
-            let missing = capabilities.missing(required);
-            return Err(PlatformWalletError::Persistence(format!(
-                "invitation creation requires persistence capabilities {:?} \
-                     (missing mask 0x{:x}): an incomplete backend could re-export \
-                     the same bearer voucher key after a restart",
-                missing.names(),
-                missing.bits(),
-            )));
-        }
+        self.refuse_unless_vouchers_are_kept()?;
 
         let minimum_duffs = self.invitation_minimum_duffs_now().await?;
         if amount_duffs < minimum_duffs {
@@ -230,8 +254,8 @@ impl IdentityWallet {
         }
 
         // The quote awaited the network: the wallet may have been removed meanwhile, or removed
-        // and loaded again under its id. The funding, its broadcast and its record hold this
-        // generation from here, and a generation that is gone funds nothing.
+        // and loaded again under its id. The funding, its record, its broadcast and the link hold
+        // this generation from here, and a generation that is gone funds nothing.
         let lifecycle = self.core.generation().payment_guard().await;
         if !self.is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
@@ -243,24 +267,23 @@ impl IdentityWallet {
         // refused behind a teardown queued since the permit was taken.
         let (path, out_point) = self
             .asset_locks
-            .broadcast_funded_asset_lock_holding_gate(
+            .broadcast_invitation_lock_holding_gate(
                 amount_duffs,
                 funding_account_index,
-                AssetLockFundingType::IdentityInvitation,
-                0,
+                InvitationTerms {
+                    expiry_unix,
+                    created_at_secs,
+                    has_inviter: inviter.is_some(),
+                },
                 asset_lock_signer,
                 HeldLifecycleGate::new(self.core.generation(), &lifecycle),
             )
-            .await
-            .map_err(PlatformWalletError::without_held_lock)?;
+            .await?;
 
         let uri = self
             .funded_invitation_uri(
                 &path,
                 out_point,
-                amount_duffs,
-                expiry_unix,
-                created_at_secs,
                 inviter.as_ref(),
                 funding_account_index,
                 crypto_provider,
@@ -275,14 +298,34 @@ impl IdentityWallet {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Refuses, before anything is sent, to hand out a voucher key on a store that would not keep
+    /// the voucher: after a restart its key index would be free again, and the next voucher would
+    /// go to a key someone else already holds.
+    fn refuse_unless_vouchers_are_kept(&self) -> WalletResult<()> {
+        let capabilities = self.persister.persistence_capabilities();
+        let required = PersistenceCapabilities::INVITATION_CREATION;
+        if capabilities.contains(required) {
+            return Ok(());
+        }
+        let missing = capabilities.missing(required);
+        Err(PlatformWalletError::Persistence(format!(
+            "an invitation requires persistence capabilities {:?} (missing mask 0x{:x}): an \
+             incomplete backend could re-export the same bearer voucher key after a restart, or \
+             lose the voucher",
+            missing.names(),
+            missing.bits(),
+        ))
+        .before_dispatch())
+    }
+
+    /// The link of the voucher lock [`Self::create_invitation`] has just broadcast, whose entry
+    /// and row were stored before the send. Every failure from here on goes through the
+    /// funded-lock seam: one that proves nothing more was sent names the lock as held, as the
+    /// voucher is listed and [`Self::invitation_link`] can make its link later.
     pub(crate) async fn funded_invitation_uri<CP>(
         &self,
         path: &DerivationPath,
-        out_point: dashcore::OutPoint,
-        amount_duffs: u64,
-        expiry_unix: u32,
-        created_at_secs: u32,
+        out_point: OutPoint,
         inviter: Option<&InviterInfo>,
         funding_account_index: u32,
         crypto_provider: &CP,
@@ -290,32 +333,8 @@ impl IdentityWallet {
     where
         CP: ContactCryptoProvider + Send + Sync,
     {
-        // The voucher lock is broadcast and tracked from here on, so every
-        // later failure goes through the funded-lock seam and is never
-        // `NotSent`. It names the lock as held (the reclaim resumes it) only
-        // once the invitation row is durably saved: the reclaim reads that
-        // row, so without it the failure is `MaybeSent` and names none.
-        let recorded = AtomicBool::new(false);
         self.asset_locks
             .with_funded_lock(Some(out_point), async {
-                if let Some(funding_index) = funding_index_from_path(path) {
-                    self.record_funded_invitation(InvitationEntry {
-                        out_point,
-                        funding_index,
-                        amount_duffs,
-                        expiry_unix,
-                        created_at_secs,
-                        has_inviter: inviter.is_some(),
-                        status: InvitationStatus::Created,
-                    })?;
-                    recorded.store(true, Ordering::Release);
-                } else {
-                    tracing::warn!(
-                        "invitation funding path has no u32 index tail; \
-                         skipping the local invitation record"
-                    );
-                }
-
                 let proof = self
                     .asset_locks
                     .wait_for_funded_asset_lock_proof(&out_point, funding_account_index)
@@ -324,24 +343,129 @@ impl IdentityWallet {
                 if !matches!(proof, AssetLockProof::Instant(_)) {
                     return Err(PlatformWalletError::AssetLockTransaction(
                         "InstantSend lock did not confirm in time (a ChainLock proof was \
-                         produced), so no invitation link can be made from it; the funded \
-                         voucher lock stays tracked — reclaim it rather than funding a new \
-                         invitation"
+                         produced), so no link was made; the voucher is funded and kept with \
+                         the sent invitations: make its link from there, or reclaim it, rather \
+                         than funding a new invitation"
                             .to_string(),
-                    ));
+                    )
+                    .before_dispatch());
                 }
 
-                let mut voucher_key = crypto_provider.export_invitation_private_key(path).await?;
-
-                let network = self.core.sdk.network;
-                let uri_result = encode_invitation_uri(&voucher_key, network, &proof, inviter);
-                voucher_key.zeroize();
-                Ok(uri_result?)
+                self.encode_voucher_link(path, &proof, inviter, crypto_provider)
+                    .await
             })
             .await
-            .map_err(|error| match recorded.load(Ordering::Acquire) {
-                true => error,
-                false => error.without_held_lock(),
+    }
+
+    /// The link that hands over the voucher whose key is at `path`. The key is wiped once it is
+    /// encoded, and a failure here sent nothing.
+    async fn encode_voucher_link<CP>(
+        &self,
+        path: &DerivationPath,
+        proof: &AssetLockProof,
+        inviter: Option<&InviterInfo>,
+        crypto_provider: &CP,
+    ) -> WalletResult<String>
+    where
+        CP: ContactCryptoProvider + Send + Sync,
+    {
+        let mut voucher_key = crypto_provider
+            .export_invitation_private_key(path)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let uri = encode_invitation_uri(&voucher_key, self.core.sdk.network, proof, inviter);
+        voucher_key.zeroize();
+        uri.map_err(|error| PlatformWalletError::from(error).before_dispatch())
+    }
+
+    /// The link of an invitation this wallet funded, made again from its voucher lock at
+    /// `out_point`: the lock's row holds the proof and the way to the voucher key, so neither the
+    /// link nor the key is ever stored. It is the link [`Self::create_invitation`] returned,
+    /// without the inviter, whose name the wallet does not keep, and it may carry a ChainLock
+    /// proof where that one carried an InstantSend lock.
+    ///
+    /// A lock without a proof is resumed first, which sends it if it never went out, and waits for
+    /// the proof. One Platform proves used is recorded as used and gives no link. When Platform
+    /// does not say, the link is made and [`InvitationLink::state_checked`] is `false`.
+    ///
+    /// Refused before the voucher key is read:
+    /// - [`PlatformWalletError::Persistence`]: the store could not keep an invitation, so
+    ///   [`Self::create_invitation`] makes none on it either; the lock was built by a lower-level
+    ///   call;
+    /// - [`PlatformWalletError::AssetLockNotTracked`]: the wallet never had the lock, or it was
+    ///   used and the store no longer keeps it;
+    /// - [`PlatformWalletError::AssetLockFundingMismatch`]: the lock funds something else;
+    /// - [`PlatformWalletError::InvalidIdentityData`]: the voucher is above
+    ///   [`MAX_INVITATION_DUFFS`], which only a lower-level call builds; it can be reclaimed;
+    /// - [`PlatformWalletError::AssetLockAlreadyConsumed`]: the voucher was claimed or reclaimed;
+    /// - [`PlatformWalletError::AssetLockNotChainLocked`]: a lock rebuilt from the chain has no
+    ///   proof until its transaction is ChainLocked.
+    ///
+    /// The invitation's entry is not written: a host may have marked it reclaimed.
+    pub async fn invitation_link<CP>(
+        &self,
+        out_point: &OutPoint,
+        crypto_provider: &CP,
+    ) -> WalletResult<InvitationLink>
+    where
+        CP: ContactCryptoProvider + Send + Sync,
+    {
+        self.refuse_unless_vouchers_are_kept()?;
+        let (proof, path) = self.voucher_proof(out_point).await?;
+        let state_checked = match self.reconcile_voucher(out_point).await? {
+            LockReconciliation::Unconsumed => true,
+            LockReconciliation::Consumed { .. } => {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point))
+            }
+            LockReconciliation::ReadFailed | LockReconciliation::NotServed => false,
+        };
+        match self
+            .encode_voucher_link(&path, &proof, None, crypto_provider)
+            .await
+        {
+            Ok(uri) => Ok(InvitationLink { uri, state_checked }),
+            Err(error) => Err(self.asset_locks.resume_error(error, out_point).await),
+        }
+    }
+
+    /// The proof of the voucher lock at `out_point` and the path of its key, for
+    /// [`Self::invitation_link`].
+    async fn voucher_proof(
+        &self,
+        out_point: &OutPoint,
+    ) -> WalletResult<(AssetLockProof, DerivationPath)> {
+        let (status, has_proof) = {
+            let info = self.core.read_info().await?;
+            let lock = info
+                .tracked_asset_locks
+                .get(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            refuse_unless_voucher(out_point, &TrackedResumeMetadata::of(lock))?;
+            refuse_over_cap(lock.amount)?;
+            (lock.status.clone(), lock.proof.is_some())
+        };
+        let not_chain_locked = || PlatformWalletError::AssetLockNotChainLocked {
+            message: format!(
+                "the link of invitation {out_point} can be made once its funding transaction is \
+                 ChainLocked"
+            ),
+            after_broadcast: false,
+        };
+        // A lock rebuilt from the chain: its InstantSend lock is not on the chain, so only a
+        // ChainLock gives it a proof, and a resume would wait for one or report a broken row.
+        let timeout = match status {
+            AssetLockStatus::InstantSendLocked if !has_proof => return Err(not_chain_locked()),
+            AssetLockStatus::RecoveredFromChain if !has_proof => Some(Duration::ZERO),
+            _ => None,
+        };
+        self.asset_locks
+            .resume_authorized_asset_lock(out_point, timeout, &|lock| {
+                refuse_unless_voucher(out_point, lock)
+            })
+            .await
+            .map_err(|error| match error.instant_lock_timeout() {
+                Some(_) if timeout.is_some() => not_chain_locked(),
+                _ => error,
             })
     }
 

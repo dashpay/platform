@@ -60,7 +60,7 @@ See more information about [coinSelection](../usage/coinSelection.md).
 
 In order to broadcast a transaction, a minimal relay fee is required for a node to accept to broadcast the transaction.  
 
-Such fee are used as a spam mechanism protection as a standard transaction would require slightly more than 0.0000012 Dash (varies per transaction and per node) as relay fee.  
+Such fee are used as a spam mechanism protection as a standard transaction pays 100 duffs per byte, about 0.00023 Dash for one input and two outputs.  
 
 The deduct fee property, when set at true allows to automatically estimate the size and deduct from outputs the corresponding amount.  
 

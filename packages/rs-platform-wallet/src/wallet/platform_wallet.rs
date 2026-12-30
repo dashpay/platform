@@ -8,7 +8,8 @@ mod binding;
 #[cfg(feature = "shielded")]
 mod funding;
 mod identity_asset_lock;
-mod identity_withdrawal;
+mod identity_registration;
+pub(crate) mod identity_withdrawal;
 #[cfg(feature = "shielded")]
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
@@ -149,10 +150,10 @@ use {
     crate::util::now_ms,
     crate::wallet::identity::StoredKeyExchange,
     crate::{
-        AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
-        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, KeyExchangeSendOutcome,
-        KeyExchangeWriterCryptoProvider, NewPrivateDocumentEntry, PaymentStarted,
-        PrivateDocumentEntryCreated,
+        AskedContactRequest, AutoAcceptProofSource, ContactCryptoProvider, ContactRequest,
+        ContactRequestIntent, ContactRequestOutcome, EstablishedContact, KeyExchangeRequestIntent,
+        KeyExchangeRequestOutcome, KeyExchangeSendOutcome, KeyExchangeWriterCryptoProvider,
+        NewPrivateDocumentEntry, PaymentStarted, PrivateDocumentEntryCreated,
     },
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
@@ -589,6 +590,22 @@ impl WeakPlatformWallet {
     pub(crate) fn upgrade(&self) -> Option<PlatformWallet> {
         let session = self.session.upgrade()?;
         Some(PlatformWallet { session })
+    }
+}
+
+#[cfg(test)]
+impl PlatformWallet {
+    /// This wallet with `identity` as its identity wallet: the same state, reached through other
+    /// parts.
+    pub(crate) fn with_identity_wallet(&self, identity: IdentityWallet<SpvBroadcaster>) -> Self {
+        Self {
+            session: Arc::new(WalletSession {
+                identity,
+                platform: self.session.platform.clone(),
+                #[cfg(feature = "shielded")]
+                shielded: ShieldedSession::default(),
+            }),
+        }
     }
 }
 

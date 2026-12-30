@@ -86,8 +86,18 @@
 //! delivered checkpoint resets the count on every source. Matches at or below that
 //! checkpoint are still delivered without signaling recovery from a higher stall.
 //! A local quorum source outage does not count as a missing key, so repeated outages
-//! after valid openings can still go unreported. If replay stalls, catch up with a
-//! proved read and resume from the following height.
+//! after valid openings can still go unreported.
+//!
+//! A key can be missing because its source is behind, or because the source no longer has it:
+//! a source may serve only recent quorums, so a subscription resumed from an old height can
+//! never verify its first blocks. Nothing tells the two apart for certain, so the subscription
+//! gives the key a limited time. Once a source was refused for missing keys for 5 minutes, it
+//! asks for a proved read at each further refusal. When one verifies above the refused block
+//! and the block is refused once more after it, the source gives up on the key. It still
+//! retries, and holds the checkpoint back, while another source can go on; once every source
+//! has given up, the subscription ends with [`Error::InvalidRequest`]. Catch up with a proved
+//! read and subscribe from the following height; an app that cannot wait can do so as soon as
+//! the subscription is interrupted.
 //!
 //! The place to resume from only moves up, and so do the checkpoints an app is given, which
 //! makes them safe to save. A node whose chain has not reached that place starts the stream
@@ -102,10 +112,11 @@
 //!
 //! The subscription gives [`SubscriptionEvent::Interrupted`] once every source has failed
 //! 3 attempts in a row or refused 3 messages for missing keys
-//! ([`SubscriptionConfig::interrupted_after_failures`]). It keeps reconnecting as long as it
-//! is read and gives [`SubscriptionEvent::Resumed`] once a source recovers. An app that also
-//! reads the state it watches with proved queries can poll them on a timer while interrupted
-//! and let matches trigger them otherwise. What was committed in between follows on replay.
+//! ([`SubscriptionConfig::interrupted_after_failures`]). Unless it ends as above, it keeps
+//! reconnecting as long as it is read and gives [`SubscriptionEvent::Resumed`] once a source
+//! recovers. An app that also reads the state it watches with proved queries can poll them on a
+//! timer while interrupted and let matches trigger them otherwise. What was committed in
+//! between follows on replay.
 //!
 //! ```no_run
 //! use dash_sdk::dash_platform_queries::subscriptions::{DocumentFilter, StateTransitionFilter};
@@ -207,6 +218,12 @@ const MAX_SHARED_NODE_OPENS: u32 = 4;
 /// It also bounds how long a held stream waits unread, to the retries between those refusals.
 const MAX_NODES_PASSED_OVER_LOOKING_ON: u32 = MAX_NODES_PASSED_OVER_IN_A_ROW / 2;
 
+/// How long a source is refused for a missing quorum key, without getting past the block, before
+/// it looks for a reason to stop waiting for the key ([`Source::give_up_on_the_key`]). A key
+/// source that is only behind, as an SPV client that has not seen a new quorum yet, should catch
+/// up well within it.
+const MISSING_KEY_GRACE: Duration = Duration::from_secs(5 * 60);
+
 /// Settings of a state transition subscription.
 #[derive(Debug, Clone)]
 pub struct SubscriptionConfig {
@@ -298,7 +315,8 @@ pub enum SubscriptionEvent {
     /// consecutive failures or a replay stalled on missing Platform quorum keys.
     /// A lagging node can still deliver matches at or below the last checkpoint while
     /// the subscription is interrupted. Keep reading to reconnect and poll the
-    /// watched state until [`SubscriptionEvent::Resumed`].
+    /// watched state until [`SubscriptionEvent::Resumed`], or until the subscription ends
+    /// because the key it lacks did not come in time (see the [module documentation](self)).
     Interrupted,
     /// A source sent something valid after [`SubscriptionEvent::Interrupted`]. A source
     /// stalled on missing keys must advance its resume height or verify a message at or
@@ -416,6 +434,8 @@ struct SourceNode {
     /// though the source may be between streams now.
     served: bool,
 }
+/// A proved read of the network: the height it was proved at, or `None` when it failed.
+type KeyProbe = Pin<Box<dyn Future<Output = Option<u64>> + Send>>;
 /// A pending wait, kept across calls so cancelling `next()` does not restart it.
 type Timer = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -509,6 +529,15 @@ struct Source {
     /// match above the delivered checkpoint can also clear them while interrupted.
     missing_key_refusals: u32,
     highest_refused_height: Option<u64>,
+    /// When the first of those refusals was.
+    missing_key_since: Option<Clock>,
+    /// The proved read that tells whether later blocks verify without the missing key, kept
+    /// across calls so cancelling `next()` does not restart it.
+    key_probe: Option<KeyProbe>,
+    /// The height that read was proved at.
+    later_proved_at: Option<u64>,
+    /// Why this source has given up on the missing key. The subscription ends once all have.
+    gave_up: Option<String>,
 }
 
 /// Notices a stream that sent nothing for a whole window, with one timer however many messages
@@ -602,7 +631,12 @@ impl Sdk {
     /// network shows. It is asked with a proof whatever this SDK's proof setting, as the
     /// protocol gate's probe is, which the query needs. A node whose chain is behind shows an
     /// older block, which only starts the subscription earlier.
-    async fn live_start_height(&self, mut settings: RequestSettings) -> Result<u64, Error> {
+    async fn live_start_height(&self, settings: RequestSettings) -> Result<u64, Error> {
+        Ok(self.proved_height(settings).await?.saturating_add(1))
+    }
+
+    /// The height of the newest block a proved read of the network shows.
+    async fn proved_height(&self, mut settings: RequestSettings) -> Result<u64, Error> {
         let request = current_epoch_probe_query().query(&QuerySettings {
             prove: true,
             ..self.query_settings()
@@ -615,7 +649,7 @@ impl Sdk {
         }
         let (_, metadata) =
             ExtendedEpochInfo::fetch_with_metadata(self, request, Some(settings)).await?;
-        Ok(metadata.height.saturating_add(1))
+        Ok(metadata.height)
     }
 }
 
@@ -660,8 +694,8 @@ impl StateTransitionSubscription {
     /// news that streaming was interrupted or resumed. Cancel-safe. Broken streams are resumed
     /// without limit; an error means the subscription cannot continue (the request was
     /// refused, a transition this SDK cannot decode was delivered, the SDK is not configured
-    /// to verify the proofs it asked for, or node after node was passed over), and every later
-    /// call fails too. What every source had in progress is dropped then, its streams and any
+    /// to verify the proofs it asked for, the key of the quorum that signed a block to read did
+    /// not come in time, or node after node was passed over), and every later call fails too. What every source had in progress is dropped then, its streams and any
     /// quorum key fetch included.
     pub async fn next(&mut self) -> Result<SubscriptionEvent, Error> {
         if let Some(reason) = &self.terminated {
@@ -677,6 +711,9 @@ impl StateTransitionSubscription {
             // interrupt it: say so before waiting for the next attempt.
             if let Some(change) = self.streaming_change() {
                 return Ok(change);
+            }
+            if let Some(error) = self.every_source_gave_up() {
+                return Err(self.end(error));
             }
             // Each source is polled first in turn. A source replaying history almost always
             // has a message ready, and one polled after it every time would go unread until
@@ -705,16 +742,32 @@ impl StateTransitionSubscription {
                         return Ok(event);
                     }
                 }
-                Err(error) => {
-                    let reason = error.to_string();
-                    for source in &mut self.sources {
-                        source.stop(reason.clone());
-                    }
-                    self.terminated = Some(reason);
-                    return Err(error);
-                }
+                Err(error) => return Err(self.end(error)),
             }
         }
+    }
+
+    /// End the subscription for `error`, which it gives back.
+    fn end(&mut self, error: Error) -> Error {
+        let reason = error.to_string();
+        for source in &mut self.sources {
+            source.stop(reason.clone());
+        }
+        self.terminated = Some(reason);
+        error
+    }
+
+    /// The error that ends the subscription once every source has given up on a missing quorum
+    /// key, as the source furthest behind gives it. While one has not, it may still deliver.
+    fn every_source_gave_up(&self) -> Option<Error> {
+        if self.sources.iter().any(|source| source.gave_up.is_none()) {
+            return None;
+        }
+        let behind = self
+            .sources
+            .iter()
+            .min_by_key(|source| source.resume_from)?;
+        behind.gave_up.clone().map(Error::InvalidRequest)
     }
 
     /// The height a new subscription would start from: the highest checkpoint + 1, the
@@ -865,6 +918,10 @@ impl Source {
             failures_in_a_row: 0,
             missing_key_refusals: 0,
             highest_refused_height: None,
+            missing_key_since: None,
+            key_probe: None,
+            later_proved_at: None,
+            gave_up: None,
         }
     }
 
@@ -910,6 +967,7 @@ impl Source {
         self.held = None;
         self.opening = None;
         self.verifying = None;
+        self.key_probe = None;
         self.retry = None;
         self.idle.window = None;
     }
@@ -965,6 +1023,11 @@ impl Source {
 
     /// Read one message, or reopen the stream if it broke; `None` when there is no event yet.
     async fn step(&mut self) -> Result<Option<SubscriptionEvent>, Error> {
+        if let Some(probe) = self.key_probe.as_mut() {
+            // The key can have come meanwhile, so the block is tried once more before this counts.
+            self.later_proved_at = probe.await;
+            self.key_probe = None;
+        }
         let Some(stream) = self.stream.as_mut() else {
             self.reopen().await?;
             return Ok(None);
@@ -1280,6 +1343,7 @@ impl Source {
             if lacks_platform_quorum_key(self.sdk.network, cause) {
                 self.missing_key_refusals = self.missing_key_refusals.saturating_add(1);
                 self.highest_refused_height = self.highest_refused_height.max(Some(height));
+                self.give_up_on_the_key(height);
             }
         }
         let proved = verified?;
@@ -1315,6 +1379,63 @@ impl Source {
     fn clear_missing_key_refusals(&mut self) {
         self.missing_key_refusals = 0;
         self.highest_refused_height = None;
+        self.missing_key_since = None;
+        self.key_probe = None;
+        self.later_proved_at = None;
+        self.gave_up = None;
+    }
+
+    /// After the block at `height` was refused for a missing key: give up on the key once such
+    /// refusals have gone on for [`MISSING_KEY_GRACE`], a read made since then was proved above
+    /// every block refused, and the highest of them, or a later one, is refused after that read.
+    /// The key source has the key of a later quorum and had time to get this one, so waiting on
+    /// is unlikely to help, and the read shows the app where it can go on from.
+    ///
+    /// Until there is such a read, each refusal starts one. A node that is behind can start the
+    /// stream at an earlier block whose key is missing too: however often that one is refused,
+    /// it does not say whether the key of the highest has come, so the source goes on until a
+    /// node offers that block again.
+    fn give_up_on_the_key(&mut self, height: u64) {
+        let since = self.missing_key_since.get_or_insert_with(Clock::now);
+        if self.gave_up.is_some()
+            || self.missing_key_refusals < self.config.interrupted_after_failures.max(1)
+            || since.elapsed() < MISSING_KEY_GRACE
+        {
+            return;
+        }
+        let refused = self.highest_refused_height.unwrap_or(height);
+        if let Some(proved_at) = self
+            .later_proved_at
+            .filter(|proved_at| *proved_at > refused)
+        {
+            if height < refused {
+                return;
+            }
+            self.gave_up = Some(format!(
+                "height {} is too old for this client to verify: the key of the quorum that \
+                 signed a block it has to read (up to height {refused}) has not been available \
+                 for {} minutes, while a read at height {proved_at} verifies; read the current \
+                 state with a proof and subscribe from the height after that read's",
+                self.resume_from,
+                MISSING_KEY_GRACE.as_secs() / 60,
+            ));
+            return;
+        }
+        let sdk = self.sdk.clone();
+        // The key of the read's own quorum may be missing too, which says as little about the
+        // node as the refused block does: a ban could take away the only node there is.
+        let settings = RequestSettings {
+            ban_failed_address: Some(false),
+            ..self.config.request_settings
+        };
+        self.key_probe = Some(Box::pin(async move {
+            sdk.proved_height(settings)
+                .await
+                .inspect_err(|error| {
+                    tracing::debug!(%error, "no proved read to compare a missing quorum key with");
+                })
+                .ok()
+        }));
     }
 
     /// Take a checkpoint at `block_height`. The place to resume from only moves up: a stream
@@ -3770,6 +3891,216 @@ mod tests {
             assert_eq!(events(&mut subscription, 2).await, ["resumed", event]);
             assert_eq!(opens(&recorded), vec![Some(42); 5]);
             assert_eq!(subscription.resume_height(), resume);
+        }
+    }
+
+    /// A subscription resumed from 42 whose every stream names a quorum this client has no key
+    /// of at block 45, while a proved read of the network, if there is one, is proved at
+    /// `proved_at`.
+    async fn stalled_on_a_missing_key(
+        proved_at: Option<u64>,
+    ) -> (StateTransitionSubscription, Opens) {
+        let streams = (0..100)
+            .map(|_| {
+                let messages = vec![
+                    unproved_checkpoint(41),
+                    Ok(Responses::Checkpoint(subscription_checkpoint(45))),
+                ];
+                (ending(messages), node())
+            })
+            .collect();
+        let (mut subscription, recorded) = merged(1, 42, streams);
+        let sdk = &mut subscription.sources[0].sdk;
+        sdk.set_context_provider(NoQuorumKeys(|| {
+            ContextProviderError::Generic("missing quorum".into())
+        }))
+        .unwrap();
+        if let Some(height) = proved_at {
+            let mut mock = sdk.mock();
+            mock.expect_fetch::<ExtendedEpochInfo, _>(
+                current_epoch_probe_query(),
+                None::<ExtendedEpochInfo>,
+            )
+            .await
+            .unwrap()
+            .set_response_height(height);
+        }
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "interrupted"]
+        );
+        (subscription, recorded)
+    }
+
+    /// A key source that serves only recent quorums never gives the key of an old block. Once
+    /// it has had time to catch up, a read of a later block verifies and the block is refused
+    /// again, the subscription ends and says so, instead of staying interrupted for good.
+    #[tokio::test(start_paused = true)]
+    async fn should_end_when_the_quorum_key_of_a_block_does_not_come_in_time() {
+        let (mut subscription, recorded) = stalled_on_a_missing_key(Some(9_000)).await;
+        let stalled = tokio::time::Instant::now();
+        let error = subscription.next().await.expect_err("the key did not come");
+        assert!(matches!(&error, Error::InvalidRequest(reason)
+            if reason.contains("height 42 is too old") && reason.contains("height 9000")));
+        assert!(stalled.elapsed() < MISSING_KEY_GRACE + Duration::from_secs(60));
+        assert!(stalled.elapsed() + Duration::from_secs(60) > MISSING_KEY_GRACE);
+
+        let asked = opens(&recorded).len();
+        assert!(matches!(
+            subscription.next().await,
+            Err(Error::Cancelled(_))
+        ));
+        assert_eq!(opens(&recorded).len(), asked, "it opens no stream any more");
+        assert_eq!(subscription.resume_height(), 42);
+    }
+
+    /// A read of a later block does not show that the key is gone: it can have come while the
+    /// read was made. The block is tried once more, and the subscription goes on.
+    #[tokio::test(start_paused = true)]
+    async fn should_go_on_when_the_missing_key_comes_before_the_last_try() {
+        let (mut subscription, _) = stalled_on_a_missing_key(Some(9_000)).await;
+        while subscription.sources[0].later_proved_at.is_none() {
+            let waited = tokio::time::timeout(Duration::from_secs(1), subscription.next()).await;
+            assert!(waited.is_err(), "{waited:?}");
+        }
+        subscription.sources[0]
+            .sdk
+            .set_context_provider(TestQuorum::new())
+            .unwrap();
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["resumed", "checkpoint 45"]
+        );
+    }
+
+    /// The key of the read's own quorum can be missing as well. The stream bans no node for a
+    /// missing key, and neither does the read, which could ban the only node the client has.
+    #[tokio::test(start_paused = true)]
+    async fn should_ban_no_node_for_the_read_that_looks_for_a_later_key() {
+        let (mut subscription, _) = stalled_on_a_missing_key(Some(9_000)).await;
+        let sdk = subscription.sources[0].sdk.clone();
+        let read = current_epoch_probe_query()
+            .query(&QuerySettings {
+                prove: true,
+                ..sdk.query_settings()
+            })
+            .unwrap();
+        assert!(sdk
+            .mock_dapi()
+            .lock()
+            .await
+            .last_request_settings(&read)
+            .is_none());
+        while subscription.sources[0].later_proved_at.is_none() {
+            let waited = tokio::time::timeout(Duration::from_secs(1), subscription.next()).await;
+            assert!(waited.is_err(), "{waited:?}");
+        }
+        let sent = sdk.mock_dapi().lock().await.last_request_settings(&read);
+        assert_eq!(sent.unwrap().ban_failed_address, Some(false));
+    }
+
+    /// After the read, nodes that are behind start the stream at an earlier block whose key is
+    /// missing too. However often that one is refused, the block that is stuck was not tried
+    /// again: the subscription ends only once it was, and goes on when its key has come.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_end_before_the_stuck_block_is_tried_again() {
+        for key_comes in [false, true] {
+            let (mut subscription, _) = stalled_on_a_missing_key(Some(9_000)).await;
+            while subscription.sources[0].later_proved_at.is_none() {
+                let waited =
+                    tokio::time::timeout(Duration::from_secs(1), subscription.next()).await;
+                assert!(waited.is_err(), "{waited:?}");
+            }
+            // Only the key of the earlier block's quorum stays missing, or both do.
+            if key_comes {
+                subscription.sources[0]
+                    .sdk
+                    .set_context_provider(TestQuorum::new())
+                    .unwrap();
+            }
+            let earlier = || Ok((ending(vec![other_quorum_checkpoint(41)]), node()));
+            let stuck = ending(vec![
+                unproved_checkpoint(41),
+                Ok(Responses::Checkpoint(subscription_checkpoint(45))),
+            ]);
+            let recorded = Opens::default();
+            subscription.sources[0].open = opener(
+                Duration::ZERO,
+                vec![earlier(), earlier(), earlier(), Ok((stuck, node()))],
+                recorded.clone(),
+            );
+            if key_comes {
+                assert_eq!(
+                    events(&mut subscription, 2).await,
+                    ["resumed", "checkpoint 45"]
+                );
+            } else {
+                let error = subscription.next().await.expect_err("the key did not come");
+                assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+            }
+            assert_eq!(opens(&recorded).len(), 4);
+        }
+    }
+
+    /// One source cannot get past a block whose key is missing, and has given up on it. The
+    /// other one still streams, so the subscription does not end, and the checkpoint waits for
+    /// both.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_end_while_another_source_streams() {
+        let (mut subscription, _) = merged(2, 42, vec![]);
+        let stuck = (0..200)
+            .map(|_| {
+                let messages = vec![unproved_checkpoint(41), other_quorum_checkpoint(45)];
+                Ok((ending(messages), node_at(1)))
+            })
+            .collect();
+        subscription.sources[0].open = opener(Duration::ZERO, stuck, Opens::default());
+        let streams = futures::stream::iter(0..1_000).then(|sent| async move {
+            if sent == 0 {
+                return unproved_checkpoint(41).map(response);
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(response(Responses::Checkpoint(subscription_checkpoint(50))))
+        });
+        let streaming = vec![Ok((Box::pin(streams) as Messages, node_at(2)))];
+        subscription.sources[1].open = opener(Duration::ZERO, streaming, Opens::default());
+        subscription.sources[0]
+            .sdk
+            .mock()
+            .expect_fetch::<ExtendedEpochInfo, _>(
+                current_epoch_probe_query(),
+                None::<ExtendedEpochInfo>,
+            )
+            .await
+            .unwrap()
+            .set_response_height(9_000);
+
+        assert_eq!(events(&mut subscription, 1).await, ["checkpoint 41"]);
+        let waited = tokio::time::timeout(MISSING_KEY_GRACE * 3, subscription.next()).await;
+        assert!(waited.is_err(), "{waited:?}");
+        assert!(subscription.sources[0].gave_up.is_some());
+        assert_eq!(subscription.sources[1].resume_height(), 51);
+        assert_eq!(subscription.resume_height(), 42);
+    }
+
+    /// Without a proved read above the refused block, nothing tells a key that is gone from a
+    /// key source, or a node, that is behind: the subscription stays interrupted, and goes on
+    /// once the key is there.
+    #[tokio::test(start_paused = true)]
+    async fn should_stay_interrupted_while_a_missing_quorum_key_may_still_come() {
+        for proved_at in [None, Some(44), Some(45)] {
+            let (mut subscription, _) = stalled_on_a_missing_key(proved_at).await;
+            let waited = tokio::time::timeout(MISSING_KEY_GRACE * 3, subscription.next()).await;
+            assert!(waited.is_err(), "{proved_at:?}: {waited:?}");
+
+            subscription.sources[0]
+                .sdk
+                .set_context_provider(TestQuorum::new())
+                .unwrap();
+            assert_eq!(
+                events(&mut subscription, 2).await,
+                ["resumed", "checkpoint 45"]
+            );
         }
     }
 

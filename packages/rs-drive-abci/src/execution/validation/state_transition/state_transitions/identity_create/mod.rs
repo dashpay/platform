@@ -685,8 +685,10 @@ mod tests {
     /// The estimate a wallet sizes an identity's asset lock by
     /// (`IdentityCreateTransition::estimated_fee_for_keys`) never falls short of what Drive takes
     /// from the lock, and errs high by at most a quarter, for the key sets a wallet registers:
-    /// a master and a critical key, the four of a new identity, those four with the DashPay pair, and
-    /// before protocol version 16 the four classical keys, with and without the pair; and for
+    /// a master and a critical key, the four of a new identity, those four with the DashPay pair, a
+    /// post-quantum master key with three secp256k1 keys, with and without the pair, and the
+    /// four classical keys, with and without the pair, before protocol version 16 and at the
+    /// latest version (which still takes secp256k1 keys, a master key included); and for
     /// the four keys submitted with a user fee increase of 100 percent, which Drive applies to
     /// the processing component only, before it checks that the lock can pay (an estimate that
     /// raised the storage too would be twice the fee). Every case checks both bounds, so a
@@ -768,6 +770,43 @@ mod tests {
                 latest,
                 post_quantum.to_vec(),
                 100,
+            ),
+            // An ECDSA_SECP256K1 key may still be registered next to a post-quantum master key.
+            (
+                "a post-quantum master key and three secp256k1 keys",
+                latest,
+                vec![
+                    post_quantum[0].clone(),
+                    classical[1].clone(),
+                    classical[2].clone(),
+                    classical[3].clone(),
+                ],
+                0,
+            ),
+            (
+                "a post-quantum master key, three secp256k1 keys and the DashPay pair",
+                latest,
+                with_pair(&[
+                    post_quantum[0].clone(),
+                    classical[1].clone(),
+                    classical[2].clone(),
+                    classical[3].clone(),
+                ]),
+                0,
+            ),
+            // An ECDSA_SECP256K1 master key is still taken too: the keys an application built
+            // for protocol version 15 registers.
+            (
+                "the classical four keys at the latest version",
+                latest,
+                classical.to_vec(),
+                0,
+            ),
+            (
+                "the classical four keys and the DashPay pair at the latest version",
+                latest,
+                with_pair(&classical),
+                0,
             ),
             ("the classical four keys", 15, classical.to_vec(), 0),
             (
@@ -3072,6 +3111,7 @@ mod tests {
         use dpp::state_transition::public_key_in_creation::accessors::{
             IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
         };
+        use dpp::state_transition::split_form::RawStateTransition;
         use dpp::tests::fixtures::{
             instant_asset_lock_is_lock_fixture,
             instant_asset_lock_proof_transaction_fixture_with_inputs,
@@ -5025,6 +5065,19 @@ mod tests {
                 asset_lock_value.remaining_credit_value(),
                 asset_lock_value.initial_credit_value() - charged_credits
             );
+            // What a client computes from the bytes it sent.
+            let sent = RawStateTransition {
+                transaction: registration
+                    .transition
+                    .serialize_to_bytes()
+                    .expect("expected to serialize the transition"),
+                witness: None,
+            };
+            let tag = sent
+                .asset_lock_usage_tag(platform_version)
+                .expect("expected to compute the tag")
+                .expect("expected an identity create to have a tag");
+            assert_eq!(asset_lock_value.used_tags_ref(), &[tag]);
 
             let replayed = process_block(platform, &[&registration.transition]);
             assert_matches!(

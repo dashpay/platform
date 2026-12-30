@@ -9,6 +9,7 @@ use base64::prelude::BASE64_STANDARD;
 use base64::Engine;
 use platform_value::{BinaryData, Identifier};
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 
@@ -28,7 +29,7 @@ impl StateTransitionLike for BatchTransitionV1 {
                 BatchedTransition::Document(document_transition) => {
                     Some(document_transition.base().id())
                 }
-                BatchedTransition::Token(_) => None,
+                BatchedTransition::Token(_) | BatchedTransition::Share(_) => None,
             })
             .collect()
     }
@@ -77,6 +78,14 @@ impl StateTransitionLike for BatchTransitionV1 {
                         BASE64_STANDARD.encode(self.owner_id),
                         BASE64_STANDARD.encode(token_transition.data_contract_id()),
                         token_transition.identity_contract_nonce()
+                    )
+                }
+                BatchedTransition::Share(share_transition) => {
+                    format!(
+                        "{}-{}-{:x}",
+                        BASE64_STANDARD.encode(self.owner_id),
+                        BASE64_STANDARD.encode(share_transition.data_contract_id()),
+                        share_transition.identity_contract_nonce()
                     )
                 }
             })

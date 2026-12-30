@@ -34,7 +34,7 @@ import { EvoSDK, Identity, wallet } from '@dashevo/evo-sdk';
 const { publicKeys, signer } = await wallet.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
 
 // Check the keys at the protocol version the network runs before funding anything: a network
-// before protocol version 16 refuses post-quantum keys, and from 16 a classical master key.
+// before protocol version 16 refuses post-quantum keys, and from 16 most classical keys.
 await sdk.identities.checkCreateKeys(publicKeys);
 
 // Fund an asset lock in Dash Core, then:
@@ -285,6 +285,17 @@ waits require a verified success receipt alongside the snapshot. A snapshot
 alone or a V1 error without a receipt returns `ExecutionNotProved`. A verified
 nonzero receipt proves a paid refusal.
 
+A refused write's error carries that receipt as `refusalReceipt` (`blockHeight`,
+`code`, `gasUsed`, the fee in credits the block charged). Read
+`isResultUnconfirmed` before it: when it is `true` the outcome stays
+unconfirmed whatever receipt comes with it.
+
+When the answer also carried the state of the refused transition's keys around
+that block, the error has it as `refusalStateAroundBlock` (`before` and
+`after`, each with its own block's `metadata`). It shows what the block changed
+in those keys, the other transitions of that block included; the refusal's own
+cost is the receipt's `gasUsed`.
+
 If a snapshot is the intended result, choose the affected-state workflow instead:
 
 ```typescript
@@ -338,7 +349,7 @@ that touched the same keys is part of it. Pass `{ proveStateBeforeBlock: false }
 in the settings of a wait to not ask for it.
 
 `waitForStateTransitionResult(stateTransitionHash)` is a separate status lookup.
-It does not authenticate a returned proof, so use a full-transition wait when
+Its answer is the node's word, with no proof, so use a full-transition wait when
 the application needs verified results.
 
 ## Nonces

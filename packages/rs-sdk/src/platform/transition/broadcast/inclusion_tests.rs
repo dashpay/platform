@@ -112,6 +112,7 @@ fn pair_answer(transition: &StateTransition) -> WaitForStateTransitionResultResp
             block_proof: Some(block_proof),
             transaction_proof: transaction.proof,
         }),
+        state_after_block: None,
     }
 }
 

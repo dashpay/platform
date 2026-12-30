@@ -20,9 +20,10 @@ use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
 use dpp::{dashcore_rpc, ProtocolError};
+use drive_proof_verifier::RefusalStateAroundBlock;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError, TenderdashErrorCode};
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::time::Duration;
 
 /// The advice that ends the [`Error::Config`] message of a request that ran out of attempts
@@ -156,6 +157,16 @@ pub enum Error {
     #[error("Drive internal error: {0}")]
     DriveInternalError(String),
 
+    /// Drive failed to evaluate the CheckTx of a state transition, on every node that
+    /// answered the broadcast, with the text the encoded error info holds.
+    ///
+    /// Only ever the cause inside [`Error::StateTransitionResultUnconfirmed`]: the answers are
+    /// the nodes' word alone, so the transition is not known to be refused, and no node is
+    /// known to hold it, so there is no result to wait for. Once an earlier attempt may have
+    /// delivered the transition, the cause is [`Error::DriveInternalError`].
+    #[error("Drive internal error: {0}")]
+    DriveCheckTxFailed(String),
+
     /// Generic error
     // TODO: Use domain specific errors instead of generic ones
     #[error("SDK error: {0}")]
@@ -276,6 +287,7 @@ impl Error {
             | Self::NonceOverflow(..)
             | Self::IdentityNonceNotFound(..)
             | Self::DriveInternalError(..)
+            | Self::DriveCheckTxFailed(..)
             | Self::Generic(..)
             | Self::ContextProviderError(..)
             | Self::Cancelled(..)
@@ -326,6 +338,35 @@ impl Error {
                 inner.is_state_transition_result_unconfirmed()
             }
             _ => false,
+        }
+    }
+
+    /// A failed CheckTx as the SDK reports it: unconfirmed, with nothing to wait for.
+    fn check_tx_failed(message: String) -> Self {
+        Self::DriveCheckTxFailed(message).into_unconfirmed()
+    }
+
+    /// Whether this unconfirmed transition leaves nothing to wait for: every node that
+    /// answered said Drive failed to evaluate its CheckTx.
+    pub(crate) fn has_no_result_to_wait_for(&self) -> bool {
+        matches!(
+            self,
+            Self::StateTransitionResultUnconfirmed(cause)
+                if matches!(**cause, Self::DriveCheckTxFailed(_))
+        )
+    }
+
+    /// The same error for a transition an earlier attempt may have delivered, which does
+    /// leave a result to wait for.
+    pub(crate) fn with_result_to_wait_for(self) -> Self {
+        match self {
+            Self::StateTransitionResultUnconfirmed(cause) => {
+                Self::StateTransitionResultUnconfirmed(Box::new(match *cause {
+                    Self::DriveCheckTxFailed(message) => Self::DriveInternalError(message),
+                    cause => cause,
+                }))
+            }
+            error => error,
         }
     }
 
@@ -418,6 +459,109 @@ impl Error {
             // establish that an earlier node never accepted the operation.
             Self::StateTransitionResultUnconfirmed(_) => None,
             _ => None,
+        }
+    }
+
+    /// The verified receipt of the refusal this error reports, when it has one
+    /// ([`StateTransitionBroadcastError::receipt`]): a quorum-signed block holds the exact
+    /// bytes this SDK sent with the refusal's nonzero code as their result, and records the
+    /// fee in credits it charged for them (`gas_used`). It looks through the retry and
+    /// uncertainty envelopes, and means a different thing in each place:
+    ///
+    /// - directly in [`Error::StateTransitionBroadcastError`] (also inside
+    ///   [`Error::NoAvailableAddressesToRetry`]), the refusal is settled as Platform's verdict:
+    ///   the transition can never execute, and the receipt is its proved cost. Only a batch,
+    ///   a data contract create or update, an identity update, a key limits update, a contract
+    ///   moderation and a contract fee claim settle this way;
+    /// - inside [`Error::StateTransitionResultUnconfirmed`], the receipt proves the same facts
+    ///   (these bytes refused in that block with that code, and the fee that block's result
+    ///   records), but the SDK does not settle the submission on it: the flows of these kinds
+    ///   (asset-lock and address-funded writes, payments out of an identity's credits, and the
+    ///   others not listed above) account for a refusal their own way, so the original
+    ///   operation is still to be reconciled before anything replaces it. A receipt never
+    ///   makes such an error settled, and [`Self::is_state_transition_result_unconfirmed`]
+    ///   stays true. These kinds get a receipt only from the wait's answer; the SDK reads no
+    ///   block for them.
+    ///
+    /// `None` for every other error, for a refusal the SDK could prove no receipt of, and for
+    /// a refusal whose receipt shows another code than the node reported (the error then stays
+    /// unconfirmed).
+    pub fn refusal_receipt(&self) -> Option<&VerifiedTransactionReceipt> {
+        self.reported_refusal()
+            .and_then(|refusal| refusal.receipt.as_ref())
+    }
+
+    /// The verified state of the refused transition's keys around the block that refused it,
+    /// when this error carries it ([`StateTransitionBroadcastError::state_around_block`]): what
+    /// those keys held at the block before that block (`before`) and at that block (`after`),
+    /// each side verified against the quorum signature of its own block. It comes only beside
+    /// [`Self::refusal_receipt`], whose block is the one between the two sides, and is found
+    /// where that receipt is found, through the same envelopes.
+    ///
+    /// The pair shows what the BLOCK changed in those keys: the fee this refusal cost its
+    /// signer, and whatever the other transitions of the same block did to the same keys. The
+    /// cost of this one transition is the receipt's `gas_used`, not the difference between
+    /// the two sides.
+    ///
+    /// It settles nothing, as the receipt does not: directly in
+    /// [`Error::StateTransitionBroadcastError`] the refusal is Platform's verdict, and inside
+    /// [`Error::StateTransitionResultUnconfirmed`] the pair proves what those keys held around
+    /// the block that refused these exact bytes, but not that the kind's own flow has
+    /// accounted for the refusal, so the original operation is still to be reconciled and
+    /// [`Self::is_state_transition_result_unconfirmed`] stays true.
+    ///
+    /// `None` for every error without a receipt, and for a refusal whose wait did not carry the
+    /// pair: the caller turned it off ([`PutSettings::prove_state_before_block`] set to
+    /// `Some(false)`), the network runs a protocol version before 16, the node did not prove
+    /// it or could not build it in time, the receipt came from a block read after the wait
+    /// rather than from the wait's answer, or this SDK has no reader for the kind of
+    /// transition. None of these is a failure: the refusal stands on its receipt. A pair that
+    /// was carried and did not verify fails the whole answer instead, so it never reaches an
+    /// error.
+    ///
+    /// [`PutSettings::prove_state_before_block`]: crate::platform::transition::put_settings::PutSettings::prove_state_before_block
+    pub fn refusal_state_around_block(&self) -> Option<&RefusalStateAroundBlock> {
+        self.reported_refusal()
+            .and_then(|refusal| refusal.state_around_block.as_deref())
+    }
+
+    /// The refusal this error reports, looking through the retry and uncertainty envelopes:
+    /// what [`Self::refusal_receipt`] and [`Self::refusal_state_around_block`] read.
+    fn reported_refusal(&self) -> Option<&StateTransitionBroadcastError> {
+        match self {
+            Self::StateTransitionBroadcastError(refusal) => Some(refusal),
+            Self::StateTransitionResultUnconfirmed(inner)
+            | Self::NoAvailableAddressesToRetry(inner) => inner.reported_refusal(),
+            Self::Config(..)
+            | Self::InvalidRequest(..)
+            | Self::StaleDataContract { .. }
+            | Self::Drive(..)
+            | Self::DriveProofError(..)
+            | Self::Protocol(..)
+            | Self::Proof(..)
+            | Self::InvalidProvedResponse(..)
+            | Self::ExecutionNotProved(..)
+            | Self::DapiClientError(..)
+            | Self::DapiMocksError(..)
+            | Self::CoreError(..)
+            | Self::MerkleBlockError(..)
+            | Self::CoreClientError(..)
+            | Self::MissingDependency(..)
+            | Self::TotalCreditsNotFound
+            | Self::EpochNotFound
+            | Self::TimeoutReached(..)
+            | Self::AlreadyExists(..)
+            | Self::InvalidCreditTransfer(..)
+            | Self::NonceOverflow(..)
+            | Self::IdentityNonceNotFound(..)
+            | Self::DriveInternalError(..)
+            | Self::DriveCheckTxFailed(..)
+            | Self::Generic(..)
+            | Self::ContextProviderError(..)
+            | Self::Cancelled(..)
+            | Self::StaleNode(..)
+            | Self::EncryptedFor(..)
+            | Self::ProtocolVersionNotActive { .. } => None,
         }
     }
 
@@ -611,23 +755,52 @@ impl From<dash_platform_queries::Error> for Error {
     }
 }
 
-/// A refusal from a versioned wait. Only the receipt is authenticated.
-/// Keep the hints alongside it until the caller selects its error type.
-#[derive(Debug)]
+/// A refusal from a versioned wait. Only the receipt, and the state around its block that was
+/// read beside it, are authenticated. Keep the hints alongside them until the caller selects
+/// its error type.
 pub(crate) struct WaitRefusal {
     pub error: StateTransitionBroadcastError,
     pub item_index: Option<u32>,
     pub receipt: Option<VerifiedTransactionReceipt>,
+    /// The state of the transition's keys around the block of `receipt`, when the answer
+    /// carried it and it verified beside that receipt. Never set without `receipt`.
+    pub state_around_block: Option<Box<RefusalStateAroundBlock>>,
 }
 
+/// As a derived `Debug` would write it, with the state around the block in its short form
+/// ([`debug_state_around_block`]).
+impl Debug for WaitRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("WaitRefusal");
+        out.field("error", &self.error)
+            .field("item_index", &self.item_index)
+            .field("receipt", &self.receipt);
+        debug_state_around_block(&mut out, self.state_around_block.as_deref());
+        out.finish()
+    }
+}
+
+impl WaitRefusal {
+    /// The refusal with the receipt the wait's answer carried, and the state around that
+    /// receipt's block, when that receipt proves it ([`StateTransitionBroadcastError::proved_by`]):
+    /// what every error type a wait's refusal becomes takes them from, the SDK's own
+    /// ([`Error`]) and a batch intent's (`BatchError`).
+    pub(crate) fn proved(self) -> StateTransitionBroadcastError {
+        self.error.proved_by(self.receipt, self.state_around_block)
+    }
+}
+
+/// The refusal with the receipt the wait's answer carried, and the state around that receipt's
+/// block, when that receipt proves it ([`WaitRefusal::proved`]). The item index is a node hint
+/// and is not kept.
 impl From<WaitRefusal> for Error {
     fn from(refusal: WaitRefusal) -> Self {
-        refusal.error.into()
+        refusal.proved().into()
     }
 }
 
 /// State transition broadcast error
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Clone, thiserror::Error)]
 #[error("state transition broadcast error: {message}")]
 pub struct StateTransitionBroadcastError {
     /// Error code
@@ -636,6 +809,124 @@ pub struct StateTransitionBroadcastError {
     pub message: String,
     /// Consensus error caused the state transition broadcast error
     pub cause: Option<ConsensusError>,
+    /// The verified receipt of this refusal, when the SDK has one: a quorum-signed block at
+    /// [`block_height`](VerifiedTransactionReceipt::block_height) holds the exact bytes this
+    /// SDK sent, with this refusal's nonzero `code` as their result, and
+    /// [`gas_used`](VerifiedTransactionReceipt::gas_used) is the fee in credits that block's
+    /// result records for them: what the block charged for the refusal (see
+    /// [`VerifiedTransactionReceipt::gas_used`] for what that sum holds).
+    ///
+    /// In an error the SDK returns, only [`Self::proved_by`] has set it, and only to a receipt
+    /// whose code is this refusal's `code`. So `code` is then proved too, while `message` stays
+    /// the node's word; `cause` is the node's decoded detail, kept only while its own code is
+    /// the proved one when the refusal settles. A value built by hand carries whatever its
+    /// author put here.
+    ///
+    /// A receipt is not a verdict on its own. Whether the refusal is Platform's final answer
+    /// depends on where this error sits: directly in [`Error::StateTransitionBroadcastError`] it
+    /// is, and inside [`Error::StateTransitionResultUnconfirmed`] it is not, receipt or not
+    /// (see [`Error::refusal_receipt`]). `None` when no receipt that proves the refusal was
+    /// verified: the wait's answer carried none (a wait below protocol version 16 returns a
+    /// refusal without one) and no proved block was read, or the receipt the SDK read shows
+    /// another code.
+    pub receipt: Option<VerifiedTransactionReceipt>,
+    /// The verified state of this transition's keys around the block that refused it, when
+    /// the wait's answer carried it beside [`receipt`](Self::receipt): `before` is what those
+    /// keys held at the block before the receipt's block, and `after` what they held at the
+    /// receipt's block, each side verified against the quorum signature of its own block and
+    /// both tied to that block by the receipt. The transition did not execute, so both sides
+    /// are read as they stand, each key a value or absent.
+    ///
+    /// The pair shows what the BLOCK changed in those keys: the fee the refusal cost its
+    /// signer, and whatever the other transitions of the same block did to the same keys. The
+    /// cost of this one transition is the receipt's
+    /// [`gas_used`](VerifiedTransactionReceipt::gas_used), not the difference between the two
+    /// sides.
+    ///
+    /// In an error the SDK returns, only [`Self::proved_by`] has set it, together with the
+    /// receipt it was read beside, so it is never present without `receipt`. A value built by
+    /// hand carries whatever its author put here. Like the receipt, it is no verdict on its
+    /// own: where this error sits says whether the refusal is settled
+    /// ([`Error::refusal_state_around_block`]).
+    ///
+    /// `None` when the wait's answer carried no pair: the caller turned it off
+    /// (`PutSettings::prove_state_before_block` set to `Some(false)`), the network runs a
+    /// protocol version before 16, the node did not prove it, the receipt came from a block the
+    /// SDK read after the wait, or this SDK has no reader for the kind of transition. Each of
+    /// these is an ordinary answer. A pair that was carried and did not verify fails the whole
+    /// answer instead.
+    pub state_around_block: Option<Box<RefusalStateAroundBlock>>,
+}
+
+/// As a derived `Debug` would write it, with the state around the block shortened to the heights
+/// of its two blocks (and left out when there is none): its two state proofs would make every
+/// logged or asserted refusal many kilobytes long.
+impl Debug for StateTransitionBroadcastError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("StateTransitionBroadcastError");
+        out.field("code", &self.code)
+            .field("message", &self.message)
+            .field("cause", &self.cause)
+            .field("receipt", &self.receipt);
+        debug_state_around_block(&mut out, self.state_around_block.as_deref());
+        out.finish()
+    }
+}
+
+/// Adds `state`, the state around a refusal's block, to the `Debug` form of an error that holds
+/// it, as the heights of its two blocks, and adds nothing when there is none: the one formatter
+/// every refusal type that holds the pair uses, so none prints the two states and proofs, and
+/// the form of a refusal without a pair stays what a derived `Debug` writes.
+pub(crate) fn debug_state_around_block(
+    out: &mut fmt::DebugStruct<'_, '_>,
+    state: Option<&RefusalStateAroundBlock>,
+) {
+    if let Some(state) = state {
+        out.field("state_around_block", &CompactStateAroundBlock(state));
+    }
+}
+
+/// The state around a refusal's block in a `Debug` form that names its two blocks and leaves
+/// out the states and proofs.
+struct CompactStateAroundBlock<'a>(&'a RefusalStateAroundBlock);
+
+impl Debug for CompactStateAroundBlock<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RefusalStateAroundBlock")
+            .field("before_height", &self.0.before.metadata.height)
+            .field("after_height", &self.0.after.metadata.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StateTransitionBroadcastError {
+    /// This refusal with `receipt` attached when the receipt proves it: Platform refused
+    /// these bytes in a block with a nonzero code, and that code is this refusal's `code`.
+    /// Any other receipt (none, one of an executed transition with code 0, or one with
+    /// another code than the node reported) leaves the refusal as it is.
+    ///
+    /// This is the one place a refusal and its receipt are put together: the receipt a
+    /// wait's answer carried ([`WaitRefusal`]) and the one a proved block holds (read after
+    /// a wait that carried none) both reach the refusal through it.
+    ///
+    /// `state_around_block` is the state of the transition's keys around that receipt's block,
+    /// read beside it from the same answer
+    /// ([`drive_proof_verifier::verify_state_transition_refusal_around_verified_inclusion`]),
+    /// or `None` (a block read after the wait carries none). It is attached with the receipt
+    /// and never without it: a receipt that does not prove the refusal leaves both off.
+    pub(crate) fn proved_by(
+        mut self,
+        receipt: Option<VerifiedTransactionReceipt>,
+        state_around_block: Option<Box<RefusalStateAroundBlock>>,
+    ) -> Self {
+        if let Some(receipt) =
+            receipt.filter(|receipt| receipt.proved_included_paid() && receipt.code == self.code)
+        {
+            self.receipt = Some(receipt);
+            self.state_around_block = state_around_block;
+        }
+        self
+    }
 }
 
 impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastError {
@@ -659,6 +950,8 @@ impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastErr
             code: value.code,
             message: value.message,
             cause,
+            receipt: None,
+            state_around_block: None,
         })
     }
 }
@@ -666,7 +959,14 @@ impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastErr
 // TODO: Decompose DapiClientError to more specific errors like connection, node error instead of DAPI client error
 impl From<DapiClientError> for Error {
     fn from(value: DapiClientError) -> Self {
-        if let DapiClientError::Transport(TransportError::Grpc(status)) = &value {
+        // The nodes asked may run out after a failed CheckTx: the request still ends in what
+        // they answered
+        if let DapiClientError::NoAvailableAddressesToRetry(transport) = &value {
+            if let Some(message) = transport.check_tx_internal_error() {
+                return Self::check_tx_failed(message);
+            }
+        }
+        if let DapiClientError::Transport(transport @ TransportError::Grpc(status)) = &value {
             // If we have some consensus error metadata, we deserialize it and return as ConsensusError
             if let Some(consensus_error_value) = status
                 .metadata()
@@ -691,6 +991,10 @@ impl From<DapiClientError> for Error {
                         // TODO: Introduce a specific error for this case
                         Self::Generic(format!("Invalid consensus error encoding: {e}"))
                     });
+            }
+            // A failed CheckTx carries Drive's text still encoded
+            if let Some(message) = transport.check_tx_internal_error() {
+                return Self::check_tx_failed(message);
             }
             // Check drive-error-data-bin for decoded Drive error messages
             if status.code() == Code::Internal {
@@ -976,6 +1280,212 @@ pub enum StaleNodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+    use dpp::identity::PartialIdentity;
+    use dpp::state_transition::proof_result::StateTransitionProofResult;
+    use drive_proof_verifier::StateBeforeBlock;
+
+    /// A wait's refusal keeps the receipt that proves it, its nonzero code being the refusal's,
+    /// and drops any other. The receipt is read through the retry and uncertainty envelopes,
+    /// and does not change how the error is classified.
+    #[test]
+    fn should_keep_only_a_receipt_that_proves_the_refusal_through_every_envelope() {
+        let receipt = |code| VerifiedTransactionReceipt {
+            block_height: 7,
+            code,
+            gas_used: 90,
+        };
+        let refusal = |receipt| WaitRefusal {
+            error: StateTransitionBroadcastError {
+                code: 40100,
+                message: "refused".into(),
+                cause: None,
+                receipt: None,
+                state_around_block: None,
+            },
+            item_index: Some(1),
+            receipt,
+            state_around_block: None,
+        };
+
+        let proved = Error::from(refusal(Some(receipt(40100))));
+        assert_eq!(proved.refusal_receipt(), Some(&receipt(40100)));
+        assert!(!proved.is_state_transition_result_unconfirmed());
+        let retried = Error::NoAvailableAddressesToRetry(Box::new(Error::from(refusal(Some(
+            receipt(40100),
+        )))));
+        assert_eq!(retried.refusal_receipt(), Some(&receipt(40100)));
+        let unconfirmed = proved.into_unconfirmed();
+        assert!(unconfirmed.is_state_transition_result_unconfirmed());
+        assert!(unconfirmed.consensus_error().is_none());
+        assert_eq!(unconfirmed.refusal_receipt(), Some(&receipt(40100)));
+
+        for other in [None, Some(receipt(0)), Some(receipt(40101))] {
+            assert_eq!(
+                Error::from(refusal(other)).refusal_receipt(),
+                None,
+                "{other:?}"
+            );
+        }
+        assert_eq!(Error::Generic("refused".into()).refusal_receipt(), None);
+    }
+
+    /// The state of the keys around a refusal's block, as each side of it is read: the
+    /// owner's balance at block `height`.
+    fn side_at(height: u64, balance: u64) -> StateBeforeBlock {
+        StateBeforeBlock {
+            state: StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+                id: Identifier::from([1; 32]),
+                loaded_public_keys: Default::default(),
+                balance: Some(balance),
+                revision: None,
+                not_found_public_keys: Default::default(),
+            }),
+            owner_balance: None,
+            metadata: ResponseMetadata {
+                height,
+                ..Default::default()
+            },
+            proof: Proof::default(),
+        }
+    }
+
+    /// The state around block 7, the block of the receipt the test refusals are proved by.
+    fn pair() -> RefusalStateAroundBlock {
+        RefusalStateAroundBlock {
+            before: side_at(6, 1_000),
+            after: side_at(7, 910),
+        }
+    }
+
+    /// Every refusal type that holds the state around the block writes it in its `Debug`, and a
+    /// batch refusal in its `Display` too, as the heights of its two blocks: neither the two
+    /// states nor the bytes of their proofs. A refusal without a pair writes no such field.
+    #[test]
+    fn should_write_the_state_around_the_block_in_debug_without_its_states_or_proofs() {
+        use crate::platform::transition::batch::{BatchError, BatchRefusal};
+        use dpp::consensus::basic::document::BatchDocumentEraseError;
+        let with_proof_bytes = || {
+            let mut pair = pair();
+            pair.before.proof.grovedb_proof = vec![0xab; 48];
+            pair.after.proof.grovedb_proof = vec![0xab; 48];
+            Some(Box::new(pair))
+        };
+        let receipt = Some(VerifiedTransactionReceipt {
+            block_height: 7,
+            code: 40100,
+            gas_used: 90,
+        });
+        let refusal = |state_around_block| StateTransitionBroadcastError {
+            code: 40100,
+            message: "refused".into(),
+            cause: None,
+            receipt,
+            state_around_block,
+        };
+        let wait = WaitRefusal {
+            error: refusal(None),
+            item_index: Some(1),
+            receipt,
+            state_around_block: with_proof_bytes(),
+        };
+        let missing_detail = |state_around_block| BatchError::MissingDetail {
+            code: 40100,
+            message: "node hint".into(),
+            item_index: None,
+            receipt,
+            state_around_block,
+        };
+        let refused = BatchError::Refused(Box::new(BatchRefusal {
+            error: BatchDocumentEraseError::new(1).into(),
+            item_index: None,
+            receipt,
+            state_around_block: with_proof_bytes(),
+        }));
+
+        for written in [
+            format!("{:?}", refusal(with_proof_bytes())),
+            format!("{wait:?}"),
+            format!("{:?}", missing_detail(with_proof_bytes())),
+            format!("{refused:?}"),
+            refused.to_string(),
+        ] {
+            assert!(
+                written.contains("state_around_block: RefusalStateAroundBlock { before_height: 6, after_height: 7, .. }"),
+                "{written}"
+            );
+            assert!(!written.contains("171, 171"), "{written}");
+            assert!(!written.contains("grovedb_proof"), "{written}");
+            assert!(!written.contains("VerifiedPartialIdentity"), "{written}");
+        }
+        for written in [
+            format!("{:?}", refusal(None)),
+            format!("{:?}", missing_detail(None)),
+        ] {
+            assert!(!written.contains("state_around_block"), "{written}");
+        }
+    }
+
+    /// The state around a refusal's block goes on the refusal with the receipt it was read
+    /// beside, and only with it: a receipt that does not prove the refusal leaves both off.
+    /// It is read through the retry and uncertainty envelopes, as the receipt is, and does not
+    /// change how the error is classified.
+    #[test]
+    fn should_attach_the_state_around_the_block_only_with_the_receipt_that_proves_the_refusal() {
+        let receipt = |code| VerifiedTransactionReceipt {
+            block_height: 7,
+            code,
+            gas_used: 90,
+        };
+        let refusal = |receipt, state_around_block| WaitRefusal {
+            error: StateTransitionBroadcastError {
+                code: 40100,
+                message: "refused".into(),
+                cause: None,
+                receipt: None,
+                state_around_block: None,
+            },
+            item_index: None,
+            receipt,
+            state_around_block,
+        };
+
+        let proved = Error::from(refusal(Some(receipt(40100)), Some(Box::new(pair()))));
+        assert_eq!(proved.refusal_state_around_block(), Some(&pair()));
+        // Its `Debug` names the two blocks and leaves the states and proofs out
+        let written = format!("{proved:?}");
+        assert!(
+            written.contains("before_height: 6, after_height: 7"),
+            "{written}"
+        );
+        assert!(!written.contains("grovedb_proof"), "{written}");
+        assert_eq!(proved.refusal_receipt(), Some(&receipt(40100)));
+        assert!(!proved.is_state_transition_result_unconfirmed());
+        let retried = Error::NoAvailableAddressesToRetry(Box::new(Error::from(refusal(
+            Some(receipt(40100)),
+            Some(Box::new(pair())),
+        ))));
+        assert_eq!(retried.refusal_state_around_block(), Some(&pair()));
+        let unconfirmed = proved.into_unconfirmed();
+        assert!(unconfirmed.is_state_transition_result_unconfirmed());
+        assert!(unconfirmed.consensus_error().is_none());
+        assert_eq!(unconfirmed.refusal_state_around_block(), Some(&pair()));
+
+        // A refusal proved by its receipt whose answer carried no pair has none
+        let without = Error::from(refusal(Some(receipt(40100)), None));
+        assert_eq!(without.refusal_receipt(), Some(&receipt(40100)));
+        assert_eq!(without.refusal_state_around_block(), None);
+
+        for other in [None, Some(receipt(0)), Some(receipt(40101))] {
+            let error = Error::from(refusal(other, Some(Box::new(pair()))));
+            assert_eq!(error.refusal_receipt(), None, "{other:?}");
+            assert_eq!(error.refusal_state_around_block(), None, "{other:?}");
+        }
+        assert_eq!(
+            Error::Generic("refused".into()).refusal_state_around_block(),
+            None
+        );
+    }
 
     /// Only the typed source failure, including nested retry exhaustion,
     /// receives source attribution; sibling variants and messages do not.
@@ -1510,6 +2020,90 @@ mod tests {
         fn test_deeply_nested_cbor_rejected_without_stack_exhaustion() {
             let payload = vec![0xA1u8; 60_000];
             assert!(super::extract_drive_error_message(&payload).is_none());
+        }
+    }
+}
+
+/// Statuses in DAPI's wire shape, for tests of how the SDK reads them.
+#[cfg(test)]
+pub(crate) mod test_statuses {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use ciborium::{cbor, Value};
+    use dapi_grpc::tonic::metadata::MetadataValue;
+    use dapi_grpc::tonic::Status;
+
+    fn cbor_bytes(value: Value) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).expect("encode CBOR");
+        bytes
+    }
+
+    /// Drive's `info`: base64 of the CBOR map holding its error text.
+    pub(crate) fn drive_info(text: &str) -> String {
+        STANDARD.encode(cbor_bytes(cbor!({"message" => text}).expect("CBOR map")))
+    }
+
+    /// An `Internal` status with a `code` header and the matching `drive-error-data-bin`.
+    pub(crate) fn internal_status(code: i64, message: &str) -> Status {
+        let data = cbor_bytes(cbor!({"code" => code, "message" => message}).expect("CBOR map"));
+        let mut status = Status::internal("opaque");
+        status
+            .metadata_mut()
+            .insert("code", code.to_string().parse().expect("header value"));
+        status
+            .metadata_mut()
+            .insert_bin("drive-error-data-bin", MetadataValue::from_bytes(&data));
+        status
+    }
+
+    /// DAPI's answer when Drive failed to evaluate the CheckTx of the bytes just sent.
+    pub(crate) fn failed_check_tx(text: &str) -> Status {
+        internal_status(13, &drive_info(text))
+    }
+}
+
+#[cfg(test)]
+mod check_tx_internal_error_tests {
+    use super::test_statuses::{drive_info, failed_check_tx, internal_status};
+    use super::*;
+
+    const TEXT: &str = "storage: identity: critical balance overflow error";
+
+    fn converted(status: dapi_grpc::tonic::Status) -> Error {
+        DapiClientError::Transport(TransportError::Grpc(status)).into()
+    }
+
+    /// Whether the node was asked last or ran out the node list, its word does not show the
+    /// transition was refused.
+    #[test]
+    fn should_give_drives_text_and_stay_unconfirmed_for_a_check_tx_drive_failed_to_evaluate() {
+        let transport = || TransportError::Grpc(failed_check_tx(TEXT));
+        for error in [
+            DapiClientError::Transport(transport()),
+            DapiClientError::NoAvailableAddressesToRetry(Box::new(transport())),
+        ] {
+            let error = Error::from(error);
+            assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+            assert!(
+                error
+                    .to_string()
+                    .ends_with(&format!("Drive internal error: {TEXT}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_the_text_of_other_internal_statuses() {
+        let envelope = drive_info(TEXT);
+        // A JSON-RPC error carries the same text, but says nothing about admission.
+        for (code, message) in [(-32603, envelope.as_str()), (13, "plain text")] {
+            let error = converted(internal_status(code, message));
+            assert!(
+                matches!(&error, Error::DriveInternalError(text) if text == message),
+                "{error:?}"
+            );
         }
     }
 }

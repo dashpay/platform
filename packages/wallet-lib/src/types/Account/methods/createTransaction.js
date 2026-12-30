@@ -4,7 +4,9 @@ const {
   Transaction, PrivateKey, HDPrivateKey, crypto, Script,
 } = require('@dashevo/dashcore-lib');
 const { CreateTransactionError } = require('../../../errors');
-const { dashToDuffs, coinSelection, is } = require('../../../utils');
+const {
+  dashToDuffs, coinSelection, setTransactionFee, is,
+} = require('../../../utils');
 const _loadStrategy = require('../_loadStrategy');
 
 const parseUtxos = (utxos) => {
@@ -30,8 +32,6 @@ const parseUtxos = (utxos) => {
  * @return {Transaction} - Transaction object
  */
 function createTransaction(opts = {}) {
-  const tx = new Transaction();
-
   let outputs = [];
 
   if (_.has(opts, 'recipients')) {
@@ -66,35 +66,41 @@ function createTransaction(opts = {}) {
   const utxosList = _.has(opts, 'utxos') ? parseUtxos(opts.utxos) : this.getUTXOS();
 
   const feeCategory = (opts.isInstantSend) ? 'instant' : 'normal';
+  const changeAddress = _.has(opts, 'change') ? opts.change : this.getUnusedAddress('internal').address;
+  const amount = outputs.reduce((total, { satoshis }) => total + satoshis, 0);
+
+  let tx;
   let selection;
-  try {
-    selection = coinSelection(utxosList, outputs, deductFee, feeCategory, strategy);
-  } catch (e) {
-    throw new CreateTransactionError(e);
-  }
+  let fee = 0;
+
+  // Without fee deduction the coins have to cover the fee too, so select again until they do
+  do {
+    const feeToCover = deductFee ? 0 : fee;
+    const outputsToCover = outputs.map((output, index) => (
+      index === 0 ? { ...output, satoshis: output.satoshis + feeToCover } : output
+    ));
+
+    try {
+      selection = coinSelection(utxosList, outputsToCover, deductFee, feeCategory, strategy);
+    } catch (e) {
+      throw new CreateTransactionError(e);
+    }
+
+    tx = new Transaction()
+      .to(deductFee ? selection.outputs : outputs)
+      .from(selection.utxos)
+      // In case or excessive fund, we will get that to an address in our possession
+      .change(changeAddress);
+
+    // A custom strategy may not add coins when asked for more
+    if (!deductFee && tx.inputAmount < amount + feeToCover) {
+      throw new CreateTransactionError(new Error('The selected utxos do not cover the outputs and the fee'));
+    }
+
+    fee = setTransactionFee(tx, selection.estimatedFee);
+  } while (!deductFee && tx.inputAmount < amount + fee);
 
   const selectedUTXOs = selection.utxos;
-
-  const selectedOutputs = selection.outputs;
-  const {
-    // feeCategory,
-    estimatedFee,
-  } = selection;
-
-  tx.to(selectedOutputs);
-  tx.from(selectedUTXOs);
-
-  // In case or excessive fund, we will get that to an address in our possession
-  // and determine the finalFees
-  // eslint-disable-next-line no-underscore-dangle
-  const preChangeSize = tx._estimateSize();
-  const changeAddress = _.has(opts, 'change') ? opts.change : this.getUnusedAddress('internal').address;
-  tx.change(changeAddress);
-  // eslint-disable-next-line no-underscore-dangle
-  const deltaChangeSize = tx._estimateSize() - preChangeSize;
-  const finalFees = Math.ceil(estimatedFee + ((deltaChangeSize * estimatedFee) / preChangeSize));
-
-  tx.fee(finalFees);
   const addressList = selectedUTXOs.map((el) => {
     if (el.address) return el.address.toString();
     return Script

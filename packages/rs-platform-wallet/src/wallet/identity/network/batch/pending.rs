@@ -52,7 +52,7 @@ fn carries_pool_deposit(transition: &StateTransition) -> bool {
     };
     batch.transitions_iter().any(|item| match item {
         BatchedTransitionRef::Token(token) => is_pool_deposit(token),
-        BatchedTransitionRef::Document(_) => false,
+        BatchedTransitionRef::Document(_) | BatchedTransitionRef::Share(_) => false,
     })
 }
 

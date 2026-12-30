@@ -149,9 +149,9 @@ def plan(tier, base, changed, rust_packages):
     def off_push(*names):
         return daily or (tier == "pr" and any(name in changed for name in names))
 
-    platform_e2e = ""
-    if off_push("e2e", "platform-e2e"):
-        platform_e2e = "full" if daily else "smoke"
+    platform_test_suite = ""
+    if off_push("e2e", "platform-test-suite"):
+        platform_test_suite = "full" if daily else "smoke"
     dashmate = [DASHMATE_LOCAL] if off_push("dashmate-network", "e2e") else []
     dashmate += DASHMATE_TESTNET if daily else []
     return {
@@ -163,7 +163,7 @@ def plan(tier, base, changed, rust_packages):
         "js": off_push("js"),
         "js-everything": off_push("js-everything"),
         "js-dependencies": off_push("js-dependencies"),
-        "platform-e2e": platform_e2e,
+        "platform-test-suite": platform_test_suite,
         "dashmate-e2e": dashmate,
         "functional": off_push("functional"),
         "release-scripts": off_push("release-scripts"),

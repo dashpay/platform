@@ -424,9 +424,9 @@ impl Signer<IdentityPublicKey> for RecordingSigner {
     }
 }
 
-/// A mock SDK for an identity update, on a network proved at protocol version 15: the last
-/// that lets an update add the unlimited classical keys these tests add, which the wallet
-/// asks Platform's rules about before it signs.
+/// A mock SDK for an identity update, on a network proved at protocol version 15, which takes
+/// the unlimited classical keys these tests add whatever their security level. The wallet asks
+/// Platform's rules about them before it signs.
 async fn sdk_for_update(answer: Option<Identity>, reach: bool) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock_verified_protocol_version(15).unwrap();

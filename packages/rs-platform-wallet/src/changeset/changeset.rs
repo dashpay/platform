@@ -239,6 +239,25 @@ pub struct SweepBatch {
     pub released_outpoints: Vec<OutPoint>,
 }
 
+/// What a fork took out of the blocks a wallet has processed, for a store to follow
+/// ([`PlatformWalletPersistence::store_chain_truncation`](crate::changeset::PlatformWalletPersistence::store_chain_truncation)).
+///
+/// The three lists are what the running wallet changed. It names only the transactions it holds,
+/// and a restart hands a wallet its coins without their transactions, so after one the lists can
+/// miss rows of the replaced blocks: `height` alone says which blocks are gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChainTruncation {
+    /// The last block the fork keeps.
+    pub height: u32,
+    /// Transactions the wallet dropped with their blocks.
+    pub txids: Vec<Txid>,
+    /// InstantSend-locked transactions the wallet kept as unconfirmed: they are mined again, so
+    /// the coins they spent stay spent.
+    pub unconfirmed_txids: Vec<Txid>,
+    /// Coins the wallet holds again, because it dropped the transactions that spent them.
+    pub restored_outpoints: Vec<OutPoint>,
+}
+
 /// Highest-used derivation index per pool slot for one account, as
 /// carried by [`CoreChangeSet::account_highest_used`].
 ///
@@ -1392,21 +1411,49 @@ pub struct InvitationEntry {
     pub status: InvitationStatus,
 }
 
-/// Inviter-side invitation records emitted by `create_invitation` (and, later,
-/// reclaim + a status sync that flips `Created → Claimed`).
+/// Inviter-side invitation records. `create_invitation` emits a record in the
+/// changeset that stores its funding lock's `Built` row, before the broadcast,
+/// and removes it with that row when the lock provably never went out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvitationChangeSet {
-    /// Invitation records keyed by funding outpoint. Last write wins on merge.
+    /// Invitation records keyed by funding outpoint.
     pub invitations: BTreeMap<OutPoint, InvitationEntry>,
     /// Invitations removed from tracking.
     pub removed: BTreeSet<OutPoint>,
 }
 
+impl InvitationChangeSet {
+    /// Records `entry`.
+    pub fn record(entry: InvitationEntry) -> Self {
+        Self {
+            invitations: [(entry.out_point, entry)].into(),
+            removed: BTreeSet::new(),
+        }
+    }
+
+    /// Removes the invitation funded by `out_point`.
+    pub fn remove(out_point: OutPoint) -> Self {
+        Self {
+            invitations: BTreeMap::new(),
+            removed: [out_point].into(),
+        }
+    }
+}
+
 impl Merge for InvitationChangeSet {
+    /// The newer word for an outpoint wins, as in [`AssetLockChangeSet`]: a merged changeset never
+    /// carries both a record and a removal of one invitation. Backends apply records before
+    /// removals, so an invitation put back after its removal would otherwise be lost.
     fn merge(&mut self, other: Self) {
-        self.invitations.extend(other.invitations);
-        self.removed.extend(other.removed);
+        for (out_point, entry) in other.invitations {
+            self.removed.remove(&out_point);
+            self.invitations.insert(out_point, entry);
+        }
+        for out_point in other.removed {
+            self.invitations.remove(&out_point);
+            self.removed.insert(out_point);
+        }
     }
 
     fn is_empty(&self) -> bool {

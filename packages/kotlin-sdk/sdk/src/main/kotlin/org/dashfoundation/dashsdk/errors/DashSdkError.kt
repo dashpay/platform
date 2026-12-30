@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import kotlinx.serialization.json.Json
@@ -139,6 +141,44 @@ sealed class DashSdkError(
      */
     val heldAssetLock: AssetLockBuiltOutPoint?
         get() = native?.heldAssetLock
+
+    /**
+     * The verified receipt of the refusal this error reports, `null` when the
+     * native layer verified none: a quorum-signed block at
+     * [VerifiedTransactionReceipt.blockHeight] holds the exact transition the
+     * SDK sent, refused with the nonzero [VerifiedTransactionReceipt.code],
+     * and [VerifiedTransactionReceipt.gasUsed] is the fee in credits that
+     * block's result records for it: what Platform charged for the refusal.
+     * Read as rs-sdk-ffi wrote it (`DashSDKError.refusal_receipt`), never
+     * decided here.
+     *
+     * It settles nothing on its own. On a [StateTransitionResultUnconfirmed]
+     * the outcome is still unconfirmed, receipt or not: the kind's own flow
+     * accounts for the refusal, so reconcile the original operation before
+     * sending another. On any other error it comes with [consensusError],
+     * Platform's settled refusal. `null` for every platform-wallet result.
+     */
+    val refusalReceipt: VerifiedTransactionReceipt?
+        get() = native?.refusalReceipt
+
+    /**
+     * The verified state of the refused transition's keys around the block
+     * that refused it, `null` when the native layer verified none: what those
+     * keys held at the block before [refusalReceipt]'s block
+     * ([RefusalStateAroundBlock.before]) and at that block
+     * ([RefusalStateAroundBlock.after]). It comes only with [refusalReceipt].
+     * Read as rs-sdk-ffi wrote it (`DashSDKError.refusal_state_around_block`),
+     * never decided here.
+     *
+     * The pair shows what the block changed in those keys, the other
+     * transitions of that block included; the cost of the refusal alone is
+     * [VerifiedTransactionReceipt.gasUsed]. It settles nothing, as the receipt
+     * does not: on a [StateTransitionResultUnconfirmed] the outcome is still
+     * unconfirmed. `null` when the node sent no pair, which is an ordinary
+     * answer, and for every platform-wallet result.
+     */
+    val refusalStateAroundBlock: RefusalStateAroundBlock?
+        get() = native?.refusalStateAroundBlock
 
     class InvalidParameter(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
@@ -1572,8 +1612,7 @@ sealed class DashSdkError(
          * signed or paid: the two identities are linked on chain already,
          * which a private request cannot undo. Not retryable as it is. Say
          * that the public request was delivered and let the user choose
-         * whether to send a private one too; the same call, made again, sends
-         * it.
+         * whether to send a private one too, with `ContactRequestIntent.AGAIN`.
          * ← Swift `PlatformWalletError.publicContactRequestAlreadyDelivered`.
          */
         class PublicContactRequestAlreadyDelivered(message: String, cause: Throwable? = null) :

@@ -363,7 +363,7 @@ async fn should_process_every_form_of_address_witness_alike_under_both_generatio
 
 /// The key type of the master key of a test identity whose other keys are of `key_type`: the
 /// same for a classical type, and ML_DSA_65_ECDSA_P384 for a post-quantum one, as protocol
-/// version 16 takes no master key of the types the tests use for the other keys.
+/// version 16 takes no master key of the post-quantum types the tests use for the other keys.
 pub(in crate::execution::validation::state_transition) fn master_key_type(
     key_type: KeyType,
 ) -> KeyType {
@@ -531,10 +531,11 @@ async fn should_process_proofs_of_possession_alike_under_both_generations() {
         ),
         identity_create_from_address(860, KeyType::ML_DSA_65_HASH256, signer, addresses.p2pqsh, 1)
             .await,
-        // Classical keys, from an input whose witness asks to have its key stored
+        // Classical keys that may no longer be added, from an input whose witness asks to have
+        // its key stored
         identity_create_from_address(
             870,
-            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
             signer,
             addresses.p2pqkh_to_store,
             1,

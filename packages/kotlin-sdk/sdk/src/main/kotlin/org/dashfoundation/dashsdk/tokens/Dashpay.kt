@@ -51,32 +51,26 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * [coreSignerHandle] — the manager's `MnemonicResolverHandle`
      * (`PlatformWalletManager.mnemonicResolverHandle`), matching the Swift
      * wrapper's internally-pinned `MnemonicResolver`. [accountLabel]
-     * (encrypted by the SDK) and [autoAcceptProof] are optional. Returns a
-     * [ContactRequestRef] wrapping the created native handle — close it
-     * (or `use {}`) when done.
+     * (encrypted by the SDK) and [autoAcceptProof] are optional. [intent] is
+     * the user's to say. Returns the request the contact has and whether this
+     * call sent it — close it (or `use {}`) when done.
      */
     suspend fun sendContactRequest(
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
         signerHandle: Long,
         coreSignerHandle: Long,
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
-    ): ContactRequestRef = gate.op {
-        val handle = mapNativeErrors {
+    ): ContactRequestResult = gate.op {
+        val sent = mapNativeErrors {
             TokensNative.sendContactRequest(
-                walletHandle, senderIdentityId, recipientIdentityId,
+                walletHandle, senderIdentityId, recipientIdentityId, intent.ffiValue,
                 accountLabel, autoAcceptProof, signerHandle, coreSignerHandle,
             )
         }
-        // The request already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the sent contact request",
-            handle,
-            TokensNative::contactRequestDestroy,
-            own = ::ContactRequestRef,
-        )
+        ContactRequestResult.of(sent)
     }
 
     /**
@@ -1039,29 +1033,24 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Scan-to-send: parse an auto-accept QR [uri] and send the contact
      * request it describes from [senderIdentityId]. Blocking network
-     * call; runs on IO. Returns the created request wrapped as a
-     * [ContactRequestRef] — close it (or `use {}`) when done.
+     * call; runs on IO. [intent] and the result are as for
+     * [sendContactRequest]; a request already sent is returned as it was
+     * sent, with or without the code's proof.
      * ← Swift `sendContactRequestFromQR`.
      */
     suspend fun sendContactRequestFromQr(
         senderIdentityId: ByteArray,
         uri: String,
+        intent: ContactRequestIntent,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ContactRequestRef = gate.op {
-        val handle = mapNativeErrors {
+    ): ContactRequestResult = gate.op {
+        val sent = mapNativeErrors {
             DashpayNative.sendContactRequestFromQr(
-                walletHandle, senderIdentityId, uri, signerHandle, coreSignerHandle,
+                walletHandle, senderIdentityId, uri, intent.ffiValue, signerHandle, coreSignerHandle,
             )
         }
-        // The request already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the sent contact request",
-            handle,
-            TokensNative::contactRequestDestroy,
-            own = ::ContactRequestRef,
-        )
+        ContactRequestResult.of(sent)
     }
 
     // ── DIP-13 invitations ────────────────────────────────────────────

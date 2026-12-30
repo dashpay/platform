@@ -131,3 +131,10 @@ pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVers
 /// that names the buckets it appends to, one or several (version 1), is not active before it, as
 /// software that predates it cannot decode one.
 pub const PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Fee shares of a contract (`config.feeShares`) are selected by no protocol version yet:
+/// `validate_fee_shares` is `None` in every version table, protocol version 16 included, and a
+/// contract create or update declaring them is refused, unpaid, as not active. The version
+/// tables decide that. This is only the version the refusal names as the one to reach: the
+/// first after the protocol versions that exist. The change that selects fee shares in a
+/// protocol version's tables sets this to that version.
+pub const CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 17;

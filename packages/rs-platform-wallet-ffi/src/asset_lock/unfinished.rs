@@ -252,14 +252,19 @@ pub unsafe extern "C" fn platform_wallet_refresh_unfinished_asset_locks(
 /// Holds for this lock only, until the wallet is loaded again; nothing is
 /// stored or sent.
 ///
-/// Errors, with nothing recorded: `ErrorAssetLockNotTracked` (23) for an
-/// unknown outpoint, and for a lock that no refusal (132) has named since it
-/// was built or the wallet was loaded: the warning was about an earlier lock at
-/// this outpoint, and a new payment is refused again when this one stands
-/// against it; `ErrorAssetLockAlreadyConsumed` (24) for a lock that was
-/// used meanwhile, whose payment may have gone through, so read the wallet's
-/// identities again before paying; `ErrorInvalidParameter` (2) for a lock that
-/// funds no registration or top-up of an identity.
+/// Errors, with nothing recorded. The first two need opposite answers from
+/// the host:
+/// - `ErrorAssetLockNotTracked` (23): pass over this lock and go on. The
+///   wallet does not track it, or no refusal (132) has named it since it was
+///   built or the wallet was loaded: the warning was about an earlier lock at
+///   this outpoint. The new payment is refused again when this one stands
+///   against it.
+/// - `ErrorAssetLockAlreadyConsumed` (24): stop, do not pay. The lock was used
+///   meanwhile, so its payment may have gone through, and the wallet no longer
+///   refuses a new one beside it. Tell the user, and pay only when they
+///   confirm again. The lock keeps returning 24, so pass over it then.
+/// - `ErrorInvalidParameter` (2): the lock funds no registration or top-up of
+///   an identity.
 ///
 /// # Safety
 /// `out_point`, when not null, must be valid and readable.

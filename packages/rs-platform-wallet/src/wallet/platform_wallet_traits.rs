@@ -180,12 +180,14 @@ impl WalletInfoInterface for PlatformWalletInfo {
     }
 
     /// Forwarded, then noted like any other in-memory rewind (see
-    /// `note_in_memory_rewind`) when it lowered the scan cursor: the persister
-    /// does not mirror `ChainTruncated`, so the host still holds the replaced
-    /// branch's cursor. A refused truncation changes nothing and notes nothing.
+    /// `note_in_memory_rewind`) when it lowered the scan cursor: a store that
+    /// cannot follow a fork still holds the replaced branch's cursor, and one
+    /// that can follows it only once the event is drained. A refused truncation
+    /// changes nothing and notes nothing.
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<Truncation, key_wallet::Error> {
         let before = self.core_wallet.metadata.synced_height;
         let truncation = self.core_wallet.truncate_above(height)?;
+        self.rewind_barrier.note_truncated();
         self.note_in_memory_rewind(before);
         Ok(truncation)
     }
@@ -409,8 +411,8 @@ impl ManagedAccountOperations for PlatformWalletInfo {
 impl PlatformWalletInfo {
     /// key-wallet lowers the scan cursor on its own: an account add rewinds it to just below wallet
     /// birth (the new account has no filter coverage), a chain truncation to the fork height.
-    /// Neither lowering reaches the persister (an account add emits nothing, and `ChainTruncated`
-    /// projects to an empty changeset), so treat it like any other in-memory rewind: advances
+    /// An account add emits nothing, and a truncation reaches the store later, or not at all where
+    /// the store cannot follow one, so treat both like any other in-memory rewind: advances
     /// emitted before it must not be stored after it, and the next DashPay backfill record round
     /// owes the host the lowered cursor — otherwise a round could store coverage beside a host
     /// cursor that never came down.

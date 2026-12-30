@@ -328,8 +328,9 @@ and a DER signature. A proof of possession that does not verify, in either half,
 `BasicMLDSAECDSAP384Error` (20022).
 
 It is a post-quantum key and is allowed for every purpose and security level a key that signs
-may have, but not for `ENCRYPTION` or `DECRYPTION`. It is one of the two types a new `MASTER` key
-may have, and the one the wallets register. Like the other keys that sign, it is unique to an identity, is found by
+may have, but not for `ENCRYPTION` or `DECRYPTION`. It is one of the types a new `MASTER` key
+may have ([Which key types a new master key may have](#which-key-types-a-new-master-key-may-have)),
+and the one the wallets register. Like the other keys that sign, it is unique to an identity, is found by
 `RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession. Checking one signature
 costs 500,000 credits, the sum of the `ML_DSA_65` and `ECDSA_P384` entries: on the machine that
 measured it a check took about 437 microseconds. The key type has its own emergency switch,
@@ -413,7 +414,8 @@ a certain key, or has to avoid one, names the key.
 From protocol version 16 a key of a classical type, one a quantum computer breaks
 (`ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`, `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`
 and `ECDSA_P384`), can no longer be added to an identity, and a new identity cannot be
-registered with one. Keys already registered keep working: they sign and are read as before.
+registered with one, outside the exceptions below. Keys already registered keep working: they
+sign and are read as before.
 Every transition that carries keys in creation is held to the rule: identity create, identity
 create from addresses, identity create from the shielded pool, and identity update. A refused
 key is `ClassicalIdentityPublicKeyNotAllowedError` (10541). It is unpaid in an identity update
@@ -423,21 +425,29 @@ every key structure failure there is.
 
 Three kinds of classical key may still be added:
 
-- a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
+- an `ECDSA_SECP256K1` key. It is the key type of every identity registered before protocol
+  version 16, and the move to post-quantum keys is a transition, not a cut: for now such a key
+  may still be added for every purpose and at every security level that protocol version 15
+  took one at, `MASTER` included, with or without an expiry (which no `MASTER` key may carry),
+  to an existing identity and to a new one. An application built for protocol version 15, which
+  registers an `ECDSA_SECP256K1` master key with `ECDSA_SECP256K1` keys below it, therefore
+  still creates identities. DashPay contact requests use one for `ENCRYPTION` and `DECRYPTION`
+  in their key exchange. A later protocol version ends this, so a wallet registers post-quantum
+  keys by default and offers this type after them;
+- a temporary key: an `ECDSA_P384` key above `MEDIUM` with an expiry, which only an
   `AUTHENTICATION` key below `MASTER` may carry. It expires at most 14 days after the block
   that adds it and carries a total budget of at most 10 Dash
   ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)): without
   a budget, or with a larger one, it is refused with `TemporaryIdentityPublicKeyBudgetError`
   (10542), and with a later expiry with `TemporaryIdentityPublicKeyLimitExceededError` (40223).
   An identity created from the shielded pool cannot register a key with limits at all, so it
-  cannot register a temporary key either;
-- an `ECDSA_P384` key at the `MEDIUM` security level;
-- an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
-  for their key exchange until a post-quantum one replaces it.
+  cannot register a temporary key either. An `ECDSA_SECP256K1` key with an expiry is not a
+  temporary key, since it may be added without one, and neither bound holds it;
+- an `ECDSA_P384` key at the `MEDIUM` security level.
 
-The transfer keys of a new identity are therefore post-quantum, so a withdrawal names its output
-script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
-key, which a new identity cannot have. The system writes
+The transfer keys of a new identity are post-quantum or `ECDSA_SECP256K1` keys, so a withdrawal
+names its output script: one without takes its address from an `ECDSA_HASH160` or
+`BIP13_SCRIPT_HASH` transfer key, which a new identity cannot have. The system writes
 [masternode identity keys](../architecture/masternode-identities.md) from Core's masternode
 list, outside identity creation transitions. From protocol version 16 it writes a masternode
 payout to a script as a `BIP13_SCRIPT_HASH` TRANSFER key.
@@ -445,18 +455,25 @@ payout to a script as a `BIP13_SCRIPT_HASH` TRANSFER key.
 ### Which key types a new master key may have
 
 A master key can replace every key of its identity, itself included, so from protocol version 16
-a key added at `MASTER` is held to more than the others. It must be of a type that holds even if
-the lattice problem ML-DSA rests on is broken:
+a post-quantum key added at `MASTER` is held to more than the others. It must be of a type that
+holds even if the lattice problem ML-DSA rests on is broken:
 
 - `ML_DSA_65_ECDSA_P384`, which falls only when both of its halves do. The wallets and the SDKs
   register this type;
 - `ML_DSA_65_ECDSA_P384_HASH256`, the hash of such a key;
 - `SLH_DSA_SHA2_128S`, which rests on its hash function alone.
 
+One classical type is taken as well, for the transition: `ECDSA_SECP256K1`, the master key type
+the wallets registered before protocol version 16 and the one older applications still register.
+(Before 16 the protocol took a master key of any key type; this is the wallets' choice, not a
+rule of those versions.) A quantum computer breaks such a key, so a wallet does not register one
+on a new identity, and a later protocol version stops taking it.
+
 A key of another post-quantum type that signs, `ML_DSA_65`, `ML_DSA_65_HASH256` or `ML_DSA_44`,
 is refused at `MASTER` with `IdentityPublicKeyTypeNotAllowedForMasterError` (10543) and may still
-be added at every other security level. A classical key at `MASTER` keeps its own error (10541),
-and a key to encrypt to is refused for its purpose (10540). The refusal is charged as that of a
+be added at every other security level. Those types are new with protocol version 16, so nothing
+built before depends on one as a master key. A key of another classical type at `MASTER` keeps
+its own error (10541), and a key to encrypt to is refused for its purpose (10540). The refusal is charged as that of a
 classical key is: not at all in an identity update and in an identity create from the shielded
 pool, and to the asset lock or the input addresses in the other two kinds of identity create.
 
@@ -779,7 +796,7 @@ When a state transition is signed:
 - Key count must not exceed `max_public_keys_in_creation` (platform config)
 - Each key's purpose/security level combination must be in the allowed set
 - From protocol version 16 the MASTER key is an `ML_DSA_65_ECDSA_P384`, an
-  `ML_DSA_65_ECDSA_P384_HASH256` or an `SLH_DSA_SHA2_128S` key
+  `ML_DSA_65_ECDSA_P384_HASH256`, an `SLH_DSA_SHA2_128S` or, for now, an `ECDSA_SECP256K1` key
   ([Which key types a new master key may have](#which-key-types-a-new-master-key-may-have))
 
 **At key addition (IdentityUpdate):**

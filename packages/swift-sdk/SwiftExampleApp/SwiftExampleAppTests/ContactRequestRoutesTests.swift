@@ -801,6 +801,26 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertTrue(notice.message.contains("nothing was paid"), notice.message)
     }
 
+    /// Another request of an older type costs again: the notice that offers one says
+    /// how, and promises no new Dash addresses.
+    func testShouldNameThePriceWhereItOffersToSendAnOlderRequestAgain() {
+        XCTAssertNil(ContactRequestClosingNotice.alreadySent.sendsAgain)
+        let (shielded, credits) = ("shielded balance, about 0.002 DASH", "this identity's credits")
+        for (asked, isPrivatePair, way, price) in [
+            (ContactRequestActivity.Submission.Way.privately, false, ContactRequestActivity.Submission.Way.privately, shielded),
+            (.publicly, false, .publicly, credits),
+            (.publicly, true, .privately, shielded),
+        ] {
+            let notice = ContactRequestClosingNotice.alreadySent(
+                offeringAgain: .init(kind: .request, way: asked, contactName: "bob"), isPrivatePair: isPrivatePair)
+            XCTAssertEqual(notice.sendsAgain, way)
+            XCTAssertTrue(notice.message.contains("If bob cannot pay you"), notice.message)
+            XCTAssertTrue(notice.message.contains("nothing was paid"), notice.message)
+            XCTAssertTrue(notice.message.contains(price), notice.message)
+            XCTAssertTrue(notice.message.contains("same Dash addresses as before"), notice.message)
+        }
+    }
+
     /// The earlier payment may still land: refused, said so, and the mark and
     /// the retry stay.
     func testShouldKeepAHeldRequestPendingWhenTheWalletStillWaits() {

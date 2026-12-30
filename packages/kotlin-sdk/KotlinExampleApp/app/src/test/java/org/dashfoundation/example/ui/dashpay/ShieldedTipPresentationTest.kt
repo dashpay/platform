@@ -146,8 +146,18 @@ class ShieldedTipPresentationTest {
     @Test
     fun `should keep the last identity balance only for a busy read and show any other failure`() {
         val known = ShieldedIdentityBalanceRead().applySuccess(ShieldedIdentityBalance.Available(3, 7))
-        assertEquals(known, known.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("store held")))
-        val failed = known.applyFailure(DashSdkError.PlatformWallet.WalletOperation("not bound"))
+        assertNull(known.busyText)
+        val busy = known.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("store held"))
+        assertEquals("the balance stays", known.text, busy.text)
+        assertEquals("The shielded store is busy. Reading again shortly.", busy.busyText)
+        assertEquals("a later read ends it", known, busy.applySuccess(ShieldedIdentityBalance.Available(3, 7)))
+        val failed = busy.applyFailure(DashSdkError.PlatformWallet.WalletOperation("not bound"))
+        assertNull(failed.busyText)
+        assertEquals(
+            "it is read again, so the failure before says nothing any more",
+            "Not read yet",
+            failed.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("store held")).text,
+        )
         assertEquals("Could not read: not bound", failed.text)
         assertNull("a failure replaces the last state", failed.balance)
         // An earlier Unverified cannot keep offering Prepare after a failed read.

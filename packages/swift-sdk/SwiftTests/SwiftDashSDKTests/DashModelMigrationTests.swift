@@ -6,7 +6,7 @@ import XCTest
 
 @testable import SwiftDashSDK
 
-/// The accepted V1 baseline remains byte-for-byte unchanged. Actual App Store
+/// The accepted V1 baseline keeps its stored shape and its fixture. Actual App Store
 /// releases captured by the pipeline are additionally checked by
 /// DashReleasedSchemaTests. A development version is not a released version.
 final class DashModelMigrationTests: XCTestCase {

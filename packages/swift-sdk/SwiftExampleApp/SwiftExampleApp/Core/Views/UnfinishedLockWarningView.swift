@@ -12,8 +12,9 @@ struct UnfinishedLockWarningView: View {
     struct Actions {
         /// Takes the row's lock further through the app's resume.
         let resume: (Row) -> Void
-        /// Acknowledges the locks and starts the payment again.
-        let payAnyway: () async throws -> Void
+        /// Acknowledges the locks and starts the payment again. Takes the
+        /// outpoints the warning showed as finished when the user tapped.
+        let payAnyway: (_ shownAsFinished: Set<String>) async throws -> Void
     }
 
     let refusal: UnfinishedLockRefusal
@@ -54,22 +55,23 @@ struct UnfinishedLockWarningView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(UnfinishedLockWarning.title(for: refusal), systemImage: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
-                .font(.headline)
-                .accessibilityIdentifier("unfinishedWarning.title")
-            Text(UnfinishedLockWarning.consequence)
+            Label(
+                UnfinishedLockWarning.title(for: refusal, finished: allFinished),
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .foregroundColor(.orange)
+            .font(.headline)
+            .accessibilityIdentifier("unfinishedWarning.title")
+            Text(UnfinishedLockWarning.consequence(finished: allFinished))
                 .font(.callout)
+                .accessibilityIdentifier("unfinishedWarning.consequence")
             locks
             if let actions {
                 payAnywayButton(actions)
             } else {
-                Text(
-                    "Resume it under Resumable Registrations on the Identities tab. To pay anyway, create the "
-                        + "identity again: this warning then offers it."
-                )
-                .font(.callout)
-                .accessibilityIdentifier("unfinishedWarning.guidance")
+                Text(UnfinishedLockWarning.guidance(finished: allFinished))
+                    .font(.callout)
+                    .accessibilityIdentifier("unfinishedWarning.guidance")
             }
         }
         .padding(.vertical, 4)
@@ -98,6 +100,9 @@ struct UnfinishedLockWarningView: View {
             ProgressView().controlSize(.small)
         }
     }
+
+    /// Before the first read no lock has a row, which says nothing yet.
+    private var allFinished: Bool { hasRead && UnfinishedLockWarning.allFinished(warnings) }
 
     private var warnings: [UnfinishedLockWarning] {
         UnfinishedLockWarning.warnings(
@@ -144,15 +149,20 @@ struct UnfinishedLockWarningView: View {
 
     @ViewBuilder
     private func payAnywayButton(_ actions: Actions) -> some View {
+        let shownAsFinished = Set(warnings.filter(\.saysFinished).map(\.outPoint))
         Button {
             isPaying = true
             payError = nil
             Task {
                 defer { isPaying = false }
                 do {
-                    try await actions.payAnyway()
+                    try await actions.payAnyway(shownAsFinished)
                 } catch {
                     payError = error.localizedDescription
+                    // The wallet may have settled a lock in the background
+                    // since the last read. The next tap is about what the
+                    // warning shows then.
+                    await model.reload(from: manager.walletsInFixedOrder)
                 }
             }
         } label: {
@@ -164,7 +174,7 @@ struct UnfinishedLockWarningView: View {
         .disabled(isPaying || !hasRead)
         .accessibilityIdentifier("unfinishedWarning.payAnyway")
         if let payError {
-            Text("Nothing was paid: \(payError)")
+            Text("No new payment was made: \(payError)")
                 .font(.footnote)
                 .foregroundColor(.red)
                 .accessibilityIdentifier("unfinishedWarning.error")

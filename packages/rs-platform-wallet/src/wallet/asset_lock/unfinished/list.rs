@@ -44,11 +44,13 @@ pub struct UnfinishedLock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnfinishedLockAction {
     /// Resume the registration at this slot
-    /// ([`IdentityWallet::register_identity_with_funding`]). When the lock already registered its
+    /// ([`PlatformWallet::register_identity_with_funding`]). When the lock already registered its
     /// identity, held by the wallet or not, the resume returns that one and sends nothing.
     ///
     /// For a lock rebuilt from the chain, whose slot is not known, it is the lowest slot the wallet
     /// has free. Several such locks name the same one: read the list again after each resume.
+    ///
+    /// [`PlatformWallet::register_identity_with_funding`]: crate::PlatformWallet::register_identity_with_funding
     RegisterIdentity { identity_index: u32 },
     /// Nothing: another identity is at the slot the lock registers. Platform refuses a second
     /// identity with the keys of that slot and charges the lock for the attempt.

@@ -16,14 +16,24 @@ struct UnfinishedLockRefusal: Equatable, Sendable {
     /// The locks as the error names them (`<txid>:<vout>`).
     let outPoints: [String]
 
+    /// A lock the user was shown as unfinished has been used. They agreed to a
+    /// payment that may still go through, not to one that probably has.
+    struct UsedMeanwhile: LocalizedError, Equatable {
+        let errorDescription: String? = "An earlier payment is no longer unfinished and may have gone through. "
+            + "Look at your identities before you pay again."
+    }
+
     /// Records the user's "pay anyway" for every lock the refusal named.
     ///
-    /// A lock used meanwhile, or no longer the one the refusal named, leaves
+    /// A lock that is gone, or no longer the one the refusal named, leaves
     /// nothing to agree to, and the others follow: Rust judges the new payment
-    /// afresh and refuses it again if it has to. Any other error ends it: the
-    /// new payment would only be refused again.
+    /// afresh and refuses it again if it has to. It does not for a used lock,
+    /// so that one throws `UsedMeanwhile`, unless the warning said already
+    /// that the lock is finished (`shownAsFinished`). Any other error ends it
+    /// too: the new payment would only be refused again.
     static func acknowledge(
         _ outPoints: [String],
+        shownAsFinished: Set<String>,
         with acknowledge: @MainActor (AssetLockBuiltOutPoint) async throws -> Void
     ) async throws {
         for text in outPoints {
@@ -33,6 +43,7 @@ struct UnfinishedLockRefusal: Equatable, Sendable {
             do {
                 try await acknowledge(outPoint)
             } catch PlatformWalletError.assetLockAlreadyConsumed {
+                guard shownAsFinished.contains(text) else { throw UsedMeanwhile() }
             } catch PlatformWalletError.assetLockNotTracked {
             }
         }
@@ -60,6 +71,9 @@ struct UnfinishedLockWarning: Equatable, Identifiable {
     let step: Step
 
     var id: String { outPoint }
+
+    /// Whether the warning says that the lock is no longer unfinished.
+    var saysFinished: Bool { row == nil && step != .unknown }
 
     /// The locks `refusal` names, with what Rust's list (`rows`) and the
     /// app's running flows (`isRunning`) say about them now. The refusal
@@ -103,18 +117,36 @@ struct UnfinishedLockWarning: Equatable, Identifiable {
         return explanation + " This app is paying with it right now: wait for that to finish."
     }
 
-    static func title(for refusal: UnfinishedLockRefusal) -> String {
-        let one = refusal.outPoints.count == 1
-        switch refusal.payment {
-        case .registration:
-            return one ? "An earlier registration is unfinished" : "Earlier registrations are unfinished"
-        case .topUp:
-            return one
-                ? "An earlier top-up of this identity is unfinished"
-                : "Earlier top-ups of this identity are unfinished"
-        }
+    /// Whether every lock of the warning is finished, so that nothing is left
+    /// to wait for or to resume.
+    static func allFinished(_ warnings: [UnfinishedLockWarning]) -> Bool {
+        !warnings.isEmpty && warnings.allSatisfy(\.saysFinished)
     }
 
-    static let consequence = "Nothing was sent. An unfinished payment may still go through, and then a new one "
-        + "pays a second time."
+    /// `finished`: see `allFinished`, here and below.
+    static func title(for refusal: UnfinishedLockRefusal, finished: Bool) -> String {
+        let one = refusal.outPoints.count == 1
+        let payments: String
+        switch refusal.payment {
+        case .registration: payments = one ? "An earlier registration" : "Earlier registrations"
+        case .topUp:
+            payments = one ? "An earlier top-up of this identity" : "Earlier top-ups of this identity"
+        }
+        guard !finished else { return payments + " may have gone through" }
+        return payments + (one ? " is unfinished" : " are unfinished")
+    }
+
+    static func consequence(finished: Bool) -> String {
+        finished
+            ? "This payment was not sent. If the earlier one went through, a new one pays a second time."
+            : "Nothing was sent. An unfinished payment may still go through, and then a new one pays a second time."
+    }
+
+    /// What to do where the refused registration can only be looked at.
+    static func guidance(finished: Bool) -> String {
+        finished
+            ? "If the identity is still missing, create it again."
+            : "Resume it under Resumable Registrations on the Identities tab. To pay anyway, create the "
+                + "identity again: this warning then offers it."
+    }
 }

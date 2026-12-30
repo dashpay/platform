@@ -825,7 +825,7 @@ fn preflight_keys_map(keys_map: &BTreeMap<u32, IdentityPublicKey>) -> Result<(),
 /// signed in a verified answer, whose rules Platform applies to the claim. The
 /// version this SDK builds operations with does not judge them: it may be
 /// older or newer than the network's, and from protocol version 16 the rules
-/// are not stricter at each version (16 refuses a lasting secp256k1 key 15
+/// are not stricter at each version (16 refuses an ECDSA_HASH160 key 15
 /// takes, 15 cannot decode a post-quantum key 16 takes). That the SDK can build
 /// the keys' format is checked apart, by [`validate_claim_keys_active`].
 /// Refused when no verified answer showed the network's version, or when this
@@ -4507,8 +4507,10 @@ mod tests {
             }
         }
 
-        /// The last protocol version that lets a new identity register a
-        /// secp256k1 key without an expiry.
+        /// The last protocol version that lets a new identity register every
+        /// classical key type. (Protocol version 16 still takes the secp256k1
+        /// keys these tests claim with, and refuses the other classical
+        /// types.)
         const LAST_VERSION_ADMITTING_CLASSICAL_KEYS: u32 = 15;
 
         /// Two keys with real secp256k1 points, which Platform hashes for
@@ -4872,12 +4874,46 @@ mod tests {
             );
         }
 
-        /// From protocol version 16 a new identity cannot register a
-        /// secp256k1 key without an expiry, so a claim carrying such keys is
-        /// refused before anything is signed, by the same structure check
-        /// Platform runs.
+        /// From protocol version 16 a new identity cannot register an
+        /// ECDSA_HASH160 key, so a claim carrying one is refused before
+        /// anything is signed, by the same structure check Platform runs.
         #[tokio::test]
-        async fn should_refuse_classical_keys_on_a_network_at_the_latest_version() {
+        async fn should_refuse_a_hash160_key_on_a_network_at_the_latest_version() {
+            let latest = PlatformVersion::latest();
+            let mut keys = claim_keys();
+            keys.insert(
+                1,
+                IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                    id: 1,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::HIGH,
+                    contract_bounds: None,
+                    key_type: KeyType::ECDSA_HASH160,
+                    read_only: false,
+                    data: BinaryData::new(vec![0x32; 20]),
+                    disabled_at: None,
+                }),
+            );
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(latest.protocol_version),
+                keys,
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("Platform would refuse these identity keys")),
+                "got {result:?}"
+            );
+        }
+
+        /// Protocol version 16 still takes secp256k1 keys, a MASTER key
+        /// included, so a claim whose keys are all secp256k1 passes the key
+        /// check there and goes on to the submission.
+        #[tokio::test]
+        async fn should_take_secp256k1_keys_on_a_network_at_the_latest_version() {
             let latest = PlatformVersion::latest();
             let (result, _) = claim_on(
                 Some(latest),
@@ -4888,8 +4924,11 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(&result, Err(InvitationError::Invalid(message))
-                    if message.starts_with("Platform would refuse these identity keys")),
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
                 "got {result:?}"
             );
         }

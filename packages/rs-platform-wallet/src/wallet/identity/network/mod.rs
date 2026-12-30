@@ -97,6 +97,9 @@ pub(crate) use register_from_addresses::{
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 pub use registration::RegisteredAtSlot;
+pub(crate) use registration::{
+    refuse_keys_without_a_master, FundedRegistration, RegistrationFunding,
+};
 mod state_transition_summary;
 mod temporary_key_bounds;
 mod top_up;
@@ -125,7 +128,7 @@ mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
     unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
-    SentWithdrawal,
+    SentWithdrawal, WithdrawalAnswer,
 };
 
 // Asking for the pages of a private store's buckets together.
@@ -142,8 +145,8 @@ mod dashpay_view;
 mod invitation;
 pub use invitation::{
     invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
-    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
-    MIN_INVITATION_DUFFS,
+    InvitationAmountCheck, InvitationClaimStatus, InvitationLink, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.
@@ -182,6 +185,11 @@ pub use private_contact_request_v2_send::{
 };
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
+// What a send of DashPay's older request types is asked for, and what it came to.
+mod contact_request_intent;
+#[cfg(feature = "shielded")]
+pub use contact_request_intent::AskedContactRequest;
+pub use contact_request_intent::{ContactRequestIntent, ContactRequestOutcome};
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;
 pub use contact_request_route::ContactRequestRoute;

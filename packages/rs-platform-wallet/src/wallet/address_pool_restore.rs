@@ -8,6 +8,7 @@ use key_wallet::account::AccountType;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::error::Error as KeyWalletError;
 use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
+use key_wallet::transaction_checking::DerivedAddressInfo;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::AddressInfo;
@@ -151,6 +152,39 @@ fn extend_past_paid(
             highest_paid.saturating_add(pool.gap_limit()),
         )?;
     }
+}
+
+/// Marks used each asset-lock funding address a credit output of `transaction` pays, and returns
+/// the ones it marked. Their windows stay where they are: sync moves them when it sees the lock.
+pub(crate) fn mark_funding_addresses_paid_by(
+    transaction: &Transaction,
+    wallet_info: &mut ManagedWalletInfo,
+) -> Vec<DerivedAddressInfo> {
+    let paid: HashSet<ScriptBuf> = credit_output_scripts(transaction).collect();
+    let mut marked = Vec::new();
+    for mut account in wallet_info.accounts.all_accounts_mut() {
+        let account_type = account.managed_account_type().to_account_type();
+        if funding_family(&account_type).is_none() {
+            continue;
+        }
+        for pool in account.managed_account_type_mut().address_pools_mut() {
+            let unused: Vec<_> = pool
+                .addresses()
+                .values()
+                .filter(|info| !info.is_used() && paid.contains(&info.address.script_pubkey()))
+                .map(|info| info.address.clone())
+                .collect();
+            for address in unused {
+                pool.mark_used(&address);
+                marked.extend(pool.address_info(&address).map(|info| DerivedAddressInfo {
+                    account_type,
+                    pool_type: pool.pool_type(),
+                    info: info.clone(),
+                }));
+            }
+        }
+    }
+    marked
 }
 
 pub(crate) fn restore_address_rows(

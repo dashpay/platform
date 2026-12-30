@@ -10,6 +10,7 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::{
     TokenTransition, TokenTransitionV0Methods,
 };
@@ -73,14 +74,19 @@ impl BatchedTransitionWasm {
     }
 
     #[wasm_bindgen(js_name = "toTransition")]
-    pub fn to_transition(&self) -> BatchedTransitionLikeJs {
+    pub fn to_transition(&self) -> WasmDppResult<BatchedTransitionLikeJs> {
         match &self.0 {
             BatchedTransition::Document(document_transition) => {
-                DocumentTransitionWasm::from(document_transition.clone()).into()
+                Ok(DocumentTransitionWasm::from(document_transition.clone()).into())
             }
             BatchedTransition::Token(token_transition) => {
-                TokenTransitionWasm::from(token_transition.clone()).into()
+                Ok(TokenTransitionWasm::from(token_transition.clone()).into())
             }
+            // A fee share transition, which no protocol version admits yet. It has no
+            // JavaScript type until the SDKs take fee shares.
+            BatchedTransition::Share(_) => Err(WasmDppError::generic(
+                "a fee share transition is not supported yet",
+            )),
         }
     }
 
@@ -92,6 +98,9 @@ impl BatchedTransitionWasm {
             }
             BatchedTransition::Token(token_transition) => {
                 token_transition.data_contract_id().into()
+            }
+            BatchedTransition::Share(share_transition) => {
+                share_transition.data_contract_id().into()
             }
         }
     }
@@ -113,6 +122,11 @@ impl BatchedTransitionWasm {
                 token_transition.set_data_contract_id(contract_id);
 
                 BatchedTransition::Token(token_transition)
+            }
+            BatchedTransition::Share(mut share_transition) => {
+                share_transition.set_data_contract_id(contract_id);
+
+                BatchedTransition::Share(share_transition)
             }
         };
 

@@ -114,7 +114,7 @@ the entries of the type.
 
 | Step | Swift (`ManagedPlatformWallet`) | Kotlin (`ManagedPlatformWallet.dashpay`) |
 |---|---|---|
-| Send a request | `sendContactRequest(senderIdentityId:recipientIdentityId:...)` | `sendContactRequest(senderIdentityId, recipientIdentityId, ...)` |
+| Send a request | `sendContactRequest(senderIdentityId:recipientIdentityId:intent:...)` | `sendContactRequest(senderIdentityId, recipientIdentityId, intent, ...)` |
 | Read requests | `syncContactRequests()` | `syncContactRequests()`, then `contacts(identityId)` |
 | Accept | `acceptContactRequest(_:signer:)` | `acceptContactRequest(request, ...)` |
 | Pay | `sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)` | `sendPayment(fromIdentityId, toContactIdentityId, amountDuffs, ...)` |
@@ -126,6 +126,49 @@ To accept an incoming request of either kind, both SDKs offer
 request came: privately, paid from a shielded account, to a private request without a
 reply, and with a `contactRequest` otherwise. The SDK decides which reply a request takes,
 so this is the accept a wallet calls.
+
+#### Sending a request again
+
+The sends of a `contactRequest` and of a `privateContactRequest` take an `intent`, which is
+the user's to say, and give an outcome (`ContactRequestIntent` and `ContactRequestOutcome`,
+in Rust, Swift, Kotlin and React Native):
+
+| Intent | A request from this identity to the contact exists | None exists |
+|---|---|---|
+| `first` | Nothing is published or paid: the outcome is `alreadySent`, with that request (React Native gives the outcome alone) | It is sent |
+| `again` | Another one is sent, and paid for each time. Where the wallet finds one that it did not know of when the call was made, that one is the answer, as `alreadySent`, and nothing is paid | It is sent |
+
+- The wallet reads, with a proof, what the identity sent before it decides. So `first` also
+  finds a request that another device with the same phrase sent, whichever type it has. Where
+  that cannot be read the call fails as not sent, and nothing is paid on a guess.
+- Two devices with the same phrase that send privately at about the same time can both pay: a
+  device cannot see the other one's request before it is on Platform, and proving a payment
+  takes a minute or two.
+- Of two calls of one wallet that overlap at most one is paid. The other one is refused, or answered with
+  the request the first one sent. `again` is answered the same way with a request that was
+  sent after the wallet last knew of one.
+- Once a request between the two went privately, in either direction, the next one goes privately
+  too: a public one is refused, as it would show that the two are connected.
+- Use `first` where a user adds a contact. Offer `again` as a button of its own, with its
+  price, for a contact whose payments do not arrive.
+- A repeated request carries the same Core key as the one before it, so the contact gets no
+  new Dash addresses. Only the shielded address in it is new.
+- The contact replaces the earlier request with the repeated one. A request without a shielded
+  address would take away the one an earlier public request gave them. So such a repeat is
+  refused, with nothing sent, while the wallet's shielded side is not bound, and in a build
+  without one.
+- While another request to the contact is being sent or may still land, neither intent is
+  answered with an older one: the call is refused, and a sync settles the other request.
+- In Rust, a private send takes what `ask_for_private_contact_request` gave. Call that as soon
+  as the user asked, before waiting for the wallet's seed: a request sent during that wait is
+  then the answer, and not paid for again. The C interface does it before it asks the host for
+  the mnemonic.
+- One case is refused instead of answered: a private send that finds that a public request, whose
+  outcome was open and which the caller does not know to have arrived, is on Platform. It gives
+  wallet code 131 (`PublicContactRequestAlreadyDelivered`), with nothing sent or paid, as the two
+  identities are linked on chain already. Tell the user; `again` then sends a private one as well.
+
+Before version 5.2 these calls had no `intent` and sent and paid again each time.
 
 Both SDKs keep contacts, their keys and the address indexes in the wallet's store and do
 the encryption in Rust. In Rust the calls are on the `platform-wallet` crate's identity

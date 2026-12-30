@@ -161,9 +161,9 @@ enum Scenario {
         #[arg(long = "security-level", default_value = "high")]
         security_level: String,
 
-        /// Give the key an expiry this many seconds from now: a temporary key. From protocol
-        /// version 16 a temporary classical key lasts at most 14 days and needs
-        /// `--total-budget`
+        /// Give the key an expiry this many seconds from now. From protocol version 16 an
+        /// ECDSA_P384 key above MEDIUM is taken only with one, as a temporary classical key: it
+        /// lasts at most 14 days and needs `--total-budget`
         #[arg(long = "expires-in-seconds")]
         expires_in_seconds: Option<u64>,
 
@@ -743,6 +743,8 @@ fn verdict_of_wait(
         Err(dash_sdk::Error::StateTransitionBroadcastError(
             dash_sdk::error::StateTransitionBroadcastError {
                 cause: Some(cause),
+                receipt: None,
+                state_around_block: None,
                 message,
                 ..
             },
@@ -1784,6 +1786,8 @@ mod tests {
                     code,
                     message: "the node's answer".to_string(),
                     cause,
+                    receipt: None,
+                    state_around_block: None,
                 },
             ))
         };

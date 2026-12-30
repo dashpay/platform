@@ -48,11 +48,11 @@
 
 use crate::narrow::{jint_u16, jint_u8};
 use crate::support::{
-    guard, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
-    throw_sdk_exception, JCStringError,
+    guard, hand_back_sent_request, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
+    throw_handback_failure, throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jstring, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, jobject, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::dashpay_profile::DashPayProfileFFI;
 use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode};
@@ -1254,9 +1254,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_groupAct
 /// friendship xpub, the ECDH shared secret and the DIP-15
 /// `accountReference` through it, so no resident seed is needed (mirror
 /// of the Swift `sendContactRequest` wrapper, which pins a
-/// `MnemonicResolver` for the call). Returns the created
-/// `ContactRequest` handle as a jlong for follow-up reads; release with
-/// [`Java_..._contactRequestDestroy`].
+/// `MnemonicResolver` for the call). `intent` is one of the C interface's
+/// `CONTACT_REQUEST_INTENT_*` numbers. Returns two longs: the
+/// `ContactRequest` handle for follow-up reads, released with
+/// [`Java_..._contactRequestDestroy`], and one of the C interface's
+/// `CONTACT_REQUEST_OUTCOME_*` numbers. Null with an exception pending.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendContactRequest(
@@ -1265,20 +1267,25 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
     wallet_handle: jlong,
     sender_identity_id: JByteArray,
     recipient_identity_id: JByteArray,
+    intent: jint,
     account_label: JString,
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
-) -> jlong {
-    guard(&mut env, 0, |env| {
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
-            return 0;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
-            return 0;
+            return ptr::null_mut();
+        };
+        // Which numbers are an intent is the C interface's to say
+        let Some(intent) = jint_u8(env, intent, "intent") else {
+            return ptr::null_mut();
         };
         let Ok(label) = read_cstring_opt(env, &account_label, "accountLabel") else {
-            return 0;
+            return ptr::null_mut();
         };
         // Optional proof bytes (any length). JVM null → (null, 0).
         let proof: Option<Vec<u8>> = if auto_accept_proof.is_null() {
@@ -1289,7 +1296,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
                 Err(_) => {
                     let _ = env.exception_clear();
                     throw_sdk_exception(env, 1, "autoAcceptProof byte[] was invalid");
-                    return 0;
+                    return ptr::null_mut();
                 }
             }
         };
@@ -1298,23 +1305,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
             None => (ptr::null(), 0),
         };
         let mut out_handle: Handle = 0;
+        let mut outcome = 0u8;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_send_contact_request_with_signer(
                 wallet_handle as Handle,
                 sender.as_ptr(),
                 recipient.as_ptr(),
+                intent,
                 opt_c_ptr(&label),
                 proof_ptr,
                 proof_len,
                 signer_handle as *mut SignerHandle,
                 core_signer_handle as *mut MnemonicResolverHandle,
-                &mut out_handle as *mut Handle,
+                &mut out_handle,
+                &mut outcome,
             )
         };
         if take_pwffi_error(env, result) {
-            return 0;
+            return ptr::null_mut();
         }
-        out_handle as jlong
+        hand_back_sent_request(env, out_handle, outcome)
     })
 }
 

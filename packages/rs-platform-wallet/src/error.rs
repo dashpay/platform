@@ -458,8 +458,9 @@ pub enum PlatformWalletError {
 
     /// The caller supplied an outpoint that this wallet does not own/track.
     /// Kept distinct from proof-wait failures so FFI hosts can classify a
-    /// stale or foreign recovery request without parsing text.
-    #[error("Asset lock {0} is not tracked by this wallet")]
+    /// stale or foreign recovery request without parsing text. A store may
+    /// drop a used lock, so after a restart this can also mean "already used".
+    #[error("Asset lock {0} is not tracked by this wallet (one already used may no longer be)")]
     AssetLockNotTracked(dashcore::OutPoint),
 
     /// [`IdentityWallet::acknowledge_unfinished_lock`] was asked about a lock no refusal
@@ -803,7 +804,8 @@ pub enum PlatformWalletError {
     /// The wallet recorded it as sent, and signed and paid for nothing: a `contactRequest`
     /// document already names both identities on chain, which a private request sent after it
     /// cannot undo, so the user is told before they pay for one. The pair is free again: a
-    /// private request asked for after this is sent, beside the public one.
+    /// private request asked for after this with [`crate::ContactRequestIntent::Again`] is sent,
+    /// beside the public one.
     #[error(
         "a public contact request to {0} was delivered, so the two identities are already \
          linked on chain; no private request was signed or paid for"
@@ -1170,10 +1172,11 @@ pub enum PlatformWalletError {
 
     /// The asset lock cannot be used yet: its transaction has not reached the queried node, or it
     /// is not chain-locked and the operation needs a ChainLock proof. `after_broadcast` is `false`
-    /// only where no node could have answered (retry once the lock is usable), `true` when the
-    /// claim was submitted with its islock proof and refused (a stale islock, the input cap, or a
-    /// size verdict that may be a node's): it may have been sent, so check the invitation's
-    /// identity before claiming again.
+    /// only where nothing was submitted (no node could have answered, or the link of an invitation
+    /// was asked for before its lock has a proof): retry once the lock is usable. It is `true`
+    /// when the claim was submitted with its islock proof and refused (a stale islock, the input
+    /// cap, or a size verdict that may be a node's): it may have been sent, so check the
+    /// invitation's identity before claiming again.
     #[error("Asset lock transaction not chain-locked, cannot fall back to CL proof: {message}")]
     AssetLockNotChainLocked {
         message: String,
@@ -1697,6 +1700,7 @@ pub enum PlatformWalletError {
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
+    /// proof of the identity's balance alone, which does not show that the withdrawal executed, a
     /// result-proof fetch/verify failure or a timeout). The claim may already have executed, or may
     /// still execute, and the SDK's identity-nonce cache was bumped for it, so re-submitting could
     /// execute a SECOND withdrawal with the next nonce. Callers must NOT retry until they have
@@ -2308,6 +2312,8 @@ impl PlatformWalletError {
 
     /// The SDK error a [`ContextProvider::get_quorum_public_key`] backed by
     /// [`SpvRuntime::get_quorum_public_key`] reports for this lookup failure.
+    /// An unavailable list or an unverified key says nothing about the node
+    /// that named the quorum.
     ///
     /// [`ContextProvider::get_quorum_public_key`]: dash_sdk::platform::ContextProvider::get_quorum_public_key
     ///
@@ -2317,7 +2323,7 @@ impl PlatformWalletError {
             Self::QuorumHistoryNotCovered(height) => {
                 ContextProviderError::QuorumHistoryNotCovered(*height)
             }
-            Self::QuorumNotVerified { .. } => {
+            Self::QuorumNotVerified { .. } | Self::MasternodeListUnavailable(_) => {
                 ContextProviderError::QuorumSourceUnavailable(self.to_string())
             }
             _ => ContextProviderError::Generic(self.to_string()),
@@ -2590,6 +2596,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         | dash_sdk::Error::NonceOverflow(_)
         | dash_sdk::Error::IdentityNonceNotFound(_)
         | dash_sdk::Error::DriveInternalError(_)
+        | dash_sdk::Error::DriveCheckTxFailed(_)
         | dash_sdk::Error::Generic(_)
         | dash_sdk::Error::ContextProviderError(_)
         | dash_sdk::Error::Cancelled(_)
@@ -2920,6 +2927,8 @@ mod platform_verdict_tests {
                 code: cause.code(),
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
+                state_around_block: None,
             }),
             dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
         ];
@@ -2954,6 +2963,8 @@ mod platform_verdict_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -3021,6 +3032,8 @@ mod token_operation_failed_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -3228,6 +3241,8 @@ mod identity_insufficient_balance_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         });
         assert_promoted(promote_identity_insufficient_balance_or(err, |_| {
             panic!("a balance refusal must not reach the fallback")
@@ -3361,6 +3376,16 @@ mod invitation_error_mapping_tests {
 mod quorum_lookup_context_error_tests {
     use super::*;
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
+
+    #[test]
+    fn should_map_an_unavailable_list_to_quorum_source_unavailable() {
+        let error = PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::NotRunning,
+        );
+        assert!(matches!(error.quorum_lookup_context_error(),
+            ContextProviderError::QuorumSourceUnavailable(reason) if reason == error.to_string()
+        ));
+    }
 
     #[test]
     fn should_map_an_unverified_quorum_to_quorum_source_unavailable() {

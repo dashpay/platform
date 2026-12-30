@@ -438,11 +438,16 @@ struct ClaimInvitationSheet: View {
                     }
                 } else {
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-                    _ = try await wallet.sendContactRequest(
+                    let sent = try await wallet.sendContactRequest(
                         senderIdentityId: prompt.newIdentityId,
                         recipientIdentityId: prompt.inviterId,
+                        intent: .first,
                         signer: signer
                     )
+                    if case .alreadySent = sent {
+                        closingNotice = .alreadySent
+                        return
+                    }
                 }
                 kickDashPaySync(walletManager)
                 dismiss()
