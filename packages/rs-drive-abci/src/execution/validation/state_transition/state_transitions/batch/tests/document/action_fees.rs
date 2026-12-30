@@ -67,6 +67,7 @@ mod action_fee_tests {
     use dpp::data_contract::document_type::action_fees::{
         ActionFeePricing, ContractFeePot, DocumentActionFee,
     };
+    use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
     use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
     use dpp::data_contract::DataContract;
     use dpp::document::property_names::PRICE;
@@ -1413,6 +1414,156 @@ mod action_fee_tests {
         );
         assert_eq!(pots(&setup, &tx), (0, 0));
     }
+    /// `game` whose card also has a rarity that the next block draws.
+    fn game_that_draws(
+        offered: GasFeesPaidBy,
+        owner_credits: Credits,
+        user_credits: Credits,
+        user_key_budget: Option<Credits>,
+    ) -> Sponsorship {
+        Sponsorship::build_customized(
+            PlatformVersion::latest(),
+            offered,
+            false,
+            owner_credits,
+            user_credits,
+            15,
+            user_key_budget,
+            |contract| {
+                let card = contract
+                    .document_types_mut()
+                    .get_mut("card")
+                    .expect("expected the card document type");
+                let position = card.schema()["properties"]
+                    .as_map()
+                    .expect("expected the properties")
+                    .len() as u32;
+                card.schema_mut()["properties"]
+                    .insert(
+                        "rarity".to_string(),
+                        platform_value!({
+                            "type": "integer", "minimum": 1, "maximum": 100,
+                            "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                            "position": position
+                        }),
+                    )
+                    .expect("expected to add the rarity");
+                declare_action_fees(
+                    contract,
+                    "card",
+                    card_action_fees("fixed"),
+                    true,
+                    PlatformVersion::latest(),
+                );
+                let card = contract.document_type_for_name("card").expect("the card");
+                assert!(card.random_draw_work() > 0);
+            },
+        )
+    }
+
+    /// A create that draws, costs gold and owes an action fee pays each once, whoever pays the
+    /// gas. The seed price is processing: the pots, which the owner and the holders of fee shares
+    /// are paid from, hold the action fee alone.
+    #[tokio::test]
+    async fn should_charge_the_seed_the_token_cost_and_the_action_fee_once_each() {
+        let funds = dash_to_credits!(0.1);
+        let seed_price = PlatformVersion::latest().fee_version.random_draw.seed_price;
+        for (payer, owner_part) in [
+            (GasFeesPaidBy::DocumentOwner, OWNER_PART),
+            // The contract owner owes no part to itself without fee shares
+            (GasFeesPaidBy::ContractOwner, 0),
+        ] {
+            let setup = game_that_draws(payer, funds, funds, None);
+            let transition = setup.card_creation(payer).await;
+            assert_eq!(setup.check_tx(&transition), Vec::<u32>::new(), "{payer:?}");
+            let tx = setup.platform.drive.grove.start_transaction();
+            let credits_before = credits_in_trees(&setup, &tx);
+
+            let result = setup.process(&transition, &tx);
+
+            let SuccessfulExecution {
+                estimated_fees: Some(estimated),
+                fee_result: charged,
+                ..
+            } = &result
+            else {
+                panic!("{payer:?}: {result:?}");
+            };
+            assert!(
+                charged.processing_fee > seed_price,
+                "{payer:?}: {charged:?}"
+            );
+            assert!(
+                charged.processing_fee < 2 * seed_price,
+                "{payer:?}: {charged:?}"
+            );
+            assert!(estimated.total_base_fee() >= charged.total_base_fee());
+            let gas = total_fee(&result);
+            assert_eq!(credits_before - credits_in_trees(&setup, &tx), gas);
+            assert_eq!(pots(&setup, &tx), (owner_part, MODERATORS_PART));
+            let left = funds - gas - owner_part - MODERATORS_PART;
+            let (user, contract_owner) = match payer {
+                GasFeesPaidBy::DocumentOwner => (left, funds),
+                _ => (funds, left),
+            };
+            assert_eq!(setup.credits(&setup.user, &tx), user, "{payer:?}");
+            assert_eq!(
+                setup.credits(&setup.contract_owner, &tx),
+                contract_owner,
+                "{payer:?}"
+            );
+            assert_eq!(setup.gold(&setup.user, &tx), 5, "{payer:?}");
+        }
+    }
+
+    /// The budget of the signing key has to hold the seed price before the create is executed,
+    /// and is debited with what the create is charged.
+    #[tokio::test]
+    async fn should_count_the_seed_price_against_the_budget_of_the_signing_key() {
+        let funds = dash_to_credits!(0.1);
+        let mode = GasFeesPaidBy::DocumentOwner;
+        let principal = OWNER_PART + MODERATORS_PART;
+        let setup = game_that_draws(mode, funds, funds, Some(funds));
+        let transition = setup.card_creation(mode).await;
+        let tx = setup.platform.drive.grove.start_transaction();
+        let SuccessfulExecution {
+            estimated_fees: Some(estimated),
+            fee_result: charged,
+            ..
+        } = setup.process(&transition, &tx)
+        else {
+            panic!("expected the creation");
+        };
+        let remaining = setup.platform.drive.fetch_identity_key_remaining_budget(
+            setup.user.id().to_buffer(),
+            setup.user_key.id(),
+            Some(&tx),
+            PlatformVersion::latest(),
+        );
+        assert_eq!(
+            remaining.expect("expected to read the budget"),
+            Some(funds - principal - charged.total_base_fee())
+        );
+
+        let seed_price = PlatformVersion::latest().fee_version.random_draw.seed_price;
+        let needed = principal + estimated.storage_fee + estimated.archive_fee + seed_price;
+        for (budget, refused) in [(needed, false), (needed - 1, true)] {
+            let setup = game_that_draws(mode, funds, funds, Some(budget));
+            let transition = setup.card_creation(mode).await;
+            let codes = match refused {
+                true => vec![IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED],
+                false => vec![],
+            };
+            assert_eq!(setup.check_tx(&transition), codes, "{budget}");
+            let tx = setup.platform.drive.grove.start_transaction();
+            let result = setup.process(&transition, &tx);
+            match refused {
+                true => assert_eq!(unpaid_codes(&result), codes),
+                false => assert_matches!(result, SuccessfulExecution { .. }),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn should_price_by_the_fee_schedule_in_the_first_block_of_an_epoch() {
         // State transitions execute before the end of the block, where an epoch is initialized,

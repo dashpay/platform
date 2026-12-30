@@ -112,8 +112,11 @@ impl Drive {
     ///   Drive's fee estimation gives for inserting them without reading state: the average
     ///   layer information it prices a dry run with, as if the branches had to be created (the
     ///   average case, whatever the draw finds);
-    /// * the draw's work (`DocumentTypeBasicMethods::random_draw_work`) and the seed, at the
-    ///   schedule's `random_draw` fees.
+    /// * the draw's work (`DocumentTypeBasicMethods::random_draw_work`), at the schedule's
+    ///   `draw_processing_per_work`.
+    ///
+    /// The price of the seed is not part of it: the batch pays that as a fixed fee, and only when
+    /// it executes (`BatchTransitionAction::random_documents_created`).
     ///
     /// Selected by the draw's method version, whose cost model it is part of.
     ///

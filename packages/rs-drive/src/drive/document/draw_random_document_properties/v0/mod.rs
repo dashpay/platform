@@ -171,7 +171,6 @@ impl Drive {
         let fees = &platform_version.fee_version.random_draw;
         let processing_fee = u64::from(document_type.random_draw_work())
             .checked_mul(fees.draw_processing_per_work)
-            .and_then(|draw| draw.checked_add(fees.seed_price))
             .ok_or(Error::Fee(FeeError::Overflow(
                 "overflow pricing the random draw of a document",
             )))?;
@@ -1883,7 +1882,7 @@ mod tests {
     }
 
     #[test]
-    fn should_prepay_the_work_and_the_seed_of_a_draw() {
+    fn should_prepay_the_work_of_a_draw_and_leave_the_seed_to_the_batch() {
         let platform_version = PlatformVersion::latest();
         let mut free_draw = platform_version.clone();
         free_draw.fee_version.random_draw = Default::default();
@@ -1906,7 +1905,7 @@ mod tests {
         let (priced, free) = (prepay(platform_version), prepay(&free_draw));
         assert_eq!(
             priced.processing_fee - free.processing_fee,
-            fees.seed_price + 4 * fees.draw_processing_per_work
+            4 * fees.draw_processing_per_work
         );
         assert_eq!(priced.storage_fee, free.storage_fee);
     }

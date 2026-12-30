@@ -7,7 +7,8 @@ pub mod v1;
 ///
 /// The block after the create draws the values, which nobody pays for then, and it cannot start
 /// before the quorum has made the seed they are drawn from. So the create pays in advance for
-/// both.
+/// both: for the draw with the insert of its document, and for the seed with a fixed fee of its
+/// batch, which a batch that is refused does not pay, since no block waits for a seed then.
 ///
 /// Every earlier schedule carries the same group; it is unread there because no document type
 /// draws a value before protocol version 17.

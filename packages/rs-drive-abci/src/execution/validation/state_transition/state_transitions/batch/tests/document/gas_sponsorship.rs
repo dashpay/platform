@@ -854,7 +854,11 @@ pub(crate) mod gas_sponsorship_tests {
             balance_of(&self.platform, identity, tx, self.platform_version)
         }
 
-        fn gold(&self, identity: &Identity, tx: &drive::grovedb::Transaction) -> TokenAmount {
+        pub(crate) fn gold(
+            &self,
+            identity: &Identity,
+            tx: &drive::grovedb::Transaction,
+        ) -> TokenAmount {
             self.platform
                 .drive
                 .fetch_identity_token_balance(
