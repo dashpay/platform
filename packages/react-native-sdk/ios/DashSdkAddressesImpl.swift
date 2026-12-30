@@ -21,13 +21,19 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
     private typealias Args = DashSdkAddressesArguments
     private typealias Out = DashSdkAddressesMarshal
 
+    /// The searches for post-quantum addresses in flight, which JavaScript
+    /// can stop.
+    private let discoveries = DashSdkPostQuantumDiscoveries()
+
     @objc public override init() {
         super.init()
     }
 
-    /// The module is going away. It holds nothing per manager or instance:
-    /// every call ends with its promise.
-    @objc public func invalidate() {}
+    /// The module is going away: its searches for post-quantum addresses are
+    /// stopped. Every other call ends with its promise.
+    @objc public func invalidate() {
+        discoveries.invalidate()
+    }
 
     /// The address wallet of the loaded wallet `walletId` of manager `managerId`.
     @MainActor
@@ -555,6 +561,46 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
                 .refreshP2pqkhAddresses(input.addresses)
             return records.map(Out.postQuantumRecord)
         }
+    }
+
+    /// `PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:stop:)`.
+    /// An omitted key type is left out of the Swift SDK call, as above. The
+    /// stop is registered here, as the module takes the call, so that
+    /// `stopPostQuantumDiscovery` cannot come too early.
+    @objc(discoverPostQuantumAddresses:walletId:options:searchId:resolve:reject:)
+    public func discoverPostQuantumAddresses(
+        _ managerId: Any?, walletId: Any?, options: Any?, searchId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            let given = try DashSdkArguments.object(options, "options")
+            return (
+                manager: ids.manager, wallet: ids.wallet, keyType: try Args.optionalByte(given, "keyType"),
+                search: try DashSdkArguments.string(searchId, "searchId"))
+        }) else { return }
+        let discoveries = self.discoveries
+        let stop = discoveries.begin(input.search)
+        DashSdkCalls.run(resolve, reject) {
+            defer { discoveries.end(input.search) }
+            let manager = try DashSdkCalls.entry(input.manager).manager
+            let discovery: P2pqkhDiscovery
+            if let keyType = input.keyType {
+                discovery = try await manager.discoverP2pqkhAddresses(
+                    walletId: input.wallet, keyType: keyType, stop: stop)
+            } else {
+                discovery = try await manager.discoverP2pqkhAddresses(walletId: input.wallet, stop: stop)
+            }
+            return Out.postQuantumDiscovery(discovery)
+        }
+    }
+
+    /// `P2pqkhDiscoveryStop.stop()`. A method without a promise, so an id that
+    /// is not a string, or names no running search, is ignored.
+    @objc(stopPostQuantumDiscovery:)
+    public func stopPostQuantumDiscovery(_ searchId: Any?) {
+        guard let id = searchId as? String else { return }
+        discoveries.stop(id)
     }
 
     // MARK: - Address queries

@@ -982,7 +982,8 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?;
+            .map_err(|error| self.removed_while_signing(&gated, error))?
+            .value;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
         self.record_dpns_name_states(
             vec![confirmed_state.to_entry(*owner_identity_id, DpnsNameSaleStatus::Owned, now_ms())],
@@ -1032,7 +1033,8 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?;
+            .map_err(|error| self.removed_while_signing(&gated, error))?
+            .value;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
         if confirmed_state.price.is_some() || confirmed_state.owner_id != *owner_identity_id {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -1091,7 +1093,8 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?;
+            .map_err(|error| self.removed_while_signing(&gated, error))?
+            .value;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
         self.record_dpns_handover(
             &confirmed_state,
@@ -1159,7 +1162,8 @@ impl IdentityWallet {
                 &gated,
             )
             .await
-            .map_err(|error| self.removed_while_signing(&gated, error))?;
+            .map_err(|error| self.removed_while_signing(&gated, error))?
+            .value;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
 
         self.record_dpns_handover(

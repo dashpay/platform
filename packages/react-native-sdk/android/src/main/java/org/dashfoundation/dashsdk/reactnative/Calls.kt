@@ -22,6 +22,18 @@ internal fun CoroutineScope.launchSettlingOnce(
     target: PromiseTarget,
     report: (String, Throwable) -> Unit,
     block: suspend () -> Any?,
+) = launchSettlingOnce(target, report, onSettled = {}, block)
+
+/**
+ * [launchSettlingOnce] with [onSettled] run once after [target] was settled,
+ * however that came about, also when [block] never started: for what the
+ * caller set up before the call.
+ */
+internal fun CoroutineScope.launchSettlingOnce(
+    target: PromiseTarget,
+    report: (String, Throwable) -> Unit,
+    onSettled: () -> Unit,
+    block: suspend () -> Any?,
 ) {
     val settled = AtomicBoolean(false)
     fun settle(action: () -> Unit) {
@@ -30,6 +42,8 @@ internal fun CoroutineScope.launchSettlingOnce(
             action()
         } catch (failure: Throwable) {
             report("Could not settle a promise", failure)
+        } finally {
+            onSettled()
         }
     }
     try {

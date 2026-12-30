@@ -27,6 +27,7 @@
 import NativeDashSdkSync from './NativeDashSdkSync';
 import { call } from './internal/call';
 import { registerEmitter } from './internal/events';
+import { withSearchesStopped } from './internal/post-quantum-discovery';
 import type {
   Credits,
   Hex,
@@ -639,10 +640,19 @@ export function syncPlatformAddressNow(managerId: ManagerId): Promise<UInt64Stri
  * stored balance row: both SDKs leave that to the host, and this package
  * never writes the SDKs' stores. So a balance read from the stored rows shows
  * the old value until the next pass rewrites it.
+ *
+ * Every `discoverPostQuantumAddresses` of the manager called before this
+ * settles is ended first, so none writes a balance back after the reset. When
+ * one does not end within half a minute the call rejects, and with several
+ * wallets the earlier ones may already have been reset. A host that clears
+ * its own rows calls this again until it succeeds, and clears them only then.
  * `resetPlatformAddressSyncState()` in both SDKs.
  */
 export function resetPlatformAddressSyncState(managerId: ManagerId): Promise<void> {
-  return call(() => NativeDashSdkSync.resetPlatformAddressSyncState(managerId));
+  return withSearchesStopped(
+    managerId,
+    () => call(() => NativeDashSdkSync.resetPlatformAddressSyncState(managerId)),
+  );
 }
 
 /**

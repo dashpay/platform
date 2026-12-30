@@ -57,8 +57,11 @@ internal class ModuleCalls(reactContext: ReactApplicationContext) {
      * of what it throws. Nothing escapes: a host app never crashes on the
      * glue.
      */
-    fun run(promise: Promise, block: suspend ModuleCalls.() -> Any?) =
-        scope.launchSettlingOnce(PromiseOf(promise), ::logFailure) { block() }
+    fun run(promise: Promise, block: suspend ModuleCalls.() -> Any?) = run(promise, onSettled = {}, block)
+
+    /** [run], with [onSettled] run once the promise was settled, also when [block] never started. */
+    fun run(promise: Promise, onSettled: () -> Unit, block: suspend ModuleCalls.() -> Any?) =
+        scope.launchSettlingOnce(PromiseOf(promise), ::logFailure, onSettled) { block() }
 
     /** [run] for a call that pays: every rejection says whether something may have been sent ([launchPayingOnce]). */
     fun runPaying(promise: Promise, block: suspend ModuleCalls.(onPaying: () -> Unit) -> Any?) =

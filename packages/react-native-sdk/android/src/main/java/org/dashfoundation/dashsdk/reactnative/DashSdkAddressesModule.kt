@@ -7,8 +7,10 @@ import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.queries.PlatformAddressText
 import org.dashfoundation.dashsdk.queries.addressSync
+import org.dashfoundation.dashsdk.wallet.P2pqkhDiscoveryStop
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.dashsdk.wallet.deriveP2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.discoverP2pqkhAddresses
 import org.dashfoundation.dashsdk.wallet.p2pqkhAddresses
 import org.dashfoundation.dashsdk.wallet.p2pqkhAddressesAwaitingStorage
 import org.dashfoundation.dashsdk.wallet.p2pqkhAddressesToDerive
@@ -35,6 +37,9 @@ import org.dashfoundation.dashsdk.wallet.withdrawWithP2pqkh
 class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDashSdkAddressesSpec(reactContext) {
 
     private val calls = ModuleCalls(reactContext)
+
+    /** The searches for post-quantum addresses in flight, which JavaScript can stop. */
+    private val discoveries = PostQuantumDiscoveries(::P2pqkhDiscoveryStop, P2pqkhDiscoveryStop::stop)
 
     /** Cancels the calls in flight, whose promises reject. */
     override fun invalidate() {
@@ -446,6 +451,51 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
     ) = calls.run(promise) {
         val list = AddressesArgs.postQuantumAddresses(addresses, "addresses")
         array(wallet(managerId, walletId).refreshP2pqkhAddresses(list).map(AddressesResults::postQuantumRecord))
+    }
+
+    /**
+     * `PlatformWalletManager.discoverP2pqkhAddresses(walletId, keyType, stop)`.
+     * The search is registered here, as the module takes the call, so that
+     * [stopPostQuantumDiscovery] cannot come too early.
+     */
+    override fun discoverPostQuantumAddresses(
+        managerId: String?,
+        walletId: String?,
+        options: ReadableMap?,
+        searchId: String?,
+        promise: Promise,
+    ) {
+        val begun = searchId?.let(discoveries::begin)
+        // Ended as the promise settles: a call cancelled before it started
+        // runs nothing of the block.
+        calls.run(promise, onSettled = { begun?.let(discoveries::end) }) {
+            val search = Marshal.present(begun, "searchId")
+            val keyType = Args.of(options, "options").optNumber("keyType")
+                ?.let { AddressesArgs.byte(it, "options.keyType") }
+            val id = walletIdBytes(walletId)
+            val manager = manager(managerId)
+            val discovery = discoveries.withStop(search) { stop ->
+                if (keyType != null) {
+                    manager.discoverP2pqkhAddresses(id, keyType = keyType, stop = stop)
+                } else {
+                    manager.discoverP2pqkhAddresses(id, stop = stop)
+                }
+            }
+            map(AddressesResults.postQuantumDiscovery(discovery))
+        }
+    }
+
+    /**
+     * `P2pqkhDiscoveryStop.stop()`. No promise: an id that names no running
+     * search is ignored, and a failure is logged, as one thrown here would
+     * end the app.
+     */
+    override fun stopPostQuantumDiscovery(searchId: String?) {
+        try {
+            searchId?.let(discoveries::stop)
+        } catch (error: Exception) {
+            calls.logFailure("Could not stop a search for post-quantum addresses", error)
+        }
     }
 
     // ── Address queries ────────────────────────────────────────────────

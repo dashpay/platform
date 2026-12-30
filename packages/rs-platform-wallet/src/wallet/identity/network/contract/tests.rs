@@ -4,7 +4,11 @@ use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, wallet_and_signer_disabling_key_2,
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
+use crate::write_evidence::test_waits::full_wait;
+use crate::write_evidence::WriteEvidence;
 use crate::PaymentDelivery;
+use dash_sdk::error::ContextProviderError;
+use dash_sdk::platform::ContextProvider;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
@@ -13,6 +17,8 @@ use dpp::data_contract::config::v1::DataContractConfigGettersV1;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::validate_update::DataContractUpdateValidationMethodsV0;
+use dpp::data_contract::TokenConfiguration;
+use dpp::prelude::CoreBlockHeight;
 use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
 
@@ -1762,6 +1768,93 @@ fn should_name_the_malformed_contract_json_without_an_identity_prefix() {
         .unwrap_err()
         .to_string();
     assert!(error.starts_with("Invalid tokens JSON: "), "{error}");
+}
+
+/// Holds the contract last registered with it.
+#[derive(Default, Clone)]
+struct RegisteredContract(Arc<std::sync::Mutex<Option<Arc<DataContract>>>>);
+
+impl ContextProvider for RegisteredContract {
+    fn get_data_contract(
+        &self,
+        _id: &Identifier,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        *self.0.lock().unwrap() = Some(contract);
+    }
+
+    fn get_token_configuration(
+        &self,
+        _token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        _quorum_type: u32,
+        _quorum_hash: [u8; 32],
+        _core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Config(
+            "no quorum keys in this test".to_string(),
+        ))
+    }
+
+    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+/// What the update's wait established reaches the caller whole, beside the confirmed
+/// contract, which is registered for the proofs of later writes as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_contract_updates_wait_and_register_the_contract() {
+    let registered = RegisteredContract::default();
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .with_context_provider(registered.clone())
+        .build()
+        .unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    let confirmed = DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            identifier(1),
+            1,
+            platform_value!({
+                "note": {
+                    "type": "object",
+                    "properties": {"message": {"type": "string", "maxLength": 64, "position": 0}},
+                    "additionalProperties": false
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned();
+
+    let written = wallet
+        .identity()
+        .settle_contract_update(full_wait(confirmed.clone()));
+
+    assert_eq!(
+        written,
+        Written {
+            value: confirmed.clone(),
+            evidence: WriteEvidence::waited(WriteStep::DataContractUpdate, full_wait(())),
+        }
+    );
+    assert_eq!(
+        registered.0.lock().unwrap().as_deref(),
+        Some(&confirmed),
+        "the confirmed contract is registered for proof verification"
+    );
 }
 
 /// A declaration of a hundred fee shares, sixty to identity 0x31 and forty to identity 0x32,
