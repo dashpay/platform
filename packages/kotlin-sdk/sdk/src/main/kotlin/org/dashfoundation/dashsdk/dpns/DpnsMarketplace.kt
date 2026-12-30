@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.dpns
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
@@ -97,9 +99,46 @@ data class DpnsManagerSyncSummary(
  * Typed Kotlin projection of the wallet-owned DPNS marketplace API.
  * Business decisions stay in Rust; this class validates fixed-width ids,
  * fences native-handle lifetimes, and decodes copied JNI results.
+ *
+ * The five writes ([setPrice], [delist], [transfer], [purchase] and
+ * [giveUpName]) each have a `...WithWaitResult` twin, as Swift's
+ * `ManagedPlatformWallet` has: the same call, refusing, failing and
+ * succeeding exactly as the plain form does, that also hands back the
+ * evidence of its wait beside the value ([WalletWriteResult]). The plain
+ * form asks for none and reads none. A name is a document, so a trade names
+ * its one step as the document writes do: [setPrice] is
+ * [WriteStep.DocumentSetPrice][org.dashfoundation.dashsdk.batch.WriteStep.DocumentSetPrice],
+ * [delist] and [transfer] are
+ * [WriteStep.DocumentTransfer][org.dashfoundation.dashsdk.batch.WriteStep.DocumentTransfer]
+ * (a delist is a transfer to the owner) and [purchase] is
+ * [WriteStep.DocumentPurchase][org.dashfoundation.dashsdk.batch.WriteStep.DocumentPurchase].
+ * A give-up is
+ * [WriteStep.DpnsNameDelete][org.dashfoundation.dashsdk.batch.WriteStep.DpnsNameDelete] or
+ * [WriteStep.DpnsNameTombstone][org.dashfoundation.dashsdk.batch.WriteStep.DpnsNameTombstone],
+ * by its method. Each step always holds what the wait established: these
+ * writes give no absent reason.
+ *
+ * - A returned result means the write succeeded. A thrown error is the plain
+ *   form's, and does not by itself mean that nothing was sent: read its
+ *   payment class ([DashSdkError.delivery],
+ *   [isRetryable][DashSdkError.isRetryable]) and resolve the wallet's
+ *   pending operation
+ *   ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
+ *   before running the write again. A panic in the native call is such an
+ *   error, classed as possibly sent.
+ * - An evidence with no steps means this call holds no result of a wait. It
+ *   never means that nothing was sent: the write's value, not its evidence,
+ *   decides whether to try again.
+ *
+ * Every write, plain form and twin alike, returns what the network
+ * confirmed even if the caller was cancelled while the native call ran
+ * ([opReturningCompletedResult]): the caller must act on it before its next
+ * suspension point, which throws.
  */
 class DpnsMarketplace internal constructor(
     private val gate: TeardownGate? = null,
+    /** The JNI calls of the five writes; tests replace it. */
+    private val native: DpnsMarketplaceWritesNative = DpnsMarketplaceWritesNative.Jni,
 ) {
     suspend fun search(
         walletHandle: Long,
@@ -127,49 +166,167 @@ class DpnsMarketplace internal constructor(
         decodeHistory(mapNativeErrors { DpnsMarketplaceNative.history(walletHandle, name) })
     }
 
+    /**
+     * List (or re-price) [name] for sale at [priceCredits]. Port of Swift's
+     * `ManagedPlatformWallet.setDpnsNamePrice`.
+     */
     suspend fun setPrice(
         walletHandle: Long,
         ownerIdentityId: ByteArray,
         name: String,
         priceCredits: ULong,
         signerHandle: Long,
-    ): DpnsMarketplaceName = trade(ownerIdentityId, signerHandle) {
-        DpnsMarketplaceNative.setPrice(
-            walletHandle, ownerIdentityId, name, priceCredits.toLong(), signerHandle,
-        )
+    ): DpnsMarketplaceName = gate.opReturningCompletedResult {
+        sendSetPrice(walletHandle, ownerIdentityId, name, priceCredits, signerHandle, null)
     }
 
+    /**
+     * [setPrice] with the evidence of its wait beside the name state. Its one step is
+     * [WriteStep.DocumentSetPrice][org.dashfoundation.dashsdk.batch.WriteStep.DocumentSetPrice].
+     * Port of Swift's `ManagedPlatformWallet.setDpnsNamePriceWithWaitResult`. See
+     * [DpnsMarketplace] for what a returned result, a thrown error and an evidence with no steps
+     * mean.
+     */
+    suspend fun setPriceWithWaitResult(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        priceCredits: ULong,
+        signerHandle: Long,
+    ): WalletWriteResult<DpnsMarketplaceName> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out -> sendSetPrice(walletHandle, ownerIdentityId, name, priceCredits, signerHandle, out) }
+    }
+
+    private fun sendSetPrice(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        priceCredits: ULong,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): DpnsMarketplaceName = trade(ownerIdentityId, signerHandle) {
+        native.setPrice(walletHandle, ownerIdentityId, name, priceCredits.toLong(), signerHandle, waitResultOut)
+    }
+
+    /** Take [name] off sale. Port of Swift's `ManagedPlatformWallet.delistDpnsName`. */
     suspend fun delist(
         walletHandle: Long,
         ownerIdentityId: ByteArray,
         name: String,
         signerHandle: Long,
-    ): DpnsMarketplaceName = trade(ownerIdentityId, signerHandle) {
-        DpnsMarketplaceNative.delist(walletHandle, ownerIdentityId, name, signerHandle)
+    ): DpnsMarketplaceName = gate.opReturningCompletedResult {
+        sendDelist(walletHandle, ownerIdentityId, name, signerHandle, null)
     }
 
+    /**
+     * [delist] with the evidence of its wait beside the name state. Its one step is
+     * [WriteStep.DocumentTransfer][org.dashfoundation.dashsdk.batch.WriteStep.DocumentTransfer]: a
+     * delist is a transfer to the owner. Port of Swift's
+     * `ManagedPlatformWallet.delistDpnsNameWithWaitResult`.
+     */
+    suspend fun delistWithWaitResult(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        signerHandle: Long,
+    ): WalletWriteResult<DpnsMarketplaceName> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out -> sendDelist(walletHandle, ownerIdentityId, name, signerHandle, out) }
+    }
+
+    private fun sendDelist(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): DpnsMarketplaceName = trade(ownerIdentityId, signerHandle) {
+        native.delist(walletHandle, ownerIdentityId, name, signerHandle, waitResultOut)
+    }
+
+    /**
+     * Hand [name] to [recipientIdentityId]; it also takes the name off sale. Port of Swift's
+     * `ManagedPlatformWallet.transferDpnsName`.
+     */
     suspend fun transfer(
         walletHandle: Long,
         ownerIdentityId: ByteArray,
         name: String,
         recipientIdentityId: ByteArray,
         signerHandle: Long,
-    ): DpnsMarketplaceName = trade(ownerIdentityId, signerHandle) {
-        require(recipientIdentityId.size == 32) { "recipientIdentityId must be 32 bytes" }
-        DpnsMarketplaceNative.transfer(
-            walletHandle, ownerIdentityId, name, recipientIdentityId, signerHandle,
-        )
+    ): DpnsMarketplaceName = gate.opReturningCompletedResult {
+        sendTransfer(walletHandle, ownerIdentityId, name, recipientIdentityId, signerHandle, null)
     }
 
+    /**
+     * [transfer] with the evidence of its wait beside the name state. Its one step is
+     * [WriteStep.DocumentTransfer][org.dashfoundation.dashsdk.batch.WriteStep.DocumentTransfer].
+     * Port of Swift's `ManagedPlatformWallet.transferDpnsNameWithWaitResult`.
+     */
+    suspend fun transferWithWaitResult(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        recipientIdentityId: ByteArray,
+        signerHandle: Long,
+    ): WalletWriteResult<DpnsMarketplaceName> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendTransfer(walletHandle, ownerIdentityId, name, recipientIdentityId, signerHandle, out)
+        }
+    }
+
+    private fun sendTransfer(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        recipientIdentityId: ByteArray,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): DpnsMarketplaceName = trade(ownerIdentityId, signerHandle) {
+        require(recipientIdentityId.size == 32) { "recipientIdentityId must be 32 bytes" }
+        native.transfer(walletHandle, ownerIdentityId, name, recipientIdentityId, signerHandle, waitResultOut)
+    }
+
+    /**
+     * Buy [name] at exactly [expectedPriceCredits]. Port of Swift's
+     * `ManagedPlatformWallet.purchaseDpnsName`.
+     */
     suspend fun purchase(
         walletHandle: Long,
         purchaserIdentityId: ByteArray,
         name: String,
         expectedPriceCredits: ULong,
         signerHandle: Long,
+    ): DpnsMarketplaceName = gate.opReturningCompletedResult {
+        sendPurchase(walletHandle, purchaserIdentityId, name, expectedPriceCredits, signerHandle, null)
+    }
+
+    /**
+     * [purchase] with the evidence of its wait beside the name state. Its one step is
+     * [WriteStep.DocumentPurchase][org.dashfoundation.dashsdk.batch.WriteStep.DocumentPurchase].
+     * Port of Swift's `ManagedPlatformWallet.purchaseDpnsNameWithWaitResult`.
+     */
+    suspend fun purchaseWithWaitResult(
+        walletHandle: Long,
+        purchaserIdentityId: ByteArray,
+        name: String,
+        expectedPriceCredits: ULong,
+        signerHandle: Long,
+    ): WalletWriteResult<DpnsMarketplaceName> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendPurchase(walletHandle, purchaserIdentityId, name, expectedPriceCredits, signerHandle, out)
+        }
+    }
+
+    private fun sendPurchase(
+        walletHandle: Long,
+        purchaserIdentityId: ByteArray,
+        name: String,
+        expectedPriceCredits: ULong,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): DpnsMarketplaceName = trade(purchaserIdentityId, signerHandle) {
-        DpnsMarketplaceNative.purchase(
-            walletHandle, purchaserIdentityId, name, expectedPriceCredits.toLong(), signerHandle,
+        native.purchase(
+            walletHandle, purchaserIdentityId, name, expectedPriceCredits.toLong(), signerHandle, waitResultOut,
         )
     }
 
@@ -247,18 +404,50 @@ class DpnsMarketplace internal constructor(
         method: DpnsNameGiveUpMethod,
         signerHandle: Long,
     ): DpnsNameGivenUp = gate.opReturningCompletedResult {
+        sendGiveUp(walletHandle, ownerIdentityId, name, expectedDocumentId, method, signerHandle, null)
+    }
+
+    /**
+     * [giveUpName] with the evidence of its wait beside what was given up. Its one step is
+     * [WriteStep.DpnsNameDelete][org.dashfoundation.dashsdk.batch.WriteStep.DpnsNameDelete] for
+     * [DpnsNameGiveUpMethod.DELETE] and
+     * [WriteStep.DpnsNameTombstone][org.dashfoundation.dashsdk.batch.WriteStep.DpnsNameTombstone]
+     * for [DpnsNameGiveUpMethod.TOMBSTONE]. Port of Swift's
+     * `ManagedPlatformWallet.giveUpDpnsNameWithWaitResult`.
+     */
+    suspend fun giveUpNameWithWaitResult(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        expectedDocumentId: ByteArray,
+        method: DpnsNameGiveUpMethod,
+        signerHandle: Long,
+    ): WalletWriteResult<DpnsNameGivenUp> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendGiveUp(walletHandle, ownerIdentityId, name, expectedDocumentId, method, signerHandle, out)
+        }
+    }
+
+    private fun sendGiveUp(
+        walletHandle: Long,
+        ownerIdentityId: ByteArray,
+        name: String,
+        expectedDocumentId: ByteArray,
+        method: DpnsNameGiveUpMethod,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): DpnsNameGivenUp {
         require(ownerIdentityId.size == 32) { "ownerIdentityId must be 32 bytes" }
         require(expectedDocumentId.size == 32) { "expectedDocumentId must be 32 bytes" }
         require(signerHandle != 0L) { "signerHandle must not be 0" }
         val json = mapNativeErrors {
-            DpnsGiveUpNative.giveUp(
-                walletHandle, ownerIdentityId, name, expectedDocumentId, method.ffiValue,
-                signerHandle,
+            native.giveUp(
+                walletHandle, ownerIdentityId, name, expectedDocumentId, method.ffiValue, signerHandle, waitResultOut,
             )
         }
         // The give-up already went through: a result Kotlin cannot read
         // carries Rust's handback class.
-        readingPaidOutput("the given-up name") { DpnsNameGiveUpCodec.decodeGivenUp(json) }
+        return readingPaidOutput("the given-up name") { DpnsNameGiveUpCodec.decodeGivenUp(json) }
     }
 
     /**
@@ -273,17 +462,18 @@ class DpnsMarketplace internal constructor(
     fun giveUpClearsMainName(mainName: String?, givenUpName: String): Boolean =
         mapNativeErrors { DpnsGiveUpNative.clearsMainName(mainName, givenUpName) }
 
-    private suspend fun trade(
+    /** The body every trade and its twin share, run inside the gate by its caller. */
+    private inline fun trade(
         identityId: ByteArray,
         signerHandle: Long,
-        native: () -> String,
-    ): DpnsMarketplaceName = gate.op {
+        call: () -> String,
+    ): DpnsMarketplaceName {
         require(identityId.size == 32) { "identityId must be 32 bytes" }
         require(signerHandle != 0L) { "signerHandle must not be 0" }
-        val json = mapNativeErrors(native)
+        val json = mapNativeErrors(call)
         // The trade already went through: a name state Kotlin cannot read
         // carries Rust's handback class.
-        readingPaidOutput("the traded name state") { decodeName(json) }
+        return readingPaidOutput("the traded name state") { decodeName(json) }
     }
 
     internal companion object {
@@ -387,5 +577,75 @@ private fun String.decodeHex32(field: String): ByteArray {
         val lo = Character.digit(this[index * 2 + 1], 16)
         require(hi >= 0 && lo >= 0) { "$field is not hexadecimal" }
         ((hi shl 4) or lo).toByte()
+    }
+}
+
+/**
+ * The JNI calls behind [DpnsMarketplace]'s five writes, one seam so unit tests can stand in for
+ * the native library, which JVM tests never load. Production uses [Jni]. Each takes
+ * `waitResultOut`, null for no evidence or a one-element array that receives the text
+ * (`rs-unified-sdk-jni/src/wait_result.rs`).
+ */
+@Suppress("LongParameterList")
+internal interface DpnsMarketplaceWritesNative {
+    fun setPrice(
+        walletHandle: Long, ownerIdentityId: ByteArray, name: String, priceCredits: Long, signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+
+    fun delist(
+        walletHandle: Long, ownerIdentityId: ByteArray, name: String, signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+
+    fun transfer(
+        walletHandle: Long, ownerIdentityId: ByteArray, name: String, recipientIdentityId: ByteArray,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun purchase(
+        walletHandle: Long, purchaserIdentityId: ByteArray, name: String, expectedPriceCredits: Long,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun giveUp(
+        walletHandle: Long, ownerIdentityId: ByteArray, name: String, expectedDocumentId: ByteArray, method: Int,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    /** [DpnsMarketplaceNative]'s and [DpnsGiveUpNative]'s exports. */
+    object Jni : DpnsMarketplaceWritesNative {
+        override fun setPrice(
+            walletHandle: Long, ownerIdentityId: ByteArray, name: String, priceCredits: Long, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = DpnsMarketplaceNative.setPrice(
+            walletHandle, ownerIdentityId, name, priceCredits, signerHandle, waitResultOut,
+        )
+
+        override fun delist(
+            walletHandle: Long, ownerIdentityId: ByteArray, name: String, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = DpnsMarketplaceNative.delist(walletHandle, ownerIdentityId, name, signerHandle, waitResultOut)
+
+        override fun transfer(
+            walletHandle: Long, ownerIdentityId: ByteArray, name: String, recipientIdentityId: ByteArray,
+            signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = DpnsMarketplaceNative.transfer(
+            walletHandle, ownerIdentityId, name, recipientIdentityId, signerHandle, waitResultOut,
+        )
+
+        override fun purchase(
+            walletHandle: Long, purchaserIdentityId: ByteArray, name: String, expectedPriceCredits: Long,
+            signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = DpnsMarketplaceNative.purchase(
+            walletHandle, purchaserIdentityId, name, expectedPriceCredits, signerHandle, waitResultOut,
+        )
+
+        override fun giveUp(
+            walletHandle: Long, ownerIdentityId: ByteArray, name: String, expectedDocumentId: ByteArray,
+            method: Int, signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = DpnsGiveUpNative.giveUp(
+            walletHandle, ownerIdentityId, name, expectedDocumentId, method, signerHandle, waitResultOut,
+        )
     }
 }

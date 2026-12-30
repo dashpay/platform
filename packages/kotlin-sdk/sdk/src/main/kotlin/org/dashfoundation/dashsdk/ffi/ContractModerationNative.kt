@@ -15,6 +15,11 @@ package org.dashfoundation.dashsdk.ffi
  * `packages/rs-sdk-ffi/src/contract_moderation/mod.rs`: list 0 banlist, 1 suspensions,
  * 2 warnings; status 0 active, 1 closed. A `limit` of [NO_LIMIT] passes no bound (the page
  * cap of the network queried); any other value must fit a `u32` and is passed as it is.
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
  */
 internal object ContractModerationNative {
 
@@ -134,6 +139,7 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_document_delete`. */
@@ -147,6 +153,7 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_document_restore`. */
@@ -158,6 +165,7 @@ internal object ContractModerationNative {
         documentTypeName: String,
         documentBytes: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_document_change_fields`. */
@@ -172,6 +180,7 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_document_propose_settled_deletion`. */
@@ -185,6 +194,7 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_team_action_approve`. */
@@ -194,5 +204,6 @@ internal object ContractModerationNative {
         contractId: ByteArray,
         actionId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 }

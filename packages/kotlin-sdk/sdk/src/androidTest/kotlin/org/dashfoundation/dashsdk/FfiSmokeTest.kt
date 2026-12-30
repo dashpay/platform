@@ -165,11 +165,11 @@ class FfiSmokeTest {
             DpnsGiveUpNative.choices(0L, ByteArray(32), "alice7")
         }
         val badMethod = assertThrows(DashSDKException::class.java) {
-            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 256, 1L)
+            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 256, 1L, null)
         }
         assertEquals(1, badMethod.code)
         val noSigner = assertThrows(DashSDKException::class.java) {
-            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 0, 0L)
+            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 0, 0L, null)
         }
         assertEquals(1, noSigner.code)
         assertTrue(DpnsGiveUpNative.clearsMainName("alice7.dash", "Alice7"))
@@ -298,6 +298,7 @@ class FfiSmokeTest {
             MasternodeVoteNative.castContestedResourceVote(
                 0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
                 256, null, false, 0L, 1L,
+                null,
             )
         }
         assertEquals(1, badChoice.code)
@@ -305,6 +306,7 @@ class FfiSmokeTest {
             MasternodeVoteNative.castContestedResourceVote(
                 0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
                 1, null, true, 1L shl 32, 1L,
+                null,
             )
         }
         assertEquals(1, badHint.code)
@@ -312,6 +314,7 @@ class FfiSmokeTest {
             MasternodeVoteNative.castContestedResourceVote(
                 0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
                 1, null, false, 0L, 0L,
+                null,
             )
         }
         assertEquals(1, noResolver.code)
@@ -587,30 +590,30 @@ class FfiSmokeTest {
         assertEquals(1, badLimit.code)
 
         assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.transfer(0L, id, id, id, 1, signer)
+            ContractFeeSharesNative.transfer(0L, id, id, id, 1, signer, null)
         }
         assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.offer(0L, id, id, 1, 1, signer)
+            ContractFeeSharesNative.offer(0L, id, id, 1, 1, signer, null)
         }
         assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.withdrawOffer(0L, id, id, signer)
+            ContractFeeSharesNative.withdrawOffer(0L, id, id, signer, null)
         }
         assertThrows(DashSDKException::class.java) {
             // The largest price 64 bits hold, as its two's-complement Long.
-            ContractFeeSharesNative.purchase(0L, id, id, id, 1, ULong.MAX_VALUE.toLong(), signer)
+            ContractFeeSharesNative.purchase(0L, id, id, id, 1, ULong.MAX_VALUE.toLong(), signer, null)
         }
         for (badShares in listOf(-1L, UInt.MAX_VALUE.toLong() + 1)) {
             val refused = assertThrows(DashSDKException::class.java) {
-                ContractFeeSharesNative.transfer(0L, id, id, id, badShares, signer)
+                ContractFeeSharesNative.transfer(0L, id, id, id, badShares, signer, null)
             }
             assertEquals(1, refused.code)
         }
         val noSigner = assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.withdrawOffer(0L, id, id, 0L)
+            ContractFeeSharesNative.withdrawOffer(0L, id, id, 0L, null)
         }
         assertEquals(1, noSigner.code)
         val shortId = assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.offer(0L, ByteArray(31), id, 1, 1, signer)
+            ContractFeeSharesNative.offer(0L, ByteArray(31), id, 1, 1, signer, null)
         }
         assertEquals(1, shortId.code)
     }
@@ -909,16 +912,16 @@ class FfiSmokeTest {
         })
 
         assertEquals(1, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(5), 1L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(5), 1L, false)
         })
         assertEquals(1, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, longArrayOf(0, 1 shl 4, 0, 0, 0, 0), 1L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, longArrayOf(0, 1 shl 4, 0, 0, 0, 0), 1L, false)
         })
         assertEquals(1, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(6), 0L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(6), 0L, false)
         })
         assertEquals(1000 + 98, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(unknownWallet, id, 2, LongArray(6), 1L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(unknownWallet, id, 2, LongArray(6), 1L, false)
         })
 
         assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33), 0L) })

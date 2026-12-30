@@ -9,6 +9,11 @@ package org.dashfoundation.dashsdk.ffi
  * `rs-unified-sdk-jni/src/masternodes.rs`. The method descriptors there are
  * checked only at runtime: change both sides together and keep
  * `FfiSmokeTest.shouldBindTheMasternodeSymbolsAndRejectInvalidInput` passing.
+ *
+ * [withdraw] takes the evidence of its wait as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): `waitResultOut` is null for none
+ * or a one-element array that receives the text on success. No text means
+ * none was asked for or none was written.
  */
 internal object MasternodesNative {
     init { NativeLoader.ensureLoaded() }
@@ -39,5 +44,6 @@ internal object MasternodesNative {
         hasOwnerKeyIndexHint: Boolean,
         ownerKeyIndexHint: Long,
         resolverHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 }

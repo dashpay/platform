@@ -189,12 +189,41 @@ from protocol version 16, the state before the block.
   `WalletWriteEvidenceResult` alone for the token writes whose plain calls
   return nothing (all but `mint`, `burn`, `transfer` and `updateConfig`).
   `deleteByValues` and the app transition's `submit` have no twin yet.
+- The wallet's identity key updates on `manager.identityUpdates` (`update`,
+  `updateKeyLimitsAsReviewed`), its DPNS writes (`registerDpnsName` on
+  `manager.identityRegistration`; `setPrice`, `delist`, `transfer`, `purchase`
+  and `giveUpName` on `manager.dpnsMarketplace`), its proposal writes on
+  `manager.decisionProposals` (`create`, `edit`) and
+  `manager.multipleChoiceProposals` (`create`, `edit`, `enterChoice`), the
+  contract moderation writes on the wallet (`moderateContractUser`,
+  `deleteContractDocument`, `restoreContractDocument`,
+  `changeContractDocumentFields`, `proposeSettledContractDocumentDeletion`,
+  `approveContractTeamAction`), the fee share writes on the wallet
+  (`transferFeeShares`, `offerFeeShares`, `withdrawFeeShareOffer`,
+  `purchaseFeeShares`) and the manager's masternode writes
+  (`castMasternodeContestedResourceVote`, `masternodeWithdraw`,
+  `trackedMasternodeWithdraw`). The twin returns `WalletWriteResult`, or the
+  `WalletWriteEvidenceResult` alone for the two key updates, whose plain calls
+  return nothing. `updateKeyLimits`, the direct key limits update, has no twin
+  yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. An
 evidence with no steps is evidence too: this call holds no result of a wait (an
 erase that submitted nothing). It never means that nothing was sent, and the
 write's value, not its evidence, decides whether to try again.
+
+Look a step up by its name (`WalletWriteEvidence.waitEvidenceFor`), never by its
+position. A DPNS registration is made of up to three steps: `dpns_expiring_preorder_delete`,
+only when a pending preorder about to expire was deleted first, then
+`dpns_preorder` and `dpns_domain`. Its preorder step is absent with
+`EarlierResultAdopted` when a preorder an earlier registration left was revealed
+again: this call sent no preorder. That is the only absent reason these writes
+give today; every other step of the key update, DPNS, proposal, moderation,
+masternode and fee share writes holds what its wait established. The DPNS
+marketplace and the proposal writes are document writes and name their steps as
+those do, the six moderation writes all name `contract_user_moderation`, and a
+masternode withdrawal names `identity_credit_withdrawal`.
 
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
@@ -218,6 +247,8 @@ the payment may execute or already has; under `LOCK_HELD` it goes on only by
 resuming that asset lock (`heldAssetLock`); no class at all is not proven safe
 to retry. A write whose outcome is not known stays a pending operation
 (`manager.pendingOperations(walletId)`): resolve it before sending another.
+A panic in the native call is such an error too, classed as possibly sent
+(`MAYBE_SENT`), in the plain call and the twin alike.
 
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and

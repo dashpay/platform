@@ -38,7 +38,8 @@ use crate::masternodes::{json_jstring, optional_cstring, take_masternode_rows, M
 use crate::support::{
     guard, take_pwffi_error, throw_handback_failure, throw_sdk_exception, HANDBACK_MESSAGE,
 };
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
@@ -51,7 +52,7 @@ use platform_wallet_ffi::tracked_masternode::{
     platform_wallet_manager_list_tracked_masternodes,
     platform_wallet_manager_refresh_tracked_masternode,
     platform_wallet_manager_set_tracked_masternode_label, platform_wallet_manager_track_masternode,
-    platform_wallet_manager_tracked_masternode_withdraw,
+    platform_wallet_manager_tracked_masternode_withdraw_with_wait_result,
     platform_wallet_manager_untrack_masternode, platform_wallet_masternode_capabilities,
 };
 use platform_wallet_ffi::MasternodeEntryV2FFI;
@@ -337,6 +338,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TrackedMasternodesNat
 ///
 /// `keyUtf8` is the private key text as UTF-8 bytes; see the module doc for
 /// how it is held.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TrackedMasternodesNative_withdraw(
     mut env: JNIEnv,
@@ -347,6 +350,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TrackedMasternodesNat
     role: jint,
     key_utf8: JByteArray,
     destination_address: JString,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0, |env| {
         let Some(pro_tx_hash) = read_id32(env, &pro_tx_hash, "proTxHash") else {
@@ -368,8 +372,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TrackedMasternodesNat
             return 0;
         };
         let mut new_balance: u64 = 0;
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_tracked_masternode_withdraw(
+            platform_wallet_manager_tracked_masternode_withdraw_with_wait_result(
                 manager_handle as Handle,
                 pro_tx_hash.as_ptr(),
                 amount,
@@ -379,6 +387,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TrackedMasternodesNat
                     .as_ref()
                     .map_or(ptr::null(), |text| text.as_ptr()),
                 &mut new_balance,
+                evidence.slot(wanted),
             )
         };
         drop(key);
@@ -387,6 +396,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TrackedMasternodesNat
         }
         // The withdrawal went through: a balance Kotlin can not hold is a
         // handback failure, never a refusal.
+        evidence.deliver(env, &wait_result_out);
         match jlong::try_from(new_balance) {
             Ok(new_balance) => new_balance,
             Err(_) => {
@@ -595,7 +605,15 @@ mod tests {
         assert_eq!(
             kotlin("withdraw"),
             (
-                types(&["Long", "ByteArray", "Long", "Int", "ByteArray", "String?"]),
+                types(&[
+                    "Long",
+                    "ByteArray",
+                    "Long",
+                    "Int",
+                    "ByteArray",
+                    "String?",
+                    "Array<String?>?"
+                ]),
                 "Long".to_string()
             )
         );

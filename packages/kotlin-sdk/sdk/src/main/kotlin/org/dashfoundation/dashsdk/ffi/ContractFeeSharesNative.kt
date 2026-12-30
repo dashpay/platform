@@ -22,6 +22,11 @@ package org.dashfoundation.dashsdk.ffi
  * Nothing is checked here or in the bridge beyond what the C types can hold: 0 shares, a
  * price of 0 and a transfer to the sender are Rust's to refuse. Errors throw
  * [DashSDKException].
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
  */
 internal object ContractFeeSharesNative {
 
@@ -55,6 +60,7 @@ internal object ContractFeeSharesNative {
         recipientIdentityId: ByteArray,
         shares: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_fee_share_offer`. */
@@ -65,6 +71,7 @@ internal object ContractFeeSharesNative {
         shares: Long,
         pricePerShare: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_fee_share_withdraw_offer`. */
@@ -73,6 +80,7 @@ internal object ContractFeeSharesNative {
         sellerIdentityId: ByteArray,
         contractId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_fee_share_purchase`; [totalAgreedPrice] is the caller's own limit. */
@@ -84,5 +92,6 @@ internal object ContractFeeSharesNative {
         shares: Long,
         totalAgreedPrice: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 }
