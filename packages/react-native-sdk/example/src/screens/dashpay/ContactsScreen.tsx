@@ -52,7 +52,8 @@ import { useSession } from '../../session';
 import { useAcceptQuestion } from './AcceptQuestion';
 import {
   alreadySentMessage,
-  olderAlreadySentMessage,
+  olderAcceptNote,
+  olderSendNote,
   OLDER_REQUEST_INTENT_NOTE,
 } from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
@@ -133,7 +134,7 @@ export function ContactsScreen() {
         call="sendContactRequest"
         pays
         note={`Uses managerId, walletId and identityId (senderId). This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} Both identities need the classical DashPay keys. One created at protocol version 16 has none until it adds them: Identities > Identity > Keys > Add or disable keys.`}
-        noteOf={olderAlreadySentMessage}
+        noteOf={olderSendNote}
         run={() =>
           contactRequests.unlessBusy(pairWith(requestRecipientId), () =>
             sendContactRequest(
@@ -181,7 +182,7 @@ export function ContactsScreen() {
         call="sendPrivateContactRequest"
         pays
         note={`Uses managerId, walletId and identityId (senderId). Paid from the shielded account. ${OLDER_REQUEST_INTENT_NOTE}`}
-        noteOf={olderAlreadySentMessage}
+        noteOf={olderSendNote}
         run={() =>
           contactRequests.unlessBusy(pairWith(privateRecipientId), () =>
             sendPrivateContactRequest(
@@ -426,6 +427,7 @@ export function ContactsScreen() {
         call="acceptContactRequest"
         pays
         note="Uses managerId, walletId and identityId (ourIdentityId). Replies the way the request came: privately, paid from the shielded account, to a private one. Asks the wallet which it is (privateContact), and asks you before it pays. For a public one it calls acceptPublicContactRequest, which sends nothing where the wallet finds a private request after all: press again then."
+        noteOf={olderAcceptNote}
         run={async () => {
           const pair = pairWith(acceptSenderIdentityId);
           const hasAgreed = await accept.ask(pair, () =>
@@ -468,6 +470,7 @@ export function ContactsScreen() {
         call="acceptPublicContactRequest"
         pays
         note="Uses managerId, walletId and identityId (ourIdentityId). Replies with a public contactRequest document, for a document fee, and never pays from the shielded balance: code 68, with nothing sent, for a request that came privately."
+        noteOf={olderAcceptNote}
         run={() =>
           contactRequests.unlessBusy(pairWith(publicSenderId), () =>
             acceptPublicContactRequest(

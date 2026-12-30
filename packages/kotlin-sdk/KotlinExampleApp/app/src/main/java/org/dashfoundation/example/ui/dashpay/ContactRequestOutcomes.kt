@@ -2,6 +2,7 @@ package org.dashfoundation.example.ui.dashpay
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.tokens.Dashpay
@@ -373,6 +374,28 @@ sealed interface ContactRequestSubmissionOutcome {
         }
     }
 }
+
+/**
+ * What to say beside "sent" of a request of one of the older types that went out without a
+ * shielded address, null where there is nothing to tell. Rust says which reasons are news.
+ * ← Swift `MissingShieldedAddress.textForUser`.
+ */
+internal val MissingShieldedAddress.textForUser: String?
+    get() {
+        if (isExpected) return null
+        val why = when (reason) {
+            MissingShieldedAddress.Reason.NETWORK_DOES_NOT_CARRY_IT -> "the network does not support it yet"
+            MissingShieldedAddress.Reason.BUILT_WITHOUT_SHIELDED -> "this app was built without shielded support"
+            MissingShieldedAddress.Reason.SHIELDED_NOT_SET_UP ->
+                "this wallet's shielded balance was not set up when the request was sent"
+            MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED ->
+                "this wallet could not confirm that the identity comes from its recovery phrase"
+            MissingShieldedAddress.Reason.IDENTITY_CHANGED ->
+                "the identity changed while the request was being made"
+            MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT -> "this identity has no shielded account"
+        }
+        return "This contact did not get a shielded address to pay you at, because $why."
+    }
 
 /**
  * What a screen that sends a contact request tells the user before it closes,

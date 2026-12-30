@@ -99,6 +99,23 @@ export type NativeShownContactCode = {
   recorded: boolean;
 };
 
+/** Plain shape of `MissingShieldedAddress`. */
+export type NativeMissingShieldedAddress = {
+  reason: string;
+  isExpected: boolean;
+};
+
+/** Plain shape of `ContactRequestResult`. */
+export type NativeContactRequestResult = {
+  outcome: string;
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
+/** Plain shape of `AcceptedContactRequest`. */
+export type NativeAcceptedContactRequest = {
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
 /** Plain shape of `KeyExchangeRequestFromCode`. */
 export type NativeKeyExchangeRequestFromCode = {
   outcome: string;
@@ -198,7 +215,7 @@ export interface Spec extends TurboModule {
     senderIdentityId: string,
     uri: string,
     intent: string,
-  ): Promise<string>;
+  ): Promise<NativeContactRequestResult>;
   showContactCode(
     managerId: string,
     walletId: string,
@@ -268,13 +285,13 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
-  ): Promise<void>;
+  ): Promise<NativeAcceptedContactRequest>;
   acceptPublicContactRequest(
     managerId: string,
     walletId: string,
     ourIdentityId: string,
     senderIdentityId: string,
-  ): Promise<void>;
+  ): Promise<NativeAcceptedContactRequest>;
   privateContactReadiness(
     managerId: string,
     walletId: string,

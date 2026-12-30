@@ -383,7 +383,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     removedOverlayIds = removedOverlayIds + hex
                     kickDashPaySync(scope, m)
                 }
-                AcceptResult.Accepted -> if (publicGoesOut) {
+                is AcceptResult.Accepted -> if (publicGoesOut) {
                     looks.sends(look, hex)
                     reply(hex, CollisionAccept.PublicReply, checked = true)
                 }

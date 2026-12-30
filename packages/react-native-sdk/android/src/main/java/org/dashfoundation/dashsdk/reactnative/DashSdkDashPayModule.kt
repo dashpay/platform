@@ -169,7 +169,9 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             signerHandle = entry.manager.signerHandle,
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
         )
-        takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
+        takingPaidResult(sent, ::logFailure) {
+            map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+        }
     }
 
     // ── Contacts and requests ──────────────────────────────────────────
@@ -423,9 +425,11 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
                 "sync contact requests first",
         )
         request.use {
-            entry.manager.acceptPrivateContactRequest(wallet.walletId, it, accountNumber).close()
+            val accepted = entry.manager.acceptPrivateContactRequest(wallet.walletId, it, accountNumber)
+            takingPaidResult(accepted, ::logFailure) { result ->
+                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            }
         }
-        null
     }
 
     /**
@@ -450,13 +454,15 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
                 "sync contact requests first",
         )
         request.use {
-            dashpay.acceptContactRequest(
+            val accepted = dashpay.acceptContactRequest(
                 it,
                 signerHandle = entry.manager.signerHandle,
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
-            ).close()
+            )
+            takingPaidResult(accepted, ::logFailure) { result ->
+                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            }
         }
-        null
     }
 
     /** `dashpay.privateContactReadiness(ourIdentityId)`. */

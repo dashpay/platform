@@ -265,6 +265,7 @@ struct AddViaQRSheet: View {
                     return
                 }
                 let request: ContactRequest
+                var missing: MissingShieldedAddress?
                 switch route {
                 case .keyExchangeKeysMissing, .classicalKeysMissing:
                     errorMessage = route.note
@@ -291,6 +292,7 @@ struct AddViaQRSheet: View {
                         return
                     }
                     request = sent.request
+                    missing = sent.missingShieldedAddress
                 case .keyExchange:
                     sendingOn = route
                     let sent = try await walletManager.sendThroughKeyExchange(submission, wallet: wallet, of: owner)
@@ -302,7 +304,8 @@ struct AddViaQRSheet: View {
                 }
                 kickDashPaySync(walletManager)
                 closingNotice = ContactCodeTexts.closingNotice(
-                    after: submission, on: route, hasProof: try? request.hasContactCodeProof())
+                    after: submission, on: route, hasProof: try? request.hasContactCodeProof(),
+                    without: missing)
                 if closingNotice == nil { dismiss() }
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)

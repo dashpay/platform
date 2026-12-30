@@ -28,6 +28,7 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { useAcceptQuestion } from './AcceptQuestion';
 import { AcceptRequest } from './AcceptRequest';
+import { olderAcceptNote } from './contactRequestNotices';
 import { contactRequests } from './contactRequests';
 
 export function ContactRequestScreen({ params }: ScreenProps) {
@@ -125,6 +126,7 @@ function IncomingRequestActions({
         call="acceptPrivateContactRequest"
         pays
         note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account. Asks first."
+        noteOf={olderAcceptNote}
         run={async () => {
           await accept.ask(pair, async () => true);
           return contactRequests.unlessBusy(pair, () =>

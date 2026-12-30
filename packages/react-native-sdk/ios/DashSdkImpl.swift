@@ -722,7 +722,7 @@ public final class DashSdkImpl: NSObject, Sendable {
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
+            return DashSdkDashPayMarshal.contactRequestResult(outcome)
         }
     }
 
@@ -755,7 +755,7 @@ public final class DashSdkImpl: NSObject, Sendable {
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
+            return DashSdkDashPayMarshal.contactRequestResult(outcome)
         }
     }
 
@@ -835,13 +835,13 @@ public final class DashSdkImpl: NSObject, Sendable {
                 throw DashSdkBridgeError(
                     "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
             }
-            _ = try await entry.manager.acceptContactRequestReplyingInKind(
+            let accepted = try await entry.manager.acceptContactRequestReplyingInKind(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
                 request: request,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return nil
+            return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
         }
     }
 

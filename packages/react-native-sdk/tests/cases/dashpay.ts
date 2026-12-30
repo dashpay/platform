@@ -182,7 +182,7 @@ export const cases: ForwardCase[] = [
     [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
     'sendContactRequestFromQr',
     [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
-    'sent',
+    { outcome: 'sent', missingShieldedAddress: null },
   ),
   forward('showContactCode', [M, W, I, 'alice'], 'showContactCode', [M, W, I, 'alice'], {
     code: 'dash:?du=alice&dapk=abcd',
@@ -220,8 +220,12 @@ export const cases: ForwardCase[] = [
     [M, I],
     [{ ownerIdentityId: I, ignoredSenderId: C, ignoredAtMs: '1765000000000' }],
   ),
-  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0], undefined),
-  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C], undefined),
+  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0], {
+    missingShieldedAddress: { reason: 'shieldedNotSetUp', isExpected: false },
+  }),
+  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C], {
+    missingShieldedAddress: null,
+  }),
   forward(
     'privateContactReadiness',
     [M, W, I],

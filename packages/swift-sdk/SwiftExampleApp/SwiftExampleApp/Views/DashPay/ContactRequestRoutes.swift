@@ -378,23 +378,26 @@ extension PlatformWalletManager {
 
     /// Accepts `request`, the one of `pair`'s contact, the way the user agreed to, or
     /// publicly where there was nothing to ask. `signer` signs the older replies.
+    /// Gives why an older reply that was sent carries no shielded address.
     func acceptContactRequest(
         _ request: ContactRequest,
         as accept: CollisionAccept,
         wallet: ManagedPlatformWallet,
         of pair: ContactRequestPair,
         signer: @autoclosure () -> KeychainSigner
-    ) async throws {
+    ) async throws -> MissingShieldedAddress? {
         switch accept {
         case .throughKeyExchange:
             try await acceptThroughKeyExchange(wallet: wallet, request: request, of: pair)
+            return nil
         case .privateReply:
-            _ = try await acceptPrivateContactRequest(
-                walletId: wallet.walletId, resolver: MnemonicResolver(), request: request, signer: signer())
+            return try await acceptPrivateContactRequest(
+                walletId: wallet.walletId, resolver: MnemonicResolver(), request: request, signer: signer()
+            ).missingShieldedAddress
         case .publicReply:
             // Not the accept that replies in kind: that one would pay for a private
             // reply where the wallet finds a private request only now.
-            _ = try await wallet.acceptContactRequest(request, signer: signer())
+            return try await wallet.acceptContactRequest(request, signer: signer()).missingShieldedAddress
         }
     }
 

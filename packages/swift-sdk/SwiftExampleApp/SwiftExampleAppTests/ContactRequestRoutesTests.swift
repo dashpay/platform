@@ -821,6 +821,27 @@ final class ContactRequestRoutesTests: XCTestCase {
         }
     }
 
+    /// The request is sent, so the text only adds what the contact did not get. Where
+    /// Rust says that this is so for every request, the sheet closes as before.
+    func testShouldSayWhyASentRequestCarriesNoShieldedAddressOnlyWhereThatIsNews() {
+        let reply = ContactRequestActivity.Submission(kind: .reply, way: .publicly, contactName: "bob")
+        for reason in MissingShieldedAddress.Reason.allCases {
+            let expected = MissingShieldedAddress(reason: reason, isExpected: true)
+            XCTAssertNil(expected.textForUser)
+            XCTAssertNil(ContactRequestClosingNotice.sent(reply, without: expected))
+
+            let news = MissingShieldedAddress(reason: reason, isExpected: false)
+            let notice = ContactRequestClosingNotice.sent(reply, without: news)
+            XCTAssertEqual(notice?.title, "Sent")
+            XCTAssertNil(notice?.sendsAgain)
+            XCTAssertTrue(
+                notice?.message.hasPrefix(
+                    "Your reply to bob was sent. This contact did not get a shielded address to pay you at, because ")
+                    == true, "\(String(describing: notice))")
+        }
+        XCTAssertNil(ContactRequestClosingNotice.sent(reply, without: nil))
+    }
+
     /// The earlier payment may still land: refused, said so, and the mark and
     /// the retry stay.
     func testShouldKeepAHeldRequestPendingWhenTheWalletStillWaits() {

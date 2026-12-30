@@ -84,18 +84,46 @@ test('contact requests send the session identity as the sender and leave out emp
 test.each(['sendContactRequest', 'sendPrivateContactRequest'])(
   '%s says plainly that nothing was sent or paid where the contact has a request',
   async call => {
-    nativeModule[call].mockResolvedValueOnce('alreadySent');
+    const value = { outcome: 'alreadySent', missingShieldedAddress: null };
+    nativeModule[call].mockResolvedValueOnce(value);
     await type(`${call}-recipientId-input`, 'r');
     if (call === 'sendPrivateContactRequest') {
       await type(`${call}-account-input`, '0');
     }
     await press(`${call}-button`);
     expect(output(call)).toMatchObject({
-      value: 'alreadySent',
+      value,
       note: 'This contact already has your request. Nothing new was sent, and nothing was paid.',
     });
   },
 );
+
+const NO_ADDRESS =
+  'This contact did not get a shielded address to pay you at, because this wallet could not ' +
+  'confirm that the identity comes from its recovery phrase.';
+
+const noteOf = (call: string) => (output(call) as { note?: string }).note;
+
+test('an older send and accept say why there is no shielded address, where that is news', async () => {
+  for (const isExpected of [false, true]) {
+    const missingShieldedAddress = { reason: 'identityNotProved', isExpected };
+    const note = isExpected ? undefined : NO_ADDRESS;
+    nativeModule.sendContactRequest.mockResolvedValueOnce({
+      outcome: 'sent',
+      missingShieldedAddress,
+    });
+    await type('sendContactRequest-recipientId-input', 'r');
+    await press('sendContactRequest-button');
+    expect(noteOf('sendContactRequest')).toBe(note);
+
+    nativeModule.acceptPublicContactRequest.mockResolvedValueOnce({
+      missingShieldedAddress,
+    });
+    await type('acceptPublicContactRequest-senderIdentityId-input', 's');
+    await press('acceptPublicContactRequest-button');
+    expect(noteOf('acceptPublicContactRequest')).toBe(note);
+  }
+});
 
 test('the syncs pass the wallet, and maxPages only when typed', async () => {
   const report = {

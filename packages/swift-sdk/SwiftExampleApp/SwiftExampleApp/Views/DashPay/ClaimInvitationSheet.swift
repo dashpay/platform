@@ -448,6 +448,11 @@ struct ClaimInvitationSheet: View {
                         closingNotice = .alreadySent
                         return
                     }
+                    if let text = sent.missingShieldedAddress?.textForUser {
+                        kickDashPaySync(walletManager)
+                        closingNotice = .init(title: "Sent", message: "Your request was sent. \(text)")
+                        return
+                    }
                 }
                 kickDashPaySync(walletManager)
                 dismiss()
