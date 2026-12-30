@@ -750,6 +750,37 @@ async fn should_store_the_whole_input_of_a_lock_that_ends_after_its_block_is_fin
     assert_eq!(core.spent_utxos[0].txout, input);
 }
 
+/// The next load applies a lock only while the host has all its inputs unspent. So the first news
+/// of either lock has to take the coins of both to the store.
+#[tokio::test]
+async fn should_store_the_coins_of_every_linked_lock_with_the_first_news_of_one() {
+    for heard in ["parent", "child"] {
+        let (mut host, coins) = Host::holding(2).await;
+        let parent = host.lock_spending(&coins[..1], COIN, 0);
+        let child = host.lock_spending(&[change_of(&parent), coins[1]], CHANGE + COIN, 0);
+        host.locks = [&parent, &child]
+            .map(|lock| row(lock, AssetLockStatus::Broadcast))
+            .to_vec();
+        let loaded = host.load().await;
+        assert_eq!(loaded.outpoints().await, [change_of(&child)]);
+
+        let mined = if heard == "parent" { &parent } else { &child };
+        loaded.mine(mined, 200).await;
+
+        let core = loaded.first_stored_transaction().await;
+        let spent = BTreeSet::from_iter(outpoints_of(&core.spent_utxos));
+        assert_eq!(
+            spent,
+            BTreeSet::from([coins[0], coins[1], change_of(&parent)]),
+            "the {heard} is mined"
+        );
+        assert!(
+            outpoints_of(&core.new_utxos).contains(&change_of(&child)),
+            "the {heard} is mined"
+        );
+    }
+}
+
 #[tokio::test]
 async fn should_free_the_inputs_once_the_row_is_gone() {
     let (mut host, coins) = Host::holding(1).await;
