@@ -15,10 +15,6 @@ pub enum NotExecutedReason {
     ProposerRanOutOfTime,
     /// The encoded sidecar would exceed the proposal budget.
     WitnessBudgetExceeded,
-    /// The next paid rewind would exceed the block's consensus limit.
-    PaidRewindLimitReached,
-    /// The proposer has exhausted its local or per-identity rewind allowance.
-    ProposerRewindCapReached,
 }
 
 /// State Transition Execution Result represents a result of the single state transition execution.

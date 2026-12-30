@@ -13,6 +13,7 @@ export function mnemonicToWalletId(...args: any[]): any;
 export function filterTransactions(...args: any[]): any;
 export function classifyAddresses(...args: any[]): any;
 export function mnemonicToSeed(...args: any[]): any;
+export function setTransactionFee(...args: any[]): any;
 export function feeCalculation(...args: any[]): any;
 export function coinSelection(...args: any[]): any;
 export function doubleSha256(...args: any[]): any;

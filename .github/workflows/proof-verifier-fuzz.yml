@@ -1,0 +1,202 @@
+name: "Fuzz proof verification"
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to fuzz
+        default: "1200"
+  # A short run when the target itself changes, so that a broken one is not found at night.
+  pull_request:
+    paths:
+      - .github/workflows/proof-verifier-fuzz.yml
+      - packages/rs-drive-proof-verifier/fuzz/**
+      - packages/rs-drive-abci/src/query/proof_fuzz_seeds.rs
+  schedule:
+    - cron: "0 21 * * *" # 21:00 UTC daily, before the other nightly Rust jobs
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  from-proof:
+    name: Fuzz FromProof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      # cargo-fuzz needs a nightly compiler. Pinned, so that a nightly regression cannot fail
+      # this job; keep it no older than the rust-toolchain.toml channel.
+      FUZZ_TOOLCHAIN: nightly-2026-10-09
+      FUZZ_DIR: packages/rs-drive-proof-verifier/fuzz
+      CORPUS: qa-assets/fuzz_corpora/platform_from_proof
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: ./.github/actions/rust
+
+      - name: Setup sccache
+        uses: ./.github/actions/sccache
+        with:
+          bucket: ${{ vars.CACHE_S3_BUCKET }}
+          region: ${{ vars.CACHE_REGION }}
+          endpoint: ${{ vars.CACHE_S3_ENDPOINT }}
+          access_key_id: ${{ secrets.CACHE_KEY_ID }}
+          secret_access_key: ${{ secrets.CACHE_SECRET_KEY }}
+
+      - name: Install librocksdb
+        uses: ./.github/actions/librocksdb
+
+      - name: Generate seeds
+        run: |
+          cargo test --package drive-abci --lib --all-features --locked \
+            -- --ignored --exact query::proof_fuzz_seeds::should_export_proof_fuzz_seeds
+          test -n "$(ls "$FUZZ_DIR/seeds/answers")"
+        env:
+          RUST_MIN_STACK: 4194304
+          SCCACHE_S3_KEY_PREFIX: ${{ runner.os }}/sccache/${{ runner.arch }}/linux-gnu
+          ROCKSDB_STATIC: "/opt/rocksdb/usr/local/lib/librocksdb.a"
+          ROCKSDB_LIB_DIR: "/opt/rocksdb/usr/local/lib"
+          SNAPPY_STATIC: "/usr/lib/x86_64-linux-gnu/libsnappy.a"
+          SNAPPY_LIB_DIR: "/usr/lib/x86_64-linux-gnu"
+
+      # What earlier nights found. An input made with other seeds still reaches the decoders,
+      # which run before the signature is checked.
+      - name: Check out the kept corpus
+        uses: actions/checkout@v4
+        with:
+          repository: dashpay/qa-assets
+          path: qa-assets
+          sparse-checkout: fuzz_corpora/platform_from_proof
+          persist-credentials: false
+
+      - name: Install cargo-fuzz
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cargo install cargo-fuzz --version 0.13.2 --locked
+
+      # Runs the empty input, which reads the seeds and verifies the recorded answers. A broken
+      # build or seed shows here, as the next step prints nothing of a failure.
+      - name: Build the target and check the seeds
+        working-directory: ${{ env.FUZZ_DIR }}
+        run: |
+          cp ../../../Cargo.lock .
+          cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof "$(mktemp -d)" -- -runs=0
+        env:
+          SCCACHE_S3_KEY_PREFIX: ${{ runner.os }}/sccache/${{ runner.arch }}/linux-gnu
+
+      # Logs and artifacts of this repository are public, and a failing input may be a way to forge
+      # a proof. So the output stays on the runner, and only the counts of a clean run are printed.
+      #
+      # Built against the workspace's exact pins, without AddressSanitizer: the target runs
+      # about ten times faster, and Drive has no unsafe code. A fork run ignores inputs that hang or use too
+      # much memory unless told not to, and both let a node stop a client. It also skips
+      # inputs of the corpus that crash, so the corpus is replayed without it first.
+      #
+      # The merge adds the inputs that reach what no kept one does, and leaves the kept ones alone,
+      # so the corpus repository grows by new inputs only.
+      - name: Fuzz and add new inputs to the corpus
+        working-directory: ${{ env.FUZZ_DIR }}
+        run: |
+          fuzz() {
+            local status=0 log="$RUNNER_TEMP/fuzz.log"
+            cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof "$@" > "$log" 2>&1 || status=$?
+            # Neither a crash found as the time runs out nor one in the merge fails its command
+            if compgen -G "artifacts/from_proof/*" > /dev/null; then
+              echo "::error::Fuzzing found an input that fails. It is not published: fuzz locally to look for it, see the README of the target"
+              exit 1
+            elif [ "$status" != 0 ]; then
+              echo "::error::The fuzzer failed and wrote no input. That can still be a crash, such as a stack overflow. Its output is not published: fuzz locally to look for it, see the README of the target"
+              exit 1
+            fi
+            grep -oE '^(#[0-9]+(: |\s+DONE\s+)cov: [0-9]+ ft: [0-9]+|MERGE-OUTER: [0-9]+ new files)' "$log" | tail -n 1 >> "$RUNNER_TEMP/counts"
+          }
+
+          kept="$GITHUB_WORKSPACE/$CORPUS"
+          mkdir -p "$kept"
+          fuzz corpus/from_proof "$kept" -- -runs=0 -timeout=10
+          fuzz corpus/from_proof "$kept" -- \
+            -fork="$(nproc)" \
+            -max_total_time="$SECONDS_TO_FUZZ" \
+            -timeout=10 -ignore_timeouts=0 \
+            -rss_limit_mb=2048 -ignore_ooms=0
+          fuzz "$kept" corpus/from_proof -- -merge=1 -timeout=10
+          cat "$RUNNER_TEMP/counts"
+        env:
+          SECONDS_TO_FUZZ: ${{ inputs.seconds || (github.event_name == 'pull_request' && '120' || '1200') }}
+          SCCACHE_S3_KEY_PREFIX: ${{ runner.os }}/sccache/${{ runner.arch }}/linux-gnu
+
+      - name: Upload corpus
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-verifier-fuzz-corpus
+          path: ${{ env.CORPUS }}
+          retention-days: 7
+
+  # A job of its own, so that the token never is on a machine that ran the build. Only after a
+  # run without a crash: a kept input that crashes would fail every later run.
+  save-corpus:
+    name: Save corpus
+    needs: from-proof
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    # Holds the token, for the default branch only: name the new one there when that changes.
+    environment: qa-assets
+    env:
+      CORPUS: fuzz_corpora/platform_from_proof
+    steps:
+      - name: Check out the corpus repo
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dashpay/qa-assets
+          sparse-checkout: ${{ env.CORPUS }}
+          persist-credentials: false
+
+      - name: Download corpus
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: proof-verifier-fuzz-corpus
+          path: ${{ env.CORPUS }}
+
+      - name: Commit new inputs
+        id: commit
+        run: |
+          git add "$CORPUS"
+          added=$(git diff --cached --name-only | wc -l)
+          if [ "$added" = 0 ]; then
+            echo "No new inputs"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet -m "corpus: add $added inputs of platform_from_proof" \
+            -m "Found by $GITHUB_REPOSITORY@$GITHUB_SHA"
+          echo "new=true" >> "$GITHUB_OUTPUT"
+
+      # The only step that gets the token, which it neither writes to disk nor passes as an argument.
+      - name: Push new inputs
+        if: steps.commit.outputs.new == 'true'
+        run: |
+          # shellcheck disable=SC2016 # git runs the helper, which expands it
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$QA_ASSETS_TOKEN"; }; f' push
+        env:
+          QA_ASSETS_TOKEN: ${{ secrets.QA_ASSETS_TOKEN }}
+
+  report-nightly-failure:
+    name: Report a failed nightly run
+    needs:
+      - from-proof
+      - save-corpus
+    if: ${{ failure() }}
+    secrets: inherit
+    uses: ./.github/workflows/report-nightly-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}

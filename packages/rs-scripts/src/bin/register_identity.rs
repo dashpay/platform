@@ -72,8 +72,8 @@
 //! from a proof-verified answer and runs Platform's key structure check of that
 //! version on the generated keys. A registration whose keys the network
 //! refuses is charged to the asset lock, so the tool stops there instead. From
-//! protocol version 16 a new identity's keys must be post-quantum (only a
-//! temporary or an encryption secp256k1 key is still accepted); this tool
+//! protocol version 16 a new identity's master key must be post-quantum (a
+//! secp256k1 key is still accepted below MASTER); this tool
 //! generates secp256k1 keys and writes them as WIF, so it refuses to register
 //! on such a network until it can generate and export post-quantum keys. The
 //! check also runs on `--resume-txid`, so a resumed lock is not spent on a
@@ -807,7 +807,7 @@ fn verified_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, Stri
 
 /// Runs Platform's key structure check of `platform_version` on `identity`'s
 /// keys, as an identity create would. From protocol version 16 it refuses the
-/// secp256k1 master and transfer keys this tool generates.
+/// secp256k1 master key this tool generates.
 fn keys_network_accepts(
     identity: &Identity,
     platform_version: &PlatformVersion,
@@ -843,11 +843,12 @@ fn with_private_key_bytes(keys: Vec<(IdentityPublicKey, [u8; 32])>) -> IdentityK
         .collect()
 }
 
-/// Replaces each key of `identity` that `platform_version` lets no transition add, a
-/// classical key from protocol version 16, with a post-quantum key of the same id, purpose and
-/// security level: an ML_DSA_65_ECDSA_P384 key at MASTER, whose private key is 80 bytes, and an
-/// ML_DSA_65 key elsewhere, whose private key is its 32 byte seed. A secp256k1 key for ENCRYPTION or
-/// DECRYPTION is kept: a signing key cannot serve those purposes, and the version admits it.
+/// From protocol version 16, replaces each signing key of `identity` with a post-quantum key of
+/// the same id, purpose and security level: an ML_DSA_65_ECDSA_P384 key at MASTER, whose
+/// private key is 80 bytes, and an ML_DSA_65 key elsewhere, whose private key is its 32 byte
+/// seed. The version refuses only the secp256k1 master key; the tool makes the other signing
+/// keys post-quantum as well, as the wallets do. A secp256k1 key for ENCRYPTION or DECRYPTION
+/// is kept: a signing key cannot serve those purposes, and the version admits it.
 /// Before protocol version 16 the keys are given back as they are.
 fn with_keys_the_network_accepts(
     mut identity: Identity,

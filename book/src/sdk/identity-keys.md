@@ -413,7 +413,8 @@ a certain key, or has to avoid one, names the key.
 From protocol version 16 a key of a classical type, one a quantum computer breaks
 (`ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`, `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`
 and `ECDSA_P384`), can no longer be added to an identity, and a new identity cannot be
-registered with one. Keys already registered keep working: they sign and are read as before.
+registered with one, outside the exceptions below. Keys already registered keep working: they
+sign and are read as before.
 Every transition that carries keys in creation is held to the rule: identity create, identity
 create from addresses, identity create from the shielded pool, and identity update. A refused
 key is `ClassicalIdentityPublicKeyNotAllowedError` (10541). It is unpaid in an identity update
@@ -423,21 +424,27 @@ every key structure failure there is.
 
 Three kinds of classical key may still be added:
 
-- a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
+- an `ECDSA_SECP256K1` key below `MASTER`. It is the key type of every identity registered
+  before protocol version 16, and the move to post-quantum keys is a transition, not a cut: for
+  now such a key may still be added for every purpose and at every security level below
+  `MASTER` that protocol version 15 took one at, with or without an expiry, to an existing
+  identity and next to the post-quantum master key of a new one. DashPay contact requests use
+  one for `ENCRYPTION` and `DECRYPTION` in their key exchange. A later protocol version ends
+  this, so a wallet registers post-quantum keys by default and offers this type after them;
+- a temporary key: an `ECDSA_P384` key above `MEDIUM` with an expiry, which only an
   `AUTHENTICATION` key below `MASTER` may carry. It expires at most 14 days after the block
   that adds it and carries a total budget of at most 10 Dash
   ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)): without
   a budget, or with a larger one, it is refused with `TemporaryIdentityPublicKeyBudgetError`
   (10542), and with a later expiry with `TemporaryIdentityPublicKeyLimitExceededError` (40223).
   An identity created from the shielded pool cannot register a key with limits at all, so it
-  cannot register a temporary key either;
-- an `ECDSA_P384` key at the `MEDIUM` security level;
-- an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
-  for their key exchange until a post-quantum one replaces it.
+  cannot register a temporary key either. An `ECDSA_SECP256K1` key with an expiry is not a
+  temporary key, since it may be added without one, and neither bound holds it;
+- an `ECDSA_P384` key at the `MEDIUM` security level.
 
-The transfer keys of a new identity are therefore post-quantum, so a withdrawal names its output
-script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
-key, which a new identity cannot have. The system writes
+The transfer keys of a new identity are post-quantum or `ECDSA_SECP256K1` keys, so a withdrawal
+names its output script: one without takes its address from an `ECDSA_HASH160` or
+`BIP13_SCRIPT_HASH` transfer key, which a new identity cannot have. The system writes
 [masternode identity keys](../architecture/masternode-identities.md) from Core's masternode
 list, outside identity creation transitions. From protocol version 16 it writes a masternode
 payout to a script as a `BIP13_SCRIPT_HASH` TRANSFER key.

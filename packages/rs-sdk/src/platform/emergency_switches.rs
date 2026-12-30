@@ -801,7 +801,21 @@ mod tests {
             )
             .await
             .expect_err("expected the refusal");
-        assert_eq!(failure.consensus_error(), Some(&refusal));
+        // A credit transfer's refusal stays unconfirmed, as after a combined broadcast and
+        // wait, with the node's refusal inside
+        assert!(
+            failure.is_state_transition_result_unconfirmed(),
+            "{failure:?}"
+        );
+        assert!(
+            matches!(
+                &failure,
+                Error::StateTransitionResultUnconfirmed(inner)
+                    if matches!(inner.as_ref(), Error::StateTransitionBroadcastError(reported)
+                        if reported.cause.as_ref() == Some(&refusal))
+            ),
+            "{failure:?}"
+        );
         assert_eq!(
             sdk.stopped_key_types(),
             StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1])

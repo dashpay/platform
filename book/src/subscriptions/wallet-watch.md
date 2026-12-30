@@ -45,8 +45,15 @@ pass, and something that changes in every block is read every five seconds, not 
 
 When the stream is interrupted, or the subscription ends with an error, both syncs go back to
 their normal timers. After an error the watch waits 5 seconds before it subscribes again,
-doubling up to 10 minutes while the errors continue, and starts live: the syncs' own reads
-cover what happened in between.
+doubling up to 10 minutes while the errors continue, and starts live. It does not go on from
+the old resume height, because what ends a subscription (a height no node keeps, or one this
+client can no longer verify) would end one resumed there too.
+
+The syncs' own reads cover what happened in between, except for the keys of the wallets' own
+identities: the timed read takes them only when the identity's revision moved, and a change of
+a key's limits does not move it. So once the new subscription is open, the watch asks for each
+of those identities to be read whole. It does the same for its first subscription, as it does
+not know what happened before it started.
 
 Below protocol version 16 the subscribe is refused, so the syncs simply keep polling as they
 did before.

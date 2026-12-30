@@ -139,22 +139,27 @@ declares no `ttl`, is removed without a drain.
 that creates a tree under a TTL'd grid, or a queue entry, pays its removal
 as processing when it creates it
 (`Drive::add_time_range_ttl_write_operations`):
-`FeeTimeRangeTtlVersion::cleanup_processing_cost_per_tree` (500,000
+`FeeTimeRangeTtlVersion::cleanup_processing_cost_per_tree` (1,800,000
 credits), plus `cleanup_processing_cost_per_tree_path_level` (50,000) for
 every tree on the path from the root of the state to where it is created,
-plus `cleanup_processing_cost_per_ranked_tree` (1,200,000) for a group of a
-ranked index. The numbers come from what the fee schedule prices a removal
+plus `cleanup_processing_cost_per_ranking` (3,200,000) for every ranking its
+removal rewrites. A ranked property orders its groups by one aggregate or by
+several, each a ranking, and the removal of a group, or of any tree under it,
+rewrites the group's row in every one. The numbers come from what the fee schedule prices a removal
 at: taking the tree's element out of its parent, the hashes of every tree
-above it, and under a ranked index the rewrite of the ordering. A write
+above it, and under a ranked property the rewrite of its rankings. A write
 into trees that already exist creates none and pays nothing more. A cost
 estimate cannot read state, so it counts every tree the write could create;
 the estimate stays an upper bound.
 
 A removal also costs more the more groups its window holds by then, which
-nobody knows when a group is created. The numbers cover windows of tens of
-groups with a fifth or more to spare and windows of a few hundred about
-evenly; beyond that a removal costs more than was prepaid for it. The limit
-per block, not the price, is what bounds the work.
+nobody knows when a group is created, and the longer the values of the
+groups are. The numbers are one flat price sized for a large window, a
+million groups of 32 byte values (the size of an identifier): a group of a
+smaller window prepays more than its removal costs, about three times as
+much at 40 groups, and one of a larger window, or with longer values in a
+very large one, less. The limit per block, not the price, is what bounds the
+work.
 
 **Windows created before protocol version 16** have no queue entry. One
 gets an entry when a write adds a tree to it, which the write pays for with

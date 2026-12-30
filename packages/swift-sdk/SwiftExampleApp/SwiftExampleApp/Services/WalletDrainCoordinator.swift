@@ -504,7 +504,7 @@ final class WalletDrainCoordinator: ObservableObject {
 
     /// Finishes the stored operation from the asset lock at `outpoint`,
     /// paying the stored recipient. Rust writes the drain's completion
-    /// receipt when it succeeds (or Platform reports the lock already
+    /// receipt when it succeeds (or Platform proves the lock already
     /// consumed), so the reconcile that follows forgets the marker.
     func resume(
         _ record: WalletDrainOperationRecord,

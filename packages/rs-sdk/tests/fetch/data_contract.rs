@@ -99,9 +99,9 @@ async fn test_data_contracts_2_nx() {
 ///
 /// ## Setup
 ///
-/// On the same network, run the funded Platform E2E case that publishes and
+/// On the same network, run the funded Platform Test Suite case that publishes and
 /// updates a contract with history enabled. Temporarily print the hex value
-/// of `published.id()` in `packages/rs-platform-e2e/src/cases/contracts.rs`
+/// of `published.id()` in `packages/rs-test-suite/src/cases/contracts.rs`
 /// after publication and use it as the identifier below.
 ///
 /// ```bash

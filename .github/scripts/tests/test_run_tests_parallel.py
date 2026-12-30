@@ -8,6 +8,9 @@ import unittest
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "run-tests-parallel.py"
+spec = importlib.util.spec_from_file_location("run_tests_parallel", SCRIPT)
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
 
 
 def tests(*results):
@@ -52,17 +55,22 @@ class RunTestsParallelTests(unittest.TestCase):
 
     def test_should_stop_and_name_a_batch_that_hangs(self):
         hangs = ("import time\nimport unittest\nclass T(unittest.TestCase):\n"
-                 "    def test_0(self):\n        print('got here', flush=True)\n        time.sleep(600)\n")
-        result = self.run_files({"test_a.py": hangs, "test_b.py": tests(True)}, "--timeout", "15")
+                 "    def test_0(self):\n        time.sleep(600)\n")
+        result = self.run_files({"test_a.py": hangs, "test_b.py": tests(True)}, "--timeout", "0.5")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("got here", result.stdout)
-        self.assertIn("Stopped after 15 seconds", result.stdout)
+        self.assertIn("Stopped after 0.5 seconds", result.stdout)
         self.assertIn("::error::Failed: test_a.T.test_0", result.stdout)
 
+    def test_should_keep_output_written_before_a_timeout(self):
+        expired = subprocess.TimeoutExpired("unittest", 15, output=b"got here\n")
+        with patch.object(runner.subprocess, "run", side_effect=expired) as run:
+            batch, code, count, output, _ = runner.run(["test_a.T.test_0"], ".", timeout=15)
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+        self.assertEqual((batch, code, count), (["test_a.T.test_0"], 1, 0))
+        self.assertIn("got here", output)
+        self.assertIn("Stopped after 15 seconds", output)
+
     def test_should_report_a_process_that_does_not_start_as_a_failed_batch(self):
-        spec = importlib.util.spec_from_file_location("run_tests_parallel", SCRIPT)
-        runner = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(runner)
         with patch.object(runner.subprocess, "run", side_effect=BlockingIOError("no more processes")):
             batch, code, count, output, _ = runner.run(["test_a.T.test_0"], ".")
         self.assertEqual((batch, code, count), (["test_a.T.test_0"], 1, 0))

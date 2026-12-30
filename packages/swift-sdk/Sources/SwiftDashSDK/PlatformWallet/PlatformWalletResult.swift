@@ -967,16 +967,38 @@ public struct PlatformConsensusError: Equatable, Sendable {
     /// Typed fields for a document permission refusal, when supplied by the node.
     public let documentActionNotPermitted: DocumentActionNotPermitted?
 
-    public init(code: UInt32, kind: Kind, documentActionNotPermitted: DocumentActionNotPermitted? = nil) {
+    /// The verified receipt of this refusal, when the SDK verified one: a
+    /// quorum-signed block at `blockHeight` holds the exact transition the
+    /// SDK sent, refused with this `code`, and `gasUsed` is the fee in
+    /// credits that block's result records for it, what Platform charged
+    /// for the refusal. Read as rs-sdk-ffi wrote it
+    /// (`DashSDKError.refusal_receipt`), never decided here. It comes only
+    /// with Platform's settled refusal of an rs-sdk-ffi call; `nil` for a
+    /// refusal the SDK proved no receipt of and for every platform-wallet
+    /// result.
+    public let receipt: VerifiedTransactionReceipt?
+
+    public init(
+        code: UInt32,
+        kind: Kind,
+        documentActionNotPermitted: DocumentActionNotPermitted? = nil,
+        receipt: VerifiedTransactionReceipt? = nil
+    ) {
         self.documentActionNotPermitted = code == DocumentActionNotPermitted.consensusCode
             ? documentActionNotPermitted : nil
         self.code = code
         self.kind = kind
+        self.receipt = receipt
     }
 
-    private init(code: UInt32, kind: Kind, detail: UnsafePointer<CChar>?) {
+    private init(
+        code: UInt32,
+        kind: Kind,
+        detail: UnsafePointer<CChar>?,
+        receipt: VerifiedTransactionReceipt? = nil
+    ) {
         self.init(code: code, kind: kind, documentActionNotPermitted: code == DocumentActionNotPermitted.consensusCode
-            ? DocumentActionNotPermitted(detail: detail) : nil)
+            ? DocumentActionNotPermitted(detail: detail) : nil, receipt: receipt)
     }
 
     /// The rejection an FFI result carries, or `nil` when it carries none.
@@ -987,13 +1009,17 @@ public struct PlatformConsensusError: Equatable, Sendable {
         self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 
-    /// The rejection an rs-sdk-ffi error carries, or `nil` when it carries
-    /// none.
+    /// The rejection an rs-sdk-ffi error carries, with the receipt of it
+    /// when the error carries one, or `nil` when it carries none.
     init?(ffi: DashSDKError) {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
         }
-        self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
+        self.init(
+            code: ffi.consensus_code,
+            kind: kind,
+            detail: ffi.consensus_detail,
+            receipt: VerifiedTransactionReceipt(refusalReceipt: ffi.refusal_receipt))
     }
 }
 

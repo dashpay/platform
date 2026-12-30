@@ -25,7 +25,9 @@ impl WasmSdk {
             .map_err(|e| WasmSdkError::with_context("Failed to broadcast", e))
     }
 
-    /// Verify the outcome for a previously broadcast pair. Defaults to execution proof.
+    /// Verify the outcome for a previously broadcast pair. Defaults to execution proof. A
+    /// refusal is settled as `broadcastRawStateTransitionAndWait` settles it (see
+    /// `WasmSdkError.isResultUnconfirmed`).
     #[wasm_bindgen(js_name = waitForRawStateTransition)]
     pub async fn wait_for_raw_state_transition(
         &self,
