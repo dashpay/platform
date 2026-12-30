@@ -180,14 +180,6 @@ struct FeeShareFormSheet: View {
     }
 }
 
-/// What a fee share write returned: the state its proof shows.
-enum FeeShareOutcome {
-    case claim(ClaimedContractFees)
-    case transfer(ContractFeeShareTransferState)
-    case offer(ContractFeeShareOfferState)
-    case purchase(ContractFeeSharePurchaseState)
-}
-
 /// The state a write's proof shows, field by field. It says so: the state is
 /// not evidence that the transition executed.
 struct FeeShareOutcomeView: View {
