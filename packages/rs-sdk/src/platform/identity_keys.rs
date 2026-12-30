@@ -403,6 +403,7 @@ mod derivation {
     };
     use crate::platform::proto::ResponseMetadata;
     use crate::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
+    use crate::platform::types::identity_with_keys::fetch_large_identity;
     use crate::platform::Fetch;
     use crate::{Error, Sdk};
     #[cfg(feature = "key-exchange-contract")]
@@ -1300,7 +1301,9 @@ mod derivation {
                 key_hash: asked.hash,
                 after,
             };
-            match Identity::fetch_with_metadata(sdk, query, None).await {
+            // Anyone can register an identity with the hash: one of many keys must not hide the
+            // others
+            match fetch_large_identity(sdk, query, None).await {
                 Ok((Some(identity), metadata)) => {
                     after = Some(identity.id().to_buffer());
                     if names_master_key(&identity, asked) {

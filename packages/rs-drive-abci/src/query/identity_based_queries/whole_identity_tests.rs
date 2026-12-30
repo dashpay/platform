@@ -1,8 +1,8 @@
-//! The requests answered with every key of an identity hold up to `IDENTITY_MAX_KEYS` keys, and
-//! refuse an identity that holds more.
+//! From protocol version 16 the requests answered with every key of an identity hold up to
+//! `max_whole_identity_keys` keys, and refuse an identity that holds more.
 
-use crate::error::Error;
 use crate::platform_types::platform_state::PlatformState;
+use crate::query::service::query_result_into_response;
 use crate::query::tests::setup_platform;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
@@ -11,7 +11,8 @@ use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_request:
 };
 use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::GetIdentityByPublicKeyHashRequestV0;
 use dapi_grpc::platform::v0::get_identity_request::GetIdentityRequestV0;
-use dapi_grpc::Message;
+use dapi_grpc::tonic::{Code, Status};
+use dapi_grpc::{Message, WHOLE_IDENTITY_TOO_LARGE};
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
 use dpp::identifier::Identifier;
@@ -20,12 +21,9 @@ use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMeth
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{
     Identity, IdentityPublicKey, IdentityV0, KeyID, KeyType, Purpose, SecurityLevel,
-    IDENTITY_MAX_KEYS,
 };
 use dpp::version::v15::PROTOCOL_VERSION_15;
 use dpp::version::PlatformVersion;
-use drive::error::query::QuerySyntaxError;
-use drive::error::Error as DriveError;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -34,6 +32,15 @@ const DEFAULT_RECEIVE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The id of the one key whose hash is not unique.
 const SHARED_KEY_ID: KeyID = 1;
+
+/// The most keys one answer holds at `platform_version`.
+fn max_whole_identity_keys(platform_version: &PlatformVersion) -> u16 {
+    platform_version
+        .drive_abci
+        .query
+        .max_whole_identity_keys
+        .expect("the version sets the number")
+}
 
 /// The four requests answered with every key of an identity.
 #[derive(Clone, Copy, Debug)]
@@ -128,7 +135,8 @@ fn store_identity(
     identity
 }
 
-/// Asks for the whole of `identity`. An answer comes back as its size on the wire.
+/// Asks for the whole of `identity`, as the query service answers: with the size of the answer on
+/// the wire, or the status a client receives.
 fn ask(
     platform: &TempPlatform<MockCoreRPCLike>,
     state: &PlatformState,
@@ -136,7 +144,7 @@ fn ask(
     identity: &Identity,
     prove: bool,
     platform_version: &PlatformVersion,
-) -> Result<usize, Error> {
+) -> Result<usize, Status> {
     let hash_of_key = |id: KeyID| {
         identity.public_keys()[&id]
             .public_key_hash()
@@ -145,12 +153,7 @@ fn ask(
     };
     macro_rules! size_of {
         ($answer:expr) => {
-            $answer.map(|answer| {
-                answer
-                    .into_data()
-                    .expect("expected an answer")
-                    .encoded_len()
-            })
+            query_result_into_response($answer).map(|answer| answer.encoded_len())
         };
     }
     match lookup {
@@ -199,11 +202,13 @@ fn ask(
     }
 }
 
-/// An identity of the most keys is answered whole, one of one key more is refused, by every
-/// lookup, with and without a proof. The refusal names the requests that read the identity.
-fn assert_holds_the_most_keys_and_no_more(protocol_version: Option<u32>) {
-    let (platform, state, platform_version) =
-        setup_platform(None, Network::Testnet, protocol_version);
+/// An identity of the most keys is answered whole and one of one key more is refused, by every
+/// lookup, with and without a proof. The refusal starts as clients recognize it, and names the
+/// requests that read the identity.
+#[test]
+fn should_answer_an_identity_of_the_most_keys_and_refuse_one_of_more() {
+    let (platform, state, platform_version) = setup_platform(None, Network::Testnet, None);
+    let max_keys = max_whole_identity_keys(platform_version);
     let store = |seed, key_count| {
         store_identity(
             &platform,
@@ -213,48 +218,59 @@ fn assert_holds_the_most_keys_and_no_more(protocol_version: Option<u32>) {
             platform_version,
         )
     };
-    let largest = store(1, IDENTITY_MAX_KEYS);
-    let too_large = store(2, IDENTITY_MAX_KEYS + 1);
+    let largest = store(1, max_keys);
+    let too_large = store(2, max_keys + 1);
     for lookup in LOOKUPS {
         for prove in [false, true] {
-            ask(&platform, &state, lookup, &largest, prove, platform_version)
-                .unwrap_or_else(|error| panic!("{lookup:?}, prove {prove}: {error}"));
+            let ask = |identity| ask(&platform, &state, lookup, identity, prove, platform_version);
+            ask(&largest).unwrap_or_else(|error| panic!("{lookup:?}, prove {prove}: {error}"));
 
-            let error = ask(
-                &platform,
-                &state,
-                lookup,
-                &too_large,
-                prove,
-                platform_version,
-            )
-            .expect_err("an identity of more keys than one answer holds is refused");
-            let Error::Drive(DriveError::Query(
-                refusal @ QuerySyntaxError::IdentityTooLargeForOneAnswer {
-                    identity_id,
-                    max_keys,
-                },
-            )) = &error
-            else {
-                panic!("{lookup:?}, prove {prove}: {error:?}");
-            };
-            assert_eq!(*identity_id, too_large.id());
-            assert_eq!(*max_keys, IDENTITY_MAX_KEYS);
-            assert!(refusal.to_string().contains("getIdentityKeys V1"));
+            let refusal =
+                ask(&too_large).expect_err("an identity of more keys than one answer holds");
+            // Not retried on other nodes, which refuse alike
+            assert_eq!(refusal.code(), Code::InvalidArgument, "{refusal:?}");
+            let message = refusal.message();
+            assert!(message.starts_with(WHOLE_IDENTITY_TOO_LARGE), "{message}");
+            assert!(
+                message.contains(&format!("identity {} ", too_large.id())),
+                "{message}"
+            );
+            assert!(message.contains("getIdentityKeys V1"), "{message}");
         }
     }
 }
 
+/// Protocol version 15 does not serve the requests that select keys, so a node at it refuses no
+/// identity for its keys, whichever release it runs: the nodes of a network that is being
+/// upgraded answer alike.
 #[test]
-fn should_answer_an_identity_of_the_most_keys_and_refuse_one_of_more() {
-    assert_holds_the_most_keys_and_no_more(None);
-}
-
-/// The requests are the ones every earlier protocol version serves, and the same reads answer
-/// them there.
-#[test]
-fn should_answer_an_identity_of_the_most_keys_and_refuse_one_of_more_at_protocol_version_15() {
-    assert_holds_the_most_keys_and_no_more(Some(PROTOCOL_VERSION_15));
+fn should_answer_an_identity_of_more_keys_at_protocol_version_15() {
+    let (platform, state, platform_version) =
+        setup_platform(None, Network::Testnet, Some(PROTOCOL_VERSION_15));
+    assert_eq!(
+        platform_version.drive_abci.query.max_whole_identity_keys,
+        None
+    );
+    let identity = store_identity(
+        &platform,
+        1,
+        max_whole_identity_keys(PlatformVersion::latest()) + 1,
+        KeyType::ECDSA_SECP256K1,
+        platform_version,
+    );
+    for lookup in LOOKUPS {
+        for prove in [false, true] {
+            ask(
+                &platform,
+                &state,
+                lookup,
+                &identity,
+                prove,
+                platform_version,
+            )
+            .unwrap_or_else(|error| panic!("{lookup:?}, prove {prove}: {error}"));
+        }
+    }
 }
 
 /// The most keys, each of the largest type, are inside what a client receives when it sets no
@@ -262,17 +278,12 @@ fn should_answer_an_identity_of_the_most_keys_and_refuse_one_of_more_at_protocol
 #[test]
 fn should_fit_the_most_keys_of_the_largest_type_in_what_a_client_receives_by_default() {
     let (platform, state, platform_version) = setup_platform(None, Network::Testnet, None);
+    let max_keys = max_whole_identity_keys(platform_version);
     let largest_key_type = KeyType::all_key_types()
         .into_iter()
         .max_by_key(|key_type| key_type.default_size())
         .expect("expected a key type");
-    let identity = store_identity(
-        &platform,
-        3,
-        IDENTITY_MAX_KEYS,
-        largest_key_type,
-        platform_version,
-    );
+    let identity = store_identity(&platform, 3, max_keys, largest_key_type, platform_version);
     for lookup in LOOKUPS {
         for prove in [false, true] {
             let size = ask(
@@ -285,7 +296,7 @@ fn should_fit_the_most_keys_of_the_largest_type_in_what_a_client_receives_by_def
             )
             .expect("expected an answer");
             assert!(
-                size > usize::from(IDENTITY_MAX_KEYS - 2) * largest_key_type.default_size(),
+                size > usize::from(max_keys - 2) * largest_key_type.default_size(),
                 "{lookup:?}, prove {prove}: {size} bytes do not hold every key"
             );
             assert!(

@@ -545,6 +545,52 @@ async fn should_refuse_to_assign_an_identity_platform_does_not_know() {
     assert!(tracked[0].is_unassigned_identity_top_up());
 }
 
+/// The recipient is someone else's identity: that its owner gave it more keys than a plain
+/// fetch returns does not stop a lock from paying it.
+#[tokio::test]
+async fn should_find_an_identity_to_pay_that_holds_more_keys_than_a_plain_fetch_returns() {
+    use dash_sdk::platform::types::identity_with_keys::WHOLE_IDENTITY_MAX_KEYS;
+    use dash_sdk::platform::Fetch;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+
+    let recipient = Identifier::from([0x6au8; 32]);
+    let public_keys = (0..=WHOLE_IDENTITY_MAX_KEYS as KeyID)
+        .map(|id| {
+            let key = IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                key_type: dpp::identity::KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: vec![2; 33].into(),
+                disabled_at: None,
+            };
+            (id, key.into())
+        })
+        .collect();
+    let identity: Identity = dpp::identity::v0::IdentityV0 {
+        id: recipient,
+        public_keys,
+        balance: 7,
+        revision: 1,
+    }
+    .into();
+    let (wallet, _signer) = wallet_where_platform_answers(recipient, Some(identity.clone())).await;
+    let wallet = wallet.identity();
+    assert!(
+        Identity::fetch(&wallet.core.sdk, recipient).await.is_err(),
+        "the plain fetch refuses it"
+    );
+    assert_eq!(
+        wallet
+            .fetch_identity_to_pay(&recipient)
+            .await
+            .expect("the recipient is found"),
+        identity
+    );
+}
+
 /// The resume names no identity: it pays the one the lock recorded (or,
 /// for a bound lock, the wallet's identity at its index), or nobody. A
 /// lock that is not a top-up, a bound lock whose identity is not loaded,

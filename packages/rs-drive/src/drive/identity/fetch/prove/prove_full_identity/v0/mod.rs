@@ -13,12 +13,6 @@ impl Drive {
         drive_version: &DriveVersion,
     ) -> Result<Vec<u8>, Error> {
         let mut drive_operations: Vec<LowLevelDriveOperation> = vec![];
-        self.check_identity_fits_one_answer(
-            identity_id,
-            transaction,
-            &mut drive_operations,
-            drive_version,
-        )?;
         let query = Self::full_identity_query(&identity_id, &drive_version.grove_version)?;
         self.grove_get_proved_path_query(&query, transaction, &mut drive_operations, drive_version)
     }

@@ -14,7 +14,7 @@ use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_
 use dash_sdk::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
@@ -359,8 +359,10 @@ impl IdentityWallet {
                 return Err(PlatformWalletError::IdentityNotFound(*identity_id));
             }
         }
-        let identity = Identity::fetch(&self.core.sdk, *identity_id)
+        // As `fetch_identity_to_pay` reads it: the identity may be someone else's
+        let identity = fetch_large_identity(&self.core.sdk, *identity_id, None)
             .await
+            .map(|(identity, _)| identity)
             .map_err(|source| PlatformWalletError::IdentityLookupFailed {
                 identity_id: *identity_id,
                 source,

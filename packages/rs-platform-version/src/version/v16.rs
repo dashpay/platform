@@ -727,8 +727,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       no key follows.
 ///     - The earlier request versions are still accepted and still answered with the whole
 ///       identity, as a client that has not yet verified an answer of this version sends them.
-///       At every protocol version one such answer holds up to `IDENTITY_MAX_KEYS` (1,000)
-///       keys, and an identity of more is refused with an error that names the requests above.
+///       From this version they refuse an identity of more than `max_whole_identity_keys`
+///       (1,000) keys, with an error that names the requests above.
 ///
 /// 22. **A DashPay profile publishes a post-quantum Platform address**:
 ///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract

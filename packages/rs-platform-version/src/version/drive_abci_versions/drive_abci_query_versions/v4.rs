@@ -19,14 +19,16 @@ use versioned_feature_core::FeatureVersionBounds;
 /// only when they are all of one block, which the height of each answer's metadata tells.
 ///
 /// The earlier request versions stay accepted (`min_version` 0) and keep answering with the
-/// whole identity, up to `IDENTITY_MAX_KEYS` keys, because a client sends them until it has
-/// verified an answer signed by a version that accepts the new ones, and older clients only
-/// know them. Drop them only once no supported client sends them.
+/// whole identity, because a client sends them until it has verified an answer signed by a
+/// version that accepts the new ones, and older clients only know them. Drop them only once
+/// no supported client sends them. They answer with at most `max_whole_identity_keys` (1,000)
+/// keys and refuse an identity that holds more, which the new ones read page by page.
 ///
 /// `private_document_entries` accepts request V1 (the default), which names the bucket of a
 /// private document type whose store a page reads. Request V0 reads bucket 0, the one store a
 /// type without buckets has, and stays accepted for the clients that only know it.
 pub const DRIVE_ABCI_QUERY_VERSIONS_V4: DriveAbciQueryVersions = DriveAbciQueryVersions {
+    max_whole_identity_keys: Some(1_000),
     identity_based_queries: DriveAbciQueryIdentityVersions {
         identity: FeatureVersionBounds {
             min_version: 0,

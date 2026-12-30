@@ -36,13 +36,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// untagged is needed here
 ///
 /// The limit is a decode budget: it bounds what decoding a whole identity may allocate. Encoding
-/// is not limited, so a node sends an identity of any size and the budget decides whether the
-/// client that asked for it reads it. Drive stores an identity's keys one by one, each read
-/// under the budget of one key (4,096 bytes on `IdentityPublicKey`), and a node answers with a
-/// whole identity of at most `IDENTITY_MAX_KEYS` (1,000) of them, so the budget of the whole
-/// identity is the two multiplied: 4,096,000 bytes. The decoder counts each key at the size of
-/// its fields in memory when that is more than its encoded bytes, which is also well inside
-/// the budget of one key.
+/// is not limited by it. Drive stores an identity's keys one by one, each read under the budget
+/// of one key (4,096 bytes on `IdentityPublicKey`), and from protocol version 16 a node answers
+/// with a whole identity of at most `max_whole_identity_keys` (1,000) of them, so the budget of
+/// the whole identity is the two multiplied: 4,096,000 bytes. The decoder counts each key at the
+/// size of its fields in memory when that is more than its encoded bytes, which is also well
+/// inside the budget of one key.
+///
+/// Before protocol version 16 an answer without a proof holds up to `IDENTITY_MAX_KEYS` (15,000)
+/// keys. The budget holds that many of every key type those versions register, which are smaller.
 ///
 /// It was 15,000 bytes, which an identity passed with about a hundred keys of any type, or
 /// with eight ML_DSA_65 keys (1,952 bytes each), ten ML_KEM_1024 keys (1,568) or thirteen
@@ -602,8 +604,18 @@ mod tests {
             }
         }
 
-        /// A node answers with a whole identity of at most `IDENTITY_MAX_KEYS` keys, each of
-        /// which it read from storage under the budget of one key. The budget of the whole
+        /// The most keys a node answers with a whole identity, at the latest protocol version.
+        fn max_whole_identity_keys() -> KeyID {
+            LATEST_PLATFORM_VERSION
+                .drive_abci
+                .query
+                .max_whole_identity_keys
+                .expect("the latest version sets the number")
+                .into()
+        }
+
+        /// A node answers with a whole identity of at most `max_whole_identity_keys` keys, each
+        /// of which it read from storage under the budget of one key. The budget of the whole
         /// identity holds that many of the largest key there is.
         #[test]
         fn should_decode_an_identity_holding_the_most_keys_one_answer_holds() {
@@ -611,38 +623,52 @@ mod tests {
                 .into_iter()
                 .max_by_key(|key_type| key_type.default_size())
                 .expect("expected a key type");
-            let identity = identity_with_keys(
-                (0..KeyID::from(IDENTITY_MAX_KEYS)).map(|id| largest_key(id, largest_key_type)),
-            );
-            assert_round_trips(
-                &identity,
-                &format!("{IDENTITY_MAX_KEYS} {largest_key_type} keys"),
-            );
+            let max_keys = max_whole_identity_keys();
+            let identity =
+                identity_with_keys((0..max_keys).map(|id| largest_key(id, largest_key_type)));
+            assert_round_trips(&identity, &format!("{max_keys} {largest_key_type} keys"));
         }
 
-        /// The budget follows from the most keys one answer holds: one that holds many times
-        /// more would let a client take an identity no node answers with.
+        /// A node before protocol version 16 answers with up to `IDENTITY_MAX_KEYS` keys, of the
+        /// types those versions register: a client still reads every such answer.
         #[test]
-        fn should_refuse_an_identity_of_twice_the_most_keys_one_answer_holds() {
-            let identity = identity_with_keys(
-                (0..2 * KeyID::from(IDENTITY_MAX_KEYS))
-                    .map(|id| largest_key(id, KeyType::ML_DSA_65_ECDSA_P384)),
-            );
-            let bytes = identity
-                .serialize_to_bytes()
-                .expect("encoding is not limited");
+        fn should_decode_the_most_keys_a_node_answers_with_before_protocol_version_16() {
+            for key_type in [
+                KeyType::ECDSA_SECP256K1,
+                KeyType::BLS12_381,
+                KeyType::ECDSA_HASH160,
+                KeyType::BIP13_SCRIPT_HASH,
+                KeyType::EDDSA_25519_HASH160,
+            ] {
+                let identity = identity_with_keys(
+                    (0..KeyID::from(IDENTITY_MAX_KEYS)).map(|id| largest_key(id, key_type)),
+                );
+                assert_round_trips(&identity, &format!("{IDENTITY_MAX_KEYS} {key_type} keys"));
+            }
+        }
+
+        /// The budget is the most keys one answer holds times the budget of one key: it is
+        /// written as a number on `Identity`, and this keeps it and the ceiling together.
+        #[test]
+        fn should_hold_the_budget_of_as_many_keys_as_one_answer_holds() {
+            const BUDGET_OF_ONE_KEY: usize = 4_096;
+            let max_keys = max_whole_identity_keys();
+            let bytes = identity_with_keys(
+                (0..2 * max_keys).map(|id| largest_key(id, KeyType::ML_DSA_65_ECDSA_P384)),
+            )
+            .serialize_to_bytes()
+            .expect("encoding is not limited");
             for decoded in [
                 Identity::deserialize_from_bytes_trusted(&bytes),
                 Identity::deserialize_from_bytes_untrusted(&bytes),
             ] {
-                assert!(
-                    matches!(
-                        decoded,
-                        Err(ProtocolError::MaxEncodedBytesReachedError { .. })
-                    ),
-                    "an identity of {} keys was read",
-                    2 * IDENTITY_MAX_KEYS
-                );
+                let Err(ProtocolError::MaxEncodedBytesReachedError {
+                    max_size_kbytes, ..
+                }) = decoded
+                else {
+                    panic!("an identity of {} keys was read", 2 * max_keys);
+                };
+                assert_eq!(max_size_kbytes, max_keys as usize * BUDGET_OF_ONE_KEY);
             }
         }
 

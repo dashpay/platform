@@ -1,4 +1,3 @@
-use dpp::identifier::Identifier;
 use sqlparser::parser::ParserError;
 
 /// Query errors
@@ -145,20 +144,4 @@ pub enum QuerySyntaxError {
     /// Missing index values for query
     #[error("incorrect index values error: {0}")]
     IndexValuesError(String),
-
-    /// A request answered with every key of an identity named one that holds more keys than
-    /// one answer does. The SDK recognizes the text up to the colon.
-    #[error(
-        "identity {identity_id} holds more than the {max_keys} keys one answer holds: ask for \
-         the keys that are needed, or for all keys page by page, with a request version that \
-         selects keys, served from protocol version 16 (getIdentity V1, \
-         getIdentityByPublicKeyHash V1 or getIdentityByNonUniquePublicKeyHash V2, and \
-         getIdentityKeys V1 for the pages after the first)"
-    )]
-    IdentityTooLargeForOneAnswer {
-        /// The identity.
-        identity_id: Identifier,
-        /// The most keys one answer holds.
-        max_keys: u16,
-    },
 }

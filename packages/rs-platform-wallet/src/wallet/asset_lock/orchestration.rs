@@ -15,7 +15,6 @@ use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::identity::Identity;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::StateTransitionType;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -28,7 +27,7 @@ pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
     needs_chain_lock_proof, submit_with_cl_height_retry,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
@@ -974,7 +973,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     async fn preflight_invitation_top_up(&self, out_point: OutPoint) -> WalletResult<()> {
         // Both proof kinds derive the id from the outpoint alone, independent of height.
         let identity_id = ChainAssetLockProof::new(0, out_point.into()).create_identifier();
-        match Identity::fetch(&self.core.sdk, identity_id).await {
+        // Whoever claimed the invitation gives the identity its keys, however many
+        let claimed = fetch_large_identity(&self.core.sdk, identity_id, None)
+            .await
+            .map(|(identity, _)| identity);
+        match claimed {
             Ok(None) => return Ok(()),
             Err(source) if source.is_quorum_source_unavailable() => {
                 return Err(PlatformWalletError::InvitationNotReady(source));

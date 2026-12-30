@@ -25,14 +25,6 @@ impl Drive {
             &mut vec![],
             platform_version,
         )?;
-        if let Some(identity_id) = identity_ids.first() {
-            self.check_identity_fits_one_answer(
-                *identity_id,
-                transaction,
-                &mut vec![],
-                &platform_version.drive,
-            )?;
-        }
         // We only prove the absence of the public key hash
         let mut path_query =
             Self::identity_id_by_non_unique_public_key_hash_query(public_key_hash, after);

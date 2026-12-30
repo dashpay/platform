@@ -904,9 +904,10 @@ with the identity's balance and revision and those keys.
 
 The earlier requests are still accepted at protocol version 16 and still answered
 with every key, because a client sends them until a verified answer shows it a
-network that accepts the new ones, and older clients only know them. The three
-identity requests are answered so up to 1,000 keys and refuse an identity that
-holds more. A node below protocol version 16 refuses the new ones.
+network that accepts the new ones, and older clients only know them. From protocol
+version 16 one such answer of the three identity requests holds up to 1,000 keys, and
+an identity that holds more is refused ([below](#one-answer-holds-1000-keys)). A node
+below protocol version 16 refuses the new ones.
 
 A request selects keys in one of two ways (`IdentityKeySelection`):
 
@@ -1062,7 +1063,9 @@ Three limits apply to an identity read whole in pages:
   what it returns, new with this release and on every network. In pages the read
   stops when the budget is passed; in one answer the answer is received and
   verified before its keys can be counted. `fetch_whole_identity_within` takes a
-  higher budget, which only a read in pages can fill.
+  higher budget. A read that must not fail because someone else's identity holds many
+  keys uses `fetch_large_identity` (up to 15,000), as the SDK and the wallet do for the
+  sender of a private contact request and for the recipient of a top-up.
 - **One proof needs one answer.** One proof holds a whole identity only when one
   answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
   request, answered with every key, on every network, as it did before pages
@@ -1076,23 +1079,28 @@ all keys. An earlier request, for a whole identity or for every key in one answe
 is refused for them before it is sent, since no answer to it could be read as
 either. So is a request that asks for no proof.
 
-**Older clients.** A client that only knows the earlier requests is answered with
-the whole identity, at every protocol version, when it holds at most 1,000 keys.
+**Older clients.** A client that only knows the earlier requests is answered with the
+whole identity, at every protocol version. From protocol version 16 that holds for an
+identity of up to 1,000 keys.
 
-**One number for a whole identity.** `IDENTITY_MAX_KEYS` in `rs-dpp` (1,000) is the
-most keys one answer holds. An identity may hold more; no block reads the number.
-The limits on whole identities follow from it, so that every answer a node gives
-can be read:
+#### One answer holds 1,000 keys
 
-| Limit | Value |
+An identity may hold any number of keys. One answer holds at most
+`max_whole_identity_keys` of them (1,000, from protocol version 16), and the other
+limits on one answer follow from that, so a client can read every answer a node gives:
+
+| Limit of one answer | Value |
 |---|---|
-| Keys a node answers an earlier request with, proved or not | 1,000; an identity of more is refused, not cut |
-| Keys `Identity::fetch` returns (`WHOLE_IDENTITY_MAX_KEYS`) | 1,000 |
+| Keys a node answers `getIdentity` V0, `getIdentityByPublicKeyHash` V0 and `getIdentityByNonUniquePublicKeyHash` V0 and V1 with, proved or not | 1,000. An identity of more is refused, not cut |
 | Decode budget of an `Identity` | 1,000 times the 4,096 bytes of one key |
-| Receive limit of the identity requests | gRPC's default of 4 MiB, which holds 1,000 of the largest keys with their proof |
+| Keys `Identity::fetch` returns (`WHOLE_IDENTITY_MAX_KEYS`) | 1,000, on every network |
+| Receive limit | gRPC's default of 4 MiB, which holds 1,000 of the largest keys with their proof |
 
-The refusal is `INVALID_ARGUMENT` and names the requests that read a larger
-identity, which are served from protocol version 16.
+The refusal is `INVALID_ARGUMENT`. Its message starts with
+`whole identity too large for one answer: `, which clients recognize it by
+(`WHOLE_IDENTITY_TOO_LARGE` in `dapi-grpc`), and names the requests that select keys.
+Before protocol version 16, which does not serve those, no identity is refused for its
+keys: an answer without a proof holds the first 15,000 and a proved one every key.
 
 ## Design Rationale
 
