@@ -70,6 +70,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use zeroize::Zeroize;
 
+use crate::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
@@ -104,7 +105,6 @@ use crate::platform::transition::put_identity::{
 };
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::identity::PublicKeyHash;
-use crate::platform::Fetch;
 use crate::{Error, ProtocolVersionInfo, Sdk};
 use dapi_grpc::platform::v0::{BroadcastStateTransitionRequest, ResponseMetadata};
 use rs_dapi_client::RequestSettings;
@@ -1004,9 +1004,10 @@ impl Sdk {
     ) -> Result<InvitationClaimStatus, InvitationError> {
         let funding = inspect_invitation_funding(self, invitation).await?;
         let prospective_identity_id = identity_id_for_out_point(funding.out_point);
-        let already_claimed = Identity::fetch(self, prospective_identity_id)
+        let already_claimed = fetch_large_identity(self, prospective_identity_id, None)
             .await
             .map_err(lookup_failure)?
+            .0
             .is_some();
         Ok(InvitationClaimStatus {
             prospective_identity_id,
@@ -1180,8 +1181,16 @@ impl Sdk {
         let preflight = preflight_claim(
             prospective_identity_id,
             &key_hashes,
-            || Identity::fetch(self, prospective_identity_id),
-            |hash| Identity::fetch(self, PublicKeyHash(hash)),
+            || async {
+                fetch_large_identity(self, prospective_identity_id, None)
+                    .await
+                    .map(|(identity, _)| identity)
+            },
+            |hash| async move {
+                fetch_large_identity(self, PublicKeyHash(hash), None)
+                    .await
+                    .map(|(identity, _)| identity)
+            },
         );
 
         claim_unless_refused(preflight, || async move {
@@ -1287,9 +1296,9 @@ impl Sdk {
                     ))
                     .await
                 },
-                // Read as `Identity::fetch` reads it, keeping the metadata for the result
+                // Read with the metadata, for the result
                 || {
-                    Identity::fetch_with_metadata(
+                    fetch_large_identity(
                         self,
                         prospective_identity_id,
                         Some(RequestSettings::default()),

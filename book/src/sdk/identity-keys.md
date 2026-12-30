@@ -1063,9 +1063,9 @@ Three limits apply to an identity read whole in pages:
   what it returns, new with this release and on every network. In pages the read
   stops when the budget is passed; in one answer the answer is received and
   verified before its keys can be counted. `fetch_whole_identity_within` takes a
-  higher budget. A read that must not fail because someone else's identity holds many
-  keys uses `fetch_large_identity` (up to 15,000), as the SDK and the wallet do for the
-  sender of a private contact request and for the recipient of a top-up.
+  higher budget. The SDK and the wallet read identities for their own work, such as a
+  contact sync, a top-up or a search from a seed, with `fetch_large_identity`, which
+  returns up to 15,000 keys.
 - **One proof needs one answer.** One proof holds a whole identity only when one
   answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
   request, answered with every key, on every network, as it did before pages

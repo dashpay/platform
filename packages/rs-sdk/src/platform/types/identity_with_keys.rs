@@ -581,10 +581,13 @@ pub async fn fetch_whole_identity_within<Q: Query<IdentityRequest>>(
     Ok((identity, metadata))
 }
 
-/// Fetches a whole identity of up to [`LARGE_IDENTITY_MAX_KEYS`] keys, for a read that must not
-/// fail because someone else's identity holds many: one that other work waits on, such as the
-/// next page of a sync, a payment already funded or the other identities a key is searched in. On
-/// a network that serves pages such an identity is read page by page.
+/// Fetches a whole identity of up to [`LARGE_IDENTITY_MAX_KEYS`] keys. On a network that serves
+/// pages an identity of more keys than one answer holds is read page by page.
+///
+/// The SDK and the wallet read identities with it for their own work, which must not stop because
+/// an identity holds many keys: a page of a sync, a payment already funded, a withdrawal, the
+/// other identities a seed or a key hash finds. [`Identity::fetch`](crate::platform::Fetch::fetch)
+/// is for an app that asks for an identity, and is held to [`WHOLE_IDENTITY_MAX_KEYS`].
 ///
 /// A read that needs a few keys should name them in an [`IdentityWithKeysQuery`] instead, which
 /// is answered however many keys the identity holds.

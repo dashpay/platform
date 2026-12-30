@@ -14,6 +14,7 @@ use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::DapiClientError;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dapi_grpc::tonic::Code;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dash_sdk::platform::Fetch;
 use dashcore::OutPoint;
 use dpp::asset_lock::StoredAssetLockInfo;
@@ -425,7 +426,7 @@ impl IdentityWallet {
     ) -> RegisteredIdentity {
         let identity_id = identity_id_of(out_point);
         for _ in 0..2 {
-            match Identity::fetch_with_metadata(&self.core.sdk, identity_id, None).await {
+            match fetch_large_identity(&self.core.sdk, identity_id, None).await {
                 Ok((Some(identity), metadata)) => {
                     return RegisteredIdentity::Found(identity, BlockTime::from(metadata))
                 }

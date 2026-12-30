@@ -1,7 +1,8 @@
 //! Building the join and resignation requests, whose message only the leader reads.
 
 use crate::platform::encrypted_for::encrypt_property_for;
-use crate::platform::{DataContract, Document, Fetch, Identity};
+use crate::platform::types::identity_with_keys::fetch_large_identity;
+use crate::platform::{DataContract, Document, Identity};
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, SeedableRng};
@@ -233,8 +234,9 @@ impl Sdk {
 
     /// The owner of `document`, the leader of a proposal or a charter.
     async fn fetch_leader(&self, document: &Document) -> Result<Identity, Error> {
-        Identity::fetch(self, document.owner_id())
+        fetch_large_identity(self, document.owner_id(), None)
             .await?
+            .0
             .ok_or_else(|| Error::Generic(format!("leader {} not found", document.owner_id())))
     }
 }
