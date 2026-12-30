@@ -423,10 +423,12 @@ unsafe fn transfer_to_typed_outputs(
 /// On success `out_changeset` lists the wallet's P2PKH addresses the
 /// transfer changed, as on the other transfer exports, and is empty when it
 /// changed none. It never lists a P2PQKH address, which does not fit its
-/// rows. The wallet has recorded the new balances and nonces of its P2PQKH
-/// addresses by then: read them with
+/// rows: read the new balances and nonces of those with
 /// `platform_address_wallet_p2pqkh_addresses` (no network call, no seed)
-/// after every transfer through this export.
+/// after every transfer through this export. The wallet has recorded them by
+/// then, unless the node asked for them was behind the block that holds the
+/// transfer: they are recorded later, and the pending operation stays open
+/// until they are.
 ///
 /// Refused with nothing sent, and `payment_delivery` `NotSent`, when
 /// `explicit_inputs` names a P2PQKH address the wallet does not hold or the

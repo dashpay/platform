@@ -445,7 +445,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///
     /// Returns the addresses that changed. It is empty when the transfer was
     /// proved to have executed by other means than its result, which alone
-    /// brings the balances: the wallet's rows hold them all the same.
+    /// brings the balances. The wallet's rows then hold them already, or get
+    /// them later: the pending operation stays open until they do.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,

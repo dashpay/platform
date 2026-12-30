@@ -288,7 +288,8 @@ extension ManagedPlatformAddressWallet {
     ///
     /// Returns the P2PKH addresses that changed, and never a P2PQKH one, as
     /// `UpdatedBalance` cannot hold it. Read `p2pqkhAddresses()` after the
-    /// call for the new balances of those.
+    /// call for the new balances of those. While the pending operation of a
+    /// transfer that succeeded is still open, they are not stored yet.
     ///
     /// The transfer is one of the wallet's pending operations, as
     /// `transfer(accountIndex:outputs:signer:)` is: while an earlier transfer
