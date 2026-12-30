@@ -836,7 +836,29 @@ test('should mark an invitation reclaimed with the evidence of its wait as recla
     value: '12000000000',
     evidence: {
       kind: 'available',
-      steps: [{ step: 'identity_top_up', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+      steps: [
+        {
+          step: 'identity_top_up',
+          wait: {
+            kind: 'waited',
+            evidence: {
+              guarantee: { type: 'affectedState' },
+              executionProved: true,
+              ownerBalance: '12000000000',
+              metadata: {
+                height: '42',
+                coreChainLockedHeight: 900,
+                epoch: 3,
+                timeMs: '1734567890123',
+                protocolVersion: 16,
+                chainId: 'dashmate_local',
+              },
+              receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
+              stateBeforeBlock: { type: 'notInResponse' },
+            },
+          },
+        },
+      ],
     },
   };
   nativeModule.invitations.mockResolvedValue(RESULTS.invitations);

@@ -11,12 +11,15 @@ const TXID = 'ee'.repeat(32);
 const HASH = '11'.repeat(20);
 const B58 = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
 
-/** The evidence of a credit write's one wait, as both native modules give it (`WalletWriteEvidenceResult`). */
-const writeEvidence: WalletWriteEvidenceResult = {
+/**
+ * The evidence of a credit write's one wait, as both native modules give it
+ * (`WalletWriteEvidenceResult`), under the name of the form's own step.
+ */
+const writeEvidence = (step: string): WalletWriteEvidenceResult => ({
   kind: 'available',
   steps: [
     {
-      step: 'identity_top_up',
+      step,
       wait: {
         kind: 'waited',
         evidence: {
@@ -37,7 +40,7 @@ const writeEvidence: WalletWriteEvidenceResult = {
       },
     },
   ],
-};
+});
 
 const key: IdentityKey = {
   keyId: 0,
@@ -235,7 +238,7 @@ export const cases = [
     [M, W, { amountDuffs: '250000', accountIndex: 0, identityIndex: 3, keys: [key, boundKey] }],
     'registerIdentityWithFundingWithWaitResult',
     [M, W, { amountDuffs: '250000', accountIndex: 0, identityIndex: 3, keys: [key, boundKey] }],
-    { value: I, evidence: writeEvidence },
+    { value: I, evidence: writeEvidence('identity_create') },
   ),
   forward(
     'registerIdentityFromAddresses',
@@ -249,7 +252,7 @@ export const cases = [
     [M, W, { accountIndex: 0, amountCredits: '100000000', identityIndex: 3, keys: [key] }],
     'registerIdentityFromAddressesWithWaitResult',
     [M, W, { accountIndex: 0, amountCredits: '100000000', identityIndex: 3, keys: [key] }],
-    { value: I, evidence: writeEvidence },
+    { value: I, evidence: writeEvidence('identity_create_from_addresses') },
   ),
   forward('trackedAssetLocks', [M, W], 'trackedAssetLocks', [M, W], [lock]),
   forward('trackedAssetLocks', [M, W], 'trackedAssetLocks', [M, W], [], 'none'),
@@ -265,7 +268,7 @@ export const cases = [
     [M, W, { outPointTxid: TXID, outPointVout: 1, keySet }],
     'resumeIdentityWithAssetLockWithWaitResult',
     [M, W, { outPointTxid: TXID, outPointVout: 1, keySet }],
-    { value: I, evidence: writeEvidence },
+    { value: I, evidence: writeEvidence('identity_create') },
   ),
 
   // Identities on the device
@@ -299,7 +302,7 @@ export const cases = [
     [M, W, I, inputs],
     'topUpIdentityFromAddressesWithWaitResult',
     [M, W, I, inputs],
-    { value: '15000', evidence: writeEvidence },
+    { value: '15000', evidence: writeEvidence('identity_top_up_from_addresses') },
   ),
   forward(
     'topUpIdentityFromAccountAddresses',
@@ -314,7 +317,7 @@ export const cases = [
     [M, W, I, { accountIndex: 0, amountCredits: '100000' }],
     'topUpIdentityFromAccountAddressesWithWaitResult',
     [M, W, I, { accountIndex: 0, amountCredits: '100000' }],
-    { value: '115000', evidence: writeEvidence },
+    { value: '115000', evidence: writeEvidence('identity_top_up_from_addresses') },
   ),
   forward(
     'topUpIdentityFromAccountAddresses',
@@ -335,7 +338,7 @@ export const cases = [
     [M, W, I, { amountDuffs: '100000', accountIndex: 0 }],
     'topUpIdentityFromCoreWithWaitResult',
     [M, W, I, { amountDuffs: '100000', accountIndex: 0 }],
-    { value: '100000000', evidence: writeEvidence },
+    { value: '100000000', evidence: writeEvidence('identity_top_up') },
   ),
   forward('resumeTopUpWithAssetLock', [M, W, I, outPoint], 'resumeTopUpWithAssetLock', [M, W, I, outPoint], '100000000'),
   forward(
@@ -343,7 +346,7 @@ export const cases = [
     [M, W, I, outPoint],
     'resumeTopUpWithAssetLockWithWaitResult',
     [M, W, I, outPoint],
-    { value: '100000000', evidence: writeEvidence },
+    { value: '100000000', evidence: writeEvidence('identity_top_up') },
   ),
   forward(
     'resumeTopUpToRecordedRecipient',
@@ -357,7 +360,7 @@ export const cases = [
     [M, W, outPoint],
     'resumeTopUpToRecordedRecipientWithWaitResult',
     [M, W, outPoint],
-    { value: { identityId: I, newBalance: '100000000' }, evidence: writeEvidence },
+    { value: { identityId: I, newBalance: '100000000' }, evidence: writeEvidence('identity_top_up') },
   ),
   forward(
     'assignTopUpRecipient',
@@ -378,7 +381,7 @@ export const cases = [
     [M, W, { fromIdentityId: I, toIdentityId: 'cc'.repeat(32), amount: '1000' }],
     'transferCreditsWithWaitResult',
     [M, W, { fromIdentityId: I, toIdentityId: 'cc'.repeat(32), amount: '1000' }],
-    writeEvidence,
+    writeEvidence('identity_credit_transfer'),
   ),
   forward(
     'transferCreditsToAddresses',
@@ -392,7 +395,7 @@ export const cases = [
     [M, W, I, destinations],
     'transferCreditsToAddressesWithWaitResult',
     [M, W, I, destinations],
-    { value: '95000', evidence: writeEvidence },
+    { value: '95000', evidence: writeEvidence('identity_credit_transfer_to_addresses') },
   ),
   forward(
     'withdrawCredits',
@@ -406,7 +409,7 @@ export const cases = [
     [M, W, { identityId: I, amount: '200000', toAddress: withdrawal.destination }],
     'withdrawCreditsWithWaitResult',
     [M, W, { identityId: I, amount: '200000', toAddress: withdrawal.destination }],
-    writeEvidence,
+    writeEvidence('identity_credit_withdrawal'),
   ),
   forward('identityWithdrawals', [M, W, I], 'identityWithdrawals', [M, W, I], [withdrawal]),
 

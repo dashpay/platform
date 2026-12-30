@@ -1737,13 +1737,22 @@ export interface WaitEvidence {
  *
  * - `earlierResultAdopted`: an earlier call sent the step's transition. This
  *   call found its result with a proved read and took it over: it sent
- *   nothing and waited for nothing.
+ *   nothing and waited for nothing. Of the identity credit writes, only a
+ *   resumed registration gives it today (`resumeIdentityWithAssetLock` and
+ *   `reclaimInvitationAsNewIdentity`, when an earlier attempt with the same
+ *   lock registered the identity). A resumed top-up never does: the wallet
+ *   refuses a lock that was already used.
  * - `provedByLaterRead`: this call sent the transition and its wait returned
  *   no verified result (it failed, or the node that refused the transition
  *   was not waited on). Proved reads made afterwards showed that the
- *   transition executed.
+ *   transition executed. Of the identity credit writes, a credit transfer
+ *   between identities and a withdrawal give it today.
  * - `other`: a reason this version of the SDK does not know, passed on as it
  *   came (see {@link BatchOtherValue}).
+ *
+ * Every other identity credit write gives `waited` steps only, today; a
+ * later version of the wallet may give any step a reason, so a host handles
+ * `absent` for every step.
  */
 export type WalletWriteAbsentWait =
   | { type: 'earlierResultAdopted' }
@@ -1788,7 +1797,9 @@ export interface WalletWriteStepEvidence {
  * - `notWritten`: the call succeeded and wrote no evidence. Rust writes it
  *   for every successful write, so this is a bug on the Rust side.
  * - `unreadable`: the call succeeded and wrote evidence this version of the
- *   SDK cannot read; `reason` says what did not read, for people.
+ *   SDK cannot read, or the native module could not convert what the SDK
+ *   read; `reason` says what did not read, for people (its text differs
+ *   between the platforms).
  *
  * This shape for missing or unreadable evidence is provisional: an open
  * decision (D-100) may change what a host returns there.

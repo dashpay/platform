@@ -4,6 +4,7 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -26,7 +27,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -105,6 +108,21 @@ class BatchMarshalWalletWriteTest {
             StepEvidence(WriteStep.IdentityTopUp, StepWait.Waited(bareWait)),
         ),
         "noSteps" to available(),
+        // The Kotlin SDK keeps an identity id as the text Rust wrote; this one is not base58.
+        "malformedIdentity" to available(
+            StepEvidence(
+                WriteStep.IdentityTopUp,
+                StepWait.Waited(
+                    fullWait.copy(
+                        stateBeforeBlock = StateBeforeBlockVerification.VerifiedIdentity(
+                            IdentityStateBeforeBlock("0OIl0OIl", 900u, null),
+                            null,
+                            metadata(41u),
+                        ),
+                    ),
+                ),
+            ),
+        ),
         "notWritten" to WalletWriteEvidenceResult.NotWritten,
         "unreadable" to WalletWriteEvidenceResult.Unreadable(unreadableReason),
     )
@@ -114,11 +132,52 @@ class BatchMarshalWalletWriteTest {
         assertEquals(expected.keys, hostValues.keys)
     }
 
-    /** Every case, the steps in order, an unknown step name and reason as they came, `null` for no receipt. */
+    /**
+     * Every case, the steps in order, an unknown step name and reason as they came, `null` for no
+     * receipt, and `unreadable` for evidence an id of which does not convert.
+     */
     @Test
     fun shouldGiveEachEvidenceTheShapeTheFixtureNames() {
         for ((name, host) in hostValues) {
-            assertEquals(name, expected[name], canonical(BatchMarshal.walletWriteEvidence(host)))
+            val given = canonical(BatchMarshal.walletWriteEvidence(host))
+            assertEquals(name, matching(expected[name], given), given)
+        }
+    }
+
+    /**
+     * Malformed identity data inside evidence the SDK read gives `unreadable` with why, and the
+     * write's value beside it: the paid write is not rejected.
+     */
+    @Test
+    fun shouldGiveUnreadableAndKeepTheValueWhenAnIdentityInTheEvidenceDoesNotConvert() {
+        val result = BatchMarshal.walletWriteResult("1900", hostValues.getValue("malformedIdentity"))
+        assertEquals("1900", result["value"])
+        @Suppress("UNCHECKED_CAST")
+        val evidence = result["evidence"] as Map<String, Any?>
+        assertEquals("unreadable", evidence["kind"])
+        val reason = evidence["reason"] as String
+        assertTrue(reason, reason.contains("is not base58 text"))
+    }
+
+    /** Any failure converting the evidence is the evidence's, an [Error] included. */
+    @Test
+    fun shouldGiveUnreadableForAnyFailureToConvert() {
+        for (failure in listOf(BridgeException("bad id"), IllegalStateException("bad state"), StackOverflowError("deep"))) {
+            val given = BatchMarshal.evidenceOrUnreadable { throw failure }
+            assertEquals(failure.toString(), "unreadable", given["kind"])
+            assertTrue(given["reason"] as String, (given["reason"] as String).contains(failure.toString()))
+        }
+    }
+
+    /** A cancellation while the evidence converts stays a cancellation: it is not the evidence's. */
+    @Test
+    fun shouldLetACancellationThroughUnchanged() {
+        val cancelled = CancellationException("the module went away")
+        try {
+            BatchMarshal.evidenceOrUnreadable { throw cancelled }
+            fail("expected the CancellationException")
+        } catch (e: CancellationException) {
+            assertSame(cancelled, e)
         }
     }
 
@@ -127,11 +186,8 @@ class BatchMarshalWalletWriteTest {
     fun shouldPassTheValueOnBesideEveryEvidence() {
         val paid = mapOf("identityId" to "04".repeat(32), "newBalance" to "1900")
         for ((name, host) in hostValues) {
-            assertEquals(
-                name,
-                canonical(mapOf("value" to paid, "evidence" to expected[name])),
-                canonical(BatchMarshal.walletWriteResult(paid, host)),
-            )
+            val given = canonical(BatchMarshal.walletWriteResult(paid, host))
+            assertEquals(name, matching(canonical(mapOf("value" to paid, "evidence" to expected[name])), given), given)
             assertEquals(name, "1900", BatchMarshal.walletWriteResult("1900", host)["value"])
         }
     }
@@ -199,6 +255,23 @@ class BatchMarshalWalletWriteTest {
     }
 
     private companion object {
+        /**
+         * [expected], with each `reason` of `"*"` (any non-empty text: the platforms word it
+         * differently) taken from [given] where that is non-empty text.
+         */
+        fun matching(expected: Any?, given: Any?): Any? = when {
+            expected is Map<*, *> && given is Map<*, *> -> expected.entries.associate { (key, item) ->
+                val actual = given[key]
+                key as String to when {
+                    key == "reason" && item == "*" && actual is String && actual.isNotEmpty() -> actual
+                    else -> matching(item, actual)
+                }
+            }
+            expected is List<*> && given is List<*> && expected.size == given.size ->
+                expected.zip(given) { item, actual -> matching(item, actual) }
+            else -> expected
+        }
+
         /** JSON and the module's plain values in one form: maps, lists, strings, booleans, doubles and `null`. */
         fun canonical(value: Any?): Any? = when (value) {
             null, JSONObject.NULL -> null

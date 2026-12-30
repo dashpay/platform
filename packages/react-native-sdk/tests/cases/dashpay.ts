@@ -13,10 +13,38 @@ import {
 import type { ForwardCase } from '../helpers/forwarding';
 import type { WalletWriteEvidenceResult } from '../../src/tokens';
 
-/** A reclaim whose top-up an earlier call sent: this call adopted its proved result. */
-const reclaimEvidence: WalletWriteEvidenceResult = {
+/** A reclaim as a top-up: its one step waited for, with no receipt sent. */
+const toppedUpEvidence: WalletWriteEvidenceResult = {
   kind: 'available',
-  steps: [{ step: 'identity_top_up', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+  steps: [
+    {
+      step: 'identity_top_up',
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'executionProved' },
+          executionProved: true,
+          ownerBalance: null,
+          metadata: {
+            height: '43',
+            coreChainLockedHeight: 7,
+            epoch: 3,
+            timeMs: '1800000000043',
+            protocolVersion: 16,
+            chainId: 'dash-test-1',
+          },
+          receipt: null,
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+};
+
+/** A reclaim as a new identity that took in the identity an earlier reclaim of the voucher registered. */
+const adoptedEvidence: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
 };
 
 const profile = {
@@ -365,7 +393,7 @@ export const cases: ForwardCase[] = [
     [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
     'reclaimInvitationAsTopUpWithWaitResult',
     [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
-    { value: '12000000000', evidence: reclaimEvidence },
+    { value: '12000000000', evidence: toppedUpEvidence },
   ),
   forward(
     'reclaimInvitationAsNewIdentity',
@@ -379,6 +407,6 @@ export const cases: ForwardCase[] = [
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     'reclaimInvitationAsNewIdentityWithWaitResult',
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
-    { value: C, evidence: reclaimEvidence },
+    { value: C, evidence: adoptedEvidence },
   ),
 ];

@@ -822,7 +822,10 @@ export function resumeIdentityWithAssetLock(
 
 /**
  * {@link resumeIdentityWithAssetLock}, returning the new identity's id with
- * the evidence of the write's waits (one step, `identity_create`).
+ * the evidence of the write's waits (one step, `identity_create`). When an
+ * earlier attempt with the lock had registered the identity, the step is
+ * `absent` with `earlierResultAdopted`: this call took that identity in and
+ * sent nothing.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1160,7 +1163,9 @@ export function resumeTopUpWithAssetLock(
 
 /**
  * {@link resumeTopUpWithAssetLock}, returning the new balance with the
- * evidence of the write's waits (one step, `identity_top_up`).
+ * evidence of the write's waits (one step, `identity_top_up`, `waited`). A
+ * top-up is never taken over from an earlier attempt: a lock that was already
+ * used is refused (`AssetLockAlreadyConsumed`), as by the plain form.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1211,7 +1216,8 @@ export function resumeTopUpToRecordedRecipient(
 /**
  * {@link resumeTopUpToRecordedRecipient}, returning the identity paid and its
  * new balance with the evidence of the write's waits (one step,
- * `identity_top_up`).
+ * `identity_top_up`, `waited`). As for {@link resumeTopUpWithAssetLockWithWaitResult},
+ * a lock that was already used is refused, never taken over.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1271,7 +1277,9 @@ export function transferCredits(
 /**
  * {@link transferCredits}, resolving with the evidence of the transfer's
  * waits (one step, `identity_credit_transfer`), or why the call handed out
- * none. Resolving at all means the transfer succeeded.
+ * none. Resolving at all means the transfer succeeded. The step is `absent`
+ * with `provedByLaterRead` when the wait returned no verified result and
+ * proved reads then showed the transfer executed.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1365,7 +1373,9 @@ export function withdrawCredits(
 /**
  * {@link withdrawCredits}, resolving with the evidence of the withdrawal's
  * waits (one step, `identity_credit_withdrawal`), or why the call handed out
- * none. Resolving at all means the withdrawal succeeded.
+ * none. Resolving at all means the withdrawal succeeded. The step is
+ * `absent` with `provedByLaterRead` when the wait returned no verified result
+ * and proved reads then showed the withdrawal executed.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

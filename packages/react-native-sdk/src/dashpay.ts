@@ -1428,7 +1428,7 @@ export function reclaimInvitationAsTopUp(
 
 /**
  * {@link reclaimInvitationAsTopUp}, returning the identity's new balance with
- * the evidence of the write's waits (one step, `identity_top_up`).
+ * the evidence of the write's waits (one step, `identity_top_up`, `waited`).
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1475,7 +1475,10 @@ export function reclaimInvitationAsNewIdentity(
 
 /**
  * {@link reclaimInvitationAsNewIdentity}, returning the new identity's id with
- * the evidence of the write's waits (one step, `identity_create`).
+ * the evidence of the write's waits (one step, `identity_create`). When an
+ * earlier reclaim of this voucher had registered the identity, the step is
+ * `absent` with `earlierResultAdopted`: this call took that identity in and
+ * sent nothing.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

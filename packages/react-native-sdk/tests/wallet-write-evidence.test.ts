@@ -5,6 +5,10 @@
  * the shapes `BatchMarshalWalletWriteTest` holds the Android module to and
  * iOS's `DashSdkBatchMarshal` gives for the same SDK values. A rejection stays
  * the plain form's error.
+ *
+ * The TypeScript layer passes on whatever evidence native gives, so every case
+ * runs through every form here; which reasons a write can give is Rust's (see
+ * `WalletWriteAbsentWait`), not this layer's.
  */
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -99,6 +103,8 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     ],
   },
   noSteps: { kind: 'available', steps: [] },
+  // Any reason (`*`): each platform words it; both give `unreadable` and keep the value.
+  malformedIdentity: { kind: 'unreadable', reason: '*' },
   notWritten: { kind: 'notWritten' },
   unreadable: { kind: 'unreadable', reason: 'evidence.steps[0]: expected exactly one of wait_result and absent' },
 };

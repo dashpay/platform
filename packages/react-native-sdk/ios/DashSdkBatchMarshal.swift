@@ -370,6 +370,13 @@ enum DashSdkBatchMarshal {
     /// wallet write's evidence in the order they came, or why the call
     /// handed out none. A step's name and an absent reason the SDK does not
     /// know pass on as they came.
+    ///
+    /// It cannot fail, so it can never fail the write it belongs to: the
+    /// Swift SDK hands over typed values (ids as bytes, numbers as integers)
+    /// and gives `.unreadable` itself for evidence it cannot read, an id
+    /// that is not base58 included, and nothing here throws, unwraps or casts
+    /// (`other` and a document's JSON text use `try?`). `BatchMarshal.kt`
+    /// converts ids from text, so it guards the same conversion instead.
     static func walletWriteEvidence(
         _ result: Result<WalletWriteEvidence, WalletWriteEvidenceError>
     ) -> [String: Any] {

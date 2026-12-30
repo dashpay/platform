@@ -212,7 +212,7 @@ export function TopUpScreen({ params }: ScreenProps) {
 
       <Action
         call="resumeTopUpWithAssetLockWithWaitResult"
-        note="The same resume, returning the new balance with the evidence of its wait (absent, earlierResultAdopted, when an earlier call's top-up had already executed)."
+        note="The same resume, returning the new balance with the evidence of its wait."
         run={() => resumeTopUpWithAssetLockWithWaitResult(managerId, walletId, identityId, outPoint())}
       />
 

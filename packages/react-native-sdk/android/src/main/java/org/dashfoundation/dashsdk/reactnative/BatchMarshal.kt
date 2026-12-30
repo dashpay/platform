@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.batch.AbsentWait
@@ -342,7 +343,11 @@ internal object BatchMarshal {
         "stateBeforeBlock" to stateBeforeBlock(evidence.stateBeforeBlock),
     )
 
-    /** `WalletWriteResult` of `src/tokens.ts`: a wallet write's [value], already in its plain shape, beside its evidence. */
+    /**
+     * `WalletWriteResult` of `src/tokens.ts`: a wallet write's [value], already in its plain shape,
+     * beside its evidence. The write succeeded: nothing in converting the evidence turns it into a
+     * failure ([walletWriteEvidence]).
+     */
     fun walletWriteResult(value: Any?, evidence: WalletWriteEvidenceResult): Map<String, Any?> =
         mapOf("value" to value, "evidence" to walletWriteEvidence(evidence))
 
@@ -350,15 +355,42 @@ internal object BatchMarshal {
      * `WalletWriteEvidenceResult` of `src/tokens.ts`: the steps of a wallet write's evidence in
      * the order they came, or why the call handed out none. A step's name and an absent reason
      * the SDK does not know pass on as they came.
+     *
+     * Evidence the SDK read but this module cannot convert (an id in it that is not base58 text)
+     * gives `unreadable`, as evidence the SDK cannot read does ([evidenceOrUnreadable]).
      */
     fun walletWriteEvidence(result: WalletWriteEvidenceResult): Map<String, Any?> = when (result) {
-        is WalletWriteEvidenceResult.Available -> mapOf(
-            "kind" to "available",
-            "steps" to result.evidence.steps.map(::walletWriteStep),
-        )
+        is WalletWriteEvidenceResult.Available -> evidenceOrUnreadable {
+            mapOf("kind" to "available", "steps" to result.evidence.steps.map(::walletWriteStep))
+        }
         WalletWriteEvidenceResult.NotWritten -> mapOf("kind" to "notWritten")
-        is WalletWriteEvidenceResult.Unreadable -> mapOf("kind" to "unreadable", "reason" to result.reason)
+        is WalletWriteEvidenceResult.Unreadable -> unreadable(result.reason)
     }
+
+    /**
+     * What [convert] gives, or `unreadable` with why it failed. The write the evidence belongs to
+     * succeeded, so a failure to convert its evidence never fails it: without this, the
+     * [BridgeException] of an id that is not base58 text (or any other failure) would reject the
+     * promise of a paid write with no payment class, which reads as a refusal before anything
+     * was sent.
+     *
+     * The rule is the Kotlin SDK's for its own evidence (`walletWriteEvidenceOf`, inside
+     * `readingPaidOutput`): a [CancellationException] passes through unchanged; every other
+     * failure, an [Error] such as an [OutOfMemoryError] included, is the evidence's and not the
+     * write's. `readingPaidOutput` gives such a failure Rust's handback class instead of none;
+     * this module cannot build that error, and `unreadable` keeps the write's value, which says
+     * more. Only a failure to build the `unreadable` result itself escapes, as in the SDK.
+     */
+    internal fun evidenceOrUnreadable(convert: () -> Map<String, Any?>): Map<String, Any?> =
+        try {
+            convert()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            unreadable("the module could not convert the evidence the SDK read: $e")
+        }
+
+    private fun unreadable(reason: String): Map<String, Any?> = mapOf("kind" to "unreadable", "reason" to reason)
 
     private fun walletWriteStep(step: StepEvidence): Map<String, Any?> = mapOf(
         "step" to step.step.name,

@@ -952,36 +952,43 @@ again to fill it in.
   resolve with the `WalletWriteEvidenceResult` alone.
 
 ```typescript
-const { value: balance, evidence } = await topUpIdentityFromCoreWithWaitResult(
-  manager, walletId, identityId, { amountDuffs: '100000', accountIndex: 0 },
+const { value: identityId, evidence } = await resumeIdentityWithAssetLockWithWaitResult(
+  manager, walletId, { outPointTxid, outPointVout, keySet },
 );
-showBalance(balance); // the top-up succeeded, whatever `evidence` says
+showIdentity(identityId); // the registration succeeded, whatever `evidence` says
 if (evidence.kind === 'available') {
   for (const { step, wait } of evidence.steps) {
     if (wait.kind === 'waited') {
       showReceipt(step, wait.evidence.receipt); // `null` when the node sent none
     } else {
-      showWhyNoWait(step, wait.reason.type); // earlierResultAdopted, provedByLaterRead or other
+      showWhyNoWait(step, wait.reason.type); // here earlierResultAdopted (see the table); other for a newer reason
     }
   }
 }
 ```
 
-| Call | Resolves with | Its step |
-|---|---|---|
-| `registerIdentityWithFundingWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` |
-| `registerIdentityFromAddressesWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create_from_addresses` |
-| `resumeIdentityWithAssetLockWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` |
-| `topUpIdentityFromAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` |
-| `topUpIdentityFromAccountAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` |
-| `topUpIdentityFromCoreWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` |
-| `resumeTopUpWithAssetLockWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` |
-| `resumeTopUpToRecordedRecipientWithWaitResult` | `WalletWriteResult<IdentityTopUpResult>` | `identity_top_up` |
-| `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` |
-| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` |
-| `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` |
-| `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` |
-| `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` |
+| Call | Resolves with | Its step | When the step is `absent`, today |
+|---|---|---|---|
+| `registerIdentityWithFundingWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | never |
+| `registerIdentityFromAddressesWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create_from_addresses` | never |
+| `resumeIdentityWithAssetLockWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` |
+| `topUpIdentityFromAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
+| `topUpIdentityFromAccountAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
+| `topUpIdentityFromCoreWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `resumeTopUpWithAssetLockWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `resumeTopUpToRecordedRecipientWithWaitResult` | `WalletWriteResult<IdentityTopUpResult>` | `identity_top_up` | never |
+| `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` | `provedByLaterRead` |
+| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` | never |
+| `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` | `provedByLaterRead` |
+| `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` |
+
+The last column is what the wallet (Rust, beneath both SDKs) gives today; a
+later version may give a step another reason, so handle `absent` for any
+step. A resumed top-up never takes over an earlier result: when its lock was
+already used, the wallet refuses the resume before sending anything
+(`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
+`maybeSent`, as an earlier attempt may have paid: do not top up again.
 
 How to read a wallet write's result:
 
@@ -989,17 +996,21 @@ How to read a wallet write's result:
   evidence could be read. Broken or missing evidence never rejects it:
   `evidence.kind` is then `notWritten` (the call wrote none, a bug on the
   Rust side) or `unreadable` (this version of the SDK cannot read what was
-  written; `reason` is for people). The value stands either way.
+  written, or the native module could not convert what it read; `reason` is
+  for people and differs between the platforms). The value stands either
+  way.
 - **An `available` evidence with no steps** is evidence, not missing
   evidence: the call holds no result of a wait. It never says that nothing
   was sent.
 - Each step is named as Rust writes it (`step`, for example
   `identity_top_up`), in the order the transitions were sent. A step's
   `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
-  call holds no result of a wait for it: `earlierResultAdopted` (an earlier
-  call sent the transition and this one took over its proved result) or
-  `provedByLaterRead` (the wait returned no verified result and proved reads
-  then showed the transition executed). A step name or a reason this version
+  call holds no result of a wait for it: `earlierResultAdopted` (a resumed
+  registration found, with a proved read, the identity an earlier attempt
+  with the same lock had registered, and took it in: it sent nothing and
+  waited for nothing) or `provedByLaterRead` (a transfer or withdrawal whose
+  wait returned no verified result, which proved reads then showed had
+  executed). A step name or a reason this version
   does not know passes on as written: the name as it is, the reason as a
   `BatchOtherValue`.
 - A `WaitEvidence` with no receipt or no balance has the field set to
