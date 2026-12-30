@@ -241,6 +241,12 @@ pub enum WriteStep {
     FeeShareOfferWithdrawal,
     /// The purchase of fee shares another identity offers.
     FeeSharePurchase,
+    /// The transfer of credits from Platform addresses to Platform addresses.
+    AddressFundsTransfer,
+    /// The withdrawal of credits from Platform addresses to a Core address.
+    AddressCreditWithdrawal,
+    /// The funding of Platform addresses from an asset lock.
+    AddressFundingFromAssetLock,
 }
 
 impl WriteStep {
@@ -290,6 +296,9 @@ impl WriteStep {
             Self::FeeShareOffer => "fee_share_offer",
             Self::FeeShareOfferWithdrawal => "fee_share_offer_withdrawal",
             Self::FeeSharePurchase => "fee_share_purchase",
+            Self::AddressFundsTransfer => "address_funds_transfer",
+            Self::AddressCreditWithdrawal => "address_credit_withdrawal",
+            Self::AddressFundingFromAssetLock => "address_funding_from_asset_lock",
         }
     }
 }
@@ -470,6 +479,9 @@ pub(crate) mod test_steps {
             WriteStep::FeeShareOffer,
             WriteStep::FeeShareOfferWithdrawal,
             WriteStep::FeeSharePurchase,
+            WriteStep::AddressFundsTransfer,
+            WriteStep::AddressCreditWithdrawal,
+            WriteStep::AddressFundingFromAssetLock,
         ];
         for step in &all {
             match step {
@@ -515,7 +527,10 @@ pub(crate) mod test_steps {
                 | WriteStep::FeeShareTransfer
                 | WriteStep::FeeShareOffer
                 | WriteStep::FeeShareOfferWithdrawal
-                | WriteStep::FeeSharePurchase => {}
+                | WriteStep::FeeSharePurchase
+                | WriteStep::AddressFundsTransfer
+                | WriteStep::AddressCreditWithdrawal
+                | WriteStep::AddressFundingFromAssetLock => {}
             }
         }
         all
