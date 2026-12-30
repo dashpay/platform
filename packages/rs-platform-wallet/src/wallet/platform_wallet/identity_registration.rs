@@ -6,6 +6,10 @@ use std::time::Duration;
 
 use dash_sdk::platform::transition::asset_lock_submission::as_state_transition_max_size_exceeded;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
+use dash_sdk::platform::transition::put_identity::{
+    identity_from_created_keys, CreatedIdentityKeys,
+};
+use dash_sdk::Sdk;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -17,6 +21,7 @@ use dpp::prelude::{AssetLockProof, UserFeeIncrease};
 use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::split_form::RawStateTransition;
@@ -26,6 +31,7 @@ use dpp::ProtocolError;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::signer::ExtendedPubKeySigner;
 
+use super::identity_asset_lock::{holds_a_signed_key, signed_keys};
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
@@ -38,8 +44,9 @@ use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::{
     refuse_keys_the_network_refuses_now, refuse_keys_without_a_master, unconfirmed,
     FundedRegistration, IdentityKeySeedResolver, RegisteredAtSlot, RegistrationFunding,
-    SpendAnswer,
+    SpendAnswer, WaitedResult,
 };
+use crate::wallet::pending_operations::store_error;
 use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 
@@ -81,7 +88,10 @@ impl PlatformWallet {
     /// 1. Key 0 must be a MASTER authentication key: it signs the identity create.
     /// 2. Earlier registrations whose outcome is not known are settled. When one paid by the
     ///    resumed lock executed, its identity is returned, whatever the lock's row says and
-    ///    whatever `keys` are, with nothing signed or sent. One still open refuses the call
+    ///    whatever `keys` are, with nothing signed or sent. The lock is reported as used
+    ///    ([`PlatformWalletError::AssetLockAlreadyConsumed`]) when another installation of the
+    ///    wallet registered the identity with other keys, as nothing here shows its slot: a
+    ///    discovery scan finds it. A registration still open refuses the call
     ///    ([`PlatformWalletError::PendingOperationInProgress`]), and one paid by another lock that
     ///    turns out to have executed refuses it once
     ///    ([`PlatformWalletError::EarlierOperationExecuted`]).
@@ -148,8 +158,10 @@ impl PlatformWallet {
     ///
     /// # The slot's hold
     ///
-    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
-    /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again.
+    /// A call that leaves nothing at `identity_index` ends the hold a provisioning keeps on it
+    /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again: a
+    /// failure with nothing sent, an identity returned from another slot, an invitation taken back
+    /// that is refused or whose lock turns out to be used.
     ///
     /// # The evidence
     ///
@@ -282,7 +294,8 @@ impl PlatformWallet {
         }
         .await;
         self.identity()
-            .settle_identity_slot(identity_index, &registered);
+            .settle_registration_slot(identity_index, &registered)
+            .await;
         registered
     }
 
@@ -313,8 +326,12 @@ impl PlatformWallet {
                     .kind
                     .asset_lock_identity_create()
                     .ok_or(PlatformWalletError::AssetLockAlreadyConsumed(out_point))?;
+                let record = self.outbox().store().get(landed.id).map_err(store_error)?;
+                let signed = record
+                    .and_then(|record| signed_keys(create, &record))
+                    .unwrap_or_default();
                 return self
-                    .landed_registration(create, landed.height)
+                    .landed_registration(create, &signed, landed.height, None)
                     .await
                     .map(Some);
             }
@@ -359,9 +376,14 @@ impl PlatformWallet {
             origin,
             seed_verified,
         } = funded;
+        // Nothing is signed yet, so whatever ends the call here leaves the lock to be resumed.
         let content = self
             .settle_registration_content(&out_point, proof, &keys, user_fee_increase)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let signed = IdentityPublicKeyInCreation::from_enabled_keys(keys.values())
+            .map_err(|error| PlatformWalletError::from(dash_sdk::Error::Protocol(error)))
+            .map_err(PlatformWalletError::before_dispatch)?;
         let create = AssetLockIdentityCreate {
             out_point,
             // The slot the keys were checked at. The lock's row may not know it.
@@ -420,10 +442,11 @@ impl PlatformWallet {
                     ..
                 },
             ) => {
-                return Ok(Written {
-                    value: self.landed_registration(&create, height).await?,
-                    evidence: evidence_of(answer),
-                })
+                let (proved, evidence) = proved_by_the_wait(self.sdk(), answer).await;
+                let value = self
+                    .landed_registration(&create, &signed, height, proved)
+                    .await?;
+                return Ok(Written { value, evidence });
             }
             Ok(
                 Resolution::Closed(OperationState::FailedPaid { height, code })
@@ -530,7 +553,7 @@ impl PlatformWallet {
         }
         if is_instant && matches!(proof, AssetLockProof::Chain(_)) {
             // Waiting for the ChainLock can take long enough to outdate the first read.
-            lock = self.asset_locks().read_outpoint(out_point).await;
+            lock = self.read_lock_again(out_point, lock).await;
         }
         let lock = self
             .wait_for_platform_to_know(&proof, out_point, lock)
@@ -608,12 +631,17 @@ impl PlatformWallet {
                 "Platform does not know the Core height of a registration's ChainLock proof yet; \
                  waiting");
             tokio::time::sleep(CORE_HEIGHT_CHECK_INTERVAL).await;
-            // A read that fails now takes nothing back: Platform was proved to be behind.
-            if let read @ OutpointRead::Proved { .. } =
-                self.asset_locks().read_outpoint(out_point).await
-            {
-                lock = read;
-            }
+            lock = self.read_lock_again(out_point, lock).await;
+        }
+    }
+
+    /// Platform's record of the lock at `out_point`, read again after it gave `last`. A read that
+    /// fails takes nothing back of what `last` proved: how far Platform's Core chain is, and which
+    /// registrations the lock was charged for.
+    async fn read_lock_again(&self, out_point: &OutPoint, last: OutpointRead) -> OutpointRead {
+        match self.asset_locks().read_outpoint(out_point).await {
+            proved @ OutpointRead::Proved { .. } => proved,
+            OutpointRead::Failed | OutpointRead::NotServed => last,
         }
     }
 
@@ -641,15 +669,22 @@ impl PlatformWallet {
     }
 
     /// The identity the registration `create`, which executed by `height`, created, and its slot:
-    /// as the wallet holds it, or else as Platform proves it now.
+    /// as the wallet holds it, or else as `proved`, the wait's own proof, or a read made now shows
+    /// it.
     ///
-    /// The wallet may not hold it: its state is not written yet, or the identity was not taken in
-    /// (it holds none of the keys the wallet signed for, the slot has another one, or the wallet was
-    /// deleted meanwhile). It exists all the same, so it is returned.
+    /// The wallet may not hold it: its state is not written yet, the slot has another identity, or
+    /// the wallet was deleted meanwhile. It exists all the same, so it is returned.
+    ///
+    /// One that holds none of the keys `signed` for the registration was created by another
+    /// installation of this wallet, perhaps at another slot: a discovery scan finds which. Nothing
+    /// shows that the slot is its own, so it is not returned, and the lock is reported as used
+    /// ([`PlatformWalletError::AssetLockAlreadyConsumed`]).
     async fn landed_registration(
         &self,
         create: &AssetLockIdentityCreate,
+        signed: &[IdentityPublicKeyInCreation],
         height: u64,
+        proved: Option<Identity>,
     ) -> WalletResult<RegisteredAtSlot> {
         let identity_id = create.identity_id();
         let held = self.core().read_info().await.ok().and_then(|info| {
@@ -664,28 +699,35 @@ impl PlatformWallet {
         if let Some(held) = held {
             return Ok(held);
         }
-        let source = match self
-            .identity()
-            .registered_identity(&create.out_point, height)
-            .await
-        {
-            RegisteredIdentity::Found(identity, _) => {
-                tracing::warn!(outpoint = %create.out_point, %identity_id,
-                    slot = create.identity_index,
-                    "an asset lock registered an identity that the wallet does not hold");
-                return Ok(RegisteredAtSlot {
-                    identity,
-                    identity_index: create.identity_index,
-                });
-            }
-            RegisteredIdentity::Absent => dash_sdk::Error::Generic(format!(
-                "the identity is proved absent, though its registration executed by height {height}"
-            )),
-            RegisteredIdentity::Unknown(error) => error,
+        let read = match proved {
+            Some(identity) if identity.id() == identity_id => Ok(identity),
+            Some(_) | None => match self
+                .identity()
+                .registered_identity(&create.out_point, height)
+                .await
+            {
+                RegisteredIdentity::Found(identity, _) => Ok(identity),
+                RegisteredIdentity::Absent => Err(dash_sdk::Error::Generic(format!(
+                    "the identity is proved absent, though its registration executed by height \
+                     {height}"
+                ))),
+                RegisteredIdentity::Unknown(error) => Err(error),
+            },
         };
-        Err(PlatformWalletError::IdentityLookupFailed {
+        let identity = read.map_err(|source| PlatformWalletError::IdentityLookupFailed {
             identity_id,
             source,
+        })?;
+        tracing::warn!(outpoint = %create.out_point, %identity_id, slot = create.identity_index,
+            "an asset lock registered an identity that the wallet does not hold");
+        if !holds_a_signed_key(&identity, signed) {
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(
+                create.out_point,
+            ));
+        }
+        Ok(RegisteredAtSlot {
+            identity,
+            identity_index: create.identity_index,
         })
     }
 }
@@ -702,16 +744,30 @@ fn adopted(registered: RegisteredAtSlot) -> Written<RegisteredAtSlot> {
     }
 }
 
-/// The evidence of a registration this call sent, which was answered with `answer` and is proved
-/// executed.
-fn evidence_of(answer: SpendAnswer) -> WriteEvidence {
+/// What `answer` tells of a registration this call sent and that is proved executed: the evidence of
+/// it, and the identity it created when the proof of the wait holds the whole of it. No other read
+/// has to succeed for that identity.
+async fn proved_by_the_wait(sdk: &Sdk, answer: SpendAnswer) -> (Option<Identity>, WriteEvidence) {
     let step = WriteStep::IdentityCreate;
-    match answer {
-        SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
-        SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
-            WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+    let SpendAnswer::Waited(Ok(WaitedResult { result, wait })) = answer else {
+        let evidence = WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead);
+        return (None, evidence);
+    };
+    let wait = wait.map(|()| result);
+    let created = wait
+        .created_identity_keys()
+        .filter(CreatedIdentityKeys::is_execution_proved);
+    let mut identity = match created {
+        Some(created) => identity_from_created_keys(sdk, created).await.ok(),
+        None => None,
+    };
+    let wait = wait.map(|result| {
+        // Before protocol version 16.
+        if let StateTransitionProofResult::VerifiedIdentity(whole) = result {
+            identity = Some(whole);
         }
-    }
+    });
+    (identity, WriteEvidence::waited(step, wait))
 }
 
 /// The error of a registration that was answered with `answer` and that no proof tells the outcome

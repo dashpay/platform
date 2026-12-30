@@ -291,7 +291,7 @@ fn store_identity_and_lock(
 /// The keys the registration `create` was signed to create, from the bytes `record` stores.
 /// `None` when this build cannot read them, or when they are not a registration paid by the lock of
 /// `create`, which is a bug.
-fn signed_keys(
+pub(super) fn signed_keys(
     create: &AssetLockIdentityCreate,
     record: &PendingOperation,
 ) -> Option<Vec<IdentityPublicKeyInCreation>> {
@@ -344,6 +344,16 @@ fn attribute_identity(
         return Attribution::NotLanded;
     }
     Attribution::Landed { height }
+}
+
+/// Whether `identity` holds one of the keys `signed` by a registration at a slot of this wallet: that
+/// shows the slot is the identity's.
+pub(super) fn holds_a_signed_key(
+    identity: &Identity,
+    signed: &[IdentityPublicKeyInCreation],
+) -> bool {
+    let mut keys = identity.public_keys().values();
+    keys.any(|key| signed.iter().any(|signed| is_same_key(signed, key)))
 }
 
 /// Whether `key`, held by an identity, is the key `signed` creates. A later update can disable a

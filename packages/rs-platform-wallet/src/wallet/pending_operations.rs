@@ -57,6 +57,7 @@ enum Settled {
 /// An operation that executed.
 #[derive(Debug)]
 pub(crate) struct LandedOperation {
+    pub(crate) id: OperationId,
     /// Its kind, with what it was signed over.
     pub(crate) kind: OperationKind,
     /// The height it is shown at.
@@ -213,7 +214,11 @@ impl PlatformWallet {
                 }
             };
             if let Some(OperationState::Landed { height, .. }) = state {
-                return Ok(Some(LandedOperation { kind, height }));
+                return Ok(Some(LandedOperation {
+                    id: summary.id,
+                    kind,
+                    height,
+                }));
             }
         }
         refusal.map_or(Ok(None), Err)

@@ -29,6 +29,7 @@ use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use crate::changeset::AssetLockRecipient;
 use crate::error::PlatformWalletError;
 use crate::outbox::kind::IdentityCreateOrigin;
+use crate::outbox::record::Gate;
 use crate::wallet::asset_lock::orchestration::{
     hold_resumable_lock, out_point_from_proof, FundingResolution, ResolvedFunding,
 };
@@ -983,6 +984,10 @@ impl IdentityWallet {
         let waited = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
+                // Last, as the proof may have taken long.
+                if let Some(out_point) = tracked_out_point {
+                    self.refuse_beside_an_operation_of(out_point)?;
+                }
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -1030,6 +1035,18 @@ impl IdentityWallet {
             }
         }
         Ok(waited)
+    }
+
+    /// Refuse a top-up from the lock at `out_point` while a pending operation that this lock pays
+    /// for may still execute ([`PlatformWalletError::PendingOperationInProgress`]). An invitation
+    /// taken back pays for a new identity or for a top-up, whichever Platform sees first, so the
+    /// user would not know which of the two the voucher went to.
+    fn refuse_beside_an_operation_of(&self, out_point: OutPoint) -> WalletResult<()> {
+        let gate = Gate::AssetLockOutPoint(out_point);
+        Ok(self
+            .core
+            .outbox
+            .ensure_gates_free(self.core.wallet_id, &[gate])?)
     }
 }
 

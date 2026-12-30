@@ -37,7 +37,7 @@ The contracts are on the types they bind. These rules span more than one type:
   registration whose outcome is not known or other hold takes and Platform has
   no identity at, and derives the keys there.
   The hold is in memory; the registration, claim or shielded-pool create at
-  that slot ends it only when nothing was sent, and a host that registers
+  that slot ends it only when it left nothing there, and a host that registers
   nothing calls `release_provisioned_identity_slot`, so the next provisioning
   takes the slot again. A host that registers at a slot it chose itself gets
   no hold.
