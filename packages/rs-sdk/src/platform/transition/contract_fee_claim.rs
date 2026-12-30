@@ -74,6 +74,12 @@ impl TryFrom<StateTransitionProofResult> for ClaimedContractFees {
                 remaining_credits,
                 balances,
             }),
+            // The claim of a holding of a contract's fee shares, which no protocol version
+            // admits yet: it pays the claimant alone and records no last claim, so it is not
+            // this result. The SDK takes fee shares in a later change.
+            StateTransitionProofResult::VerifiedContractFeeShareClaim(..) => Err(Error::Generic(
+                "the claim of a fee share holding is not supported yet".to_string(),
+            )),
             other => Err(Error::Generic(format!(
                 "expected a contract fee claim proof result, got {other}"
             ))),

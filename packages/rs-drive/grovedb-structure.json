@@ -2119,7 +2119,7 @@
             "presence": "always",
             "source": "packages/rs-drive/src/drive/contract/paths.rs",
             "book": "fees/overview.md",
-            "description": "The owner parts of every contract's document action fees, until the contract owner claims them.",
+            "description": "The owner parts of every contract's document action fees, until the contract owner claims them, or, on a contract that declares fee shares, the holders of its shares.",
             "children": [
               {
                 "id": "prefunded_balances.owner_fee_pots.pot",
@@ -2140,7 +2140,7 @@
                 "since": 14,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/contract/paths.rs",
-                "description": "What the contract's owner can claim, at most once per epoch.",
+                "description": "What the contract's owner can claim, at most once per epoch. On a contract that declares fee shares, what the holders of its shares claim their holdings from, each for itself.",
                 "children": []
               }
             ]
@@ -4069,11 +4069,11 @@
                               "Item"
                             ],
                             "flags_note": "None: every holding has the same size, so a replacement adds no bytes for anyone to own.",
-                            "value": "20 bytes: the shares, u32 big endian; the settled index, u64 big endian; the unclaimed credits, u64 big endian",
+                            "value": "28 bytes: the shares, u32 big endian; the settled index, u128 big endian; the unclaimed credits, u64 big endian",
                             "since": 16,
                             "presence": "always",
                             "source": "packages/rs-drive/src/drive/contract/paths.rs",
-                            "description": "One holding: how many shares the identity holds, the credits one share had earned when the holding was last settled, and what it earned up to then and has not claimed. It stores no dates: what a release rule still locks is read from the contract.",
+                            "description": "One holding: how many shares the identity holds, the credits one share had earned when the holding was last settled, and what it earned up to then and has not claimed. The settled index counts the pot's whole life, so it is 128 bits. It stores no dates: what a release rule still locks is read from the contract.",
                             "children": []
                           }
                         ]
@@ -4114,11 +4114,11 @@
                           "Item"
                         ],
                         "flags_note": "None: the item has one size for good, so a replacement adds no bytes for anyone to own.",
-                        "value": "credits, u64 big endian",
+                        "value": "16 bytes: credits, u128 big endian",
                         "since": 16,
                         "presence": "always",
                         "source": "packages/rs-drive/src/drive/contract/paths.rs",
-                        "description": "What the shareholders were ever paid out of the contract's owner fee pot. Written as 0 with the tree; with what the pot holds it says what the pot ever took in for the shares.",
+                        "description": "What the shareholders were ever paid out of the contract's owner fee pot. Written as 0 with the tree; with what the pot holds it says what the pot ever took in for the shares. It counts the pot's whole life, and the same credits come back as fees, so it is 128 bits.",
                         "children": []
                       }
                     ]

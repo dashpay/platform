@@ -324,7 +324,7 @@ impl Setup {
             .expect("expected to read the holding")
     }
 
-    fn paid_out(&self, contract_id: Identifier) -> Option<u64> {
+    fn paid_out(&self, contract_id: Identifier) -> Option<u128> {
         self.platform
             .drive
             .fetch_contract_fee_shares_paid_out(contract_id, None, self.platform_version)

@@ -145,6 +145,17 @@ use super::{
 ///   update only when it adds the declaration. No protocol version admits a contract declaring
 ///   fee shares (the contract tables' `validate_fee_shares` is `None`), so on a network each
 ///   does what the generation before it does.
+/// * **The claim of a fee share holding** (not active): the contract fee claim `state` and
+///   `transform_into_action`, 1 rather than 0, pay the signer of a claim of the owner pot of a
+///   contract that declares fee shares what its own holding is owed, and nobody else: a signer
+///   without a holding is refused as not allowed (41113) and one owed nothing as having
+///   nothing to claim (41112), each with a fee. No amount is refused for its size: what was
+///   paid out and the index count the pot's whole life in 128 bits, and a sum that does not
+///   fit is corrupted state, an internal error. The once-per-epoch rule does not apply and
+///   the pot's last claim is neither read nor written. The moderators pot,
+///   and the owner pot of a contract without fee shares, are claimed as in generation 0, with
+///   the same reads billed. No protocol version admits a contract declaring fee shares, so on
+///   a network generation 1 does what generation 0 does.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         process_state_transition: 1,
@@ -305,6 +316,13 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .batch_state_transition
             },
             data_contract_reference_validation: 1, // shared role leaves and findBy index coverage
+            contract_fee_claim_state_transition: DriveAbciStateTransitionValidationVersion {
+                state: 1, // changed: the owner pot of a contract that declares fee shares pays the signer what its holding is owed; no protocol version admits such a contract yet
+                transform_into_action: 1, // changed: the same, for check tx
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .contract_fee_claim_state_transition
+            },
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),

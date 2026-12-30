@@ -368,16 +368,17 @@ pub(crate) fn structure() -> StructureNode {
                                      replacement adds no bytes for anyone to own.",
                             )
                             .value(
-                                "20 bytes: the shares, u32 big endian; the settled \
-                                     index, u64 big endian; the unclaimed credits, u64 \
+                                "28 bytes: the shares, u32 big endian; the settled \
+                                     index, u128 big endian; the unclaimed credits, u64 \
                                      big endian",
                             )
                             .describe(
                                 "One holding: how many shares the identity holds, the \
                                      credits one share had earned when the holding was \
                                      last settled, and what it earned up to then and has \
-                                     not claimed. It stores no dates: what a release rule \
-                                     still locks is read from the contract.",
+                                     not claimed. The settled index counts the pot's whole \
+                                     life, so it is 128 bits. It stores no dates: what a \
+                                     release rule still locks is read from the contract.",
                             ),
                         ),
                         StructureNode::fixed(
@@ -406,12 +407,13 @@ pub(crate) fn structure() -> StructureNode {
                             "None: the item has one size for good, so a replacement \
                                  adds no bytes for anyone to own.",
                         )
-                        .value("credits, u64 big endian")
+                        .value("16 bytes: credits, u128 big endian")
                         .describe(
                             "What the shareholders were ever paid out of the contract's \
                                  owner fee pot. Written as 0 with the tree; with what the \
                                  pot holds it says what the pot ever took in for the \
-                                 shares.",
+                                 shares. It counts the pot's whole life, and the same \
+                                 credits come back as fees, so it is 128 bits.",
                         ),
                     ]),
                     StructureNode::fixed(
