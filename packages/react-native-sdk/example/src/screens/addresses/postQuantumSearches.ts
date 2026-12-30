@@ -6,10 +6,14 @@
  * Each search is one `discoverPostQuantumAddresses` call: what it derives and
  * syncs is Rust's to decide. This says only when the app asks: once for each
  * wallet a manager loads, creates or restores, after an unlock, and when the
- * user asks. One that did not complete is not run again by itself.
+ * user asks. One that did not complete is not run again by itself, with two
+ * exceptions: one the app paused, and one that failed before Core SPV had
+ * synced (`setSpvServesQuorums`).
  *
  * Not state of a screen: a search goes on when its screen is left. The
- * searches of one manager run one after another.
+ * searches of one manager run one after another, and none runs while the app
+ * is in the background, because a search may hold the wallet's seed
+ * (`setInBackground`). `PostQuantumSearchesWatcher.tsx` tells this of both.
  */
 import { useSyncExternalStore } from 'react';
 import {
@@ -23,7 +27,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 
 export type PostQuantumSearch =
-  /** Running, or waiting for the one before it. */
+  /** Running, or waiting for the one before it or for the app to be active again. */
   | { kind: 'searching' }
   | { kind: 'ended'; discovery: PostQuantumDiscovery }
   | { kind: 'failed'; message: string };
@@ -32,9 +36,18 @@ interface Run {
   managerId: string;
   walletId: string;
   options: PostQuantumKeyTypeOptions;
+  /** The stop of its call; a call made again gets a new one. */
   stop: PostQuantumDiscoveryStop;
-  /** Stopped to let another call run, so it is started again after it. */
-  interrupted: boolean;
+  /** Its native call is in flight. */
+  isCalling: boolean;
+  /** Stopped by the app and not by the user, so it goes to the back of the queue and is called again. */
+  isPaused: boolean;
+  /** What made it fail may be over by now, so a failure is called again, once. */
+  isRetriedOnFailure: boolean;
+  /** The user stopped it: nothing calls it again. */
+  isStopped: boolean;
+  /** Its wallet was deleted or its manager closed: it is not called any more. */
+  isForgotten: boolean;
 }
 
 let searches: ReadonlyMap<string, PostQuantumSearch> = new Map();
@@ -47,6 +60,11 @@ const runs = new Set<Run>();
 const newest = new Map<string, Run>();
 /** Settles when everything a manager was asked for so far has. */
 const lastTurn = new Map<string, Promise<unknown>>();
+/** The managers whose Core SPV has headers and masternodes synced. */
+const servedBySpv = new Set<string>();
+let inBackground = false;
+/** Wakes the searches that wait for the app to be active again. */
+const waiting = new Set<() => void>();
 
 const keyOf = (managerId: string, walletId: string) =>
   `${managerId}|${walletId.trim().toLowerCase()}`;
@@ -80,7 +98,82 @@ function inTurn<T>(managerId: string, task: () => Promise<T>): Promise<T> {
   return turn;
 }
 
-/** Searches a wallet now, after the searches already asked for. Resolves what the one call did. */
+function wakeWaiting(): void {
+  const wakes = [...waiting];
+  waiting.clear();
+  wakes.forEach(wake => wake());
+}
+
+/** Stops the call of `run`, if it is in flight, to make it again later. */
+function pause(run: Run): void {
+  run.isPaused = !run.isStopped;
+  if (run.isCalling) {
+    run.stop.stop();
+  }
+}
+
+function forget(isForgotten: (run: Run) => boolean): void {
+  for (const run of runs) {
+    if (isForgotten(run)) {
+      run.isForgotten = true;
+    }
+  }
+  wakeWaiting();
+}
+
+/** The one call of `run`, in its turn; `null` when it was paused before it was made. */
+async function callInTurn(run: Run): Promise<PostQuantumDiscovery | null> {
+  while (inBackground && !run.isPaused && !run.isForgotten) {
+    await new Promise<void>(resolve => {
+      waiting.add(resolve);
+    });
+  }
+  if (run.isForgotten) {
+    throw new Error('the wallet or its manager is gone');
+  }
+  if (run.isPaused) {
+    return null;
+  }
+  run.isCalling = true;
+  try {
+    return await discoverPostQuantumAddresses(run.managerId, run.walletId, {
+      ...run.options,
+      stop: run.stop,
+    });
+  } finally {
+    run.isCalling = false;
+  }
+}
+
+/** Calls `run` in its turn, and again as long as a pause, or a retry it is due, ended it. */
+async function callUntilDone(run: Run): Promise<PostQuantumDiscovery> {
+  for (;;) {
+    try {
+      const discovery = await inTurn(run.managerId, () => callInTurn(run));
+      if (
+        discovery !== null &&
+        !(run.isPaused && discovery.end === 'stopped' && !run.isForgotten)
+      ) {
+        return discovery;
+      }
+    } catch (error) {
+      // A pass can fail before the search sees its stop.
+      if (run.isForgotten || !(run.isPaused || run.isRetriedOnFailure)) {
+        throw error;
+      }
+      run.isRetriedOnFailure = false;
+    }
+    if (run.isPaused) {
+      run.isPaused = false;
+      run.stop = new PostQuantumDiscoveryStop();
+    }
+  }
+}
+
+/**
+ * Searches a wallet, after the searches already asked for. Resolves what the
+ * call did, the last one when a pause made it be called again.
+ */
 async function search(
   managerId: string,
   walletId: string,
@@ -92,7 +185,11 @@ async function search(
     walletId,
     options,
     stop: new PostQuantumDiscoveryStop(),
-    interrupted: false,
+    isCalling: false,
+    isPaused: false,
+    isRetriedOnFailure: false,
+    isStopped: false,
+    isForgotten: false,
   };
   runs.add(run);
   newest.set(key, run);
@@ -105,12 +202,7 @@ async function search(
     }
   };
   try {
-    const discovery = await inTurn(managerId, () =>
-      discoverPostQuantumAddresses(managerId, walletId, {
-        ...options,
-        stop: run.stop,
-      }),
-    );
+    const discovery = await callUntilDone(run);
     finish({ kind: 'ended', discovery });
     return discovery;
   } catch (error) {
@@ -158,46 +250,80 @@ export const postQuantumSearches = {
     }
   },
 
-  /** Ends the wallet's searches; each resolves `stopped`. */
+  /** Ends the wallet's searches because the user asked; each resolves `stopped`. */
   stop(managerId: string, walletId: string): void {
     const key = keyOf(managerId, walletId);
     for (const run of runs) {
       if (keyOf(run.managerId, run.walletId) === key) {
-        run.interrupted = false;
+        run.isStopped = true;
+        run.isPaused = false;
+        run.isRetriedOnFailure = false;
         run.stop.stop();
       }
     }
   },
 
   /**
-   * Runs `body` while no search of the manager runs, and starts the ones it
-   * stopped again after it. For `deleteWallet` and `removeIdentityFromDevice`,
+   * Runs `body` while no search of the manager runs, and goes on with the
+   * paused ones after it. For `deleteWallet` and `removeIdentityFromDevice`,
    * which iOS refuses while a search runs. Waits for the balance pass under
    * way, if any.
    */
-  async withNoneRunning<T>(
-    managerId: string,
-    body: () => Promise<T>,
-  ): Promise<T> {
-    const stopped = [...runs].filter(run => run.managerId === managerId);
-    for (const run of stopped) {
-      run.interrupted = true;
-      run.stop.stop();
+  withNoneRunning<T>(managerId: string, body: () => Promise<T>): Promise<T> {
+    const result = inTurn(managerId, body);
+    for (const run of runs) {
+      if (run.managerId === managerId) {
+        pause(run);
+      }
     }
-    try {
-      return await inTurn(managerId, body);
-    } finally {
-      for (const run of stopped) {
-        const key = keyOf(run.managerId, run.walletId);
-        const last = searches.get(key);
-        if (
-          run.interrupted &&
-          newest.get(key) === run &&
-          last?.kind === 'ended' &&
-          last.discovery.end === 'stopped'
-        ) {
-          start(run.managerId, run.walletId, run.options);
-        }
+    wakeWaiting();
+    return result;
+  },
+
+  /**
+   * Whether the app is in the background. Stops the running searches when it
+   * goes there, and holds back every other one; all go on when it returns.
+   */
+  setInBackground(background: boolean): void {
+    if (inBackground === background) {
+      return;
+    }
+    inBackground = background;
+    if (!background) {
+      wakeWaiting();
+      return;
+    }
+    for (const run of runs) {
+      if (run.isCalling) {
+        pause(run);
+      }
+    }
+  },
+
+  /**
+   * Whether the manager's Core SPV has headers and masternodes synced, so
+   * that it can serve quorum keys. With SPV as the only quorum source
+   * (`setQuorumMode` `spv`) no proof verifies before that, so the search at
+   * launch fails. When it becomes so, the wallets whose last search failed
+   * are searched again: once for each sync, never in a loop.
+   */
+  setSpvServesQuorums(managerId: string, serves: boolean): void {
+    if (servedBySpv.has(managerId) === serves) {
+      return;
+    }
+    if (!serves) {
+      servedBySpv.delete(managerId);
+      return;
+    }
+    servedBySpv.add(managerId);
+    for (const run of runs) {
+      if (run.managerId === managerId && run.isCalling && !run.isStopped) {
+        run.isRetriedOnFailure = true;
+      }
+    }
+    for (const [key, run] of [...newest]) {
+      if (run.managerId === managerId && searches.get(key)?.kind === 'failed') {
+        start(managerId, run.walletId, run.options);
       }
     }
   },
@@ -205,6 +331,7 @@ export const postQuantumSearches = {
   /** The wallet was deleted. */
   forgetWallet(managerId: string, walletId: string): void {
     const key = keyOf(managerId, walletId);
+    forget(run => keyOf(run.managerId, run.walletId) === key);
     newest.delete(key);
     record(key, null);
   },
@@ -212,6 +339,8 @@ export const postQuantumSearches = {
   /** The manager was closed, which ended its searches. */
   forgetManager(managerId: string): void {
     storing.delete(managerId);
+    servedBySpv.delete(managerId);
+    forget(run => run.managerId === managerId);
     lastTurn.delete(managerId);
     for (const key of [...newest.keys()]) {
       if (key.startsWith(`${managerId}|`)) {
@@ -223,8 +352,11 @@ export const postQuantumSearches = {
 
   /** Forgets everything, as a new app does. For tests. */
   reset(): void {
+    forget(() => true);
+    inBackground = false;
     searches = new Map();
     storing.clear();
+    servedBySpv.clear();
     runs.clear();
     newest.clear();
     lastTurn.clear();

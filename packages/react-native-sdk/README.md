@@ -712,7 +712,14 @@ Only `isComplete` (`end` is `complete`) says that every address was found.
 Decide the warning from `showsEveryCredit`, never from a list of ends, and show
 it after a rejection too. Make a new stop for each search. On iOS
 `deleteWallet` and `removeIdentityFromDevice` are refused while a search runs:
-stop it and wait for it first.
+stop it and wait for it first. On Android `deleteWallet` stops the wallet's
+search itself and waits for it, 30 seconds at most.
+
+A search may hold the wallet's seed until it ends, so stop it when the app goes
+to the background and call it again when the app returns, also when it failed
+meanwhile. With SPV as the only quorum source (`setQuorumMode` `spv`) a search
+fails until SPV has its headers and masternodes synced: call it again once
+then. The example app does both (`example/src/screens/addresses/postQuantumSearches.ts`).
 
 `transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
 `withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the

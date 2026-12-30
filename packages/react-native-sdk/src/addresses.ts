@@ -1059,9 +1059,11 @@ export function derivePostQuantumAddresses(
  *
  * It takes several network round trips, and can take minutes. `options.stop`
  * ends it early, for a host that locks the wallet or goes to the background;
- * closing the manager and a JavaScript reload end it too. On iOS
- * `deleteWallet` and `removeIdentityFromDevice` are refused while a search of
- * the manager runs: stop it and wait for it first.
+ * closing the manager, a JavaScript reload and `resetPlatformAddressSyncState`
+ * end it too, the last as `syncClosed`. On iOS `deleteWallet` and
+ * `removeIdentityFromDevice` are refused while a search of the manager runs:
+ * stop it and wait for it first. On Android `deleteWallet` stops the wallet's
+ * search itself and waits for it, 30 seconds at most.
  *
  * Rejects on a manager opened without `storesPostQuantumAddresses: true`, and
  * when the wallet is not loaded, the mnemonic cannot be read or is another

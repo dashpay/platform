@@ -21,7 +21,12 @@ import {
   type,
   unmountApp,
 } from '../jest/harness';
-import { nativeModule, resetNativeModule } from '../jest/nativeDashSdkMock';
+import { AppState } from 'react-native';
+import {
+  emitNativeEvent,
+  nativeModule,
+  resetNativeModule,
+} from '../jest/nativeDashSdkMock';
 import {
   searchNote,
   searchStatus,
@@ -64,6 +69,36 @@ async function loadBoth(stores: 'true' | 'omitted'): Promise<void> {
   await press('loadWallets-button');
 }
 
+/** Makes the next listeners, and the app's state at launch, a test's own. */
+let changeState: (state: string) => Promise<void>;
+function mockAppState(atLaunch: string): void {
+  const handlers = new Set<(state: string) => void>();
+  Object.assign(AppState, { currentState: atLaunch });
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation((_type, handler) => {
+      handlers.add(handler as (state: string) => void);
+      return {
+        remove: () => handlers.delete(handler as (state: string) => void),
+      } as unknown as ReturnType<typeof AppState.addEventListener>;
+    });
+  changeState = state => settle(() => handlers.forEach(on => on(state)));
+}
+
+/** An SPV progress event of the manager `m`. */
+const spv = (headers: string | null, masternodes: string | null) =>
+  settle(() =>
+    emitNativeEvent(
+      {
+        type: 'spvProgress',
+        managerId: 'm',
+        headers: headers && { state: headers },
+        masternodes: masternodes && { state: masternodes },
+      },
+      'DashSdkSync',
+    ),
+  );
+
 const searched = () => searches.map(({ walletId }) => walletId);
 const stops = () =>
   nativeModule.stopPostQuantumDiscovery.mock.calls.map(([id]) => id);
@@ -77,6 +112,7 @@ beforeEach(async () => {
         searches.push({ walletId, id, resolve, reject });
       }),
   );
+  mockAppState('active');
   await renderApp();
 });
 
@@ -148,7 +184,7 @@ test('should stop the running search with the stop button', async () => {
   expect(searches).toHaveLength(1);
 });
 
-test('should delete a wallet only once no search runs, and search the others again', async () => {
+test('should delete a wallet only once no search runs, and then search the others', async () => {
   await loadBoth('true');
   nativeModule.deleteWallet.mockResolvedValue(null);
 
@@ -156,15 +192,15 @@ test('should delete a wallet only once no search runs, and search the others aga
   await press('deleteWallet-button');
   expect(stops()).toStrictEqual([searches[0].id]);
   expect(nativeModule.deleteWallet).not.toHaveBeenCalled();
+  expect(searched()).toStrictEqual([A]);
 
   await settle(() => searches[0].resolve(stopped));
-  // B's own search starts already stopped, and ends at once in Rust.
-  expect(stops()).toStrictEqual([searches[0].id, searches[1].id]);
-  expect(nativeModule.deleteWallet).not.toHaveBeenCalled();
-  await settle(() => searches[1].resolve(stopped));
 
   expect(nativeModule.deleteWallet.mock.calls).toStrictEqual([['m', A]]);
-  expect(searched()).toStrictEqual([A, B, B]);
+  expect(nativeModule.deleteWallet.mock.invocationCallOrder[0]).toBeLessThan(
+    nativeModule.discoverPostQuantumAddresses.mock.invocationCallOrder[1],
+  );
+  expect(searched()).toStrictEqual([A, B]);
   await open('postQuantumAddresses');
   expect(text('postQuantum-search-status')).toBe('Not run yet');
 });
@@ -175,10 +211,114 @@ test('should search again after a deletion that was refused', async () => {
 
   await press('deleteWallet-button');
   await settle(() => searches[0].resolve(stopped));
-  await settle(() => searches[1].resolve(stopped));
 
   expect(text('deleteWallet-status')).toBe('error');
+  expect(searched()).toStrictEqual([A, A]);
+  await settle(() => searches[1].resolve(complete));
+  expect(searched()).toStrictEqual([A, A, B]);
+});
+
+test('should run no search in the background, and go on with all of them after it', async () => {
+  await loadBoth('true');
+  await changeState('inactive');
+  expect(stops()).toStrictEqual([]);
+
+  await changeState('background');
+  expect(stops()).toStrictEqual([searches[0].id]);
+  await settle(() => searches[0].resolve(stopped));
+  await changeState('inactive');
+  // Neither the stopped one nor B, which waited for its turn.
+  expect(searched()).toStrictEqual([A]);
+  await open('postQuantumAddresses');
+  expect(text('postQuantum-search-status')).toBe('Searching');
+
+  await changeState('active');
+  expect(searches).toHaveLength(2);
+  expect(stops()).toHaveLength(1);
+  await settle(() => searches[1].resolve(complete));
+  expect(searched().sort()).toStrictEqual([A, A, B].sort());
+  await settle(() => searches[2].resolve(complete));
+  expect(text('postQuantum-search-status')).toBe('Complete');
+  expect(searches).toHaveLength(3);
+});
+
+test('should start no search when the app was launched in the background', async () => {
+  await unmountApp();
+  mockAppState('background');
+  await renderApp();
+
+  await loadBoth('true');
+  expect(searches).toStrictEqual([]);
+
+  await changeState('active');
+  expect(searched()).toStrictEqual([A]);
+});
+
+test('should search again after a pause a search failed in before it saw its stop', async () => {
+  await loadBoth('true');
+  await changeState('background');
+  await settle(() => searches[0].reject(new Error('a balance pass failed')));
+  await changeState('active');
+
+  await settle(() => searches[1].resolve(complete));
+  expect(searched().sort()).toStrictEqual([A, A, B].sort());
+});
+
+test('should keep what a search found that ended by itself in the background', async () => {
+  await loadBoth('true');
+  await changeState('background');
+  await settle(() => searches[0].resolve(complete));
+  await changeState('active');
+
+  expect(searched()).toStrictEqual([A, B]);
+});
+
+test.each([
+  ['before', ['stop', 'background']],
+  ['during', ['background', 'stop']],
+])('should not search again after a stop the user asked for %s a pause', async (_when, steps) => {
+  await loadBoth('true');
+  await open('postQuantumAddresses');
+  for (const step of steps) {
+    await (step === 'stop'
+      ? press('discoverPostQuantumAddresses-stop-button')
+      : changeState('background'));
+  }
+  await settle(() => searches[0].resolve(stopped));
+  await changeState('active');
+
+  expect(searched()).toStrictEqual([A, B]);
+  expect(text('postQuantum-search-status')).toBe('Not complete');
+});
+
+test('should search the failed wallets again once for each time SPV has synced', async () => {
+  await loadBoth('true');
+  await settle(() => searches[0].reject(new Error('no quorum keys')));
+  await settle(() => searches[1].resolve(complete));
+  await spv('synced', null);
+  await spv('synced', 'syncing');
+  expect(searched()).toStrictEqual([A, B]);
+
+  await spv('synced', 'synced');
   expect(searched()).toStrictEqual([A, B, A]);
+  await settle(() => searches[2].reject(new Error('still none')));
+  await spv('synced', 'synced');
+  expect(searched()).toStrictEqual([A, B, A]);
+
+  await spv(null, null);
+  await spv('synced', 'synced');
+  expect(searched()).toStrictEqual([A, B, A, A]);
+});
+
+test('should search once more when the search SPV synced during fails', async () => {
+  await loadBoth('true');
+  await settle(() => searches[0].resolve(complete));
+  await spv('synced', 'synced');
+
+  await settle(() => searches[1].reject(new Error('no quorum keys')));
+  expect(searched()).toStrictEqual([A, B, B]);
+  await settle(() => searches[2].reject(new Error('still none')));
+  expect(searched()).toStrictEqual([A, B, B]);
 });
 
 test('should forget the searches of a manager that was closed', async () => {
