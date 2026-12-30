@@ -155,8 +155,10 @@ extension PlatformWalletManager {
     /// The search takes several network round trips. `stop` ends it early, as
     /// do cancelling the calling task and the manager's `shutdown()`,
     /// `lockWallet(walletId:)` for this wallet and
-    /// `resetPlatformAddressSyncState()`, all through `stop`: each returns
-    /// `.stopped` (a reset also `.syncClosed`) and does not throw. It counts as
+    /// `resetPlatformAddressSyncState()`, all through `stop`: the search
+    /// returns `.stopped` (after a reset also `.syncClosed`) before its next
+    /// step. The step under way is finished first, and when that ends or fails
+    /// the search, the call returns that end or throws. It counts as
     /// an async operation of the manager until it returned, so meanwhile
     /// `deleteWallet(walletId:)` and
     /// `removeIdentityFromLiveWallets(identityId:)` are refused: stop it and

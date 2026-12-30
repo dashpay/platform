@@ -365,8 +365,9 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  * the caller, which then gets the cancellation in place of a result;
  * locking the wallet ([PlatformWalletManager.lockWallet]);
  * removing the wallet ([PlatformWalletManager.removeWallet], which waits for
- * the search); and closing the manager. A balance pass under way is finished
- * first.
+ * the search); and closing the manager. The step under way, such as a balance
+ * pass, is finished first, and when that ends or fails the search, the call
+ * returns that end or throws.
  * [PlatformWalletManager.resetPlatformAddressSyncState] ends it too, as
  * [P2pqkhDiscoveryEnd.SYNC_CLOSED] or [P2pqkhDiscoveryEnd.STOPPED], and a
  * shutdown of the balance sync as [P2pqkhDiscoveryEnd.SYNC_CLOSED].

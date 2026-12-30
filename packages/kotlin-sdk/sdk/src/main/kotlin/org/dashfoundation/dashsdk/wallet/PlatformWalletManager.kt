@@ -5268,9 +5268,11 @@ class PlatformWalletManager(
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
      * keeps signing. A call already reading the phrase finishes with it. A
      * search for the wallet's P2PQKH addresses ([discoverP2pqkhAddresses])
-     * keeps the seed for minutes, so this manager's are ended: each returns
-     * [P2pqkhDiscoveryEnd.STOPPED], with its copy wiped, after the balance
-     * pass under way, which this does not wait for.
+     * can hold the seed for minutes, so this manager's are told to stop. This
+     * does not wait for them: a step under way, such as a balance pass, is
+     * finished first and can still end or fail the search in its own way.
+     * Rust wipes the seed when the search returns. One called later runs if
+     * the mnemonic can still be read, as every call that needs it does.
      *
      * The key exchange wrapping key Rust holds for a loaded wallet is dropped
      * too, so the next key exchange read asks the Keystore for it again.
