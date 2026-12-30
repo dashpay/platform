@@ -10,6 +10,9 @@ const manifests = [
   'application/vnd.oci.image.manifest.v1+json',
 ].join(', ');
 const manifestLimit = 65536;
+// Docker Hub serves some blobs from its own Cloudflare R2 bucket. Match the whole
+// name: anyone can register a bucket under r2.cloudflarestorage.com.
+const hubStorageHost = 'docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com';
 const cosignType = 'application/vnd.dev.cosign.simplesigning.v1+json';
 
 export function sha256(bytes) {
@@ -23,8 +26,11 @@ async function read(url, cap, { headers = {}, blob = false, request = fetch } = 
   if (blob && response.status === 307) {
     await response.body?.cancel();
     const target = new URL(response.headers.get('location') || '', url);
-    if (target.protocol !== 'https:' || !target.hostname.endsWith('.docker.com')
-      || target.port || target.username || target.password) { throw new Error('Invalid registry blob redirect'); }
+    if (target.protocol !== 'https:' || !(target.hostname.endsWith('.docker.com') || target.hostname === hubStorageHost)
+      || target.port || target.username || target.password) {
+      // Name only the host: the rest of a blob URL carries signed credentials.
+      throw new Error(`Invalid registry blob redirect to ${target.host}`);
+    }
     response = await request(target, { redirect: 'manual', signal });
   }
   if (response.status !== 200 || Number(response.headers.get('content-length')) > cap) {
