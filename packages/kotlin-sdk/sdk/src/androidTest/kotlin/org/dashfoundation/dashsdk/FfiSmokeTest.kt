@@ -20,6 +20,7 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsContestsNative
 import org.dashfoundation.dashsdk.ffi.DpnsGiveUpNative
+import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
@@ -361,8 +362,8 @@ class FfiSmokeTest {
     }
 
     /**
-     * The document, token and contract writes take the evidence slot: one that is not a single
-     * element is refused (code 1) before anything is signed or sent.
+     * The document, token, contract and DPNS marketplace writes take the evidence slot: one that
+     * is not a single element is refused (code 1) before anything is signed or sent.
      */
     @Test
     fun shouldRefuseAnEvidenceSlotThatIsNotOneElement() {
@@ -373,6 +374,10 @@ class FfiSmokeTest {
             )
         }
         assertEquals(1, error.code)
+        val trade = assertThrows(DashSDKException::class.java) {
+            DpnsMarketplaceNative.setPrice(0L, ByteArray(32), "alice", 1L, 1L, arrayOfNulls(2))
+        }
+        assertEquals(1, trade.code)
     }
 
     /** The token and group query exports bind; a null SDK handle is the FFI's error. */
