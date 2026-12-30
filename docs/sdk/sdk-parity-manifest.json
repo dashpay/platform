@@ -5231,10 +5231,10 @@
           "reason": "SDK.contractFeeShareHolding, contractFeeShareHolders, contractFeeShareOffers and contractFeeShareOffer wrap the four reads, and ManagedPlatformWallet.transferFeeShares, offerFeeShares, withdrawFeeShareOffer and purchaseFeeShares the four writes; each is one FFI call that marshals its arguments and decodes Rust's JSON, and checks no number. The claim of a holding is contracts.fee_claim, whose result now carries sharedOwnerPot and whose eligibility carries feeShareOwed. The SwiftExampleApp Fee Shares screen lists holders and offers and sends the five actions (TEST_PLAN DC-15 to DC-19). Partial because no simulator or network run is recorded. Each write is one transition whose proved balances Rust persists as it returns; there is nothing to resume."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "The JNI bridge (rs-unified-sdk-jni/src/contract_fee_shares.rs) and its Kotlin declarations (ffi/ContractFeeSharesNative.kt) exist; the public Kotlin API, its models and the KotlinExampleApp screen are not written yet."
+          "reason": "Sdk.contractFeeShares (holding, holders, offers, offer) and ManagedPlatformWallet.transferFeeShares, offerFeeShares, withdrawFeeShareOffer and purchaseFeeShares bridge the eight FFI entry points through ContractFeeSharesNative (rs-unified-sdk-jni/src/contract_fee_shares.rs) and decode Rust's JSON (ContractFeeSharesJson); a write's unreadable result carries Rust's handback class. The KotlinExampleApp Fee Shares screen ports the SwiftExampleApp one with the same contractFeeShares.* identifiers as testTags (TEST_PLAN DC-15 to DC-19). Partial because the binding test (FfiSmokeTest.contractFeeSharesSymbolsBindAndRejectInvalidInput) is not yet run on a device and no emulator or network run is recorded. Each write is one transition whose proved balances Rust persists as it returns; there is nothing to resume."
         }
       },
       "verification": [
@@ -5266,6 +5266,21 @@
           "host": "swift",
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DC-19",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/feeshares/ContractFeeSharesModelsTest.kt",
+          "id": "shouldDecodeTheStateAPurchaseAffects",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "DC-19",
           "covers_restart": false
         }

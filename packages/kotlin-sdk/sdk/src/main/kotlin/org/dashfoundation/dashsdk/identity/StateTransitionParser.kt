@@ -14,7 +14,8 @@ import org.dashfoundation.dashsdk.ffi.TransactionsNative
  * `Transfer`, `Purchase`, `UpdatePrice`, `IndexOnlyDelete` for documents;
  * `Burn`, `Mint`, `Transfer`, `Freeze`, `Unfreeze`, `DestroyFrozenFunds`,
  * `Claim`, `EmergencyAction`, `ConfigUpdate`, `DirectPurchase`,
- * `SetPriceForDirectPurchase` for tokens).
+ * `SetPriceForDirectPurchase` for tokens; `Transfer`, `SetPrice`,
+ * `WithdrawOffer`, `Purchase` for fee shares).
  */
 sealed class ParsedBatchedTransition {
     abstract val dataContractId: ByteArray
@@ -111,6 +112,49 @@ sealed class ParsedBatchedTransition {
 
         override fun toString(): String =
             "Token(action=$action, position=$tokenContractPosition, amount=$amount)"
+    }
+
+    /**
+     * A fee share transition (protocol version 16): it acts on the fee shares
+     * of [dataContractId], of which a contract has one set. Rust fills the
+     * three optional values by [action]:
+     *
+     * - `Transfer`: [shares] moved to [recipientId], the recipient;
+     * - `SetPrice`: [shares] offered at [amount] credits for one share;
+     * - `WithdrawOffer`: none of the three is set;
+     * - `Purchase`: [shares] bought from [recipientId], the **seller**, for
+     *   at most [amount] credits in all.
+     *
+     * Interpret them against [action]: a `Purchase` sheet says "buy from X
+     * for at most N", not "send to X".
+     */
+    class FeeShares(
+        override val dataContractId: ByteArray,
+        override val action: String,
+        /** The price of one share (`SetPrice`) or the most credits the signer agrees to pay in all (`Purchase`). */
+        override val amount: ULong?,
+        /** The recipient (`Transfer`) or the seller (`Purchase`). */
+        override val recipientId: ByteArray?,
+        /** The number of shares the transition names. */
+        val shares: ULong?,
+        override val complete: Boolean,
+        override val details: String?,
+    ) : ParsedBatchedTransition() {
+        override fun equals(other: Any?): Boolean =
+            other is FeeShares &&
+                dataContractId.contentEquals(other.dataContractId) &&
+                action == other.action &&
+                amount == other.amount &&
+                recipientId.contentEqualsNullable(other.recipientId) &&
+                shares == other.shares &&
+                complete == other.complete &&
+                details == other.details
+
+        override fun hashCode(): Int =
+            listOf(dataContractId.contentHashCode(), action, shares).hashCode()
+
+        override fun toString(): String =
+            "FeeShares(action=$action, shares=$shares, amount=$amount)"
     }
 }
 
@@ -212,6 +256,7 @@ object StateTransitionParser {
 
     private const val FAMILY_DOCUMENT = 0
     private const val FAMILY_TOKEN = 1
+    private const val FAMILY_FEE_SHARES = 2
 
     /**
      * Decode [transitionBytes] (tagged or Yappr's tagless framing). Never
@@ -360,6 +405,18 @@ object StateTransitionParser {
                 val details = readString32(buf).ifEmpty { null }
                 ParsedBatchedTransition.Token(
                     dataContractId, tokenId, position, action, amount, recipient, tokenCount, complete, details,
+                )
+            }
+            // A fee share row has nothing between its action and the three
+            // optional values: Rust carries the shares as the token count.
+            FAMILY_FEE_SHARES -> {
+                val amount = if (readBool(buf)) readU64(buf) else null
+                val recipient = if (readBool(buf)) readId32(buf) else null
+                val shares = if (readBool(buf)) readU64(buf) else null
+                val complete = readBool(buf)
+                val details = readString32(buf).ifEmpty { null }
+                ParsedBatchedTransition.FeeShares(
+                    dataContractId, action, amount, recipient, shares, complete, details,
                 )
             }
             else -> throw IllegalArgumentException("malformed parse blob: batched family $family")

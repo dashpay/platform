@@ -39,6 +39,7 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.contracts.ParsedContract
+import org.dashfoundation.example.ui.contracts.feeshares.ContractFeeSharesContent
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
 
@@ -55,6 +56,9 @@ sealed class ModerationDestination(val title: String) {
         val status: ContractTeamActionStatus,
     ) : ModerationDestination("Team Action")
     data object ActionCounts : ModerationDestination("Action Counts")
+
+    /** The contract's fee shares: its holders, its offers and the actions on them. */
+    data object FeeShares : ModerationDestination("Fee Shares")
 }
 
 /**
@@ -185,6 +189,8 @@ fun ContractModerationScreen(
                     ContractTeamActionDetailContent(current, contractId, top.action, top.status, isCurrent)
                 ModerationDestination.ActionCounts ->
                     ContractModerationActionCountsContent(current, contractId, isCurrent)
+                ModerationDestination.FeeShares ->
+                    ContractFeeSharesContent(current, contractId, isCurrent)
             }
         }
     }
@@ -200,6 +206,14 @@ private fun ModerationHub(
     push: (ModerationDestination) -> Unit,
 ) {
     ContractFeePotsSection(sdk, contractId, isCurrent)
+
+    FormSection {
+        HubLink("Fee Shares", "contractFeeShares.link") { push(ModerationDestination.FeeShares) }
+        HubFooter(
+            "A contract may divide its owner pot into shares held by identities. Holders, " +
+                "offers, and the transfer, sale and purchase of shares.",
+        )
+    }
 
     FormSection(title = "Moderation Lists") {
         ContractModerationList.entries.forEach { list ->
