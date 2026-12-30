@@ -152,6 +152,28 @@ The context string does two things. An identity key of the same key pair signs u
 
 For the composite key the context string is the `ctx` of the composite, which sits inside the message both halves sign (`M' = Prefix || Label || len(ctx) || ctx || SHA-512(signable bytes)`): the ML-DSA-65 half and the P-384 half are both bound to the form, so neither half of a witness can be taken from a witness of another form, from a signature made for a key set, or from an identity's signature.
 
+### Why store the key
+
+A platform address is spent from more than once, and its address is only a hash of its key. An ECDSA signature gives the key back, so a P2PKH spend never carries it. A post-quantum signature does not, so without a stored key every spend repeats the whole public key, 1,952 bytes for ML-DSA-65, and each copy takes space in a block. In the legacy form of a transition it stays in the chain's history for good; in the split form nodes drop witnesses after 100,000 blocks. Storing the key puts it in state once, and later spends leave it out. That saves:
+
+- **Bytes.** An ML-DSA-65 input is 1,956 bytes smaller. A transfer has room for 12 inputs that carry their key, and for all 16 of `max_address_inputs` when they use stored keys.
+- **Fees.** Most of the saving is the [archive fee](../fees/overview.md#archive-fee), which charges for the bytes a transition occupies in a block. The check of the witness is cheaper too (see [Fees](#fees)).
+
+Storing has a price, paid once, so it is worth it only for an address that is spent from often enough. These are measured on a transfer from one address to one address at protocol version 16. "Extra to store" is what the spend that stores the key costs above one that only carries it:
+
+| Key type | Form of the transition | Extra to store, once | Saved by each later spend | Later spends to earn it back |
+|----------|------------------------|----------------------|---------------------------|------------------------------|
+| ML-DSA-65 | legacy | 59.4 million credits | 13.3 million credits | 5 |
+| ML-DSA-65 | split | 71.0 million credits | 1.79 million credits | 40 |
+| ML-DSA-65 + ECDSA P-384 | legacy | 60.8 million credits | 13.7 million credits | 5 |
+| ML-DSA-65 + ECDSA P-384 | split | 72.6 million credits | 1.84 million credits | 40 |
+| SLH-DSA-SHA2-128s | legacy | 6.6 million credits | 0.22 million credits | 30 |
+| SLH-DSA-SHA2-128s | split | 6.8 million credits | 0.02 million credits | about 300 |
+
+The split form earns it back more slowly for two reasons. A key that is only carried is a witness byte there, at 844 credits instead of 6,750, so leaving it out saves less. A key to be stored is part of the transaction and pays the full rate. Address transfers made by the SDK are in the legacy form.
+
+No signer in the SDKs or the wallet asks for a key to be stored or makes the short witness yet: each spend they sign carries its key ([#6740](https://github.com/dashpay/platform/issues/6740)). Until one does, a client that wants to use a stored key builds the witness with DPP (`AddressWitness::p2pqkh_from_private_key` and `AddressWitness::p2pqkh_stored_key_from_private_key`).
+
 ### The stored key
 
 A spender asks for the key to be stored by setting `store_public_key` on a `P2pqkh` witness. When the transition is applied, the key is written to a tree of its own beside the balances:
@@ -189,7 +211,7 @@ A witness that carries its key is checked from the transition alone. One that le
 | Reading a stored key | `fetch_address_public_key_processing_cost`, 10,000 credits |
 | Asking for a key to be stored | the storage it takes, once, and the hash of the key to its address that Drive does before it writes, by its blocks again (155,100 credits for ML-DSA-65), on every request, also when the key is stored already |
 
-A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000; for the composite key they cost 660,100 and 510,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness. That is the rule for address witnesses only: from protocol version 16 the signature of an identity key pays for the hash of the signable bytes whatever its key type (see [Processing Fees](../fees/overview.md#processing-fees)).
+A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000; for the composite key they cost 660,100 and 510,000. The [archive fee](../fees/overview.md#archive-fee) on the bytes of the witness comes on top, and is the larger part of what a stored key saves (see [Why store the key](#why-store-the-key)). These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness. That is the rule for address witnesses only: from protocol version 16 the signature of an identity key pays for the hash of the signable bytes whatever its key type (see [Processing Fees](../fees/overview.md#processing-fees)).
 
 ### Emergency switches
 
@@ -453,7 +475,7 @@ pub struct ShieldedWithdrawalTransitionV0 {
 
 An asset lock proof from the Core chain funds the shielded pool directly. The recipient is an `OrchardAddress` inside the Orchard bundle. No `PlatformAddress` inputs are needed -- the asset lock proof substitutes for them.
 
-The transition also carries an optional `surplus_output: Option<PlatformAddress>`. When the consumed asset lock exceeds `shield_amount + pool_fee`, the leftover *surplus* is credited to this platform address; if it is unset, the surplus folds into the fee pools (bounded by `shielded_implicit_fee_cap`). See [Entry-Transition Fees](../fees/shielded-fees.md#entry-transition-fees-shield-and-shieldfromassetlock). Unlike the transparent recipients of `Unshield`/`ShieldedWithdrawal` (which are bound through the Orchard sighash `extra_data` above), `surplus_output` is bound through the state transition's **own** `platform_signable` signature -- it sits before the `signature` field, so it is part of the signed payload and cannot be substituted or truncated after signing. The Orchard `extra_data` therefore does not carry it; what it binds instead is the asset lock itself (see [below](#the-platform-sighash)).
+The transition also carries an optional `surplus_output: Option<PlatformAddress>`. When the consumed asset lock exceeds `shield_amount + pool_fee`, the leftover *surplus* is credited to this platform address; if it is unset, the surplus folds into the fee pools (bounded by `shielded_implicit_fee_cap`). See [Entry-Transition Fees](../fees/shielded-fees.md#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). Unlike the transparent recipients of `Unshield`/`ShieldedWithdrawal` (which are bound through the Orchard sighash `extra_data` above), `surplus_output` is bound through the state transition's **own** `platform_signable` signature -- it sits before the `signature` field, so it is part of the signed payload and cannot be substituted or truncated after signing. The Orchard `extra_data` therefore does not carry it; what it binds instead is the asset lock itself (see [below](#the-platform-sighash)).
 
 ## The Platform Sighash
 

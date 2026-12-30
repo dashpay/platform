@@ -13,6 +13,7 @@ use dpp::platform_value::{Bytes20, Bytes32};
 use dpp::serialization::PlatformSerializable;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::identity::key::selection::IdentityLookup;
 use drive::util::grove_operations::GroveDBToUse;
 use crate::query::response_metadata::CheckpointUsed;
 
@@ -47,6 +48,14 @@ impl<C> Platform<C> {
         } else {
             None
         };
+
+        check_validation_result_with_data!(self.check_whole_identity_fits_one_answer(
+            &IdentityLookup::NonUniquePublicKeyHash {
+                public_key_hash,
+                after: start_after,
+            },
+            platform_version,
+        )?);
 
         let response = if prove {
             let proof = self

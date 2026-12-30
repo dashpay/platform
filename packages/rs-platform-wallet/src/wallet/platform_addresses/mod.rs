@@ -16,7 +16,9 @@ mod balance_history;
 mod cursor_tests;
 mod fund_from_asset_lock;
 pub use fund_from_asset_lock::address_funding_fee_reserve;
-pub(crate) use fund_from_asset_lock::minimum_address_funding_asset_lock_duffs;
+pub(crate) use fund_from_asset_lock::{
+    funds_address_type, minimum_address_funding_asset_lock_duffs,
+};
 #[cfg(test)]
 mod lock_order_tests;
 pub mod p2pqkh;
@@ -56,8 +58,9 @@ pub use balance_history::{
 };
 pub use p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
-    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
-    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhDiscovery, P2pqkhDiscoveryEnd,
+    P2pqkhDiscoveryStop, P2pqkhSeedResolver, P2pqkhSeedSigner, WithP2pqkhSigner,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_DISCOVERY_PASS_LIMIT, P2PQKH_GAP_LIMIT,
 };
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,

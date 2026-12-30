@@ -153,6 +153,15 @@ struct ContractModerationView: View {
         List {
             ContractFeePotsSection(scope: scope)
 
+            Section {
+                NavigationLink(value: ContractModerationRoute.feeShares) {
+                    Label("Fee Shares", systemImage: "chart.pie")
+                }
+                .accessibilityIdentifier("contractFeeShares.link")
+            } footer: {
+                Text("A contract may divide its owner pot into shares held by identities. Holders, offers, and the transfer, sale and purchase of shares.")
+            }
+
             moderateSection
 
             Section {
@@ -231,6 +240,8 @@ struct ContractModerationView: View {
             ContractModerationActionCountsView(scope: scope)
         case .document(let documentTypeName):
             ContractDocumentModerationView(scope: scope, documentTypeName: documentTypeName)
+        case .feeShares:
+            ContractFeeSharesView(scope: scope)
         }
     }
 }

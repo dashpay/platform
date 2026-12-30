@@ -13,6 +13,7 @@ use dpp::identifier::Identifier;
 use dpp::serialization::PlatformSerializable;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::identity::key::selection::IdentityLookup;
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -28,6 +29,11 @@ impl<C> Platform<C> {
                     "id must be a valid identifier (32 bytes long)".to_string(),
                 )
             }));
+
+        check_validation_result_with_data!(self.check_whole_identity_fits_one_answer(
+            &IdentityLookup::Id(identity_id.to_buffer()),
+            platform_version,
+        )?);
 
         let response = if prove {
             let proof = self.drive.prove_full_identity(

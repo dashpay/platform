@@ -1051,6 +1051,9 @@ struct WalletInfoView: View {
                     "Failed to persist mnemonic to keychain for \(network.displayName): \(error.localizedDescription)"
                 )
             }
+            // The phrase may have used post-quantum addresses on this network
+            // before. After the store above, as the search reads the mnemonic.
+            mgr.p2pqkhDiscoveryCoordinator.startSearch(walletId: created.walletId)
             do {
                 // Birth height is a chain-block number, so it must come
                 // from the TARGET network's freshly-created row — NOT the
@@ -1119,8 +1122,13 @@ struct WalletInfoView: View {
         // cascade + orphan sweep (transactions / pending inputs /
         // identities the @Relationship rule doesn't reach), and the
         // Keychain mnemonic + metadata blobs.
+        // The manager refuses it while a search for post-quantum addresses runs.
+        let discovery = walletManager.p2pqkhDiscoveryCoordinator
         do {
-            try walletManager.deleteWallet(walletId: walletId)
+            try await discovery.withSearchesPaused {
+                try walletManager.deleteWallet(walletId: walletId)
+                discovery.forgetWallet(walletId: walletId)
+            }
         } catch {
             SDKLogger.error(
                 "Failed to fully delete wallet: \(error.localizedDescription)"

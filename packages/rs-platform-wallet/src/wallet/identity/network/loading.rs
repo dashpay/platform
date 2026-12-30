@@ -1,6 +1,7 @@
 //! Load identities by HD index / DPNS name, refresh state.
 
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::Identity;
@@ -11,7 +12,6 @@ use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::BlockTime;
 use dash_sdk::platform::identity_keys::IdentityIndexLookup;
-use dash_sdk::platform::Fetch;
 
 use super::master_key_lookup::{
     identity_for_index, look_up_by_seed, warn_of_identities_left_out, IdentityForIndex,
@@ -331,10 +331,9 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> Result<Identity, dash_sdk::Error> {
-        use dash_sdk::platform::Fetch;
-
-        Identity::fetch(&self.core.sdk, *identity_id)
+        fetch_large_identity(&self.core.sdk, *identity_id, None)
             .await?
+            .0
             .ok_or_else(|| {
                 dash_sdk::Error::Generic(format!("Identity {} not found on Platform", identity_id))
             })
@@ -386,14 +385,12 @@ impl IdentityWallet {
     /// Returns the identity if the name resolves successfully, or `None` if
     /// the name does not exist.
     pub async fn load_identity_by_dpns_name(&self, name: &str) -> WalletResult<Option<Identity>> {
-        use dash_sdk::platform::Fetch;
-
         let identity_id = match self.resolve_name(name).await? {
             Some(id) => id,
             None => return Ok(None),
         };
 
-        let identity = Identity::fetch(&self.core.sdk, identity_id)
+        let identity = fetch_large_identity(&self.core.sdk, identity_id, None)
             .await
             .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -401,6 +398,7 @@ impl IdentityWallet {
                     identity_id, name, e
                 ))
             })?
+            .0
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "DPNS name '{}' resolved to identity {} but it was not found on Platform",
@@ -435,8 +433,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         }
 
-        let (identity, metadata) =
-            Identity::fetch_with_metadata(&self.core.sdk, *identity_id, None).await?;
+        let (identity, metadata) = fetch_large_identity(&self.core.sdk, *identity_id, None).await?;
         let mut identity = identity.ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Identity {} not found on Platform",

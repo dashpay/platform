@@ -1,0 +1,461 @@
+//! The evidence of a wallet write: what the wait for each of its state transitions established.
+//!
+//! A wallet method that waits for a write returns [`Written`]: the value it always returned,
+//! beside a [`WriteEvidence`]. The evidence has one entry per state transition the write is made
+//! of, in the order they were sent, each named by its [`WriteStep`]. An entry is what this
+//! call's wait for that transition established ([`WaitResult`], which is the SDK's
+//! [`TypedWaitResult`] without a value), or the reason this call has none ([`AbsentWait`]).
+//!
+//! The evidence is what the wait returned and nothing else. No write reads the network a second
+//! time to fill it in, and a step that succeeded without a wait of this call says so. A call
+//! that returns a value and no result of a write has no step ([`WriteEvidence::none`]).
+
+use dash_sdk::platform::transition::broadcast::{StateTransitionWaitResult, TypedWaitResult};
+use dpp::state_transition::proof_result::StateTransitionProofResult;
+
+/// What one verified wait established about a state transition, beside the value the write
+/// returns: the proof guarantee, the owner's balance, the response metadata, the verified
+/// receipt and, from protocol version 16, the state of the transition's keys before its block.
+pub type WaitResult = TypedWaitResult<()>;
+
+/// A wallet write's value with the evidence of its waits.
+#[derive(Debug, PartialEq)]
+pub struct Written<T> {
+    /// What the write returns.
+    pub value: T,
+    /// What the write's waits established.
+    pub evidence: WriteEvidence,
+}
+
+impl<T> Written<T> {
+    /// The value of a write of one state transition, `step`, with the evidence of its wait.
+    pub fn waited(step: WriteStep, waited: TypedWaitResult<T>) -> Self {
+        let (value, wait) = split_typed_wait(waited);
+        Self {
+            value,
+            evidence: WriteEvidence::waited(step, wait),
+        }
+    }
+
+    /// The same evidence beside another value.
+    pub fn map<U>(self, value: impl FnOnce(T) -> U) -> Written<U> {
+        Written {
+            value: value(self.value),
+            evidence: self.evidence,
+        }
+    }
+}
+
+/// What the waits of one wallet write established: one entry per state transition of the write,
+/// in the order they were sent.
+#[derive(Debug, PartialEq)]
+pub struct WriteEvidence {
+    steps: Vec<StepEvidence>,
+}
+
+impl WriteEvidence {
+    /// The evidence of a write made of `steps`, in the order their transitions were sent.
+    pub fn new(steps: Vec<StepEvidence>) -> Self {
+        Self { steps }
+    }
+
+    /// The evidence of a call that returns a value and no result of a write: it sent no state
+    /// transition, or the one it sent is not known to have executed. Such a call's value says
+    /// which.
+    pub fn none() -> Self {
+        Self::new(Vec::new())
+    }
+
+    /// The evidence of a write of one state transition whose result this call waited for.
+    pub fn waited(step: WriteStep, wait: WaitResult) -> Self {
+        Self::new(vec![StepEvidence {
+            step,
+            wait: StepWait::Waited(wait),
+        }])
+    }
+
+    /// The evidence of a write of one state transition that succeeded with no wait of this
+    /// call, for `reason`.
+    pub fn absent(step: WriteStep, reason: AbsentWait) -> Self {
+        Self::new(vec![StepEvidence {
+            step,
+            wait: StepWait::Absent(reason),
+        }])
+    }
+
+    /// The write's steps, in the order their transitions were sent.
+    pub fn steps(&self) -> &[StepEvidence] {
+        &self.steps
+    }
+
+    /// What this call's wait for `step` established, when it waited for it.
+    pub fn wait_of(&self, step: WriteStep) -> Option<&WaitResult> {
+        self.steps
+            .iter()
+            .find(|evidence| evidence.step == step)
+            .and_then(|evidence| match &evidence.wait {
+                StepWait::Waited(wait) => Some(wait),
+                StepWait::Absent(_) => None,
+            })
+    }
+}
+
+/// The evidence of one state transition of a wallet write.
+#[derive(Debug, PartialEq)]
+pub struct StepEvidence {
+    /// Which of the write's transitions this is.
+    pub step: WriteStep,
+    /// What this call's wait for it established, or why there is none.
+    pub wait: StepWait,
+}
+
+/// What a write knows of the wait for one of its state transitions.
+#[derive(Debug, PartialEq)]
+pub enum StepWait {
+    /// This call waited for the transition's result, and the wait established this.
+    Waited(WaitResult),
+    /// The step succeeded and this call holds no result of a wait for it.
+    Absent(AbsentWait),
+}
+
+/// Why a successful step of a write carries no evidence of a wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbsentWait {
+    /// An earlier call sent the step's transition. This call found its result with a proved
+    /// read and took it over: it sent nothing and waited for nothing.
+    EarlierResultAdopted,
+    /// This call sent the transition, and its wait returned no verified result (it failed, or
+    /// the node that refused the transition was not waited on). Proved reads made afterwards
+    /// showed that the transition executed.
+    ProvedByLaterRead,
+}
+
+impl AbsentWait {
+    /// The reason's name where it is written out: stable, in snake case. With [`Self::tag`]
+    /// it is the reason's whole written identity, and both are given here, by the reason's
+    /// owner.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::EarlierResultAdopted => "earlier_result_adopted",
+            Self::ProvedByLaterRead => "proved_by_later_read",
+        }
+    }
+
+    /// The number the reason is written with beside its name. Stable: a reason keeps its tag,
+    /// and a new reason takes the next one, never one that was used before.
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::EarlierResultAdopted => 0,
+            Self::ProvedByLaterRead => 1,
+        }
+    }
+}
+
+/// The state transitions a wallet write is made of. A step is named for what the transition
+/// does in the write, so two transitions of one kind in the same write have different names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteStep {
+    /// The identity create paid by an asset lock.
+    IdentityCreate,
+    /// The identity create paid from Platform addresses.
+    IdentityCreateFromAddresses,
+    /// The identity top-up paid by an asset lock.
+    IdentityTopUp,
+    /// The identity top-up paid from Platform addresses.
+    IdentityTopUpFromAddresses,
+    /// The credit transfer from an identity to another identity.
+    IdentityCreditTransfer,
+    /// The credit transfer from an identity to Platform addresses.
+    IdentityCreditTransferToAddresses,
+    /// The credit withdrawal from an identity to a Core address.
+    IdentityCreditWithdrawal,
+    /// The create of a document.
+    DocumentCreate,
+    /// The replace of a stored document.
+    DocumentReplace,
+    /// The delete of a document, by its id or by its values.
+    DocumentDelete,
+    /// The erase of a chunk of the retained revisions of a deleted document.
+    DocumentErase,
+    /// The transfer of a document to another identity.
+    DocumentTransfer,
+    /// The update of the price a document is for sale at.
+    DocumentSetPrice,
+    /// The purchase of a document that is for sale.
+    DocumentPurchase,
+    /// The claim of a token distribution.
+    TokenClaim,
+    /// The mint of tokens.
+    TokenMint,
+    /// The burn of tokens.
+    TokenBurn,
+    /// The freeze of an identity's tokens.
+    TokenFreeze,
+    /// The unfreeze of an identity's tokens.
+    TokenUnfreeze,
+    /// The destruction of an identity's frozen tokens.
+    TokenDestroyFrozenFunds,
+    /// The emergency action that pauses a token.
+    TokenPause,
+    /// The emergency action that resumes a paused token.
+    TokenResume,
+    /// The purchase of tokens at the price their contract sells them for.
+    TokenDirectPurchase,
+    /// The update of the price a token is sold for.
+    TokenSetPrice,
+    /// The transfer of tokens to another identity.
+    TokenTransfer,
+    /// The update of one item of a token's configuration.
+    TokenConfigUpdate,
+    /// The create of a data contract.
+    DataContractCreate,
+    /// The update of a data contract.
+    DataContractUpdate,
+    /// The claim of one of a data contract's fee pots.
+    ContractFeeClaim,
+    /// The signed transition an app built, of whatever kind it is.
+    AppTransition,
+}
+
+impl WriteStep {
+    /// The step's name where it is written out: stable, in snake case.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::IdentityCreate => "identity_create",
+            Self::IdentityCreateFromAddresses => "identity_create_from_addresses",
+            Self::IdentityTopUp => "identity_top_up",
+            Self::IdentityTopUpFromAddresses => "identity_top_up_from_addresses",
+            Self::IdentityCreditTransfer => "identity_credit_transfer",
+            Self::IdentityCreditTransferToAddresses => "identity_credit_transfer_to_addresses",
+            Self::IdentityCreditWithdrawal => "identity_credit_withdrawal",
+            Self::DocumentCreate => "document_create",
+            Self::DocumentReplace => "document_replace",
+            Self::DocumentDelete => "document_delete",
+            Self::DocumentErase => "document_erase",
+            Self::DocumentTransfer => "document_transfer",
+            Self::DocumentSetPrice => "document_set_price",
+            Self::DocumentPurchase => "document_purchase",
+            Self::TokenClaim => "token_claim",
+            Self::TokenMint => "token_mint",
+            Self::TokenBurn => "token_burn",
+            Self::TokenFreeze => "token_freeze",
+            Self::TokenUnfreeze => "token_unfreeze",
+            Self::TokenDestroyFrozenFunds => "token_destroy_frozen_funds",
+            Self::TokenPause => "token_pause",
+            Self::TokenResume => "token_resume",
+            Self::TokenDirectPurchase => "token_direct_purchase",
+            Self::TokenSetPrice => "token_set_price",
+            Self::TokenTransfer => "token_transfer",
+            Self::TokenConfigUpdate => "token_config_update",
+            Self::DataContractCreate => "data_contract_create",
+            Self::DataContractUpdate => "data_contract_update",
+            Self::ContractFeeClaim => "contract_fee_claim",
+            Self::AppTransition => "app_transition",
+        }
+    }
+}
+
+/// The value of a typed wait and the rest of what the wait established, nothing copied.
+pub fn split_typed_wait<T>(waited: TypedWaitResult<T>) -> (T, WaitResult) {
+    let TypedWaitResult {
+        value,
+        guarantee,
+        owner_balance,
+        metadata,
+        receipt,
+        state_before_block,
+    } = waited;
+    (
+        value,
+        TypedWaitResult {
+            value: (),
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
+        },
+    )
+}
+
+/// The proved result of a general wait and the rest of what the wait established, nothing
+/// copied: for a write that reads its value out of the proved result itself.
+pub fn split_wait(wait: StateTransitionWaitResult) -> (StateTransitionProofResult, WaitResult) {
+    let StateTransitionWaitResult {
+        outcome,
+        metadata,
+        receipt,
+        state_before_block,
+    } = wait;
+    let (guarantee, result, owner_balance) = outcome.into_parts();
+    (
+        result,
+        TypedWaitResult {
+            value: (),
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
+        },
+    )
+}
+
+/// Waits as a test hands them in.
+#[cfg(test)]
+pub(crate) mod test_waits {
+    use super::WaitResult;
+    use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+    use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
+    use dash_sdk::platform::transition::broadcast::{
+        StateBeforeBlock, StateBeforeBlockVerification, TypedWaitResult,
+    };
+    use dpp::identity::PartialIdentity;
+    use dpp::prelude::Identifier;
+    use dpp::state_transition::proof_result::{
+        StateTransitionProofGuarantee, StateTransitionProofResult,
+    };
+
+    /// The block [`full_wait`]'s transition executed in.
+    pub(crate) const EXECUTED_AT: u64 = 42;
+
+    /// What a wait whose proof is of `metadata`'s block established, when it established
+    /// nothing else.
+    pub(crate) fn waited_at(metadata: ResponseMetadata) -> WaitResult {
+        TypedWaitResult {
+            value: (),
+            guarantee: StateTransitionProofGuarantee::AffectedState,
+            owner_balance: None,
+            metadata,
+            receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
+        }
+    }
+
+    /// The metadata of a response about block `height`.
+    pub(crate) fn metadata(height: u64) -> ResponseMetadata {
+        ResponseMetadata {
+            height,
+            time_ms: 1_800_000_000_000 + height,
+            protocol_version: 16,
+            ..Default::default()
+        }
+    }
+
+    /// A proved identity that holds `balance`.
+    pub(crate) fn identity_with_balance(balance: u64) -> StateTransitionProofResult {
+        StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+            id: Identifier::new([4; 32]),
+            loaded_public_keys: Default::default(),
+            balance: Some(balance),
+            revision: None,
+            not_found_public_keys: Default::default(),
+        })
+    }
+
+    /// A wait that returned `value` with every piece of evidence a wait can carry: the owner's
+    /// balance, the receipt of the transition in block [`EXECUTED_AT`] and the verified state
+    /// of the block before it.
+    pub(crate) fn full_wait<T>(value: T) -> TypedWaitResult<T> {
+        TypedWaitResult {
+            value,
+            guarantee: StateTransitionProofGuarantee::AffectedState,
+            owner_balance: Some(1_000),
+            metadata: metadata(EXECUTED_AT),
+            receipt: Some(VerifiedTransactionReceipt {
+                block_height: EXECUTED_AT,
+                code: 0,
+                gas_used: 123,
+            }),
+            state_before_block: StateBeforeBlockVerification::Verified(Box::new(
+                StateBeforeBlock {
+                    state: identity_with_balance(900),
+                    owner_balance: Some(900),
+                    metadata: metadata(EXECUTED_AT - 1),
+                    proof: Proof::default(),
+                },
+            )),
+        }
+    }
+}
+
+/// Every step, for tests that must hold all of them.
+#[cfg(test)]
+pub(crate) mod test_steps {
+    use super::WriteStep;
+
+    /// Every step, in the order the enum declares them. The match stops compiling when a
+    /// step is added, until it is listed here.
+    pub(crate) fn every_write_step() -> Vec<WriteStep> {
+        let all = vec![
+            WriteStep::IdentityCreate,
+            WriteStep::IdentityCreateFromAddresses,
+            WriteStep::IdentityTopUp,
+            WriteStep::IdentityTopUpFromAddresses,
+            WriteStep::IdentityCreditTransfer,
+            WriteStep::IdentityCreditTransferToAddresses,
+            WriteStep::IdentityCreditWithdrawal,
+            WriteStep::DocumentCreate,
+            WriteStep::DocumentReplace,
+            WriteStep::DocumentDelete,
+            WriteStep::DocumentErase,
+            WriteStep::DocumentTransfer,
+            WriteStep::DocumentSetPrice,
+            WriteStep::DocumentPurchase,
+            WriteStep::TokenClaim,
+            WriteStep::TokenMint,
+            WriteStep::TokenBurn,
+            WriteStep::TokenFreeze,
+            WriteStep::TokenUnfreeze,
+            WriteStep::TokenDestroyFrozenFunds,
+            WriteStep::TokenPause,
+            WriteStep::TokenResume,
+            WriteStep::TokenDirectPurchase,
+            WriteStep::TokenSetPrice,
+            WriteStep::TokenTransfer,
+            WriteStep::TokenConfigUpdate,
+            WriteStep::DataContractCreate,
+            WriteStep::DataContractUpdate,
+            WriteStep::ContractFeeClaim,
+            WriteStep::AppTransition,
+        ];
+        for step in &all {
+            match step {
+                WriteStep::IdentityCreate
+                | WriteStep::IdentityCreateFromAddresses
+                | WriteStep::IdentityTopUp
+                | WriteStep::IdentityTopUpFromAddresses
+                | WriteStep::IdentityCreditTransfer
+                | WriteStep::IdentityCreditTransferToAddresses
+                | WriteStep::IdentityCreditWithdrawal
+                | WriteStep::DocumentCreate
+                | WriteStep::DocumentReplace
+                | WriteStep::DocumentDelete
+                | WriteStep::DocumentErase
+                | WriteStep::DocumentTransfer
+                | WriteStep::DocumentSetPrice
+                | WriteStep::DocumentPurchase
+                | WriteStep::TokenClaim
+                | WriteStep::TokenMint
+                | WriteStep::TokenBurn
+                | WriteStep::TokenFreeze
+                | WriteStep::TokenUnfreeze
+                | WriteStep::TokenDestroyFrozenFunds
+                | WriteStep::TokenPause
+                | WriteStep::TokenResume
+                | WriteStep::TokenDirectPurchase
+                | WriteStep::TokenSetPrice
+                | WriteStep::TokenTransfer
+                | WriteStep::TokenConfigUpdate
+                | WriteStep::DataContractCreate
+                | WriteStep::DataContractUpdate
+                | WriteStep::ContractFeeClaim
+                | WriteStep::AppTransition => {}
+            }
+        }
+        all
+    }
+}
+
+#[cfg(test)]
+mod tests;

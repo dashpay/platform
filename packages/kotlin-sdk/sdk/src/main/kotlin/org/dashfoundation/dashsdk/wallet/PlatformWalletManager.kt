@@ -46,11 +46,9 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PendingOperationRowStore
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
-import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.logReference
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
-import org.json.JSONArray
 import org.dashfoundation.dashsdk.security.AdditionalSigningKey
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
@@ -115,6 +113,12 @@ data class PlatformWalletPersistenceCapabilities(
          * from the bit the handler attests.
          */
         const val CORE_SWEEP_REMOVAL: Long = NativePersistenceBridge.CAPABILITY_CORE_SWEEP_REMOVAL
+        /**
+         * DashPay payments are stored in the round that records or changes
+         * them. Mirrors `PersistenceCapabilities::DASHPAY_PAYMENTS` (bit 12);
+         * aliased to the bridge's declaration.
+         */
+        const val DASHPAY_PAYMENTS: Long = NativePersistenceBridge.CAPABILITY_DASHPAY_PAYMENTS
         /**
          * The private contact request sync's scan state (each identity's
          * read position in DashPay's private contact request store, and its
@@ -303,7 +307,9 @@ internal fun initializePlatformWalletNativeManager(
  *   [ManagedPlatformWallet] find none, and those that count or derive them
  *   throw the storage-unsupported error. On, native derives them when a
  *   wallet is registered, looks for what they hold in every Platform address
- *   sync and counts it in the wallet's credits.
+ *   sync and counts it in the wallet's credits. The addresses past a used
+ *   group need the mnemonic again: call [discoverP2pqkhAddresses] once when
+ *   a wallet is restored and once each time it is unlocked.
  */
 class PlatformWalletManager(
     val sdk: Sdk,
@@ -370,6 +376,14 @@ class PlatformWalletManager(
      * files (`PlatformWalletManagerWalletDrain.kt`).
      */
     internal val teardownGate = TeardownGate()
+
+    /**
+     * The searches for P2PQKH addresses ([discoverP2pqkhAddresses]) running
+     * under [teardownGate]. [closeSuspending] stops them before it waits on
+     * the gate, and [removeWallet] those of its wallet: a search left alone
+     * runs for several network round trips.
+     */
+    internal val runningP2pqkhDiscoveries = RunningP2pqkhDiscoveries()
 
     /**
      * Typed sync events fanned from the native `EventHandlerCallbacks`
@@ -1711,6 +1725,12 @@ class PlatformWalletManager(
      * A wallet with no stored row is not refused, so the retry of an
      * interrupted removal still succeeds.
      *
+     * Before step 1 a running search for the wallet's P2PQKH addresses
+     * ([discoverP2pqkhAddresses]) is stopped and waited for, half a minute at
+     * most, so its copy of the seed is gone before the phrase is. Rust writes
+     * nothing for an unregistered wallet, so one that takes longer leaves no
+     * rows behind.
+     *
      * The body is [removeWalletFromDevice]; steps 1 and 2 are its
      * `unregister`.
      *
@@ -1724,6 +1744,14 @@ class PlatformWalletManager(
             "walletId must be 32 bytes, got ${walletId.size}"
         }
 
+        // A search for the wallet's P2PQKH addresses may hold its seed.
+        runningP2pqkhDiscoveries.withNoneOf(walletId.toHex(), P2PQKH_DISCOVERY_REMOVAL_WAIT) {
+            unregisterAndWipe(walletId)
+        }
+    }
+
+    /** Steps 1 to 4 of [removeWallet]. */
+    private suspend fun unregisterAndWipe(walletId: ByteArray) {
         removeWalletFromDevice(walletId, network, persistenceHandler, database, walletStorage) {
             // 1. Unregister in the Rust manager. Native calls are forbidden
             //    inside the exclusion section — see the KDoc.
@@ -2148,9 +2176,17 @@ class PlatformWalletManager(
      * scratch; the durable address derivation state is preserved. For a host
      * that deletes its own platform-address rows afterwards; to recover a
      * wallet without deleting anything use [resyncWallet].
+     *
+     * Ends every [discoverP2pqkhAddresses] called before this returns: none
+     * writes after the reset. Throws when one does not end within half a
+     * minute. The wallets are reset one after another, so the ones before it
+     * are reset then and it and the later ones are not: call this again until
+     * it succeeds before clearing any stored row.
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
-        mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        runningP2pqkhDiscoveries.stoppedDuringReset {
+            mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        }
         // The reset drained the pass in flight, whose events were delivered
         // before it returned: no pass completes between it and this clear.
         platformAddressSyncPasses.clear()
@@ -2420,17 +2456,17 @@ class PlatformWalletManager(
     }
 
     /**
-     * Refresh the persisted DashPay payment history for one identity:
-     * one FFI read (`managed_identity_get_dashpay_payments`) + one Room
-     * pass upserting [DashpayPaymentEntity] rows so the UI can observe
-     * them reactively. This is the ONLY path by which payment rows
-     * become durable — the recurring DashPay sweep reconciles payments
-     * in-memory without persisting them (matching iOS), so callers must
-     * refresh after a send and when opening a contact's payment history.
-     * Upsert-only: payment history is append-only, keyed by txid.
+     * Have Rust store the DashPay payment history of one identity again, so its
+     * [org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity]
+     * rows are what the wallet holds. Rust stores a payment by itself when it
+     * records or changes one; this is for rows that are missing or behind.
      *
-     * Returns the raw payments JSON that was persisted, or null when
-     * [identityId] isn't managed by the wallet. Port of Swift
+     * Rust writes the rows, in order with the chain forks that take a
+     * confirmation back. Written from here, a history read before a fork could
+     * land after it.
+     *
+     * Returns the payments JSON, or null when [identityId] isn't managed by the
+     * wallet. Port of Swift
      * `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`.
      */
     suspend fun refreshDashPayPayments(walletId: ByteArray, identityId: ByteArray): String? =
@@ -2438,63 +2474,10 @@ class PlatformWalletManager(
             val managed = requireNotNull(wallet(forWalletId = walletId)) {
                 "no loaded wallet with id ${walletId.toHex()}"
             }
-            val json = managed.dashpay.payments(identityId) ?: return@withContext null
-            // networkRaw rides on the owner identity row (the persist-path
-            // convention); when the identity row hasn't landed yet the read
-            // still succeeds — the rows just aren't persisted this round.
-            val networkRaw = database.identityDao().getByIdentityId(identityId)?.networkRaw
-                ?: return@withContext json
-            // Skip-unchanged + preserve createdAt, mirroring Swift's
-            // persistDashpayPayments: a Room @Upsert rewrites every column,
-            // so an unconditional upsert would clobber createdAt with "now"
-            // on every refresh and re-fire the payments Flow (re-rendering
-            // an open payment list) even when nothing moved.
-            val existingByTxid = database.dashpayDao()
-                .getPaymentsByOwner(identityId)
-                .associateBy { it.txid }
-            val rows = JSONArray(json)
-            val entities = ArrayList<DashpayPaymentEntity>(rows.length())
-            for (i in 0 until rows.length()) {
-                val row = rows.getJSONObject(i)
-                val txid = row.optString("txid", "")
-                val counterparty = row.optString("counterpartyId", "").hexToBytesOrNull()
-                if (txid.isEmpty() || counterparty == null || counterparty.size != 32) continue
-                val existing = existingByTxid[txid]
-                val entity = DashpayPaymentEntity(
-                    networkRaw = networkRaw,
-                    ownerIdentityId = identityId,
-                    counterpartyIdentityId = counterparty,
-                    amountDuffs = row.optLong("amountDuffs"),
-                    directionRaw = row.optInt("direction"),
-                    statusRaw = row.optInt("status"),
-                    txid = txid,
-                    memo = if (row.has("memo")) row.getString("memo") else null,
-                    createdAt = existing?.createdAt ?: java.util.Date(),
-                )
-                val unchanged = existing != null &&
-                    existing.counterpartyIdentityId.contentEquals(entity.counterpartyIdentityId) &&
-                    existing.amountDuffs == entity.amountDuffs &&
-                    existing.directionRaw == entity.directionRaw &&
-                    existing.statusRaw == entity.statusRaw &&
-                    existing.memo == entity.memo
-                if (!unchanged) entities.add(entity)
-            }
-            if (entities.isNotEmpty()) database.dashpayDao().upsertPayments(entities)
-            json
+            managed.dashpay.payments(identityId) ?: return@withContext null
+            mapNativeErrors { DashpayNative.storeDashPayPaymentsAgain(managed.handle, identityId) }
+            managed.dashpay.payments(identityId)
         }
-
-    /** Lower-hex decode; null on odd length, empty, or non-hex characters. */
-    private fun String.hexToBytesOrNull(): ByteArray? {
-        if (length % 2 != 0 || isEmpty()) return null
-        val out = ByteArray(length / 2)
-        for (i in out.indices) {
-            val hi = Character.digit(this[2 * i], 16)
-            val lo = Character.digit(this[2 * i + 1], 16)
-            if (hi < 0 || lo < 0) return null
-            out[i] = ((hi shl 4) or lo).toByte()
-        }
-        return out
-    }
 
     suspend fun startIdentitySync() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.identitySyncStart(managerHandle) }
@@ -5234,7 +5217,13 @@ class PlatformWalletManager(
      * stays loaded; calls that need its mnemonic then fail as for a wallet
      * that has none, until the next [unlockWalletWithMnemonic]. A stored
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
-     * keeps signing. A call already reading the phrase finishes with it.
+     * keeps signing. A call already reading the phrase finishes with it. A
+     * search for the wallet's P2PQKH addresses ([discoverP2pqkhAddresses])
+     * can hold the seed for minutes, so this manager's are told to stop. This
+     * does not wait for them: a step under way, such as a balance pass, is
+     * finished first and can still end or fail the search in its own way.
+     * Rust wipes the seed when the search returns. One called later runs if
+     * the mnemonic can still be read, as every call that needs it does.
      *
      * The key exchange wrapping key Rust holds for a loaded wallet is dropped
      * too, so the next key exchange read asks the Keystore for it again.
@@ -5243,6 +5232,7 @@ class PlatformWalletManager(
      */
     fun lockWallet(walletId: ByteArray): Boolean {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        runningP2pqkhDiscoveries.stopThoseOf(walletId.toHex())
         // Fails only for a wallet Rust no longer knows, which holds no key.
         _wallets.value[walletId.toHex()]?.let { runCatching { KeyExchangesNative.forgetWrappingKey(it.handle) } }
         return walletStorage.forgetHeldMnemonic(walletId)
@@ -5427,6 +5417,11 @@ class PlatformWalletManager(
     }
 
     private suspend fun closeInternal(bundle: Long) {
+        // A search for P2PQKH addresses holds the teardown gate for many
+        // balance passes. Stop each one first, and each that still starts:
+        // Rust ends a stopped search before its next step, so a search
+        // holds the gate below for one more pass at most.
+        runningP2pqkhDiscoveries.stopAll()
         // The native emitter stops with the manager, so what it last sent
         // would otherwise stay on screen for good.
         synchronized(shieldedBalancesLock) {

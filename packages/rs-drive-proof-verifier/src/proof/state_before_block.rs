@@ -34,8 +34,8 @@ use super::wait_receipt::{
     VerifiedTransactionReceipt,
 };
 use super::{
-    proof_block_info, proof_query_platform_version, verify_state_transition_proof_outcome,
-    verify_wait_transaction_receipt, with_contract_lookup,
+    extract_wait_response_proof, proof_block_info, proof_query_platform_version,
+    verify_state_transition_proof_outcome, verify_wait_transaction_receipt, with_contract_lookup,
 };
 use crate::block_proof::BlockProofError;
 use crate::error::MapGroveDbError;
@@ -48,11 +48,13 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
+use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::fee::Credits;
+use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::version::{PlatformVersion, LATEST_VERSION};
 use drive::drive::Drive;
 
@@ -582,6 +584,62 @@ fn verify_state_before_block(
         query_platform_version,
         platform_version,
     )
+}
+
+/// Whether the state a wait's own proof is of holds fee shares of the contract whose owner fee
+/// pot `request`'s state transition claims.
+///
+/// A claim of an owner pot is proved as one set of keys whatever the contract declares, and
+/// read with the contract the caller holds: as the payout of the whole pot when that contract
+/// declares no fee shares, and as the claim of a holding when it does. A caller whose copy of
+/// the contract is from before the contract declared its fee shares therefore reads the claim
+/// of a holding as the payout of the whole pot, with the last payout the pot had before the
+/// shares, or is refused when the pot had none. This tells such a caller so, from the proof
+/// alone: `Some(true)` means the state holds fee shares, and a contract that declares none is
+/// out of date. The caller fetches the contract again and verifies the same response with it.
+///
+/// `None` when the transition is not a claim of an owner pot, or the node that made the proof
+/// proves such a claim as the pot and its recipients' balances, as every node before protocol
+/// version 16 does: no fee shares exist there.
+///
+/// The proof is verified against the quorum signature of its block, as the reading of the
+/// response is.
+pub fn owner_pot_claim_proof_shows_fee_shares(
+    request: &BroadcastStateTransitionRequest,
+    response: &WaitForStateTransitionResultResponse,
+    provider: &dyn ContextProvider,
+    platform_version: &PlatformVersion,
+) -> Result<Option<bool>, Error> {
+    let state_transition = StateTransition::deserialize_committed_for_proof(
+        &request.state_transition,
+        platform_version,
+    )
+    .map_err(|e| Error::ProtocolError {
+        error: e.to_string(),
+    })?;
+    let StateTransition::ContractFeeClaim(claim) = &state_transition else {
+        return Ok(None);
+    };
+    if claim.pot() != ContractFeePot::Owner {
+        return Ok(None);
+    }
+    let (proof, metadata) = extract_wait_response_proof(response)?;
+    // A producer newer than this build is read with the newest tables this build has, as the
+    // reading of the response's own proof does for a kind that is not a batch.
+    let query_platform_version = proof_query_platform_version(metadata)?;
+    let Some((root_hash, shows_fee_shares)) = Drive::verify_owner_pot_claim_shows_fee_shares(
+        supported_grovedb_proof_bytes(proof)?,
+        claim.data_contract_id(),
+        claim.owner_id(),
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, metadata)?
+    else {
+        return Ok(None);
+    };
+    verify_tenderdash_proof(proof, metadata, &root_hash, provider)?;
+    Ok(Some(shows_fee_shares))
 }
 
 /// Reads the proof of the state before the response's block with the tables of the version of

@@ -422,3 +422,15 @@ fn should_judge_a_spenders_block_for_the_forking_wallet() {
         );
     }
 }
+
+/// The facts reach the rule in their places: each one alone turns the answer.
+#[test]
+fn should_ask_whether_a_claim_counts_with_every_fact_in_its_place() {
+    let counts = platform_wallet_shared_transaction_claim_counts;
+    assert!(!counts(false, 2, false, false, false));
+    assert!(counts(true, 2, false, false, false));
+    assert!(counts(false, 0, false, false, false));
+    assert!(counts(false, 2, true, false, false));
+    assert!(counts(false, 2, false, true, false));
+    assert!(counts(false, 2, false, false, true));
+}

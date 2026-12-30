@@ -89,6 +89,7 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     { address: pqAddress, accountIndex: 0, keyClass: 0, keyType: 12, addressIndex: 0, funds: null, isUsed: false },
   ],
   postQuantumReceiveAddress: pqAddress,
+  discoverPostQuantumAddresses: { end: 'complete', derived: '40', passes: 3, showsEveryCredit: true, isComplete: true },
   platformAddressStorageBytes: P2PKH,
   getAddressTrunkState: {
     checkpointHeight: '100',

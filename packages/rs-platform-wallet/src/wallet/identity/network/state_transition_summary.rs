@@ -16,10 +16,14 @@ use dpp::state_transition::batch_transition::batched_transition::document_transf
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionTypeGetter;
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::v0_methods::DocumentUpdatePriceTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_purchase_transition::v0::v0_methods::SharePurchaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_set_price_transition::v0::v0_methods::ShareSetPriceTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transfer_transition::v0::v0_methods::ShareTransferTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionTypeGetter;
 use dpp::state_transition::batch_transition::batched_transition::{
-    BatchedTransitionRef, DocumentTransition, TokenTransition,
+    BatchedTransitionRef, DocumentTransition, ShareTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::document_base_transition::v2::v2_methods::DocumentBaseTransitionV2Methods;
@@ -137,17 +141,23 @@ pub struct DataContractSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchedTransitionSummary {
     pub data_contract_id: Identifier,
-    /// The rs-dpp action name (`Create`, `Transfer`, `DirectPurchase`, ...).
+    /// The rs-dpp action name (`Create`, `Transfer`, `DirectPurchase`, ...). For the fee
+    /// shares of a contract: `Transfer`, `SetPrice`, `WithdrawOffer` (a `setPrice` without an
+    /// offer) or `Purchase`.
     pub action: String,
     pub target: BatchedTransitionTarget,
     /// Credits or tokens moved: a document purchase price or update-price value, a token transfer /
-    /// mint / burn amount, or a direct purchase's total agreed price.
+    /// mint / burn amount, or a direct purchase's total agreed price. For fee shares, in
+    /// credits: the price of one share an offer sets, or the most a purchase agrees to pay
+    /// in all.
     pub amount: Option<u64>,
     /// The identity on the other side, read against `action`: a document
     /// transfer's new owner, a token transfer's recipient, a mint's issued-to
-    /// identity, or the frozen identity of a freeze / unfreeze / destroy.
+    /// identity, or the frozen identity of a freeze / unfreeze / destroy. For fee shares: the
+    /// recipient of a transfer, or the seller a purchase buys from.
     pub recipient_id: Option<Identifier>,
-    /// Tokens bought by a direct purchase.
+    /// Tokens bought by a direct purchase, or the fee shares a transfer moves, an offer puts
+    /// up for sale or a purchase buys.
     pub token_count: Option<u64>,
     /// The material fields `amount` / `recipient_id` / `token_count` do not
     /// cover, one per line (document data, a config change item, a price
@@ -173,6 +183,8 @@ pub enum BatchedTransitionTarget {
         token_id: Identifier,
         token_contract_position: u16,
     },
+    /// The fee shares of the contract (`data_contract_id`): a contract has one set of them.
+    FeeShares,
 }
 
 /// Decodes `bytes` and summarizes what they ask for.
@@ -448,13 +460,52 @@ fn summarize_batch(
                 summarize_document_transition(document, budget)
             }
             BatchedTransitionRef::Token(token) => summarize_token_transition(token, budget),
-            // A fee share transition, which no protocol version admits yet. The caller signs
-            // what the user was shown, and nothing here describes one, so it is refused
-            BatchedTransitionRef::Share(_) => Err(PlatformWalletError::InvalidParameter(
-                "a fee share transition is not supported yet".to_string(),
-            )),
+            BatchedTransitionRef::Share(share) => Ok(summarize_share_transition(share)),
         })
         .collect()
+}
+
+/// A fee share transition (from protocol version 16). Every field of one is a number or an
+/// identity, so the summary shows all of it and has no details:
+///
+/// * a transfer: the shares moved, in `token_count`, and the recipient;
+/// * the setting of a price: the shares offered, in `token_count`, and the price of one
+///   share, in `amount`; a withdrawal of the offer has neither;
+/// * a purchase: the shares bought, in `token_count`, the most credits the signer agrees to
+///   pay for them in all, in `amount`, and the seller, in `recipient_id`.
+fn summarize_share_transition(transition: &ShareTransition) -> BatchedTransitionSummary {
+    let (amount, recipient_id, shares, action) = match transition {
+        ShareTransition::Transfer(transfer) => (
+            None,
+            Some(transfer.recipient_id()),
+            Some(transfer.shares()),
+            "Transfer",
+        ),
+        ShareTransition::SetPrice(set_price) => match set_price.offer() {
+            Some(offer) => (
+                Some(offer.price_per_share),
+                None,
+                Some(offer.shares),
+                "SetPrice",
+            ),
+            None => (None, None, None, "WithdrawOffer"),
+        },
+        ShareTransition::Purchase(purchase) => (
+            Some(purchase.total_agreed_price()),
+            Some(purchase.seller_id()),
+            Some(purchase.shares()),
+            "Purchase",
+        ),
+    };
+    BatchedTransitionSummary {
+        data_contract_id: transition.data_contract_id(),
+        action: action.to_string(),
+        target: BatchedTransitionTarget::FeeShares,
+        amount,
+        recipient_id,
+        token_count: shares.map(u64::from),
+        details: None,
+    }
 }
 
 fn summarize_document_transition(

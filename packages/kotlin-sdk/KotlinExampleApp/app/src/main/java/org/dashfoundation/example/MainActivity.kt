@@ -67,6 +67,19 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as ExampleApplication).container.p2pqkhDiscoveryCoordinator.setInBackground(false)
+    }
+
+    /** This is the app's only activity: stopped, and not to be recreated, the app is in the background. */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            (application as ExampleApplication).container.p2pqkhDiscoveryCoordinator.setInBackground(true)
+        }
+    }
+
     /** Retry a clipboard clear that fell due while the app was unfocused. */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)

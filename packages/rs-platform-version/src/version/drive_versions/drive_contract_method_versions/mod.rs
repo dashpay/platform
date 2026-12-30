@@ -83,9 +83,8 @@ pub struct DriveContractFeePotMethodVersions {
 /// Drive methods for the fee shares a contract declares (`config.feeShares`): the tree under
 /// key `80` of the contract's other tree (`[64, id, 2]`) holding who holds how many shares, the
 /// offers and what the shareholders were paid out. `None` before protocol version 16, whose
-/// configs cannot declare fee shares, so nothing asks. `Some(0)` from 16, where no contract
-/// that declares fee shares is admitted yet (the contract tables' `validate_fee_shares` is
-/// `None`), so nothing reaches these methods on a network.
+/// configs cannot declare fee shares, so nothing asks. `Some(0)` from 16, where a contract may
+/// declare them (the contract tables' `validate_fee_shares` is `Some(0)`).
 #[derive(Clone, Debug, Default)]
 pub struct DriveContractFeeShareMethodVersions {
     /// Creates the fee shares tree of a contract with one holding per allocation of its
@@ -112,6 +111,10 @@ pub struct DriveContractFeeShareMethodVersions {
     pub fetch_contract_fee_share_holders: OptionalFeatureVersion,
     /// Proves one page of the holders of a contract's fee shares, for the query
     pub prove_contract_fee_share_holders: OptionalFeatureVersion,
+    /// Reads one page of the open offers of a contract's fee shares for sale, for the query
+    pub fetch_contract_fee_share_offers: OptionalFeatureVersion,
+    /// Proves one page of the open offers of a contract's fee shares for sale, for the query
+    pub prove_contract_fee_share_offers: OptionalFeatureVersion,
     /// Reads one identity's offer of a contract's fee shares for sale
     pub fetch_contract_fee_share_offer: OptionalFeatureVersion,
     /// Writes one identity's offer of a contract's fee shares for sale

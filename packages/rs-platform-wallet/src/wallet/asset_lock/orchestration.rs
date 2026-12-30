@@ -15,7 +15,6 @@ use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::identity::Identity;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::StateTransitionType;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -28,7 +27,7 @@ pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
     needs_chain_lock_proof, submit_with_cl_height_retry,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
@@ -38,6 +37,7 @@ use crate::wallet::asset_lock::registration_slot::{refuse_a_used_slot, registrat
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
 use crate::wallet::asset_lock::unfinished::{LockReconciliation, NewLockAdmission};
 use crate::wallet::asset_lock::AssetLockOperationContext;
+use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
 
 use super::build::{AssetLockBuildAmount, AssetLockBuiltObserver};
@@ -280,49 +280,46 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Some(amount)
     }
 
-    pub(crate) async fn refuse_uncreditable_catch_up_send(
-        &self,
-        out_point: &OutPoint,
-    ) -> WalletResult<()> {
-        let Some(TrackedResumeMetadata { funding_type, .. }) =
-            self.tracked_resume_metadata(out_point).await
-        else {
-            return Ok(());
+    /// Whether the catch-up of the tracked lock at `out_point`, which has no proof, may send its
+    /// Core transaction: whether Platform takes what the lock's payment can credit, at the
+    /// protocol version the network, asked afresh, runs. An error says that this could not be
+    /// learnt.
+    pub(super) async fn catch_up_send(&self, out_point: &OutPoint) -> WalletResult<CatchUpSend> {
+        let Some(row) = self.tracked_resume_metadata(out_point).await else {
+            return Ok(CatchUpSend::Allowed);
         };
-        let credits = TrackedLockCredits::of(funding_type);
+        let credits = TrackedLockCredits::of(row, self.persister.persists_p2pqkh_addresses());
         if matches!(credits, TrackedLockCredits::NoAddress) {
-            return Ok(());
-        }
-        let resume = AssetLockFunding::FromExistingAssetLock {
-            out_point: *out_point,
-            consume_invitation_voucher: false,
-        };
-        if !self.may_send_core_lock(&resume).await {
-            return Ok(());
-        }
-        if self
-            .wait_for_proof(out_point, Some(Duration::ZERO))
-            .await
-            .is_ok()
-        {
-            return Ok(());
+            return Ok(CatchUpSend::Allowed);
         }
         let network_version =
             verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
-        refuse_unless_valid(credits.at(network_version))
+        Ok(match refuse_unless_valid(credits.at(network_version)) {
+            Ok(()) => CatchUpSend::Allowed,
+            Err(refusal) => CatchUpSend::NotCredited(refusal),
+        })
     }
+}
+
+/// Whether the catch-up of an asset lock may send it.
+pub(super) enum CatchUpSend {
+    Allowed,
+    /// Platform would refuse the payment the lock is for.
+    NotCredited(PlatformWalletError),
 }
 
 /// The platform addresses the payment a tracked asset lock funds can credit, as far as its row
 /// ([`TrackedAssetLock`](crate::wallet::asset_lock::tracked::TrackedAssetLock)) and the flow that
-/// built it say. The row records the funding type and, for a shielded funding, its Orchard
-/// recipient, which is no platform address; it records no platform address the payment credits.
+/// built it say.
 enum TrackedLockCredits {
     /// None: an identity's registration, top-up or invitation funds an identity.
     NoAddress,
-    /// An address of one of these types (one address of each): a platform-address funding's
-    /// recipients, read as P2PKH addresses.
-    OfTheseTypes(Vec<PlatformAddress>),
+    /// Each of these: the recipients an external platform-address funding recorded.
+    Recorded(PlatformAddressRecipients),
+    /// An address of one of these types (one address of each), which the resume will name: the
+    /// row of an owned platform-address funding records none, so any type the wallet can hold and
+    /// such a funding pays will do.
+    NamedByTheResume(Vec<PlatformAddress>),
     /// An address of any type: a shielded funding's surplus output, which neither the row
     /// records nor its flow restricts. Every type must exist and be accepted, which no
     /// protocol version this build knows satisfies (before 16 the post-quantum types do not
@@ -333,36 +330,60 @@ enum TrackedLockCredits {
 }
 
 impl TrackedLockCredits {
-    fn of(funding_type: AssetLockFundingType) -> Self {
-        match funding_type {
+    /// `stores_p2pqkh`: whether the wallet's backend stores `P2pqkh` addresses. The wallet holds
+    /// none otherwise, and an owned funding pays only addresses it holds.
+    fn of(row: TrackedResumeMetadata, stores_p2pqkh: bool) -> Self {
+        match row.funding_type {
             AssetLockFundingType::IdentityRegistration
             | AssetLockFundingType::IdentityTopUp
             | AssetLockFundingType::IdentityTopUpNotBound
             | AssetLockFundingType::IdentityInvitation => Self::NoAddress,
-            AssetLockFundingType::AssetLockAddressTopUp => Self::OfTheseTypes(
-                PlatformAddress::one_of_each_type()
-                    .into_iter()
-                    .filter(PlatformAddress::is_p2pkh)
-                    .collect(),
-            ),
+            AssetLockFundingType::AssetLockAddressTopUp => {
+                row.platform_address_recipients.map_or_else(
+                    || {
+                        let types = PlatformAddress::one_of_each_type().into_iter();
+                        Self::NamedByTheResume(
+                            types
+                                .filter(funds_address_type)
+                                .filter(|address| stores_p2pqkh || address.is_p2pkh())
+                                .collect(),
+                        )
+                    },
+                    Self::Recorded,
+                )
+            }
             AssetLockFundingType::AssetLockShieldedAddressTopUp => Self::AnyType,
         }
     }
 
-    /// What Platform at `platform_version` answers the payment, whichever of these it credits:
-    /// each address type it may credit must exist at that version and dpp's rule must accept
-    /// it ([`credited_addresses_at`]). For a lock that may credit any type, that is every type
-    /// this build has ([`PlatformAddress::one_of_each_type`]), as the row does not say which
-    /// one, if any, its surplus is: a row written by older software may name a type its
-    /// network did not have yet.
+    /// What Platform at `platform_version` answers the payment: each address type it may credit
+    /// must exist at that version and dpp's rule must accept it ([`credited_addresses_at`]).
+    /// Where the resume still names the address, one such type is enough. For a lock that may
+    /// credit any type, that is every type this build has
+    /// ([`PlatformAddress::one_of_each_type`]), as the row does not say which one, if any, its
+    /// surplus is: a row written by older software may name a type its network did not have yet.
     fn at(&self, platform_version: &PlatformVersion) -> SimpleConsensusValidationResult {
         match self {
             Self::NoAddress => SimpleConsensusValidationResult::new(),
-            Self::OfTheseTypes(each) => credited_addresses_at(
-                &each.iter().collect::<Vec<_>>(),
+            Self::Recorded(recipients) => credited_addresses_at(
+                &recipients.as_map().keys().collect::<Vec<_>>(),
                 StateTransitionType::AddressFundingFromAssetLock,
                 platform_version,
             ),
+            Self::NamedByTheResume(each) => {
+                let mut answer = SimpleConsensusValidationResult::new();
+                for address in each {
+                    answer = credited_addresses_at(
+                        &[address],
+                        StateTransitionType::AddressFundingFromAssetLock,
+                        platform_version,
+                    );
+                    if answer.is_valid() {
+                        break;
+                    }
+                }
+                answer
+            }
             Self::AnyType => credited_addresses_at(
                 &PlatformAddress::one_of_each_type()
                     .iter()
@@ -974,7 +995,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     async fn preflight_invitation_top_up(&self, out_point: OutPoint) -> WalletResult<()> {
         // Both proof kinds derive the id from the outpoint alone, independent of height.
         let identity_id = ChainAssetLockProof::new(0, out_point.into()).create_identifier();
-        match Identity::fetch(&self.core.sdk, identity_id).await {
+        // Whoever claimed the invitation gives the identity its keys, however many
+        let claimed = fetch_large_identity(&self.core.sdk, identity_id, None)
+            .await
+            .map(|(identity, _)| identity);
+        match claimed {
             Ok(None) => return Ok(()),
             Err(source) if source.is_quorum_source_unavailable() => {
                 return Err(PlatformWalletError::InvitationNotReady(source));
