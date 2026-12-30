@@ -2577,7 +2577,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// release would strand the coin.
     ///
     /// Nor does one that only a block of another wallet's settles (see
-    /// `blockIsEvidence(of:for:)`).
+    /// `context(of:for:)`).
     ///
     /// Fails closed on a network-final claimant whose bytes do not decode:
     /// this is the last guard against re-crediting a consumed coin.
@@ -2604,8 +2604,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         func survives(_ txid: Data) -> PersistentTransaction? {
             guard !round.sweptTxids.contains(txid),
                   let claimant = fetchTransactionRow(txid: txid),
-                  claimant.context >= TransactionContextType.instantSend.rawValue,
-                  !isMinedForOthersAlone(claimant, than: walletId)
+                  isSettled(claimant, for: walletId)
             else { return nil }
             return claimant
         }
@@ -3417,14 +3416,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // the tombstones the drain below resolves. The one exception is a
         // settled spender: confirmed evidence on record is never displaced
         // by a re-delivery (the pending-input resolve and the spend emit
-        // own that link). A spender is settled when its context is at or
-        // above InstantSend-locked, or when it funds an asset lock that is
-        // InstantSend-locked or later. The second case is needed because
-        // SPV often never sees an asset-lock transaction (it usually has no
-        // output of ours), so its row can stay at mempool context while
-        // the lock's own status says the inputs are gone. This is the same
-        // signal the restore guard uses (#4336) and mirrors the Kotlin
-        // handler's `hasSettledSpender`. With no linked spender there is
+        // own that link). What settles it is Rust's to say, for this wallet
+        // (`context(of:for:)`). With no linked spender there is
         // no txid to check, so the row clears.
         // The engine's verdict on this very output, if it did NOT credit
         // it (see `roundUtxoCreditVerdicts`). Any verdict vetoes the
@@ -3432,28 +3425,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // as unspent — its record merely still names the output as ours.
         let creditVerdict = roundUtxoCreditVerdicts[outpoint]
         if creditVerdict == nil, redelivered, record.isSpent {
-            let settledSpender: Bool
-            if let spender = record.spendingTransaction {
-                if spender.context >= TransactionContextType.instantSend.rawValue {
-                    settledSpender = true
-                } else {
-                    do {
-                        settledSpender = try fundsFinalizedAssetLock(txid: spender.txid)
-                    } catch {
-                        // Fail closed: an unreadable lock table must not
-                        // resurrect a coin a finalized lock may have spent.
-                        // This round writer has no error channel, so the
-                        // row stays spent and a later re-delivery retries.
-                        NSLog(
-                            "[persistor-upsert:swift] PersistentAssetLock lookup failed; keeping re-delivered TXO spent: %@",
-                            String(describing: error)
-                        )
-                        settledSpender = true
-                    }
-                }
-            } else {
-                settledSpender = false
-            }
+            let settledSpender = record.spendingTransaction.map {
+                isSettled($0, for: resolvedWalletId)
+            } ?? false
             if !settledSpender {
                 record.isSpent = false
                 record.supersededByTxid = nil
@@ -3556,7 +3530,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 .filter { claim in
                     guard claim.pending.walletId != resolvedWalletId, let spender = claim.spender
                     else { return true }
-                    return !isMinedForOthersAlone(spender, than: resolvedWalletId)
+                    return !Self.spendIsInBlock(spender) || isSettled(spender, for: resolvedWalletId)
                 }
             // A tombstone is not an observation — it is a sweep's settled
             // verdict that its winner consumed this coin — so it outranks
@@ -3650,7 +3624,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     ///
     /// - `isSpent` is MONOTONIC: `existing || incoming in block || stamped`.
     ///   A stamped hold (`supersededByTxid`) is a sweep's settled verdict
-    ///   and outranks any observation; an in-block spender sets it; nothing
+    ///   and outranks any observation; a spender in a block the coin's own
+    ///   wallet can believe sets it (`blockSpends`); nothing
     ///   on these channels lowers it. A coin the wallet holds unspent again
     ///   comes back through `utxos_added`, whose recovery clear is the one
     ///   path down (see `upsertUtxo`).
@@ -3667,9 +3642,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         currentIsSpent: Bool,
         currentIsStamped: Bool,
         incoming: PersistentTransaction,
+        spentInBlock: Bool,
         incomingTxid: Data
     ) -> (adoptLink: Bool, isSpent: Bool) {
-        let isSpent = currentIsSpent || spendIsInBlock(incoming) || currentIsStamped
+        let isSpent = currentIsSpent || spentInBlock || currentIsStamped
         if let currentSpenderTxid, let currentSpenderContext,
            settledSpenderLinkIsKept(
                existingTxid: currentSpenderTxid,
@@ -3707,6 +3683,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             currentIsSpent: txo.isSpent,
             currentIsStamped: txo.supersededByTxid != nil,
             incoming: spender,
+            spentInBlock: blockSpends(txo, spender: spender),
             incomingTxid: spender.txid
         )
         var changed = false
@@ -3733,6 +3710,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         if changed {
             txo.lastUpdated = Date()
         }
+    }
+
+    /// Whether the block of `spender` spends `txo` for the wallet the coin is
+    /// of. Another wallet's record links the coin too, but a fork never reaches
+    /// a wallet that had yet to see that block, so nothing would undo the flag.
+    /// A coin whose wallet is unknown takes the block as it stands.
+    private func blockSpends(_ txo: PersistentTxo, spender: PersistentTransaction) -> Bool {
+        guard Self.spendIsInBlock(spender) else { return false }
+        guard let walletId = Self.resolvedWalletId(of: txo) else { return true }
+        return isSettled(spender, for: walletId)
     }
 
     private func markUtxoSpent(_ entry: SpentOutPointFFI) {
@@ -9648,7 +9635,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         ) -> UnresolvedAssetLockTxRecordFFI? {
             let txBytes = txRow.transactionData
             // Unread, the context is no evidence of a block.
-            let context = (try? contextAsEvidence(of: txRow, for: walletId)) ?? 0
+            let context = try? context(of: txRow, for: walletId)
             guard !txBytes.isEmpty else { return nil }
             let txBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: txBytes.count)
             txBytes.copyBytes(to: txBuf, count: txBytes.count)
@@ -9657,8 +9644,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             entry.account_index = accountIndex
             entry.tx_bytes = txBuf
             entry.tx_bytes_len = UInt(txBytes.count)
-            entry.context_raw = context
-            if context >= TransactionContextType.inBlock.rawValue {
+            entry.context_raw = context?.context ?? 0
+            if context?.in_block == true {
                 entry.block_height = txRow.blockHeight
                 if let hash = txRow.blockHash, hash.count == 32 {
                     withUnsafeMutableBytes(of: &entry.block_hash) { raw in
@@ -9716,7 +9703,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             guard let txo = try? backgroundContext.fetch(txoDescriptor).first,
                   Self.resolvedWalletId(of: txo) == walletId,
                   let spender = txo.spendingTransaction,
-                  spender.context >= 2,
+                  Self.spendIsInBlock(spender),
                   !emittedTxids.contains(spender.txid)
             else { continue }
             let accountIndex = txo.account?.accountIndex ?? 0
@@ -10804,7 +10791,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// backfill must not read it as one.
     ///
     /// Wallets share the row, and its block is evidence only to one that has
-    /// a part in it (see `contextAsEvidence(of:for:)`). Any other wallet gets
+    /// a part in it (see `context(of:for:)`). Any other wallet gets
     /// the body as unconfirmed: the accounting backfill reads the bodies of
     /// transactions the wallet has no part in.
     func coreTxRecord(
@@ -10827,67 +10814,64 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 return nil
             }
             let transactionData = row.transactionData
-            let context = try contextAsEvidence(of: row, for: walletId)
-            switch context {
-            case 0, 1:
+            let context = try context(of: row, for: walletId)
+            guard context.in_block else {
                 // Mempool / InstantSend — block fields not meaningful;
                 // the Rust side ignores them. Hand back zeroed
                 // placeholders so the caller's tuple shape stays
                 // uniform.
                 return (
-                    context: context,
+                    context: context.context,
                     blockHeight: 0,
                     blockHash: Data(count: 32),
                     blockTimestamp: 0,
                     transactionData: transactionData
                 )
-            default:
-                // InBlock / InChainLockedBlock — `blockHash` MUST be
-                // present and 32 bytes for the row to round-trip
-                // correctly to Rust as a `BlockHash`.
-                guard let blockHash = row.blockHash, blockHash.count == 32 else {
-                    return nil
-                }
-                return (
-                    context: context,
-                    blockHeight: row.blockHeight,
-                    blockHash: blockHash,
-                    blockTimestamp: row.blockTimestamp,
-                    transactionData: transactionData
-                )
             }
+            // InBlock / InChainLockedBlock — `blockHash` MUST be
+            // present and 32 bytes for the row to round-trip
+            // correctly to Rust as a `BlockHash`.
+            guard let blockHash = row.blockHash, blockHash.count == 32 else {
+                return nil
+            }
+            return (
+                context: context.context,
+                blockHeight: row.blockHeight,
+                blockHash: blockHash,
+                blockTimestamp: row.blockTimestamp,
+                transactionData: transactionData
+            )
         }
     }
 
-    /// Whether the shared `row` is in a block as far as `walletId` can tell.
-    ///
-    /// A fork takes the wallet's part out of a row whose block is gone, while
-    /// the row can keep that block for a wallet that has yet to follow, or
-    /// never will. So a block is evidence to the wallets with a part in the row
-    /// alone. A wallet gets its part back only with a new record, which
-    /// replaces the block too. No fork replaces a chain-locked block, which is
-    /// evidence to every wallet.
-    private static func blockIsEvidence(of row: PersistentTransaction, for walletId: Data) -> Bool {
-        row.context == TransactionContextType.inChainLockedBlock.rawValue
-            || spendIsInBlock(row) && wallets(withAPartIn: row).contains(walletId)
+    /// What the shared `row` says to `walletId`. Rust judges the facts: a fork
+    /// can have taken the row's block from this wallet while the row keeps it
+    /// for another.
+    private func context(
+        of row: PersistentTransaction, for walletId: Data
+    ) throws -> SharedTransactionContextFFI {
+        let hasPart = Self.hasRecord(of: row, by: walletId)
+        // A lock only ever settles what is not settled yet, so the lock table
+        // is read for nothing else.
+        let unlocked = platform_wallet_shared_transaction_context(row.context, hasPart, false, false)
+        guard !unlocked.settled else { return unlocked }
+        return try platform_wallet_shared_transaction_context(
+            row.context, hasPart, Self.hasInstantLock(row), fundsFinalizedAssetLock(txid: row.txid)
+        )
     }
 
-    /// The context of the shared `row` as far as it says something to
-    /// `walletId`. A lock is a fact to every wallet, a block is not.
-    private func contextAsEvidence(of row: PersistentTransaction, for walletId: Data) throws -> UInt32 {
-        guard Self.spendIsInBlock(row), !Self.blockIsEvidence(of: row, for: walletId) else {
-            return row.context
+    /// Whether what `row` spends is gone for good for `walletId`. A failed read
+    /// answers yes, which keeps the coin spent.
+    private func isSettled(_ row: PersistentTransaction, for walletId: Data) -> Bool {
+        do {
+            return try context(of: row, for: walletId).settled
+        } catch {
+            NSLog(
+                "[persistor:swift] PersistentAssetLock lookup failed; keeping the coin spent: %@",
+                String(describing: error)
+            )
+            return true
         }
-        let locked = try Self.hasInstantLock(row) || fundsFinalizedAssetLock(txid: row.txid)
-        return (locked ? TransactionContextType.instantSend : .mempool).rawValue
-    }
-
-    /// Whether only a block that is no evidence to `walletId` settles `row`. A
-    /// failed read answers no, which keeps the coin spent.
-    private func isMinedForOthersAlone(_ row: PersistentTransaction, than walletId: Data) -> Bool {
-        guard Self.spendIsInBlock(row), let context = try? contextAsEvidence(of: row, for: walletId)
-        else { return false }
-        return context < TransactionContextType.instantSend.rawValue
     }
 
     /// `AccountTypeTagFFI` discriminant for a watch-only DashPay external
@@ -13778,8 +13762,8 @@ extension PlatformWalletPersistenceHandler {
         /// The payments this wallet's identities have stored for a transaction
         /// that goes.
         var payments: [PersistentDashpayPayment] = []
-        /// The wallets that have yet to follow the fork, or never will.
-        var walletsAboveFork: Set<Data> = []
+        /// How far each wallet is synced.
+        var syncedHeights: [Data: UInt32] = [:]
     }
 
     /// Follow a fork as `PersistChainTruncationFn` describes: hand Rust the
@@ -13824,17 +13808,17 @@ extension PlatformWalletPersistenceHandler {
                 linkedCoins: linkedCoins
             )
             let rows = try readForkRows(
-                walletId: walletId, fork: fork, plan: plan, replaced: replaced, restored: restored
+                walletId: walletId, plan: plan, replaced: replaced, restored: restored
             )
 
             for row in rows.removed {
                 removePart(
                     of: walletId, in: row, removed: plan.removed, fork: fork,
-                    walletsAboveFork: rows.walletsAboveFork
+                    syncedHeights: rows.syncedHeights, locks: locks
                 )
             }
             for row in rows.unconfirmed {
-                Self.takeOutOfItsBlock(row, context: .instantSend)
+                Self.takeOutOfItsBlock(row, context: TransactionContextType.instantSend.rawValue)
                 for coin in row.outputs where Self.resolvedWalletId(of: coin) == walletId {
                     coin.isConfirmed = false
                     coin.isInstantLocked = true
@@ -13902,8 +13886,9 @@ extension PlatformWalletPersistenceHandler {
         for row in spenders {
             var ffi = StoredSpenderFFI()
             copyBytes(row.txid, into: &ffi.txid)
-            ffi.has_block = blockIsEvidence(of: row, for: walletId)
+            ffi.context = row.context
             ffi.block_height = row.blockHeight
+            ffi.wallet_has_part = hasRecord(of: row, by: walletId)
             ffi.has_instant_lock = hasInstantLock(row)
             ffi.funds_locked_asset_lock = locks.contains(row.txid)
             for outpoint in linkedCoins[row.txid] ?? [] {
@@ -13938,7 +13923,7 @@ extension PlatformWalletPersistenceHandler {
     }
 
     private func readForkRows(
-        walletId: Data, fork: UInt32, plan: ForkPlan,
+        walletId: Data, plan: ForkPlan,
         replaced: [PersistentTransaction], restored: [PersistentTxo]
     ) throws -> ForkRows {
         var rows = ForkRows()
@@ -13968,10 +13953,11 @@ extension PlatformWalletPersistenceHandler {
             ).filter { $0.owner.wallet?.walletId == walletId }
         }
 
-        rows.walletsAboveFork = Set(try modelFetcher.fetch(
-            FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.syncedHeight > fork }),
-            in: backgroundContext
-        ).map(\.walletId)).subtracting([walletId])
+        for wallet in try modelFetcher.fetch(
+            FetchDescriptor<PersistentWallet>(), in: backgroundContext
+        ) {
+            rows.syncedHeights[wallet.walletId] = wallet.syncedHeight
+        }
         return rows
     }
 
@@ -14034,6 +14020,19 @@ extension PlatformWalletPersistenceHandler {
         return wallets
     }
 
+    /// Whether the shared `row` holds something `walletId` itself recorded, so
+    /// that a fork of that wallet takes it away. A spend link alone is no such
+    /// thing: any wallet's record links every stored coin it spends. A row from
+    /// before accounts were recorded on it names none, and has only the link.
+    private static func hasRecord(of row: PersistentTransaction, by walletId: Data) -> Bool {
+        row.involvedAccounts.contains { Self.walletId(of: $0) == walletId }
+            || row.outputs.contains { !$0.isDeleted && resolvedWalletId(of: $0) == walletId }
+            || row.walletAccounting.contains { !$0.isDeleted && $0.walletId == walletId }
+            || row.pendingInputs.contains { !$0.isDeleted && $0.walletId == walletId }
+            || row.involvedAccounts.isEmpty
+                && row.inputs.contains { !$0.isDeleted && resolvedWalletId(of: $0) == walletId }
+    }
+
     /// Read through an Optional, as in `resolvedWalletId(of:)`.
     private static func walletId(of account: PersistentAccount) -> Data? {
         let wallet: PersistentWallet? = account.wallet
@@ -14051,9 +14050,15 @@ extension PlatformWalletPersistenceHandler {
     /// row with it when no other wallet has a part in it.
     private func removePart(
         of walletId: Data, in row: PersistentTransaction, removed: Set<Data>, fork: UInt32,
-        walletsAboveFork: Set<Data>
+        syncedHeights: [Data: UInt32], locks: Set<Data>
     ) {
+        // Read before the coins go, which can carry the only mark of the lock.
+        let locked = Self.hasInstantLock(row)
         let others = Self.wallets(withAPartIn: row).subtracting([walletId])
+        // Only a wallet's own record makes a fork of that wallet reach the row.
+        let height = others.compactMap { other in
+            other.flatMap { Self.hasRecord(of: row, by: $0) ? syncedHeights[$0] : nil }
+        }.max() ?? 0
 
         for coin in Array(row.outputs) where Self.resolvedWalletId(of: coin) == walletId {
             // A kept transaction that spends the coin still does when the coin
@@ -14088,18 +14093,29 @@ extension PlatformWalletPersistenceHandler {
 
         if others.isEmpty {
             backgroundContext.delete(row)
-        } else if row.blockHeight > fork, walletsAboveFork.isDisjoint(with: others.compactMap { $0 }) {
-            // The others follow the fork by this height, so it stays while one
-            // of them has yet to. The last one takes it: a replaced block left
-            // on the row would confirm the transaction to whoever reads it.
-            let locked = row.outputs.contains { !$0.isDeleted && $0.isInstantLocked }
-            Self.takeOutOfItsBlock(row, context: locked ? .instantSend : .mempool)
+        } else if !platform_wallet_shared_transaction_keeps_block(
+            row.context, row.blockHeight, fork, height
+        ) {
+            // The block is gone for everyone, so the row says what it says to
+            // a wallet without a part.
+            let left = platform_wallet_shared_transaction_context(
+                row.context, false, locked, locks.contains(row.txid)
+            )
+            Self.takeOutOfItsBlock(row, context: left.context)
+            // The coins it spent for the others were marked by that block. An
+            // unconfirmed spend is only a link.
+            for coin in row.inputs
+            where !left.settled && !coin.isDeleted && coin.supersededByTxid == nil
+                && Self.resolvedWalletId(of: coin) != walletId {
+                coin.isSpent = false
+                coin.lastUpdated = Date()
+            }
         }
     }
 
     /// Store `row` as unconfirmed in `context`.
-    private static func takeOutOfItsBlock(_ row: PersistentTransaction, context: TransactionContextType) {
-        row.context = context.rawValue
+    private static func takeOutOfItsBlock(_ row: PersistentTransaction, context: UInt32) {
+        row.context = context
         row.blockHeight = 0
         row.blockHash = nil
         row.blockTimestamp = 0

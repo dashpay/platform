@@ -1188,6 +1188,113 @@ final class ChainTruncationPersistTests: XCTestCase {
         }
     }
 
+    /// The first wallet has yet to reach the block another one recorded, so no
+    /// fork of its own comes to undo that spend.
+    func testShouldNotSpendTheCoinOfAWalletThatHasYetToReachTheBlock() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: 95)
+            seed.wallet(walletB, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.coin(txid(0x01), of: walletA)
+        }
+
+        self.store(
+            store, wallet: walletB, 0x02, context: 2, height: above, spends: [outpoint(0x01)], vout: 1
+        )
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+        XCTAssertEqual(try restored(store, walletA).coins.map(\.outpoint), [outpoint(0x01)])
+
+        follow(store, Fork(height: fork, txids: [txid(0x02)]), wallet: walletB)
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+        let row = try XCTUnwrap(transaction(store, 0x02))
+        XCTAssertEqual([row.context, row.blockHeight], [0, 0])
+
+        // Its own record settles it.
+        self.store(
+            store, wallet: walletA, 0x02, context: 2, height: above, spends: [outpoint(0x01)], coin: false
+        )
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
+    }
+
+    /// A record the store took late can bring back a block the first wallet has
+    /// already left. It must not spend the coin again, and the block goes with
+    /// the wallet that recorded it, however far the first one is by then.
+    func testShouldNotSpendACoinAgainOnALateRecordOfAnotherWallet() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: above + 2)
+            seed.wallet(walletB, synced: above)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.coin(txid(0x01), of: walletA)
+        }
+
+        self.store(
+            store, wallet: walletB, 0x02, context: 2, height: above, spends: [outpoint(0x01)], vout: 1
+        )
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+
+        follow(store, Fork(height: fork, txids: [txid(0x02)]), wallet: walletB)
+        XCTAssertEqual(try transaction(store, 0x02)?.blockHeight, 0)
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+    }
+
+    /// The wallet hands its coin back while the row links it to a spender.
+    /// Only a block the wallet recorded, a chain-locked one or a lock refuses.
+    func testShouldTakeACoinBackFromASpenderOnlyAnotherWalletRecorded() throws {
+        for (parts, context, locked, spent) in [
+            ([walletB], UInt32(2), false, false),
+            ([walletB], 2, true, true),
+            ([walletB], 3, false, true),
+            ([walletA, walletB], 2, false, true),
+        ] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: above)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(
+                    txid(0x02), height: above, context: context, spends: [outpoint(0x01)], of: parts
+                )
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02), isSpent: true)
+                seed.coin(txid(0x02), 1, of: walletB, locked: locked)
+            }
+
+            self.store(store, wallet: walletA, 0x01, context: 2, height: 90)
+
+            XCTAssertEqual(
+                try coin(store, 0x01)?.isSpent, spent,
+                "\(parts.count) wallets, context \(context), locked \(locked)"
+            )
+        }
+    }
+
+    /// The other wallet recorded the spend too, but its sync height is not that
+    /// far yet. The block goes, and the spend is a link again.
+    func testShouldUnmarkTheCoinsOfTheOthersWhenASharedRowLosesItsBlock() throws {
+        for locked in [false, true] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: 95)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(
+                    txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA, walletB]
+                )
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02))
+                // The only mark of the lock is a coin that goes.
+                seed.coin(txid(0x02), 1, of: walletB, locked: locked)
+            }
+
+            follow(store, Fork(height: fork, txids: [txid(0x02)]), wallet: walletB)
+
+            let row = try XCTUnwrap(transaction(store, 0x02))
+            XCTAssertEqual([row.context, row.blockHeight], [locked ? 1 : 0, 0])
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, locked)
+            XCTAssertEqual(try coin(store, 0x01)?.spendingTransaction?.txid, txid(0x02))
+        }
+    }
+
     /// A sweep round that only frees `outpoint`, through the C slot.
     private func release(_ store: Store, _ outpoint: Data, wallet: Data) {
         guard let slot = store.handler.makePersistenceCallbacksExtension()
