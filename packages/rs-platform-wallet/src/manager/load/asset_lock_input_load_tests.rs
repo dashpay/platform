@@ -533,11 +533,10 @@ async fn should_give_a_contested_input_to_the_lock_that_has_a_proof() {
 async fn should_use_the_proof_of_any_row_that_shares_the_transaction() {
     for proven_vout in [0, 1] {
         let (mut host, coins) = Host::holding(1).await;
-        let dead = host.lock_spending(&coins, COIN, 0);
-        let lock = (1..64)
-            .map(|nonce| host.lock_spending(&coins, COIN, nonce))
-            .find(|lock| dead.txid() < lock.txid())
-            .expect("without the proof the lower txid goes first");
+        // Without the proof the lower txid goes first.
+        let mut locks = [0, 1].map(|nonce| host.lock_spending(&coins, COIN, nonce));
+        locks.sort_by_key(|lock| lock.txid());
+        let [dead, lock] = locks;
         host.locks = [0, 1]
             .map(|vout| TrackedAssetLock {
                 out_point: OutPoint::new(lock.txid(), vout),
@@ -749,6 +748,37 @@ async fn should_store_the_whole_input_of_a_lock_that_ends_after_its_block_is_fin
     let core = end.unwrap().core.unwrap();
     assert_eq!(outpoints_of(&core.spent_utxos), coins);
     assert_eq!(core.spent_utxos[0].txout, input);
+}
+
+/// The next load applies a lock only while the host has all its inputs unspent. So the first news
+/// of either lock has to take the coins of both to the store.
+#[tokio::test]
+async fn should_store_the_coins_of_every_linked_lock_with_the_first_news_of_one() {
+    for heard in ["parent", "child"] {
+        let (mut host, coins) = Host::holding(2).await;
+        let parent = host.lock_spending(&coins[..1], COIN, 0);
+        let child = host.lock_spending(&[change_of(&parent), coins[1]], CHANGE + COIN, 0);
+        host.locks = [&parent, &child]
+            .map(|lock| row(lock, AssetLockStatus::Broadcast))
+            .to_vec();
+        let loaded = host.load().await;
+        assert_eq!(loaded.outpoints().await, [change_of(&child)]);
+
+        let mined = if heard == "parent" { &parent } else { &child };
+        loaded.mine(mined, 200).await;
+
+        let core = loaded.first_stored_transaction().await;
+        let spent = BTreeSet::from_iter(outpoints_of(&core.spent_utxos));
+        assert_eq!(
+            spent,
+            BTreeSet::from([coins[0], coins[1], change_of(&parent)]),
+            "the {heard} is mined"
+        );
+        assert!(
+            outpoints_of(&core.new_utxos).contains(&change_of(&child)),
+            "the {heard} is mined"
+        );
+    }
 }
 
 #[tokio::test]

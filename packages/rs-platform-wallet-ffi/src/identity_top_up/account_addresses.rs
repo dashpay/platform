@@ -1,6 +1,8 @@
 //! Top up an identity from the platform addresses of an account, the wallet
 //! choosing the inputs among its P2PQKH addresses as well as its P2PKH ones.
 
+use std::os::raw::c_char;
+
 use dpp::prelude::Identifier;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
@@ -10,7 +12,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 #[cfg(test)]
 mod tests;
@@ -90,6 +94,74 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_account_addresses_
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
+    top_up_identity_from_account_addresses(
+        wallet_handle,
+        identity_id,
+        account_index,
+        amount,
+        fee_reserve,
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        out_new_balance,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    account_index: u32,
+    amount: u64,
+    fee_reserve: u64,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        top_up_identity_from_account_addresses(
+            wallet_handle,
+            identity_id,
+            account_index,
+            amount,
+            fee_reserve,
+            signer_address_handle,
+            mnemonic_resolver_handle,
+            out_new_balance,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn top_up_identity_from_account_addresses(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    account_index: u32,
+    amount: u64,
+    fee_reserve: u64,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     catch_address_top_up_panic(
         "platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver",
         || {
@@ -147,7 +219,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_account_addresses_
                     )
                     .await
             });
-            *out_new_balance = unwrap_result_or_return!(result);
+            *out_new_balance = keep(evidence, unwrap_result_or_return!(result));
             PlatformWalletFFIResult::ok()
         },
     )

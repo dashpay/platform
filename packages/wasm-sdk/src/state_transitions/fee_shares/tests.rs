@@ -10,6 +10,7 @@ use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dash_sdk::dpp::data_contract::config::fee_shares::{
     ContractFeeShareHolding, ContractFeeShareOffer,
 };
+use dash_sdk::dpp::data_contract::DataContract;
 use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::{
@@ -79,12 +80,16 @@ fn id_of(identifier: Identifier) -> String {
 }
 
 fn key() -> (IdentityPublicKeyWasm, IdentitySignerWasm) {
+    key_of(SecurityLevel::CRITICAL)
+}
+
+fn key_of(security_level: SecurityLevel) -> (IdentityPublicKeyWasm, IdentitySignerWasm) {
     let secret = [43; 32];
     let key: IdentityPublicKey = IdentityPublicKeyV0 {
         id: 17,
         key_type: KeyType::ECDSA_SECP256K1,
         purpose: Purpose::AUTHENTICATION,
-        security_level: SecurityLevel::CRITICAL,
+        security_level,
         data: PublicKey::from_secret_key(&SecretKey::from_secret_bytes(secret).unwrap())
             .serialize()
             .to_vec()
@@ -161,14 +166,27 @@ async fn inner_sdk() -> Sdk {
     inner
 }
 
-/// The binding over `inner`, with the contract of the writes in its contract cache.
-fn sdk_over(inner: Sdk) -> WasmSdk {
+/// The contract of the writes.
+fn contract() -> DataContract {
     let mut contract =
         load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest()).unwrap();
     contract.set_id(CONTRACT);
-    let context = WasmTrustedContext::for_testing(vec![]);
-    context.add_known_contract(contract);
+    contract
+}
+
+/// The binding over `inner` and `context`, wired as a built SDK is: the context is the
+/// contract cache of the binding and the context provider of the Rust SDK, which asks it for
+/// the contract of a fee share item before it reserves a nonce.
+fn binding(inner: Sdk, context: WasmTrustedContext) -> WasmSdk {
+    inner.set_context_provider(context.clone()).unwrap();
     WasmSdk::new_for_testing(inner, Some(context))
+}
+
+/// The binding over `inner`, with the contract of the writes in its contract cache.
+fn sdk_over(inner: Sdk) -> WasmSdk {
+    let context = WasmTrustedContext::for_testing(vec![]);
+    context.add_known_contract(contract());
+    binding(inner, context)
 }
 
 fn holding(shares: u32) -> ContractFeeShareHolding {
@@ -259,13 +277,107 @@ async fn should_send_a_write_with_the_settings_and_the_fee_increase_its_options_
     );
 
     let signed = builder
-        .sign(&inner_sdk().await, &write.identity_key, &write.signer)
+        .sign(
+            &sdk_over(inner_sdk().await),
+            &write.identity_key,
+            &write.signer,
+        )
         .await
         .unwrap();
     let StateTransition::Batch(BatchTransition::V1(batch)) = signed else {
         panic!("expected a batch")
     };
     assert_eq!(batch.user_fee_increase, 3);
+}
+
+/// The options a transition is created with reach the signing: the Rust SDK's builder signs
+/// with its own creation options, not with the ones its settings carry, so the binding hands
+/// them to both. A fee share item takes a CRITICAL key: one of a lower level signs only for a
+/// caller whose settings allow any level.
+#[wasm_bindgen_test]
+async fn should_sign_a_write_with_the_creation_options_its_settings_carry() {
+    let (high_key, signer) = key_of(SecurityLevel::HIGH);
+    let options_with = |settings: Option<JsValue>| {
+        let options = transfer_options(100_000);
+        Reflect::set(&options, &"identityKey".into(), &high_key.clone().into()).unwrap();
+        Reflect::set(&options, &"signer".into(), &signer.clone().into()).unwrap();
+        if let Some(settings) = settings {
+            Reflect::set(&options, &"settings".into(), &settings).unwrap();
+        }
+        options
+    };
+
+    // Without the option the key is refused where the transition is signed.
+    let (write, builder) = transfer_from_options(&options_with(None)).unwrap();
+    builder
+        .sign(
+            &sdk_over(inner_sdk().await),
+            &write.identity_key,
+            &write.signer,
+        )
+        .await
+        .expect_err("expected a HIGH key to be refused for a fee share item");
+
+    let allowing = object(&[(
+        "stateTransitionCreationOptions",
+        object(&[("allowSigningWithAnySecurityLevel", true.into())]),
+    )]);
+    let (write, builder) = transfer_from_options(&options_with(Some(allowing))).unwrap();
+    let signed = builder
+        .sign(
+            &sdk_over(inner_sdk().await),
+            &write.identity_key,
+            &write.signer,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("expected the option to reach the signing: {error}"));
+    let StateTransition::Batch(BatchTransition::V1(batch)) = signed else {
+        panic!("expected a batch")
+    };
+    assert!(!batch.signature.is_empty());
+    assert_eq!(batch.signature_public_key_id, 17);
+
+    // The same for the other three writes: each reads its settings through the same lines.
+    let allowing = || {
+        object(&[(
+            "stateTransitionCreationOptions",
+            object(&[("allowSigningWithAnySecurityLevel", true.into())]),
+        )])
+    };
+    let with_settings = |options: JsValue| {
+        Reflect::set(&options, &"identityKey".into(), &high_key.clone().into()).unwrap();
+        Reflect::set(&options, &"signer".into(), &signer.clone().into()).unwrap();
+        Reflect::set(&options, &"settings".into(), &allowing()).unwrap();
+        options
+    };
+    let (write, builder) = offer_from_options(&with_settings(offer_options())).unwrap();
+    builder
+        .sign(
+            &sdk_over(inner_sdk().await),
+            &write.identity_key,
+            &write.signer,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("offer: {error}"));
+    let (write, builder) = withdrawal_from_options(&with_settings(withdrawal_options())).unwrap();
+    builder
+        .sign(
+            &sdk_over(inner_sdk().await),
+            &write.identity_key,
+            &write.signer,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("withdrawal: {error}"));
+    let (write, builder) =
+        purchase_from_options(&with_settings(purchase_options(Some(LARGE_PRICE)))).unwrap();
+    builder
+        .sign(
+            &sdk_over(inner_sdk().await),
+            &write.identity_key,
+            &write.signer,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("purchase: {error}"));
 }
 
 /// Options that miss a field are the caller's mistake, refused before anything is fetched:
@@ -512,7 +624,9 @@ fn should_return_the_receipt_and_the_state_before_the_block_with_the_state() {
 }
 
 /// A fee share transition is an item of a batch of several, as a token transition is: the
-/// builder numbers the items it is given at nonce 0, in wire order.
+/// builder numbers the items it is given at nonce 0, in wire order. Their contract is in the
+/// contract cache, and the network of this test has no contract to give: it is not fetched
+/// again.
 #[wasm_bindgen_test]
 async fn should_take_fee_share_transitions_as_items_of_a_batch() {
     let (key, signer) = key();
@@ -575,4 +689,55 @@ async fn should_take_fee_share_transitions_as_items_of_a_batch() {
             )),
         ]
     );
+}
+
+/// A batch with a fee share item of a contract that does not exist is refused before it is
+/// signed. The rule is the Rust SDK's, in `BatchBuilder::build`, which `buildBatch` goes
+/// through: it resolves the contract of every fee share item before a nonce is reserved. The
+/// network of this test answers that the contract does not exist, and answers no nonce: a
+/// batch that went on to reserve one would fail in another way.
+#[wasm_bindgen_test]
+async fn should_refuse_a_batch_with_a_fee_share_item_of_a_missing_contract_before_signing() {
+    let (key, signer) = key();
+    let mut inner = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    inner
+        .mock()
+        .expect_fetch(CONTRACT, None as Option<DataContract>)
+        .await
+        .unwrap();
+    let sdk = binding(inner, WasmTrustedContext::for_testing(vec![]));
+    let options: BatchOptionsJs = object(&[
+        ("ownerId", IdentifierWasm::from(SIGNER).into()),
+        ("balance", u64::MAX.into()),
+        ("identityKey", key.into()),
+        ("signer", signer.into()),
+        (
+            "items",
+            Array::of1(&object(&[
+                ("type", "share".into()),
+                (
+                    "transition",
+                    ShareTransitionWasm::from(ShareTransition::new_transfer(
+                        CONTRACT, 0, OTHER, 100_000,
+                    ))
+                    .into(),
+                ),
+            ]))
+            .into(),
+        ),
+    ])
+    .unchecked_into();
+
+    let error = match sdk.build_batch(options).await {
+        Ok(_) => panic!("expected the batch to be refused"),
+        Err(error) => error,
+    };
+
+    // The Rust SDK's missing dependency, which names the contract.
+    let message = get(&error, "message").as_string().unwrap_or_default();
+    assert!(message.contains("data contract not found"), "{message}");
+    assert!(sdk.get_cached_contract(&CONTRACT).is_none());
 }

@@ -183,8 +183,15 @@ impl FeeShareItemSettings {
         // contract would leave an item the network executed, and its signer paid for,
         // unconfirmed. So the contract is resolved before a nonce is taken; a copy the
         // provider already holds will do. A contract that does not exist is refused here,
-        // where Platform would refuse the item with a fee.
-        ensure_provider_resolves_contract(sdk, contract_id, false).await?;
+        // where Platform would refuse the item with a fee, and so is a provider that does
+        // not resolve the contract after it was given it.
+        ensure_provider_resolves_contract(
+            sdk,
+            contract_id,
+            false,
+            settings.map(|settings| settings.request_settings),
+        )
+        .await?;
         sdk.sign_with_identity_contract_nonce(
             owner_id,
             contract_id,

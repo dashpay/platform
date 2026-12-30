@@ -107,7 +107,8 @@ impl PlatformAddressWallet {
     /// A wallet without `P2pqkh` addresses syncs as it did. A pass cannot derive further `P2pqkh`
     /// addresses, which takes the seed: after a pass that found one used,
     /// [`p2pqkh_addresses_to_derive`](Self::p2pqkh_addresses_to_derive) says how many the wallet
-    /// lacks.
+    /// lacks, and `PlatformAddressSyncManager::discover_p2pqkh_addresses` derives them and runs
+    /// further passes until none is lacking.
     ///
     /// The unified provider presents pending addresses from every account at once, so the SDK
     /// performs one combined sync instead of N per-account syncs. This is the "BLAST sync" path:

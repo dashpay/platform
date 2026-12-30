@@ -4,6 +4,7 @@
 use crate::error::WasmDppResult;
 use crate::identifier::{IdentifierLikeJs, IdentifierWasm};
 use crate::impl_try_from_js_value;
+use crate::impl_wasm_conversions_inner;
 use crate::impl_wasm_type_info;
 use crate::utils::{try_from_options, try_from_options_with, try_to_u64};
 use dpp::prelude::IdentityNonce;
@@ -23,12 +24,32 @@ export interface ShareBaseTransitionOptions {
     /** The contract whose fee shares the transition acts on. */
     dataContractId: IdentifierLike;
 }
+
+/** ShareBaseTransition serialized as a plain object. */
+export interface ShareBaseTransitionObject {
+    $baseFormatVersion: string;
+    "$identity-contract-nonce": bigint;
+    $dataContractId: Uint8Array;
+}
+
+/** ShareBaseTransition serialized as JSON. */
+export interface ShareBaseTransitionJSON {
+    $baseFormatVersion: string;
+    "$identity-contract-nonce": number | string;
+    $dataContractId: string;
+}
 "#;
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "ShareBaseTransitionOptions")]
     pub type ShareBaseTransitionOptionsJs;
+
+    #[wasm_bindgen(typescript_type = "ShareBaseTransitionObject")]
+    pub type ShareBaseTransitionObjectJs;
+
+    #[wasm_bindgen(typescript_type = "ShareBaseTransitionJSON")]
+    pub type ShareBaseTransitionJSONJs;
 }
 
 /// The base of a fee share transition (protocol version 16): the contract and the signer's
@@ -79,12 +100,18 @@ impl ShareBaseTransitionWasm {
         self.0.data_contract_id().into()
     }
 
+    /// Sets the nonce. The value is read as it was written: one that is no whole number of
+    /// 64 bits is refused, and the nonce is left as it was.
     #[wasm_bindgen(setter = identityContractNonce)]
     pub fn set_identity_contract_nonce(
         &mut self,
-        #[wasm_bindgen(js_name = "identityContractNonce")] identity_contract_nonce: IdentityNonce,
-    ) {
-        self.0.set_identity_contract_nonce(identity_contract_nonce)
+        #[wasm_bindgen(js_name = "identityContractNonce")] identity_contract_nonce: &js_sys::BigInt,
+    ) -> WasmDppResult<()> {
+        self.0.set_identity_contract_nonce(try_to_u64(
+            identity_contract_nonce,
+            "identityContractNonce",
+        )?);
+        Ok(())
     }
 
     #[wasm_bindgen(setter = dataContractId)]
@@ -97,5 +124,12 @@ impl ShareBaseTransitionWasm {
     }
 }
 
+impl_wasm_conversions_inner!(
+    ShareBaseTransitionWasm,
+    ShareBaseTransition,
+    ShareBaseTransition,
+    ShareBaseTransitionObjectJs,
+    ShareBaseTransitionJSONJs
+);
 impl_try_from_js_value!(ShareBaseTransitionWasm, "ShareBaseTransition");
 impl_wasm_type_info!(ShareBaseTransitionWasm, ShareBaseTransition);

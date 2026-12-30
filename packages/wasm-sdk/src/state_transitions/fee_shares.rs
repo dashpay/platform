@@ -175,8 +175,9 @@ fn shares(options: &JsValue) -> Result<u32, WasmSdkError> {
     })?)
 }
 
-/// `$builder` with the settings of `$write`. A user fee increase travels in the settings in
-/// JavaScript, and on the builder in Rust.
+/// `$builder` with the settings of `$write`. A user fee increase and the options a transition
+/// is created with travel in the settings in JavaScript, and each on the builder in Rust: the
+/// builder signs with its own, not with the ones its settings carry.
 macro_rules! with_write_settings {
     ($builder:expr, $write:expr) => {{
         let mut builder = $builder;
@@ -184,6 +185,9 @@ macro_rules! with_write_settings {
             builder = builder.with_settings(settings);
             if let Some(user_fee_increase) = settings.user_fee_increase {
                 builder = builder.with_user_fee_increase(user_fee_increase);
+            }
+            if let Some(creation_options) = settings.state_transition_creation_options {
+                builder = builder.with_state_transition_creation_options(creation_options);
             }
         }
         builder
@@ -253,11 +257,15 @@ fn purchase_from_options(
 }
 
 impl WasmSdk {
-    /// The verifier of a fee share item's proof reads it only for a contract it can resolve,
-    /// and this SDK's context cannot fetch one while it verifies. So the contract is in the
-    /// contract cache before anything is signed or paid for: whatever copy is cached will do,
-    /// since the keys of the proof follow from the item and its signer alone. A contract
-    /// that does not exist ends the write here, with nothing sent.
+    /// Puts the contract of a write in this SDK's contract cache, and in the store a later
+    /// page load starts from, unless it is there. The verifier of a fee share item's proof
+    /// reads it only for a contract the context provider resolves, and whatever copy is
+    /// cached will do, since the keys of the proof follow from the item and its signer alone.
+    ///
+    /// The rule itself is the Rust SDK's: it resolves the contract before it takes a nonce,
+    /// and refuses one that does not exist. Filling the cache first only means it finds the
+    /// contract there, fetched once and kept. A contract that does not exist ends the write
+    /// here, with nothing sent.
     async fn resolve_fee_share_contract(&self, write: &FeeShareWrite) -> Result<(), WasmSdkError> {
         self.get_or_fetch_contract(write.contract_id).await?;
         Ok(())

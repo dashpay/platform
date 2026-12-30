@@ -2,6 +2,8 @@
 //! wallet choosing the inputs among its P2PQKH addresses as well as its P2PKH
 //! ones.
 
+use std::os::raw::c_char;
+
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
@@ -15,7 +17,9 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 #[cfg(test)]
 mod tests;
@@ -96,6 +100,86 @@ pub unsafe extern "C" fn platform_wallet_register_identity_from_account_addresse
     amount_credits: u64,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    register_identity_from_account_addresses(
+        wallet_handle,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        signer_identity_handle,
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        account_index,
+        amount_credits,
+        out_identity_id,
+        out_identity_handle,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver_with_wait_result(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account_index: u32,
+    amount_credits: u64,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        register_identity_from_account_addresses(
+            wallet_handle,
+            identity_index,
+            identity_pubkeys,
+            identity_pubkeys_count,
+            signer_identity_handle,
+            signer_address_handle,
+            mnemonic_resolver_handle,
+            account_index,
+            amount_credits,
+            out_identity_id,
+            out_identity_handle,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn register_identity_from_account_addresses(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account_index: u32,
+    amount_credits: u64,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     catch_panic_to_code(
         "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver",
@@ -181,7 +265,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_from_account_addresse
                     )
                     .await
             });
-            let identity = unwrap_result_or_return!(result);
+            let identity = keep(evidence, unwrap_result_or_return!(result));
             *out_identity_id = identity.id().to_buffer();
             *out_identity_handle =
                 MANAGED_IDENTITY_STORAGE.insert(ManagedIdentity::new(identity, identity_index));
