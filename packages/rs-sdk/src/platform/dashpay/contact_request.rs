@@ -5,6 +5,7 @@
 use crate::platform::transition::broadcast::{wait_after_broadcast, TypedWaitResult};
 use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::transition::put_document::prepare_document_state_transition;
+use crate::platform::types::identity_with_keys::fetch_large_identity;
 use crate::platform::Document;
 use crate::{Error, Sdk};
 use dash_context_provider::ContextProviderError;
@@ -502,12 +503,10 @@ impl Sdk {
         // Fetch recipient identity if only ID was provided
         let recipient_identity = match input.recipient {
             RecipientIdentity::Identity(identity) => identity,
-            RecipientIdentity::Identifier(id) => {
-                use crate::platform::Fetch;
-                Identity::fetch(self, id)
-                    .await?
-                    .ok_or_else(|| Error::Generic(format!("Recipient identity {} not found", id)))?
-            }
+            RecipientIdentity::Identifier(id) => fetch_large_identity(self, id, None)
+                .await?
+                .0
+                .ok_or_else(|| Error::Generic(format!("Recipient identity {} not found", id)))?,
         };
 
         // Verify sender has the encryption key at the specified index

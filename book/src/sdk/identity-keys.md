@@ -904,8 +904,10 @@ with the identity's balance and revision and those keys.
 
 The earlier requests are still accepted at protocol version 16 and still answered
 with every key, because a client sends them until a verified answer shows it a
-network that accepts the new ones, and older clients only know them. A node below
-protocol version 16 refuses the new ones.
+network that accepts the new ones, and older clients only know them. From protocol
+version 16 one such answer of the three identity requests holds up to 1,000 keys, and
+an identity that holds more is refused ([below](#one-answer-holds-1000-keys)). A node
+below protocol version 16 refuses the new ones.
 
 A request selects keys in one of two ways (`IdentityKeySelection`):
 
@@ -1025,8 +1027,9 @@ version 16, and the identity is read whole before that. To decide whether to
 read in pages, `Identity::fetch` consults the version gate at two points:
 
 - **Before the read**, when no verified answer has shown the SDK a version yet.
-- **After a read in one answer that was refused for its size**, by the SDK's
-  receive limit or by an endpoint on the way. Such an answer shows the SDK
+- **After a read in one answer that was refused for its size**: by the node,
+  because the identity holds more keys than one answer does, by the SDK's
+  receive limit, or by an endpoint on the way. Such an answer shows the SDK
   nothing, though the network may serve pages by then. When it does, the
   identity is read in pages. That keeps an identity readable for an SDK that was
   running when the network moved to protocol version 16.
@@ -1054,15 +1057,15 @@ Three limits apply to an identity read whole in pages:
   identity that fits neither way is refused, with the error of the read in one
   answer, and its pages are then read by hand.
 - **A budget of keys.** `Identity::fetch` returns an identity of up to
-  `WHOLE_IDENTITY_MAX_KEYS` keys (15,000, as many as a node reads for a whole
-  identity it answers without a proof) and refuses one that holds more, instead of
-  cutting it. Code that needs one key of someone else's identity should ask for
-  that key. This is a limit of the SDK on what it returns, new with this release
-  and on every network: a node's proved answer to the earlier request holds every
-  key, and before the limit the SDK returned an identity of more keys when the
-  answer fit the receive limit. In pages the read stops when the budget is passed;
-  in one answer the answer is received and verified before its keys can be
-  counted. `fetch_whole_identity_within` takes a higher budget.
+  `WHOLE_IDENTITY_MAX_KEYS` keys (1,000, as many as one answer of a node holds) and
+  refuses one that holds more, instead of cutting it. Code that needs one key of
+  someone else's identity should ask for that key. This is a limit of the SDK on
+  what it returns, new with this release and on every network. In pages the read
+  stops when the budget is passed; in one answer the answer is received and
+  verified before its keys can be counted. `fetch_whole_identity_within` takes a
+  higher budget. The SDK and the wallet read identities for their own work, such as a
+  contact sync, a top-up or a search from a seed, with `fetch_large_identity`, which
+  returns up to 15,000 keys.
 - **One proof needs one answer.** One proof holds a whole identity only when one
   answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
   request, answered with every key, on every network, as it did before pages
@@ -1076,9 +1079,28 @@ all keys. An earlier request, for a whole identity or for every key in one answe
 is refused for them before it is sent, since no answer to it could be read as
 either. So is a request that asks for no proof.
 
-**Older clients.** A client that only knows the earlier requests is answered as
-before, at every protocol version: the whole identity, which it cannot read when
-it is larger than its receive limit.
+**Older clients.** A client that only knows the earlier requests is answered with the
+whole identity, at every protocol version. From protocol version 16 that holds for an
+identity of up to 1,000 keys.
+
+#### One answer holds 1,000 keys
+
+An identity may hold any number of keys. One answer holds at most
+`max_whole_identity_keys` of them (1,000, from protocol version 16), and the other
+limits on one answer follow from that, so a client can read every answer a node gives:
+
+| Limit of one answer | Value |
+|---|---|
+| Keys a node answers `getIdentity` V0, `getIdentityByPublicKeyHash` V0 and `getIdentityByNonUniquePublicKeyHash` V0 and V1 with, proved or not | 1,000. An identity of more is refused, not cut |
+| Decode budget of an `Identity` | 1,000 times the 4,096 bytes of one key |
+| Keys `Identity::fetch` returns (`WHOLE_IDENTITY_MAX_KEYS`) | 1,000, on every network |
+| Receive limit | gRPC's default of 4 MiB, which holds 1,000 of the largest keys with their proof |
+
+The refusal is `INVALID_ARGUMENT`. Its message starts with
+`whole identity too large for one answer: `, which clients recognize it by
+(`WHOLE_IDENTITY_TOO_LARGE` in `dapi-grpc`), and names the requests that select keys.
+Before protocol version 16, which does not serve those, no identity is refused for its
+keys: an answer without a proof holds the first 15,000 and a proved one every key.
 
 ## Design Rationale
 

@@ -23,7 +23,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithWaitResult;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::changeset::AssetLockRecipient;
 use crate::error::PlatformWalletError;
@@ -798,10 +798,13 @@ impl IdentityWallet {
         }
     }
 
-    /// Fetch an identity this wallet may not manage, before anything pays it.
+    /// Fetch an identity this wallet may not manage, before anything pays it. A lock already
+    /// funded can pay no other identity, so the number of keys its owner gave it must not stop
+    /// the payment: it is read as [`fetch_large_identity`] does.
     async fn fetch_identity_to_pay(&self, identity_id: &Identifier) -> WalletResult<Identity> {
-        Identity::fetch(&self.core.sdk, *identity_id)
+        fetch_large_identity(&self.core.sdk, *identity_id, None)
             .await
+            .map(|(identity, _)| identity)
             .map_err(|source| PlatformWalletError::IdentityLookupFailed {
                 identity_id: *identity_id,
                 source,
