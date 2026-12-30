@@ -37,6 +37,7 @@ import {
 } from '../../inputs';
 import { NETWORKS, storeName } from '../../networks';
 import { useSession } from '../../session';
+import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { contactRequestReads } from '../dashpay/contactRequestReads';
 import { contactRequests } from '../dashpay/contactRequests';
 
@@ -126,6 +127,7 @@ export function WalletScreen() {
           // Each press records its own network for the id it gets back.
           const requested = network;
           const requestedDevnet = devnetName;
+          const storesAddresses = chosenFlag(storesPostQuantum) === true;
           return openManager(
             withoutOmitted<OpenManagerOptions>({
               network,
@@ -146,6 +148,9 @@ export function WalletScreen() {
             }),
           ).then(id => {
             recordManagerNetwork(id, requested, requestedDevnet);
+            if (storesAddresses) {
+              postQuantumSearches.managerStoresAddresses(id);
+            }
             return id;
           });
         }}
@@ -213,6 +218,7 @@ export function WalletScreen() {
           // The result is shown as native returned it.
           return closeManager(closing).then(result => {
             forgetManagerNetwork(closing);
+            postQuantumSearches.forgetManager(closing);
             return result;
           });
         }}
@@ -233,9 +239,10 @@ export function WalletScreen() {
 
       <Action
         call="loadWallets"
-        note="Uses managerId. Fills walletId with the first id returned."
+        note="Uses managerId. Fills walletId with the first id returned. On a manager that stores post-quantum addresses, each wallet is then searched for them once."
         run={() => loadWallets(managerId)}
         onSuccess={ids => {
+          postQuantumSearches.searchLoaded(managerId, ids);
           if (ids.length > 0) {
             setWalletId(ids[0]);
           }
@@ -289,6 +296,8 @@ export function WalletScreen() {
         }
         onSuccess={createdWalletId => {
           setWalletId(createdWalletId);
+          // The phrase may have used more addresses than the wallet derived.
+          postQuantumSearches.searchAgain(managerId, createdWalletId);
           // The SDK keeps its own encrypted copy, or the native module holds
           // the phrase for a host-held wallet; either way it leaves the
           // screen as soon as the wallet exists. A failed call keeps it, to
@@ -330,12 +339,15 @@ export function WalletScreen() {
         call="deleteWallet"
         note="Uses managerId and walletId."
         run={() =>
-          deleteWallet(managerId, walletId).then(result => {
-            // Restored later, it is one nothing was read for yet.
-            contactRequestReads.forgetWallet(managerId, walletId);
-            contactRequests.forgetWallet(walletId);
-            return result;
-          })
+          postQuantumSearches.withNoneRunning(managerId, () =>
+            deleteWallet(managerId, walletId).then(result => {
+              // Restored later, it is one nothing was read for yet.
+              contactRequestReads.forgetWallet(managerId, walletId);
+              contactRequests.forgetWallet(walletId);
+              postQuantumSearches.forgetWallet(managerId, walletId);
+              return result;
+            }),
+          )
         }
       />
 
@@ -345,7 +357,10 @@ export function WalletScreen() {
         run={() =>
           unlockWalletWithMnemonic(managerId, walletId, unlockMnemonic)
         }
-        onSuccess={() => setUnlockMnemonic('')}
+        onSuccess={() => {
+          setUnlockMnemonic('');
+          postQuantumSearches.searchAgain(managerId, walletId);
+        }}
       >
         <TextField
           testID="unlockWalletWithMnemonic-mnemonic-input"

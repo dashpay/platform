@@ -1,0 +1,199 @@
+/**
+ * The search for a wallet's post-quantum addresses
+ * (`discoverPostQuantumAddresses` in `addresses.ts`): what reaches native,
+ * how its result is read, and that a stop is never lost. Also the native
+ * methods `tests/helpers/specs.ts` lists as `DISCOVERY_METHODS`, which no
+ * forwarding case reaches.
+ */
+import { readFileSync } from 'fs';
+import * as path from 'path';
+import * as api from '../src/index';
+import type { NativePostQuantumDiscovery } from '../src/NativeDashSdkAddresses';
+import type { PostQuantumDiscovery, PostQuantumDiscoveryEnd } from '../src/index';
+import { M, W } from './helpers/forwarding';
+import { shape } from './helpers/shapes';
+import { DISCOVERY_METHODS, readSpecs } from './helpers/specs';
+import { nativeModuleOf, resetNativeModule } from './react-native-mock';
+
+const native = () => nativeModuleOf('DashSdkAddresses');
+
+/** Every end, spelled as the native modules spell it. */
+const ENDS: PostQuantumDiscoveryEnd[] = [
+  'notEnded', 'complete', 'networkWithoutAddressType', 'unresolved', 'passLimit', 'stopped', 'syncClosed',
+];
+
+const complete: NativePostQuantumDiscovery = {
+  end: 'complete', derived: '40', passes: 3, showsEveryCredit: true,
+};
+
+/** The search ids native was given, in order. */
+const searchIds = () => native().discoverPostQuantumAddresses.mock.calls.map((args) => args[3] as string);
+const stoppedIds = () => native().stopPostQuantumDiscovery.mock.calls.map((args) => args[0] as string);
+
+/** Makes the next native search wait; returns what settles it. */
+function pendingSearch(): { resolve: (result: unknown) => void; reject: (error: unknown) => void } {
+  const settle = { resolve: (_result: unknown) => {}, reject: (_error: unknown) => {} };
+  native().discoverPostQuantumAddresses.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    settle.resolve = resolve;
+    settle.reject = reject;
+  }));
+  return settle;
+}
+
+/** What the call reads from a native `result`. */
+function read(result: unknown): Promise<PostQuantumDiscovery> {
+  native().discoverPostQuantumAddresses.mockResolvedValueOnce(result);
+  return api.discoverPostQuantumAddresses(M, W);
+}
+
+beforeEach(() => {
+  resetNativeModule();
+});
+
+describe('post-quantum address search', () => {
+  it('should be covered here for both of its native methods', () => {
+    const methods = readSpecs().find((spec) => spec.module === 'DashSdkAddresses')?.methods;
+
+    expect(DISCOVERY_METHODS).toStrictEqual(['discoverPostQuantumAddresses', 'stopPostQuantumDiscovery']);
+    expect(methods).toEqual(expect.arrayContaining(DISCOVERY_METHODS));
+  });
+
+  it('should make one native call with the options, and an id in place of the stop', async () => {
+    native().discoverPostQuantumAddresses.mockResolvedValue(complete);
+
+    await api.discoverPostQuantumAddresses(M, W);
+    await api.discoverPostQuantumAddresses(M, W, { keyType: 12, stop: new api.PostQuantumDiscoveryStop() });
+
+    expect(native().discoverPostQuantumAddresses.mock.calls).toStrictEqual([
+      [M, W, {}, expect.any(String)],
+      [M, W, { keyType: 12 }, expect.any(String)],
+    ]);
+    expect(new Set(searchIds()).size).toBe(2);
+    expect(native().stopPostQuantumDiscovery).not.toHaveBeenCalled();
+  });
+
+  it('should turn a native rejection into a DashSdkError', async () => {
+    const userInfo = {
+      domain: 'wallet',
+      code: 6,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: null,
+      retryable: false,
+      message: 'no mnemonic stored for the supplied wallet_id',
+    };
+    native().discoverPostQuantumAddresses.mockRejectedValueOnce(
+      Object.assign(new Error(userInfo.message), { code: api.NATIVE_ERROR_CODE, userInfo }),
+    );
+
+    const failure = api.discoverPostQuantumAddresses(M, W);
+
+    await expect(failure).rejects.toBeInstanceOf(api.DashSdkError);
+    await expect(failure).rejects.toMatchObject({ domain: 'wallet', code: 6 });
+  });
+});
+
+describe('post-quantum address search result', () => {
+  it('should keep the public result within its native shape, besides isComplete', () => {
+    expect(shape<Omit<PostQuantumDiscovery, 'isComplete'>, NativePostQuantumDiscovery>(true)).toBe(true);
+  });
+
+  it.each(ENDS)('should read the end %s as it came, and only complete as complete', async (end) => {
+    expect(await read({ ...complete, end })).toStrictEqual({
+      end,
+      derived: '40',
+      passes: 3,
+      showsEveryCredit: end !== 'notEnded',
+      isComplete: end === 'complete',
+    });
+  });
+
+  it('should take whether the balance may be short from native, not from the end', async () => {
+    expect((await read({ ...complete, showsEveryCredit: false })).showsEveryCredit).toBe(false);
+    expect((await read({ ...complete, end: 'networkWithoutAddressType' })).showsEveryCredit).toBe(true);
+  });
+
+  it.each([
+    ['an end of a later version', 'somethingNew'],
+    ['a name every object has', 'toString'],
+    ['a number', 1],
+    ['null', null],
+    ['nothing', undefined],
+  ])('should read %s as notEnded, never as complete, and trust no balance with it', async (_title, end) => {
+    expect(await read({ ...complete, end })).toMatchObject({
+      end: 'notEnded', showsEveryCredit: false, isComplete: false,
+    });
+  });
+
+  it.each([undefined, null, 1, 'true'])('should read a showsEveryCredit of %p as false', async (showsEveryCredit) => {
+    expect((await read({ ...complete, showsEveryCredit })).showsEveryCredit).toBe(false);
+  });
+});
+
+describe('PostQuantumDiscoveryStop', () => {
+  it('should stop its own running search, once, and no other', async () => {
+    const first = pendingSearch();
+    const second = pendingSearch();
+    const stop = new api.PostQuantumDiscoveryStop();
+    const stopped = api.discoverPostQuantumAddresses(M, W, { stop });
+    const other = api.discoverPostQuantumAddresses(M, W);
+
+    stop.stop();
+    stop.stop();
+
+    expect(stoppedIds()).toStrictEqual([searchIds()[0]]);
+    first.resolve({ ...complete, end: 'stopped', showsEveryCredit: false });
+    second.resolve(complete);
+    expect((await stopped).end).toBe('stopped');
+    expect((await other).end).toBe('complete');
+  });
+
+  it('should not lose a stop made before the search: native gets it right after the search', async () => {
+    const order: string[] = [];
+    native().discoverPostQuantumAddresses.mockImplementationOnce(async () => {
+      order.push('discover');
+      return { ...complete, end: 'stopped', showsEveryCredit: false };
+    });
+    native().stopPostQuantumDiscovery.mockImplementationOnce(() => { order.push('stop'); });
+    const stop = new api.PostQuantumDiscoveryStop();
+    stop.stop();
+    expect(native().stopPostQuantumDiscovery).not.toHaveBeenCalled();
+
+    const search = api.discoverPostQuantumAddresses(M, W, { stop });
+
+    // Both went out before anything else could run.
+    expect(order).toStrictEqual(['discover', 'stop']);
+    expect(stoppedIds()).toStrictEqual(searchIds());
+    expect((await search).end).toBe('stopped');
+  });
+
+  it('should send nothing once the search returned or was refused', async () => {
+    const stop = new api.PostQuantumDiscoveryStop();
+    native().discoverPostQuantumAddresses.mockResolvedValueOnce(complete);
+    await api.discoverPostQuantumAddresses(M, W, { stop });
+    native().discoverPostQuantumAddresses.mockRejectedValueOnce(new Error('closed'));
+    await expect(api.discoverPostQuantumAddresses(M, W, { stop })).rejects.toThrow('closed');
+
+    stop.stop();
+
+    expect(native().stopPostQuantumDiscovery).not.toHaveBeenCalled();
+  });
+});
+
+describe('native halves of the post-quantum address search', () => {
+  const ROOT = path.join(__dirname, '..');
+  const KOTLIN = 'android/src/main/java/org/dashfoundation/dashsdk/reactnative/AddressesResults.kt';
+
+  // The Swift half runs on a device only, hence the check of the sources.
+  it.each([
+    ['iOS', 'ios/DashSdkAddressesMarshal.swift', /case \.(\w+): "(\w+)"/g],
+    ['Android', KOTLIN, /P2pqkhDiscoveryEnd\.([A-Z_]+) -> "(\w+)"/g],
+  ])('should name every end on %s as the public type does', (_platform, file, pattern) => {
+    const source = readFileSync(path.join(ROOT, file), 'utf8');
+    const start = source.search(/fun[c]? postQuantumDiscoveryEnd\(/);
+    const names = [...source.slice(start, start + 900).matchAll(pattern)]
+      .map(([, sdkCase, name]) => [sdkCase.replace(/_/g, '').toLowerCase(), name]);
+
+    expect(names).toStrictEqual(ENDS.map((end) => [end.toLowerCase(), end]));
+  });
+});

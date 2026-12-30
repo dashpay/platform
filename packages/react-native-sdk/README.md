@@ -52,6 +52,11 @@ so far:
   example's screens have Jest tests, and the iOS module builds in the
   example's Debug build for the iOS Simulator. The Android module compiles
   against the Kotlin SDK and its JVM tests pass.
+- **The search for post-quantum addresses** (`discoverPostQuantumAddresses`):
+  not run yet on either platform. The TypeScript layer and the example's
+  screen have Jest tests, and the iOS module builds in the example's Debug
+  build for the iOS Simulator. The Android module compiles against the Kotlin
+  SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
   ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
@@ -686,6 +691,28 @@ The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
 stores such addresses. From protocol version 16 they are the only addresses
 of the wallet that can receive credits.
+
+These addresses derive from the mnemonic, which the wallet does not keep, so a
+balance sync can find one used but cannot derive the ones after it. Call
+`discoverPostQuantumAddresses` once when a wallet is restored and once each
+time it is unlocked (after `loadWallets` at an app start, or after
+`unlockWalletWithMnemonic` for a `hostHeld` wallet). Rust then derives what is
+missing and syncs until no further address is used, in that one call. Do not
+loop over `derivePostQuantumAddresses` and a sync instead:
+
+```typescript
+const stop = new PostQuantumDiscoveryStop(); // stop.stop() ends the search early
+const found = await discoverPostQuantumAddresses(manager, walletId, { stop });
+if (!found.showsEveryCredit) {
+  // The post-quantum balance may be missing credits: say so, and search again later.
+}
+```
+
+Only `isComplete` (`end` is `complete`) says that every address was found.
+Decide the warning from `showsEveryCredit`, never from a list of ends, and show
+it after a rejection too. Make a new stop for each search. On iOS
+`deleteWallet` and `removeIdentityFromDevice` are refused while a search runs:
+stop it and wait for it first.
 
 `transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
 `withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
