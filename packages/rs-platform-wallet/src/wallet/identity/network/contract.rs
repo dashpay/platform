@@ -5,6 +5,7 @@ use super::signing_key::SignerRef;
 use crate::WalletResult;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::config::fee_shares::ContractFeeShares;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::config::{property as config_property, DataContractConfig};
@@ -149,8 +150,10 @@ impl IdentityWallet {
     ///   function always tags the assembled config with the
     ///   protocol-required `$formatVersion`: the version dpp reads it as
     ///   at the running `PlatformVersion`, its default config version or,
-    ///   for a config declaring `roles` where that version admits one, the
-    ///   config version carrying them — since protocol v12 the network
+    ///   for a config declaring `roles` or `feeShares` where that version
+    ///   admits one, the config version carrying them (a declaration of fee
+    ///   shares is held to dpp's rules for one before the contract is
+    ///   signed) — since protocol v12 the network
     ///   rejects a V0 config, so a hardcoded "0" tag would fail. A
     ///   flags-only or absent config deserializes into a valid config of
     ///   the tagged version because every field of the config has a serde
@@ -232,6 +235,7 @@ impl IdentityWallet {
             let declares = DocumentPermissionsDeclared {
                 permissions: declares_permissions,
                 roles: config_declares_roles(&config_obj),
+                fee_shares: config_declares_fee_shares(&config_obj),
             };
 
             // Parse the caller's sections once. Only the config tag and validation depend
@@ -256,17 +260,19 @@ impl IdentityWallet {
                     Ok(data_contract)
                         if built_at.protocol_version == platform_version.protocol_version =>
                     {
-                        break data_contract
+                        // The declaration's own rules are dpp's, and Platform refuses a
+                        // create that breaks them without a fee: asked before anything is
+                        // signed.
+                        check_declared_fee_shares(data_contract.config(), built_at)?;
+                        break data_contract;
                     }
                     Ok(data_contract) => {
                         asked_the_network = true;
-                        let feature = if declares.permissions {
-                            "a data contract declaring document permissions"
-                        } else {
-                            "a data contract config declaring roles"
-                        };
-                        platform_version = self.require_contract_version(built_at, feature).await?;
+                        platform_version = self
+                            .require_contract_version(built_at, declares.feature())
+                            .await?;
                         if platform_version.protocol_version == built_at.protocol_version {
+                            check_declared_fee_shares(data_contract.config(), built_at)?;
                             break data_contract;
                         }
                     }
@@ -410,6 +416,13 @@ impl IdentityWallet {
     /// A supplied `config_json` replaces the config. The stored `$formatVersion` carries over
     /// when omitted, and the stored shared roles carry over when `roles` is omitted or `null`.
     /// Explicit shared roles must match the stored declaration.
+    ///
+    /// Fee shares (`feeShares`) are declared once and for good. The stored declaration
+    /// carries over when `feeShares` is omitted or `null`, so an update never drops one by
+    /// leaving it out. A contract that declares none may be given one, by this update alone,
+    /// and the config is then read at the version that carries a declaration. An explicit
+    /// declaration for a contract that has one must be the stored one: dpp's update rule
+    /// refuses any other before the update is signed.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_data_contract_with_signer<S>(
         &self,
@@ -640,6 +653,39 @@ impl IdentityWallet {
                 config.shift_remove(config_property::ROLES);
                 stored_config.roles()
             });
+        // Fee shares are declared for good: a supplied config that leaves them out, or sets
+        // them to null, keeps the stored declaration, as it keeps the stored roles. One that
+        // declares them is read at the config version dpp reads a declaration at, never at a
+        // lower one carried over from a contract that had none, which would parse the config
+        // around the declaration and drop it.
+        let mut inherited_fee_shares = None;
+        if let Some(supplied) = config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            if config_declares_fee_shares(supplied) {
+                let declares_roles =
+                    config_declares_roles(supplied) || stored_config.roles().is_some();
+                let read_as = DataContractConfig::version_to_read_declaring(
+                    declares_roles,
+                    true,
+                    platform_version,
+                )
+                .map_err(PlatformWalletError::identity_failure("Invalid config_json"))?
+                .max(stored_config.version());
+                let tagged_lower = supplied
+                    .get("$formatVersion")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|tag| tag.parse::<u16>().ok())
+                    .is_none_or(|tag| tag < read_as);
+                if tagged_lower {
+                    supplied.insert(
+                        "$formatVersion".to_string(),
+                        serde_json::Value::String(read_as.to_string()),
+                    );
+                }
+            } else {
+                supplied.shift_remove(config_property::FEE_SHARES);
+                inherited_fee_shares = stored_config.fee_shares();
+            }
+        }
 
         let merged_value = merge_contract_update_payload(
             base_value,
@@ -664,21 +710,35 @@ impl IdentityWallet {
 
         // The JSON update uses the schema form (V1 for contracts with roles). Restore the typed
         // declarations before DPP builds document types that can refer to them.
-        if let (Some(roles), DataContractInSerializationFormat::V1(format)) =
-            (inherited_roles, &mut format)
-        {
+        if let DataContractInSerializationFormat::V1(format) = &mut format {
             if let DataContractConfig::V3(config) = &mut format.config {
-                config.roles.clone_from(roles);
+                if let Some(roles) = inherited_roles {
+                    config.roles.clone_from(roles);
+                }
+                if let Some(fee_shares) = inherited_fee_shares {
+                    config.fee_shares = Some(fee_shares.clone());
+                }
             }
         }
 
-        if stored_config.roles().is_some() || format.config().roles().is_some() {
+        // The update rule is dpp's: roles are fixed at creation, and fee shares are declared
+        // once and never changed or removed. Asked here whenever either side declares one, so
+        // a config that would lose or change a declaration is refused before it is signed.
+        if stored_config.roles().is_some()
+            || format.config().roles().is_some()
+            || stored_config.fee_shares().is_some()
+            || format.config().fee_shares().is_some()
+        {
             let validation = stored_config
                 .validate_update(format.config(), existing.id(), platform_version)
                 .map_err(|error| PlatformWalletError::Sdk(error.into()))?;
             if let Some(error) = validation.errors.into_iter().next() {
                 return Err(PlatformWalletError::Sdk(ProtocolError::from(error).into()));
             }
+        }
+        // A declaration the update adds keeps the rules of a declaration, which dpp judges.
+        if stored_config.fee_shares().is_none() {
+            check_declared_fee_shares(format.config(), platform_version)?;
         }
 
         let mut errors = vec![];
@@ -1050,14 +1110,17 @@ fn parse_config_object(
     }
 }
 
-// Overwrite any caller tag with the config version DPP reads for these roles.
+// Overwrite any caller tag with the config version DPP reads for these roles and fee shares.
 fn tag_config_object(
     mut config_obj: serde_json::Map<String, serde_json::Value>,
     platform_version: &PlatformVersion,
 ) -> WalletResult<serde_json::Map<String, serde_json::Value>> {
-    let config_format_version =
-        DataContractConfig::version_to_read(config_declares_roles(&config_obj), platform_version)
-            .map_err(PlatformWalletError::identity_failure("Invalid config_json"))?;
+    let config_format_version = DataContractConfig::version_to_read_declaring(
+        config_declares_roles(&config_obj),
+        config_declares_fee_shares(&config_obj),
+        platform_version,
+    )
+    .map_err(PlatformWalletError::identity_failure("Invalid config_json"))?;
     config_obj.insert(
         "$formatVersion".to_string(),
         serde_json::Value::String(config_format_version.to_string()),
@@ -1071,6 +1134,33 @@ fn config_declares_roles(config: &serde_json::Map<String, serde_json::Value>) ->
     config
         .get(config_property::ROLES)
         .is_some_and(|roles| !roles.is_null())
+}
+
+/// Whether `config`, a contract config as JSON, declares fee shares: its `feeShares` is
+/// present and not null.
+fn config_declares_fee_shares(config: &serde_json::Map<String, serde_json::Value>) -> bool {
+    config
+        .get(config_property::FEE_SHARES)
+        .is_some_and(|fee_shares| !fee_shares.is_null())
+}
+
+/// Refuses a config whose fee shares break dpp's rules for a declaration, or that declares
+/// them where `platform_version` does not select fee shares: what Platform refuses, without a
+/// fee, in a contract create or update. A config that declares none passes.
+fn check_declared_fee_shares(
+    config: &DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    let Some(fee_shares) = config.fee_shares() else {
+        return Ok(());
+    };
+    let rules = fee_shares
+        .validate(platform_version)
+        .map_err(|error| PlatformWalletError::Sdk(error.into()))?;
+    match rules.errors.into_iter().next() {
+        Some(error) => Err(PlatformWalletError::Sdk(ProtocolError::from(error).into())),
+        None => Ok(()),
+    }
 }
 
 /// The first protocol version this build knows after `refused_at` that `admits`, `None`
@@ -1130,19 +1220,36 @@ fn schemas_declare_permissions(schemas: &serde_json::Map<String, serde_json::Val
     })
 }
 
-/// What of document permissions a contract a caller hands the wallet declares: permissions on
-/// its document types, and shared roles in its config.
+/// What a contract a caller hands the wallet declares that only a later protocol version
+/// admits: permissions on its document types, and shared roles and fee shares in its config.
 #[derive(Clone, Copy)]
 struct DocumentPermissionsDeclared {
     permissions: bool,
     roles: bool,
+    fee_shares: bool,
 }
 
 impl DocumentPermissionsDeclared {
-    /// Whether `platform_version` admits all of it, as dpp judges each part.
+    /// Whether `platform_version` admits all of it, as dpp judges each part. Fee shares need a
+    /// config version that carries them and a platform version that selects them.
     fn admitted_at(self, platform_version: &PlatformVersion) -> bool {
         (!self.permissions || registers_document_permissions(platform_version))
             && (!self.roles || DataContractConfig::version_to_read(true, platform_version).is_ok())
+            && (!self.fee_shares
+                || (DataContractConfig::version_to_read_declaring(false, true, platform_version)
+                    .is_ok()
+                    && ContractFeeShares::is_active_at(platform_version)))
+    }
+
+    /// What the network is asked to be at before a contract declaring this is built.
+    fn feature(self) -> &'static str {
+        if self.permissions {
+            "a data contract declaring document permissions"
+        } else if self.roles {
+            "a data contract config declaring roles"
+        } else {
+            "a data contract config declaring fee shares"
+        }
     }
 }
 

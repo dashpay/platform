@@ -53,8 +53,11 @@ pub(super) fn changes_for_signer(transition: &StateTransition) -> Changes {
                         changes.tokens |= document.base().token_payment_info_ref().is_some();
                     }
                     BatchedTransitionRef::Token(_) => changes.tokens = true,
-                    // A fee share transition (from protocol version 16): the wallet tracks
-                    // no fee share holdings
+                    // A fee share transition (from protocol version 16): a transfer, the
+                    // setting of a price or a purchase. The wallet keeps no holding and no
+                    // offer of fee shares: it reads them from Platform, with a proof, when
+                    // it is asked. So nothing it keeps changes but the signer's balance,
+                    // which every transition changes.
                     BatchedTransitionRef::Share(_) => {}
                 }
             }

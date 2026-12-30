@@ -1,0 +1,445 @@
+//! Fee share operations on `IdentityWallet` (protocol version 16): hand shares of a
+//! contract's fee shares on, offer them for sale, withdraw the offer, and buy from another
+//! identity's offer.
+//!
+//! They are made the way the wallet's token operations are. The contract is fetched and
+//! registered for the proof check before anything is signed. The signing key is chosen by
+//! dpp's rules for a fee share item: a CRITICAL key of a purpose the action takes
+//! (`BatchTransitionV1::share_item_signing_key_purposes`), whose contract bounds cover the
+//! contract's fee shares (`ContractBounds::check_fee_share_operation`). The signer's next
+//! nonce for the contract is taken by rs-sdk, which gives it back when the item is not signed.
+//!
+//! dpp's structure rules for the item are asked before anything else, so what they refuse is
+//! reported as not sent, with dpp's consensus error. Every other refusal before the item is
+//! sent is reported as not sent too. Once it is sent, a failure
+//! leaves the operation's result unknown, and it is reported as such: nothing here reads a
+//! balance to decide that a purchase did not happen. The balances a result proves are kept as
+//! the proof's block confirms them.
+
+use std::sync::Arc;
+
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::fee_shares::{
+    ContractFeeShareOfferState, ContractFeeSharePurchaseState, ContractFeeShareTransferState,
+    FeeShareItemState, FeeSharePurchaseTransitionBuilder, FeeShareSetPriceTransitionBuilder,
+    FeeShareTransferTransitionBuilder, ShareTransition,
+};
+use dash_sdk::platform::{ContextProvider, Fetch};
+use dpp::fee::Credits;
+use dpp::identity::signer::Signer;
+use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::prelude::{DataContract, Identifier};
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use dpp::state_transition::batch_transition::BatchTransitionV1;
+
+use super::key_selection::{
+    check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
+    WALLET_SIGNING_KEY_TYPES,
+};
+use super::signing_key::SigningAttempts;
+use super::tokens::KeyCheckWitness;
+use crate::broadcaster::TransactionBroadcaster;
+use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::wallet::identity::network::IdentityWallet;
+use crate::WalletResult;
+
+/// The one level a batch carrying a fee share item is signed at.
+const FEE_SHARE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
+
+/// The purposes of the keys that sign a batch of the one item `item`, as dpp answers.
+fn fee_share_signing_purposes(item: &ShareTransition) -> &'static [Purpose] {
+    BatchTransitionV1::share_item_signing_key_purposes(item)
+}
+
+/// Refuses `key` unless Platform would take it for a batch of the one item `item`, and
+/// `signer` can sign with it: the check an operation makes last, right before the SDK call.
+fn check_fee_share_signing_key(
+    key: &IdentityPublicKey,
+    signer: &impl Signer<IdentityPublicKey>,
+    item: &ShareTransition,
+    contract_id: Identifier,
+) -> Result<(), dash_sdk::Error> {
+    check_signing_key(
+        key,
+        signer,
+        fee_share_signing_purposes(item),
+        &FEE_SHARE_SIGNING_LEVELS,
+        &PLATFORM_SIGNING_KEY_TYPES,
+        SigningScope::FeeShares { contract_id },
+    )
+}
+
+/// What an operation's failure is reported as: not sent while the signer was not yet asked
+/// about the key, and otherwise as the SDK gave it, which leaves a sent item's result open.
+fn fee_share_failure<S>(
+    witness: &KeyCheckWitness<'_, S>,
+    error: dash_sdk::Error,
+) -> PlatformWalletError {
+    let error = preserve_signer_key_unavailable_or(error, PlatformWalletError::Sdk);
+    if witness.key_was_checked() {
+        error
+    } else {
+        error.before_dispatch()
+    }
+}
+
+/// A fee share item to send, as the builder of its kind.
+#[derive(Debug, Clone)]
+enum FeeShareSend {
+    Transfer(FeeShareTransferTransitionBuilder),
+    SetPrice(FeeShareSetPriceTransitionBuilder),
+    Purchase(FeeSharePurchaseTransitionBuilder),
+}
+
+impl FeeShareSend {
+    /// The item, without its nonce: what the key's purposes follow from.
+    fn item(&self) -> ShareTransition {
+        match self {
+            Self::Transfer(builder) => builder.item(0),
+            Self::SetPrice(builder) => builder.item(0),
+            Self::Purchase(builder) => builder.item(0),
+        }
+    }
+
+    fn contract_id(&self) -> Identifier {
+        match self {
+            Self::Transfer(builder) => builder.contract_id(),
+            Self::SetPrice(builder) => builder.contract_id(),
+            Self::Purchase(builder) => builder.contract_id(),
+        }
+    }
+
+    fn signer_id(&self) -> Identifier {
+        match self {
+            Self::Transfer(builder) => builder.owner_id(),
+            Self::SetPrice(builder) => builder.owner_id(),
+            Self::Purchase(builder) => builder.owner_id(),
+        }
+    }
+}
+
+/// What a sent item's wait established that the wallet keeps: the state its proof shows, the
+/// block it is of, and the signer's balance there.
+struct FeeShareSent {
+    state: FeeShareItemState,
+    metadata: ResponseMetadata,
+    signer_balance: Option<Credits>,
+}
+
+/// A proof that is not of the kind of item sent: rs-sdk refuses one before it gets here.
+fn unexpected_state(state: FeeShareItemState) -> PlatformWalletError {
+    PlatformWalletError::Sdk(dash_sdk::Error::InvalidProvedResponse(format!(
+        "the state of another kind of fee share item was returned: {state:?}"
+    )))
+}
+
+impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
+    /// Hand `shares` of the fee shares `from_identity_id` holds of `contract_id` to
+    /// `to_identity_id`, signed by a key of the sender the external `signer` holds, and return
+    /// the state the proof shows: the holdings of both and the sender's offer.
+    ///
+    /// The sender keeps what the shares earned until now. The state is the affected state at
+    /// the proof's block, not evidence that the transfer executed.
+    ///
+    /// # Errors
+    /// * [`PlatformWalletError::ContractNotFound`] and failed reads before anything is signed,
+    ///   as not sent;
+    /// * [`PlatformWalletError::NoUsableSigningKey`] when the sender has no CRITICAL
+    ///   authentication or transfer key the signer can sign with;
+    /// * a refusal by dpp's rules (no shares, a transfer to the sender) before a nonce is
+    ///   taken, as not sent;
+    /// * [`PlatformWalletError::Sdk`] for what Platform refuses, with its consensus error:
+    ///   more shares than the sender holds or than its release rule has freed, a recipient
+    ///   that is no identity, a contract that declares no fee shares or is locked.
+    pub async fn fee_share_transfer_with_external_signer<S: Signer<IdentityPublicKey>>(
+        &self,
+        from_identity_id: Identifier,
+        contract_id: Identifier,
+        to_identity_id: Identifier,
+        shares: u32,
+        signer: &S,
+    ) -> WalletResult<ContractFeeShareTransferState> {
+        let send = FeeShareSend::Transfer(FeeShareTransferTransitionBuilder::new(
+            contract_id,
+            from_identity_id,
+            to_identity_id,
+            shares,
+        ));
+        match self.send_fee_share_item(send, signer).await? {
+            FeeShareItemState::Transfer(state) => Ok(state),
+            other => Err(unexpected_state(other)),
+        }
+    }
+
+    /// Offer `shares` of the fee shares `seller_identity_id` holds of `contract_id` for sale
+    /// at `price_per_share` credits each, in place of the offer it has, and return the state
+    /// the proof shows: the seller's offer.
+    ///
+    /// The offered shares stay in the seller's holding and keep earning. The state is the
+    /// affected state at the proof's block, not evidence that the offer was set.
+    ///
+    /// # Errors
+    /// As [`Self::fee_share_transfer_with_external_signer`], with dpp refusing no shares and
+    /// no price, and Platform more shares than the seller holds free.
+    pub async fn fee_share_offer_with_external_signer<S: Signer<IdentityPublicKey>>(
+        &self,
+        seller_identity_id: Identifier,
+        contract_id: Identifier,
+        shares: u32,
+        price_per_share: Credits,
+        signer: &S,
+    ) -> WalletResult<ContractFeeShareOfferState> {
+        let send = FeeShareSend::SetPrice(FeeShareSetPriceTransitionBuilder::offer(
+            contract_id,
+            seller_identity_id,
+            shares,
+            price_per_share,
+        ));
+        match self.send_fee_share_item(send, signer).await? {
+            FeeShareItemState::Offer(state) => Ok(state),
+            other => Err(unexpected_state(other)),
+        }
+    }
+
+    /// Withdraw the offer `seller_identity_id` has of the fee shares of `contract_id`, and
+    /// return the state the proof shows: no offer, once the withdrawal executed.
+    ///
+    /// # Errors
+    /// As [`Self::fee_share_transfer_with_external_signer`], with Platform refusing the
+    /// withdrawal of an offer the seller does not have.
+    pub async fn fee_share_withdraw_offer_with_external_signer<S: Signer<IdentityPublicKey>>(
+        &self,
+        seller_identity_id: Identifier,
+        contract_id: Identifier,
+        signer: &S,
+    ) -> WalletResult<ContractFeeShareOfferState> {
+        let send = FeeShareSend::SetPrice(FeeShareSetPriceTransitionBuilder::withdraw(
+            contract_id,
+            seller_identity_id,
+        ));
+        match self.send_fee_share_item(send, signer).await? {
+            FeeShareItemState::Offer(state) => Ok(state),
+            other => Err(unexpected_state(other)),
+        }
+    }
+
+    /// Buy `shares` of the fee shares `seller_identity_id` offers of `contract_id`, for
+    /// `buyer_identity_id` and for at most `total_agreed_price` credits in all, and return the
+    /// state the proof shows: the holdings and the balances of both, and the seller's offer.
+    ///
+    /// `total_agreed_price` is the caller's own limit: the wallet does not read the offer to
+    /// fill it in. Platform charges the seller's price when that comes to less, and refuses
+    /// the purchase when it comes to more.
+    ///
+    /// The state is the affected state at the proof's block, not evidence that the purchase
+    /// executed, and does not say what was charged. A failure after the purchase was sent
+    /// leaves it open whether the buyer paid: it is reported as possibly sent
+    /// ([`PlatformWalletError::payment_delivery`]), and the wallet reads no balance to decide
+    /// otherwise.
+    ///
+    /// The balances of the buyer and, when this wallet holds it, of the seller are kept as
+    /// the proof's block confirms them.
+    ///
+    /// # Errors
+    /// As [`Self::fee_share_transfer_with_external_signer`], with dpp refusing no shares, a
+    /// purchase from the buyer itself and a total below one credit a share, and Platform a
+    /// seller without an offer, an offer of fewer shares, and a price above the total agreed.
+    pub async fn fee_share_purchase_with_external_signer<S: Signer<IdentityPublicKey>>(
+        &self,
+        buyer_identity_id: Identifier,
+        contract_id: Identifier,
+        seller_identity_id: Identifier,
+        shares: u32,
+        total_agreed_price: Credits,
+        signer: &S,
+    ) -> WalletResult<ContractFeeSharePurchaseState> {
+        let send = FeeShareSend::Purchase(FeeSharePurchaseTransitionBuilder::new(
+            contract_id,
+            buyer_identity_id,
+            seller_identity_id,
+            shares,
+            total_agreed_price,
+        ));
+        match self.send_fee_share_item(send, signer).await? {
+            FeeShareItemState::Purchase(state) => Ok(state),
+            other => Err(unexpected_state(other)),
+        }
+    }
+
+    /// Sends a batch of the one fee share item `send` builds: fetches and registers the
+    /// contract, picks a key by dpp's rules, checks it right before the SDK call, and passes
+    /// a key the signer turns out not to hold over for the next one. The balances the proof
+    /// of the item shows are kept as its block confirms them.
+    async fn send_fee_share_item<S: Signer<IdentityPublicKey>>(
+        &self,
+        send: FeeShareSend,
+        signer: &S,
+    ) -> WalletResult<FeeShareItemState> {
+        let (identity_id, contract_id, item) = (send.signer_id(), send.contract_id(), send.item());
+        // dpp's rules for the item do not depend on its nonce: they are asked first, so what
+        // they refuse is known not to have been sent. rs-sdk asks them again before it signs.
+        let rules = item
+            .validate_structure(identity_id, self.core.sdk.version())
+            .map_err(|error| PlatformWalletError::Sdk(error.into()).before_dispatch())?;
+        if !rules.is_valid() {
+            return Err(PlatformWalletError::Sdk(rules.into()).before_dispatch());
+        }
+        self.fee_share_fetch_data_contract(contract_id).await?;
+        let attempts = &SigningAttempts::new(signer);
+        let (item, send) = (&item, &send);
+        let sent = attempts
+            .sign_with_a_usable_key(
+                || self.fee_share_resolve_signing_key(&identity_id, contract_id, item, attempts),
+                |signing_key| async move {
+                    let witness = &KeyCheckWitness::new(attempts);
+                    self.fee_share_send_signed_with(send.clone(), item, &signing_key, witness)
+                        .await
+                        .map_err(|error| fee_share_failure(witness, error))
+                },
+            )
+            .await?;
+        self.persist_fee_share_balances(identity_id, &sent).await;
+        Ok(sent.state)
+    }
+
+    /// Checks `signing_key` for the item, the signer last, and makes the SDK call of the
+    /// item's kind.
+    async fn fee_share_send_signed_with(
+        &self,
+        send: FeeShareSend,
+        item: &ShareTransition,
+        signing_key: &IdentityPublicKey,
+        signer: &impl Signer<IdentityPublicKey>,
+    ) -> Result<FeeShareSent, dash_sdk::Error> {
+        check_fee_share_signing_key(signing_key, signer, item, send.contract_id())?;
+        let sdk = &self.core.sdk;
+        Ok(match send {
+            FeeShareSend::Transfer(builder) => {
+                let waited = sdk
+                    .fee_share_transfer_with_wait_result(builder, signing_key, signer)
+                    .await?;
+                FeeShareSent {
+                    state: FeeShareItemState::Transfer(waited.value),
+                    metadata: waited.metadata,
+                    signer_balance: waited.owner_balance,
+                }
+            }
+            FeeShareSend::SetPrice(builder) => {
+                let waited = sdk
+                    .fee_share_set_price_with_wait_result(builder, signing_key, signer)
+                    .await?;
+                FeeShareSent {
+                    state: FeeShareItemState::Offer(waited.value),
+                    metadata: waited.metadata,
+                    signer_balance: waited.owner_balance,
+                }
+            }
+            FeeShareSend::Purchase(builder) => {
+                let waited = sdk
+                    .fee_share_purchase_with_wait_result(builder, signing_key, signer)
+                    .await?;
+                FeeShareSent {
+                    state: FeeShareItemState::Purchase(waited.value),
+                    metadata: waited.metadata,
+                    signer_balance: waited.owner_balance,
+                }
+            }
+        })
+    }
+
+    /// Keeps the credit balances the proof of a sent item shows, as its block confirms them:
+    /// the signer's, and for a purchase the seller's when this wallet holds it. An identity
+    /// the wallet does not hold is left alone.
+    async fn persist_fee_share_balances(&self, signer_id: Identifier, sent: &FeeShareSent) {
+        let mut balances = vec![(signer_id, sent.signer_balance)];
+        if let FeeShareItemState::Purchase(state) = &sent.state {
+            balances.push((state.buyer_id, Some(state.buyer_balance)));
+            balances.push((state.seller_id, state.seller_balance));
+        }
+        for (identity_id, balance) in balances {
+            self.persist_proven_owner_balance(&identity_id, balance, sent.metadata.clone())
+                .await;
+        }
+    }
+
+    /// The key of `identity_id` that signs a batch of the one item `item`: a CRITICAL key of
+    /// a purpose dpp names for the item, AUTHENTICATION before TRANSFER, in the wallet's
+    /// signing key order, that the signer can sign with.
+    async fn fee_share_resolve_signing_key(
+        &self,
+        identity_id: &Identifier,
+        contract_id: Identifier,
+        item: &ShareTransition,
+        signer: &impl Signer<IdentityPublicKey>,
+    ) -> WalletResult<IdentityPublicKey> {
+        // Chosen before the item is signed, or again after the signer refused a key: either
+        // way nothing was sent.
+        let identity = {
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            info.identity_manager
+                .identity(identity_id)
+                .map(|managed| managed.identity.clone())
+                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
+        };
+        let purposes = fee_share_signing_purposes(item);
+        let stopped = self.core.sdk.stopped_key_types();
+        let key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES.to_vec();
+        let mut unreachable = None;
+        for purpose in purposes {
+            match usable_signing_key(
+                &identity,
+                signer,
+                *purpose,
+                &FEE_SHARE_SIGNING_LEVELS,
+                &key_types,
+                SigningScope::FeeShares { contract_id },
+                &stopped,
+            ) {
+                Ok(Some(key)) => return Ok(key.clone()),
+                Ok(None) => {}
+                // A key of this purpose qualifies and the signer holds none of them: a key
+                // of the next purpose may still sign.
+                Err(error) => unreachable = Some(error),
+            }
+        }
+        Err(match unreachable {
+            Some(error) => PlatformWalletError::Sdk(error).before_dispatch(),
+            None => PlatformWalletError::NoUsableSigningKey {
+                identity_id: *identity_id,
+                purposes: purposes.to_vec(),
+                security_levels: FEE_SHARE_SIGNING_LEVELS.to_vec(),
+                key_types,
+                transition: format!("a fee share transition of contract {contract_id}"),
+            },
+        })
+    }
+
+    /// The contract a fee share operation reads before it signs anything, registered with the
+    /// SDK's context provider, which the proof of the operation is checked with. A failed
+    /// read or a missing contract is refused before dispatch.
+    async fn fee_share_fetch_data_contract(
+        &self,
+        contract_id: Identifier,
+    ) -> WalletResult<Arc<DataContract>> {
+        let contract = DataContract::fetch(&self.core.sdk, contract_id)
+            .await
+            .map_err(PlatformWalletError::Sdk)
+            .and_then(|contract| {
+                contract.ok_or(PlatformWalletError::ContractNotFound { contract_id })
+            })
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let contract = Arc::new(contract);
+        if let Some(provider) = self.core.sdk.context_provider() {
+            provider.register_data_contract(Arc::clone(&contract));
+        }
+        Ok(contract)
+    }
+}
+
+#[cfg(test)]
+mod tests;

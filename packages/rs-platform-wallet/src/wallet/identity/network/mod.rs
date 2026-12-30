@@ -40,6 +40,7 @@ pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
 mod contract_save;
+mod fee_shares;
 pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;

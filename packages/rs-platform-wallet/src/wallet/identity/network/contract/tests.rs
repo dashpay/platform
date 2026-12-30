@@ -8,6 +8,7 @@ use crate::PaymentDelivery;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
 use dpp::data_contract::config::v1::DataContractConfigGettersV1;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -1761,4 +1762,319 @@ fn should_name_the_malformed_contract_json_without_an_identity_prefix() {
         .unwrap_err()
         .to_string();
     assert!(error.starts_with("Invalid tokens JSON: "), "{error}");
+}
+
+/// A declaration of a hundred fee shares, sixty to identity 0x31 and forty to identity 0x32,
+/// as a contract config writes it.
+fn config_declaring_fee_shares() -> String {
+    let id = |seed: u8| bs58::encode([seed; 32]).into_string();
+    json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [
+            { "identity": id(0x31), "shares": 60 },
+            { "identity": id(0x32), "shares": 40 },
+        ],
+    } })
+    .to_string()
+}
+
+/// The tag of a config follows from what it declares, roles and fee shares alike: a config
+/// that declares fee shares is read at the version that carries them, where one is admitted.
+#[test]
+fn build_config_object_tags_a_config_declaring_fee_shares_as_version_3_where_admitted() {
+    let platform_version = PlatformVersion::latest();
+    let config_obj = build_config_object(Some(&config_declaring_fee_shares()), platform_version)
+        .expect("a config declaring fee shares builds");
+    assert_eq!(
+        config_obj.get("$formatVersion"),
+        Some(&serde_json::Value::String("3".to_string()))
+    );
+    let contract = contract_with_config(config_obj, platform_version)
+        .expect("the contract builds with its fee shares");
+    assert_eq!(contract.config().version(), 3);
+    let fee_shares = contract
+        .config()
+        .fee_shares()
+        .expect("the contract declares fee shares");
+    assert_eq!(fee_shares.total(), 100);
+    check_declared_fee_shares(contract.config(), platform_version)
+        .expect("the declaration keeps dpp's rules");
+    // and it converts for a create transition into a format active at that version
+    let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &contract,
+        platform_version,
+    )
+    .expect("the contract converts for a transition");
+    assert!(carried.is_carried_by_a_transition_at(platform_version.protocol_version));
+
+    // A config that declares both is read at the same version, with both.
+    let mut both = parse_config_object(Some(CONFIG_DECLARING_ROLES)).unwrap();
+    both.extend(parse_config_object(Some(&config_declaring_fee_shares())).unwrap());
+    let both = tag_config_object(both, platform_version).expect("a config declaring both builds");
+    let contract = contract_with_config(both, platform_version).expect("the contract builds");
+    assert!(contract.config().roles().is_some());
+    assert!(contract.config().fee_shares().is_some());
+}
+
+/// Before protocol version 16 no config carries fee shares, and none is admitted: the config
+/// is refused, not tagged with a version that would parse it around its declaration.
+#[test]
+fn build_config_object_refuses_fee_shares_at_protocol_versions_14_and_15() {
+    for protocol_version in [14, 15] {
+        let platform_version = PlatformVersion::get(protocol_version).unwrap();
+        let error = build_config_object(Some(&config_declaring_fee_shares()), platform_version)
+            .expect_err("a config declaring fee shares is refused");
+        assert_matches!(error, PlatformWalletError::InvalidIdentityData(_));
+        assert!(!DocumentPermissionsDeclared {
+            permissions: false,
+            roles: false,
+            fee_shares: true,
+        }
+        .admitted_at(platform_version));
+    }
+    let declares = DocumentPermissionsDeclared {
+        permissions: false,
+        roles: false,
+        fee_shares: true,
+    };
+    assert!(declares.admitted_at(PlatformVersion::latest()));
+    assert_eq!(
+        declares.feature(),
+        "a data contract config declaring fee shares"
+    );
+}
+
+/// A declaration that breaks dpp's rules is refused by dpp's own error before the contract is
+/// signed: the wallet asks, it does not judge.
+#[test]
+fn should_hold_a_declaration_of_fee_shares_to_the_rules_of_dpp() {
+    let platform_version = PlatformVersion::latest();
+    let id = bs58::encode([0x31; 32]).into_string();
+    // The allocations do not add up to the total.
+    let broken = json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [{ "identity": id, "shares": 60 }],
+    } })
+    .to_string();
+    let config = build_config_object(Some(&broken), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).expect("the contract builds");
+    let error = check_declared_fee_shares(contract.config(), platform_version)
+        .expect_err("the declaration is refused");
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(10906),
+        "{error:?}"
+    );
+    // A config that declares none has nothing to check.
+    check_declared_fee_shares(registered_contract().config(), platform_version).unwrap();
+}
+
+fn contract_declaring_fee_shares() -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let mut config =
+        build_config_object(Some(&config_declaring_fee_shares()), platform_version).unwrap();
+    config.insert("sizedIntegerTypes".to_string(), json!(false));
+    contract_with_config(config, platform_version).unwrap()
+}
+
+/// An update whose config leaves the fee shares out, sets them to null, or supplies no config
+/// at all keeps the stored declaration: an update never drops one by accident.
+#[tokio::test]
+async fn should_keep_fee_shares_when_an_update_config_omits_them() {
+    let contract = contract_declaring_fee_shares();
+    for config_json in [
+        Some(r#"{"sizedIntegerTypes":true}"#),
+        Some(r#"{"feeShares":null,"sizedIntegerTypes":true}"#),
+        None,
+    ] {
+        let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+        let draft = wallet
+            .identity()
+            .draft_data_contract_update(
+                &contract.owner_id(),
+                &contract.id(),
+                "{}",
+                None,
+                None,
+                None,
+                Some("new description"),
+                config_json,
+                None,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{config_json:?}: {error:?}"));
+
+        assert_eq!(
+            draft.updated.config().fee_shares(),
+            contract.config().fee_shares(),
+            "{config_json:?}"
+        );
+        assert!(draft.updated.config().fee_shares().is_some());
+        assert_eq!(draft.updated.config().version(), 3);
+        assert_eq!(
+            draft.updated.config().sized_integer_types(),
+            config_json.is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_accept_fee_shares_resent_unchanged_in_an_update_config() {
+    let contract = contract_declaring_fee_shares();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(&config_declaring_fee_shares()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        draft.updated.config().fee_shares(),
+        contract.config().fee_shares()
+    );
+}
+
+/// A declaration, once stored, is never changed or removed. dpp's update rule says so, and
+/// the wallet asks it before anything is signed, also for a contract without roles.
+#[tokio::test]
+async fn should_refuse_a_change_of_fee_shares_before_sending_the_update() {
+    let contract = contract_declaring_fee_shares();
+    let id = |seed: u8| bs58::encode([seed; 32]).into_string();
+    // The same shares, to other identities.
+    let changed = json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [
+            { "identity": id(0x31), "shares": 50 },
+            { "identity": id(0x33), "shares": 50 },
+        ],
+    } })
+    .to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(&changed),
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(40002)
+    );
+    assert!(signer.asked().is_empty());
+}
+
+/// The one update that adds fee shares to a contract that declares none: the config is read
+/// at the version that carries a declaration, not at the lower one the contract was stored
+/// with, which would drop it.
+#[tokio::test]
+async fn should_add_fee_shares_to_a_contract_that_declares_none() {
+    let contract = registered_contract();
+    assert!(contract.config().version() < 3);
+    assert!(contract.config().fee_shares().is_none());
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(&config_declaring_fee_shares()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().version(), 3);
+    let fee_shares = draft
+        .updated
+        .config()
+        .fee_shares()
+        .expect("the update declares the fee shares");
+    assert_eq!(fee_shares.total(), 100);
+    assert_eq!(fee_shares.allocations().len(), 2);
+    // What the contract had is kept.
+    assert_eq!(
+        draft.updated.document_types().keys().collect::<Vec<_>>(),
+        contract.document_types().keys().collect::<Vec<_>>()
+    );
+}
+
+/// A declaration an update adds is held to dpp's rules for one before the update is signed.
+#[tokio::test]
+async fn should_refuse_an_added_declaration_that_breaks_the_rules_of_dpp() {
+    // A contract of the wallet's identity that declares no fee shares.
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with_config(
+        build_config_object(None, platform_version).unwrap(),
+        platform_version,
+    )
+    .unwrap();
+    assert!(contract.config().fee_shares().is_none());
+    let id = bs58::encode([0x31; 32]).into_string();
+    let broken = json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [{ "identity": id, "shares": 60 }],
+    } })
+    .to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(&broken),
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(10906),
+        "{error:?}"
+    );
+    assert!(signer.asked().is_empty());
 }

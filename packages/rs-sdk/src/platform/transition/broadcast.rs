@@ -7,6 +7,7 @@ use super::broadcast_request::{
 use super::contract_fee_claim::{
     owner_pot_claim_contract, verify_owner_pot_claim_wait, wait_proof_shows_fee_shares,
 };
+use super::fee_shares::{carries_fee_share_item, fee_share_item_requirement};
 use super::put_settings::PutSettings;
 use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 #[cfg(feature = "mocks")]
@@ -481,6 +482,11 @@ pub fn transition_protocol_requirement(
         }
         StateTransition::TokenUnshieldWithShieldedFee(_) => {
             Some(token_unshield_with_shielded_fee_requirement())
+        }
+        // A batch carrying a fee share item: a node before protocol version 16 cannot
+        // decode it
+        StateTransition::Batch(_) if carries_fee_share_item(transition) => {
+            Some(fee_share_item_requirement())
         }
         _ => None,
     }

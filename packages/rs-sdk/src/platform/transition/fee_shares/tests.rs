@@ -1,0 +1,597 @@
+//! The builders of the fee share items, alone and in a batch of several, and the state their
+//! results are.
+
+use super::*;
+use crate::platform::transition::batch::{
+    BatchBuilder, BatchItem, BatchItemRequest, ResolvedBatch,
+};
+use crate::platform::transition::broadcast::transition_protocol_requirement;
+use crate::sdk::put_test_support::{
+    assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
+    PutFixture,
+};
+use crate::SdkBuilder;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
+use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::config::fee_shares::ContractFeeShareHolding;
+use dpp::data_contract::DataContract;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::{Purpose, SecurityLevel};
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use dpp::state_transition::StateTransitionIdentitySigned;
+use dpp::tests::fixtures::get_data_contract_fixture;
+use drive_proof_verifier::types::IdentityContractNonceFetcher;
+
+const SIGNER: [u8; 32] = [0x21; 32];
+const OTHER: [u8; 32] = [0x42; 32];
+
+fn id(bytes: [u8; 32]) -> Identifier {
+    Identifier::from(bytes)
+}
+
+fn version() -> &'static PlatformVersion {
+    PlatformVersion::latest()
+}
+
+fn contract() -> DataContract {
+    let mut contract = get_data_contract_fixture(Some(id(OTHER)), 0, version().protocol_version)
+        .data_contract_owned();
+    contract.set_id(id([0xC0; 32]));
+    contract
+}
+
+fn critical_key() -> IdentityPublicKey {
+    IdentityPublicKey::random_ecdsa_critical_level_authentication_key(1, Some(1), version())
+        .expect("expected a key")
+        .0
+}
+
+/// A mock SDK that verifies with the test quorum, holds the contract of the items and answers
+/// the signer's nonce for it with `stored_nonce`.
+async fn sdk_with_nonce(stored_nonce: u64) -> Sdk {
+    let mut sdk = SdkBuilder::new_mock()
+        .with_version(version())
+        .build()
+        .expect("expected a mock sdk");
+    verify_receipts_of_test_quorum(&sdk);
+    sdk.mock()
+        .expect_fetch(
+            (id(SIGNER), contract().id()),
+            Some(IdentityContractNonceFetcher(stored_nonce)),
+        )
+        .await
+        .expect("expected the nonce fetch to be mocked");
+    sdk
+}
+
+fn transfer() -> FeeShareTransferTransitionBuilder {
+    FeeShareTransferTransitionBuilder::new(contract().id(), id(SIGNER), id(OTHER), 100_000)
+}
+
+fn offer() -> FeeShareSetPriceTransitionBuilder {
+    FeeShareSetPriceTransitionBuilder::offer(contract().id(), id(SIGNER), 200_000, 1_000)
+}
+
+fn purchase() -> FeeSharePurchaseTransitionBuilder {
+    FeeSharePurchaseTransitionBuilder::new(
+        contract().id(),
+        id(SIGNER),
+        id(OTHER),
+        50_000,
+        60_000_000,
+    )
+}
+
+fn items_of(transition: &StateTransition) -> Vec<BatchedTransition> {
+    let StateTransition::Batch(batch) = transition else {
+        panic!("expected a batch, got {transition:?}");
+    };
+    batch
+        .transitions_iter()
+        .map(|item| item.to_owned_transition())
+        .collect()
+}
+
+#[test]
+fn should_build_each_item_as_dpp_builds_it_at_the_nonce_given() {
+    let contract_id = contract().id();
+    assert_eq!(
+        transfer().item(7),
+        ShareTransition::new_transfer(contract_id, 7, id(OTHER), 100_000)
+    );
+    assert_eq!(
+        offer().item(0),
+        ShareTransition::new_set_price(
+            contract_id,
+            0,
+            Some(ContractFeeShareOffer {
+                shares: 200_000,
+                price_per_share: 1_000,
+            })
+        )
+    );
+    assert_eq!(
+        FeeShareSetPriceTransitionBuilder::withdraw(contract_id, id(SIGNER)).item(3),
+        ShareTransition::new_set_price(contract_id, 3, None)
+    );
+    assert_eq!(
+        purchase().item(9),
+        ShareTransition::new_purchase(contract_id, 9, id(OTHER), 50_000, 60_000_000)
+    );
+    for (builder_contract, builder_owner) in [
+        (transfer().contract_id(), transfer().owner_id()),
+        (offer().contract_id(), offer().owner_id()),
+        (purchase().contract_id(), purchase().owner_id()),
+    ] {
+        assert_eq!((builder_contract, builder_owner), (contract_id, id(SIGNER)));
+    }
+}
+
+/// The price a purchase agrees to is what the caller names: a total, or the most for one
+/// share, which dpp multiplies. Nothing is read from a network.
+#[test]
+fn should_take_the_agreed_price_of_a_purchase_from_the_caller_alone() {
+    let named_total = purchase();
+    assert_eq!(named_total.total_agreed_price, 60_000_000);
+
+    let per_share = FeeSharePurchaseTransitionBuilder::at_most_per_share(
+        contract().id(),
+        id(SIGNER),
+        id(OTHER),
+        50_000,
+        1_200,
+    )
+    .expect("expected the total to fit");
+    assert_eq!(per_share.total_agreed_price, 60_000_000);
+    assert_eq!(per_share.item(0), named_total.item(0));
+
+    // A total above the credits there are is the caller's mistake, told before anything is
+    // signed.
+    let error = FeeSharePurchaseTransitionBuilder::at_most_per_share(
+        contract().id(),
+        id(SIGNER),
+        id(OTHER),
+        1_000_000,
+        u64::MAX,
+    )
+    .expect_err("expected the total to be refused");
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+}
+
+/// The signed batch holds the one item at the signer's next nonce, signed with the key given,
+/// and asks of a key what dpp asks: CRITICAL, of a purpose the item's action takes.
+#[tokio::test]
+async fn should_sign_a_batch_of_the_one_item_at_the_next_nonce() {
+    let key = critical_key();
+    let signer = CountingSigner::default();
+    let contract_id = contract().id();
+    let cases: [(StateTransition, ShareTransition, Vec<Purpose>); 4] = [
+        (
+            transfer()
+                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .await
+                .expect("expected the transfer to be signed"),
+            ShareTransition::new_transfer(contract_id, 5, id(OTHER), 100_000),
+            vec![Purpose::AUTHENTICATION, Purpose::TRANSFER],
+        ),
+        (
+            offer()
+                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .await
+                .expect("expected the offer to be signed"),
+            offer().item(5),
+            vec![Purpose::AUTHENTICATION],
+        ),
+        (
+            FeeShareSetPriceTransitionBuilder::withdraw(contract_id, id(SIGNER))
+                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .await
+                .expect("expected the withdrawal to be signed"),
+            ShareTransition::new_set_price(contract_id, 5, None),
+            vec![Purpose::AUTHENTICATION],
+        ),
+        (
+            purchase()
+                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .await
+                .expect("expected the purchase to be signed"),
+            purchase().item(5),
+            vec![Purpose::AUTHENTICATION],
+        ),
+    ];
+    for (transition, item, purposes) in cases {
+        assert_eq!(items_of(&transition), [BatchedTransition::Share(item)]);
+        let StateTransition::Batch(batch) = &transition else {
+            panic!("expected a batch");
+        };
+        assert_eq!(batch.signature_public_key_id(), key.id());
+        assert_eq!(batch.purpose_requirement(), purposes);
+        for purpose in purposes {
+            assert_eq!(
+                batch.security_level_requirement(purpose),
+                [SecurityLevel::CRITICAL]
+            );
+        }
+        // Every node takes such a batch from protocol version 16 only.
+        assert_eq!(
+            transition_protocol_requirement(&transition),
+            Some(fee_share_item_requirement())
+        );
+    }
+    assert_eq!(fee_share_item_requirement().protocol_version, 16);
+}
+
+/// An item dpp's structure rules refuse is not signed: the refusal is dpp's consensus error,
+/// given before a nonce is taken.
+#[tokio::test]
+async fn should_refuse_an_item_dpp_refuses_before_taking_a_nonce() {
+    let key = critical_key();
+    let signer = CountingSigner::default();
+    let contract_id = contract().id();
+    let sdk = sdk_with_nonce(4).await;
+
+    type Refusal = fn(&BasicError) -> bool;
+    let refused: [(&str, Result<StateTransition, Error>, Refusal); 5] = [
+        (
+            "a transfer to the signer",
+            FeeShareTransferTransitionBuilder::new(contract_id, id(SIGNER), id(SIGNER), 1)
+                .sign(&sdk, &key, &signer, version())
+                .await,
+            |error| matches!(error, BasicError::FeeShareTransferToOurselfError(_)),
+        ),
+        (
+            "a transfer of no shares",
+            FeeShareTransferTransitionBuilder::new(contract_id, id(SIGNER), id(OTHER), 0)
+                .sign(&sdk, &key, &signer, version())
+                .await,
+            |error| matches!(error, BasicError::InvalidFeeShareAmountError(_)),
+        ),
+        (
+            "an offer at no price",
+            FeeShareSetPriceTransitionBuilder::offer(contract_id, id(SIGNER), 5, 0)
+                .sign(&sdk, &key, &signer, version())
+                .await,
+            |error| matches!(error, BasicError::InvalidFeeSharePriceError(_)),
+        ),
+        (
+            "a purchase from the signer",
+            FeeSharePurchaseTransitionBuilder::new(contract_id, id(SIGNER), id(SIGNER), 5, 5)
+                .sign(&sdk, &key, &signer, version())
+                .await,
+            |error| matches!(error, BasicError::FeeSharePurchaseFromOurselfError(_)),
+        ),
+        (
+            "a purchase for less than a credit a share",
+            FeeSharePurchaseTransitionBuilder::new(contract_id, id(SIGNER), id(OTHER), 5, 4)
+                .sign(&sdk, &key, &signer, version())
+                .await,
+            |error| matches!(error, BasicError::InvalidFeeShareAgreedPriceError(_)),
+        ),
+    ];
+    for (what, result, is_the_refusal) in refused {
+        let error = result.expect_err(what);
+        let Some(ConsensusError::BasicError(basic)) = error.consensus_error() else {
+            panic!("{what}: expected dpp's refusal, got {error:?}");
+        };
+        assert!(is_the_refusal(basic), "{what}: {basic:?}");
+    }
+
+    // No refusal took a nonce, and none asked the signer: the next item signed is at the
+    // signer's next nonce.
+    assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let signed = transfer()
+        .sign(&sdk, &key, &signer, version())
+        .await
+        .expect("expected the transfer to be signed");
+    assert_eq!(
+        items_of(&signed),
+        [BatchedTransition::Share(transfer().item(5))]
+    );
+}
+
+fn holding(shares: u32) -> ContractFeeShareHolding {
+    ContractFeeShareHolding {
+        shares,
+        settled_index: 12,
+        unclaimed: 0,
+    }
+}
+
+fn transfer_state() -> ContractFeeShareTransferState {
+    ContractFeeShareTransferState {
+        contract_id: contract().id(),
+        sender_id: id(SIGNER),
+        sender_holding: Some(holding(500_000)),
+        sender_offer: None,
+        recipient_id: id(OTHER),
+        recipient_holding: Some(holding(100_000)),
+    }
+}
+
+fn offer_state() -> ContractFeeShareOfferState {
+    ContractFeeShareOfferState {
+        contract_id: contract().id(),
+        seller_id: id(SIGNER),
+        offer: Some(ContractFeeShareOffer {
+            shares: 200_000,
+            price_per_share: 1_000,
+        }),
+    }
+}
+
+fn purchase_state() -> ContractFeeSharePurchaseState {
+    ContractFeeSharePurchaseState {
+        contract_id: contract().id(),
+        buyer_id: id(SIGNER),
+        buyer_holding: Some(holding(50_000)),
+        buyer_balance: 40_000_000,
+        seller_id: id(OTHER),
+        seller_holding: Some(holding(550_000)),
+        seller_offer: None,
+        seller_balance: Some(90_000_000),
+    }
+}
+
+/// A mock network that answers the batch of `item`, signed at nonce 5, as a node that
+/// executed it, with `result` as the state its proof shows.
+async fn executed(item: ShareTransition, result: StateTransitionProofResult) -> Sdk {
+    let mut sdk = sdk_with_nonce(4).await;
+    let mut transition: StateTransition = BatchTransition::V1(BatchTransitionV1 {
+        owner_id: id(SIGNER),
+        transitions: vec![BatchedTransition::Share(item)],
+        user_fee_increase: 0,
+        signature_public_key_id: critical_key().id(),
+        signature: Default::default(),
+    })
+    .into();
+    // The signature the counting signer gives
+    transition.set_signature(vec![7; 65].into());
+    expect_executed(
+        &mut sdk,
+        &transition,
+        StateTransitionProofOutcome::affected_state(result).with_owner_balance(Some(123)),
+        None,
+    )
+    .await;
+    sdk
+}
+
+/// Each call returns the state its proof shows, named for what it is, and the wait beside it
+/// says the item executed: the proof alone is the affected state.
+#[tokio::test]
+async fn should_return_the_state_the_proof_shows_and_the_receipt_beside_it() {
+    let key = critical_key();
+    let settings = PutFixture::settings().expect("expected settings");
+
+    let sdk = executed(
+        transfer().item(5),
+        StateTransitionProofResult::VerifiedContractFeeShareTransfer(transfer_state()),
+    )
+    .await;
+    let waited = sdk
+        .fee_share_transfer_with_wait_result(
+            transfer().with_settings(settings),
+            &key,
+            &CountingSigner::default(),
+        )
+        .await
+        .expect("expected the transfer to be read");
+    assert_eq!(waited.value, transfer_state());
+    // The proof shows state: that the item executed is the receipt's to say.
+    assert_eq!(
+        waited.guarantee,
+        dpp::state_transition::proof_result::StateTransitionProofGuarantee::AffectedState
+    );
+    assert_eq!(waited.owner_balance, Some(123));
+    assert_answered_wait(&waited, None);
+
+    let sdk = executed(
+        offer().item(5),
+        StateTransitionProofResult::VerifiedContractFeeShareOffer(offer_state()),
+    )
+    .await;
+    let state = sdk
+        .fee_share_set_price(
+            offer().with_settings(settings),
+            &key,
+            &CountingSigner::default(),
+        )
+        .await
+        .expect("expected the offer to be read");
+    assert_eq!(state, offer_state());
+
+    let sdk = executed(
+        purchase().item(5),
+        StateTransitionProofResult::VerifiedContractFeeSharePurchase(purchase_state()),
+    )
+    .await;
+    let state = sdk
+        .fee_share_purchase(
+            purchase().with_settings(settings),
+            &key,
+            &CountingSigner::default(),
+        )
+        .await
+        .expect("expected the purchase to be read");
+    assert_eq!(state, purchase_state());
+}
+
+/// A proof of another kind than the item's is not read as its state, and since the item was
+/// sent its result is unconfirmed, not failed.
+#[tokio::test]
+async fn should_leave_an_item_unconfirmed_when_its_proof_is_of_another_kind() {
+    let sdk = executed(
+        transfer().item(5),
+        StateTransitionProofResult::VerifiedContractFeeShareOffer(offer_state()),
+    )
+    .await;
+    let error = sdk
+        .fee_share_transfer(
+            transfer().with_settings(PutFixture::settings().expect("expected settings")),
+            &critical_key(),
+            &CountingSigner::default(),
+        )
+        .await
+        .expect_err("expected the state of an offer to be refused for a transfer");
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+}
+
+#[test]
+fn should_read_the_state_of_an_item_of_any_kind_from_its_proof_result() {
+    assert_eq!(
+        FeeShareItemState::try_from(
+            StateTransitionProofResult::VerifiedContractFeeShareTransfer(transfer_state())
+        )
+        .expect("expected a transfer"),
+        FeeShareItemState::Transfer(transfer_state())
+    );
+    assert_eq!(
+        FeeShareItemState::try_from(StateTransitionProofResult::VerifiedContractFeeShareOffer(
+            offer_state()
+        ))
+        .expect("expected an offer"),
+        FeeShareItemState::Offer(offer_state())
+    );
+    assert_eq!(
+        FeeShareItemState::try_from(
+            StateTransitionProofResult::VerifiedContractFeeSharePurchase(purchase_state())
+        )
+        .expect("expected a purchase"),
+        FeeShareItemState::Purchase(purchase_state())
+    );
+    let error = FeeShareItemState::try_from(
+        StateTransitionProofResult::VerifiedTokenBalanceAbsence(id(OTHER)),
+    )
+    .expect_err("expected another result to be refused");
+    assert!(
+        matches!(error, Error::InvalidProvedResponse(_)),
+        "{error:?}"
+    );
+    for wrong in [
+        fee_share_transfer_state(StateTransitionProofResult::VerifiedContractFeeShareOffer(
+            offer_state(),
+        ))
+        .map(|_| ()),
+        fee_share_offer_state(
+            StateTransitionProofResult::VerifiedContractFeeSharePurchase(purchase_state()),
+        )
+        .map(|_| ()),
+        fee_share_purchase_state(
+            StateTransitionProofResult::VerifiedContractFeeShareTransfer(transfer_state()),
+        )
+        .map(|_| ()),
+    ] {
+        assert!(matches!(wrong, Err(Error::InvalidProvedResponse(_))));
+    }
+}
+
+/// The same items go into a batch of several, numbered by the batch in wire order, and a
+/// batch carrying one takes a CRITICAL key.
+#[tokio::test]
+async fn should_number_fee_share_items_of_a_batch_of_several_in_wire_order() {
+    let key = critical_key();
+    let sdk = sdk_with_nonce(4).await;
+
+    let intent = BatchBuilder::new(id(SIGNER), u64::MAX)
+        .with_item(BatchItem::Share(offer().item(0)))
+        .with_item(BatchItem::Share(transfer().item(0)))
+        .with_item(BatchItem::Share(purchase().item(0)))
+        .with_verified_max_witness_bytes(0)
+        .build(&sdk, &key, &CountingSigner::default(), None)
+        .await
+        .expect("expected the batch to be built");
+
+    let transition = intent
+        .attempts()
+        .last()
+        .expect("expected an attempt")
+        .transition();
+    assert_eq!(
+        items_of(transition),
+        [
+            BatchedTransition::Share(offer().item(5)),
+            BatchedTransition::Share(transfer().item(6)),
+            BatchedTransition::Share(purchase().item(7)),
+        ]
+    );
+    let StateTransition::Batch(batch) = transition else {
+        panic!("expected a batch");
+    };
+    assert_eq!(
+        batch.security_level_requirement(Purpose::AUTHENTICATION),
+        [SecurityLevel::CRITICAL]
+    );
+    assert_eq!(
+        transition_protocol_requirement(transition),
+        Some(fee_share_item_requirement())
+    );
+}
+
+/// Bindings describe a batch by the inputs of its single-item calls: the fee share items are
+/// resolved into the items the builders make, with the price of a purchase as it was given.
+#[tokio::test]
+async fn should_resolve_fee_share_items_described_by_their_inputs() {
+    let mut sdk = sdk_with_nonce(4).await;
+    let contract = contract();
+    sdk.mock()
+        .expect_fetch(contract.id(), Some(contract.clone()))
+        .await
+        .expect("expected the contract fetch to be mocked");
+
+    let resolved = ResolvedBatch::resolve(
+        &sdk,
+        id(SIGNER),
+        vec![
+            BatchItemRequest::FeeShareTransfer {
+                contract_id: contract.id(),
+                recipient_id: id(OTHER),
+                shares: 100_000,
+            },
+            BatchItemRequest::FeeShareSetPrice {
+                contract_id: contract.id(),
+                offer: Some(ContractFeeShareOffer {
+                    shares: 200_000,
+                    price_per_share: 1_000,
+                }),
+            },
+            BatchItemRequest::FeeShareSetPrice {
+                contract_id: contract.id(),
+                offer: None,
+            },
+            BatchItemRequest::FeeSharePurchase {
+                contract_id: contract.id(),
+                seller_id: id(OTHER),
+                shares: 50_000,
+                total_agreed_price: 60_000_000,
+            },
+        ],
+    )
+    .await
+    .expect("expected the batch to be resolved");
+
+    let items: Vec<ShareTransition> = resolved
+        .batch_items()
+        .expect("expected the items")
+        .into_iter()
+        .map(|item| match item {
+            BatchItem::Share(share) => share,
+            other => panic!("expected a fee share item, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            transfer().item(0),
+            offer().item(0),
+            FeeShareSetPriceTransitionBuilder::withdraw(contract.id(), id(SIGNER)).item(0),
+            purchase().item(0),
+        ]
+    );
+    assert!(items
+        .iter()
+        .all(|item| item.data_contract_id() == contract.id()));
+}
