@@ -589,6 +589,7 @@ From protocol version 16 a contract may divide its owner fee pot into up to 1,00
 
 ```ts
 const contract = await sdk.contracts.fetch(contractId);
+if (!contract) throw new Error('no such contract');
 
 // What is for sale? A page of offers is in seller id order, not by price.
 const { offers } = await sdk.contracts.feeShareOffers({ contractId });
@@ -608,7 +609,8 @@ const bought = await sdk.contracts.purchaseFeeShares({
 bought.result.buyerHolding; // { shares: 50000, settledIndex: 12n, unclaimed: 0n }
 bought.executionProved;     // whether the receipt shows the purchase executed
 
-// Later: what is the holding owed, and claim it.
+// Later, once the contract's actions paid fees: what is the holding owed, and claim it.
+// A holding that was just bought is owed nothing yet, and a claim of nothing is refused, with a fee.
 const state = await sdk.contracts.feeShareHolding({ contractId, identityId: buyerId });
 if (state.owed(contract) > 0n) {
   const claim = await sdk.contracts.claimFees({
