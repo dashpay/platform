@@ -181,6 +181,12 @@ extension PlatformWalletManager {
     /// `.masternodeWithdrawalUnconfirmed` carries the same do-NOT-retry
     /// contract as the wallet-scoped withdraw: re-read the claimable
     /// balance before anything else.
+    ///
+    /// The call is one of the manager's admitted native operations:
+    /// `shutdown()` waits for a running withdrawal before it destroys the
+    /// native manager. A withdrawal started once shutdown has begun throws
+    /// `PlatformWalletError.invalidParameter` (the manager is no longer
+    /// configured) and reaches no native call.
     public func trackedMasternodeWithdraw(
         proTxHash: Data,
         amountCredits: UInt64,
@@ -226,9 +232,14 @@ extension PlatformWalletManager {
             throw PlatformWalletError.invalidParameter(
                 "Manager not configured, or proTxHash not 32 bytes")
         }
-        let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) {
-            () -> (value: UInt64, evidence: Evidence) in
+        let calls = nativeMasternodeWithdrawalCalls
+        // Admitted through the native call and the conversion of its result,
+        // the evidence included, as `castMasternodeContestedResourceVote` is:
+        // `shutdown()` waits for it instead of destroying the manager under
+        // it. The key text is captured by the admitted task and pinned by its
+        // `withCString` for the call.
+        return try await withAdmittedNativeOperation("trackedMasternodeWithdraw") {
+            handle -> (value: UInt64, evidence: Evidence) in
             var newBalance: UInt64 = 0
             return try waitEvidence.walletCall({ waitResultOut in
                 proTxHash.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
@@ -236,18 +247,18 @@ extension PlatformWalletManager {
                     return key.withCString { cKey in
                         if let destination = destinationAddress {
                             return destination.withCString { cDest in
-                                platform_wallet_manager_tracked_masternode_withdraw_with_wait_result(
+                                calls.trackedWithdraw(
                                     handle, hashPtr, amountCredits, role.rawValue, cKey, cDest,
                                     &newBalance, waitResultOut)
                             }
                         }
-                        return platform_wallet_manager_tracked_masternode_withdraw_with_wait_result(
+                        return calls.trackedWithdraw(
                             handle, hashPtr, amountCredits, role.rawValue, cKey, nil, &newBalance,
                             waitResultOut)
                     }
                 }
             }, value: { newBalance })
-        }.value
+        }
     }
 
     /// Unban / update-service for a tracked masternode: broadcast a

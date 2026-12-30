@@ -300,6 +300,12 @@ extension PlatformWalletManager {
     /// CLAUDE.md. The FFI blocks on the network round-trip, so it runs on a
     /// detached task. `proTxHash` is passed in stored WIRE order; Rust
     /// reverses it to the display-order identity id.
+    ///
+    /// The call is one of the manager's admitted native operations:
+    /// `shutdown()` waits for a running withdrawal before it destroys the
+    /// native manager. A withdrawal started once shutdown has begun throws
+    /// `PlatformWalletError.invalidParameter` (the manager is no longer
+    /// configured) and reaches no native call.
     public func masternodeWithdraw(
         walletId: Data,
         proTxHash: Data,
@@ -354,10 +360,14 @@ extension PlatformWalletManager {
                 "Manager not configured, or wallet id / proTxHash not 32 bytes")
         }
 
-        let handle = self.handle
         let useOwnerKey = signingKey == .owner
-        return try await Task.detached(priority: .userInitiated) {
-            () -> (value: UInt64, evidence: Evidence) in
+        let calls = nativeMasternodeWithdrawalCalls
+        // Admitted through the native call and the conversion of its result,
+        // the evidence included, as `castMasternodeContestedResourceVote` is:
+        // `shutdown()` waits for it instead of destroying the manager under
+        // it.
+        return try await withAdmittedNativeOperation("masternodeWithdraw") {
+            handle -> (value: UInt64, evidence: Evidence) in
             // Resolver-backed signer: the mnemonic is fetched from the
             // Keychain inside the resolver vtable Rust-side. Kept alive
             // across the synchronous FFI call, whose callback fires during it.
@@ -368,7 +378,7 @@ extension PlatformWalletManager {
                     walletId.withUnsafeBytes { (widRaw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
                         proTxHash.withUnsafeBytes { (ptRaw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
                             func call(_ destPtr: UnsafePointer<CChar>?) -> PlatformWalletFFIResult {
-                                platform_wallet_manager_masternode_withdraw_with_wait_result(
+                                calls.withdraw(
                                     handle,
                                     widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
                                     ptRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
@@ -390,7 +400,7 @@ extension PlatformWalletManager {
                     }
                 }
             }, value: { outBalance })
-        }.value
+        }
     }
 
     /// Unban / update-service: broadcast a ProUpServTx re-asserting this
