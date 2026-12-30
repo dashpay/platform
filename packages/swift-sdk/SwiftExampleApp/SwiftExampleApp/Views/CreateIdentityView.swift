@@ -231,9 +231,9 @@ struct CreateIdentityView: View {
     /// logic (future) will detect + decode.
     @State private var walletlessProof: String = ""
 
-    /// Amount (in DASH) to fund the new identity with. Populated
-    /// automatically from the selected account's balance; the user
-    /// can lower it but not exceed the available balance.
+    /// Amount (in DASH) to fund the new identity with. Filled in for a
+    /// Core account (`defaultAmountString`); the user can change it but
+    /// not exceed the available balance.
     @State private var amountDash: String = ""
 
     /// The text this screen last filled into `amountDash` from Rust's
@@ -804,6 +804,12 @@ struct CreateIdentityView: View {
                         .foregroundColor(.red)
                         .accessibilityIdentifier("createIdentity.fundingMinimum.error")
                 }
+                if let note = overBalanceNote(for: account) {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("createIdentity.amount.overBalance")
+                }
             } header: {
                 Text("Amount")
             } footer: {
@@ -814,6 +820,18 @@ struct CreateIdentityView: View {
                 Text("Available: \(available). \(fundingMinimumNote) Rust builds an asset-lock transaction from your Core UTXOs and the locked funds become the new identity's initial credit balance.")
             }
         }
+    }
+
+    /// The note under a Core amount the account's balance does not cover.
+    private func overBalanceNote(for account: PersistentAccount) -> String? {
+        guard let amountDuffs = parsedAmountDuffs else { return nil }
+        var minimum: UInt64?
+        if case .loaded(_, let minimumDuffs, _) = fundingMinimum { minimum = minimumDuffs }
+        return IdentityRegistrationFunding.overBalanceNote(
+            amountDuffs: amountDuffs,
+            balanceDuffs: coreAccountBalanceDuffs(account),
+            minimumDuffs: minimum
+        )
     }
 
     /// The Core-funded amount's minimum as Rust gave it for the keys the new
