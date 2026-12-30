@@ -162,6 +162,17 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
                 try $0.persistIdentityKeys(
                     walletId: walletId, upserts: [], removed: [(identityId: identityId, keyId: 1)])
             }),
+            ("identity key derivation path", PersistentWallet.self, {
+                try $0.persistIdentityKeys(
+                    walletId: walletId,
+                    upserts: [.init(
+                        identityId: identityId, keyId: 0, purpose: KeyPurpose.authentication.rawValue,
+                        securityLevel: SecurityLevel.high.rawValue, keyType: KeyType.ecdsaSecp256k1.rawValue,
+                        readOnly: false, disabledAt: nil, totalBudget: nil, expiresAt: nil,
+                        publicKeyData: Data(repeating: 0x02, count: 33), publicKeyHash: Data(count: 20),
+                        walletId: walletId, derivationIndices: (identityIndex: 0, keyIndex: 0), contractBounds: nil)],
+                    removed: [])
+            }),
             ("token balance", PersistentTokenBalance.self, tokenBalance),
             ("token balance identity", PersistentIdentity.self, tokenBalance),
             ("token balance token", PersistentToken.self, tokenBalance),
