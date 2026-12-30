@@ -1055,6 +1055,157 @@ final class ChainTruncationPersistTests: XCTestCase {
         XCTAssertEqual(try record(store, 0x02, for: walletA), [2, above + 1])
     }
 
+    /// Another wallet keeps the replaced block of a spender on the shared row,
+    /// for good if its own fork round failed. A later fork that hands the coin
+    /// back must not take that block for one it keeps. A lock does count.
+    func testShouldNotLetABlockAnotherWalletKeepsHoldACoinSpent() throws {
+        for (locked, spent) in [(false, false), (true, true)] {
+            let store = try open()
+            try seedShared(store, locked: locked)
+            follow(
+                store,
+                Fork(height: fork, txids: [txid(0x02)], restoredOutpoints: [outpoint(0x01)]),
+                wallet: walletA
+            )
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+            self.store(store, wallet: walletA, 0x03, context: 2, height: 112, spends: [outpoint(0x01)])
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
+
+            follow(
+                store,
+                Fork(height: 110, txids: [txid(0x03)], restoredOutpoints: [outpoint(0x01)]),
+                wallet: walletA
+            )
+
+            XCTAssertEqual(try transaction(store, 0x02)?.blockHeight, above, "kept for the other wallet")
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, spent, "locked \(locked)")
+        }
+    }
+
+    /// The counterpart: the wallet recorded the spender itself and the fork
+    /// keeps its block. The coin links another spender, so only the row says it.
+    func testShouldKeepACoinSpentByASharedTransactionTheWalletHasAPartIn() throws {
+        let store = try open()
+        try seed(store) { seed in
+            seed.wallet(walletA, synced: 112)
+            seed.wallet(walletB, synced: 112)
+            seed.transaction(txid(0x01), height: 90, of: [walletA])
+            seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletA, walletB])
+            seed.transaction(txid(0x03), height: 112, spends: [outpoint(0x01)], of: [walletA])
+            seed.coin(txid(0x01), of: walletA, spentBy: txid(0x03))
+            seed.coin(txid(0x02), 1, of: walletB)
+        }
+
+        follow(
+            store,
+            Fork(height: 110, txids: [txid(0x03)], restoredOutpoints: [outpoint(0x01)]),
+            wallet: walletA
+        )
+
+        XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
+    }
+
+    /// No fork replaces a chain-locked block, so it says the same to every wallet.
+    func testShouldTakeAChainLockedBlockAsEvidenceForEveryWallet() throws {
+        for (context, spent) in [(UInt32(2), false), (3, true)] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: 112)
+                seed.wallet(walletB, synced: 112)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(
+                    txid(0x02), height: above, context: context, spends: [outpoint(0x01)], of: [walletB]
+                )
+                seed.transaction(txid(0x03), height: 112, spends: [outpoint(0x01)], of: [walletA])
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x03))
+            }
+            XCTAssertEqual(try record(store, 0x02, for: walletA), spent ? [3, above] : [0, 0])
+
+            follow(
+                store,
+                Fork(height: 110, txids: [txid(0x03)], restoredOutpoints: [outpoint(0x01)]),
+                wallet: walletA
+            )
+
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, spent, "context \(context)")
+        }
+    }
+
+    /// Rust frees a coin that was never funded here. The hold's winner is in a
+    /// block only for the wallet that recorded it.
+    func testShouldReleaseAHoldWhoseWinnerIsMinedForAnotherWalletAlone() throws {
+        for (parts, held) in [([walletB], false), ([walletA, walletB], true)] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: above)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x02), height: above, spends: [outpoint(0x61)], of: parts)
+                seed.pending(outpoint(0x61), spentBy: txid(0x02), of: walletB)
+                seed.tombstone(outpoint(0x61), winner: txid(0x02), of: walletA, minedAt: above)
+            }
+
+            release(store, outpoint(0x61), wallet: walletA)
+
+            let holds = try store.context.fetch(FetchDescriptor<PersistentPendingInput>())
+                .filter(\.isSweptTombstone)
+            XCTAssertEqual(!holds.isEmpty, held, "\(parts.count) wallets")
+
+            // The coin arrives as Rust released it.
+            self.store(store, wallet: walletA, 0x61, context: 2, height: above + 1)
+            XCTAssertEqual(try coin(store, 0x61)?.isSpent, held, "\(parts.count) wallets")
+        }
+    }
+
+    /// A coin can arrive after another wallet recorded its spend. The block of
+    /// that record is not this wallet's to believe, its lock is, and this
+    /// wallet's own record settles it either way.
+    func testShouldNotSpendAnArrivingCoinOnAnotherWalletsBlock() throws {
+        for locked in [false, true] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: above)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: [walletB])
+                seed.coin(txid(0x02), 1, of: walletB, locked: locked)
+                seed.pending(outpoint(0x01), spentBy: txid(0x02), of: walletB)
+            }
+
+            self.store(store, wallet: walletA, 0x01, context: 2, height: 90)
+
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, locked)
+            XCTAssertEqual(try coin(store, 0x01)?.spendingTransaction?.txid, locked ? txid(0x02) : nil)
+            XCTAssertEqual(
+                try store.context.fetchCount(FetchDescriptor<PersistentPendingInput>()), locked ? 0 : 1,
+                "the other wallet keeps a claim that is not adopted"
+            )
+
+            self.store(
+                store, wallet: walletA, 0x02, context: 2, height: above, spends: [outpoint(0x01)],
+                coin: false
+            )
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
+            XCTAssertEqual(try coin(store, 0x01)?.spendingTransaction?.txid, txid(0x02))
+        }
+    }
+
+    /// A sweep round that only frees `outpoint`, through the C slot.
+    private func release(_ store: Store, _ outpoint: Data, wallet: Data) {
+        guard let slot = store.handler.makePersistenceCallbacksExtension()
+            .on_persist_wallet_changeset_sweeps_fn
+        else { return XCTFail("the store takes no sweeps") }
+        store.handler.beginChangeset(walletId: wallet)
+        withUnsafePointer(to: Self.rawOutpoint(outpoint)) { released in
+            var batch = SweepBatchFFI()
+            batch.superseded_by = Self.raw(txid(0x7E))
+            batch.released_outpoints = released
+            batch.released_outpoints_count = 1
+            XCTAssertEqual(
+                slot(Unmanaged.passUnretained(store.handler).toOpaque(), Array(wallet), &batch, 1), 0
+            )
+        }
+        XCTAssertTrue(store.handler.endChangeset(walletId: wallet, success: true))
+    }
+
     /// The record of an unfinished asset lock comes back at load by its txid
     /// alone, and one in a block would finish the lock.
     func testShouldRestoreAnUnfinishedLocksRecordWithoutABlockTheForkTook() throws {

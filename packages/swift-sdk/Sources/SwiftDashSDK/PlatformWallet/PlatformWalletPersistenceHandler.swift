@@ -2402,6 +2402,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let pendingRows = pendingInputRows(outpoint: outpoint)
         let releasedHere = released.contains(outpoint)
         let vetoed = releasedHere && releaseIsVetoed(
+            walletId: walletId,
             outpoint: outpoint,
             txo: txo,
             pendingRows: pendingRows,
@@ -2522,6 +2523,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let txo = fetchTxoRow(outpoint: outpoint)
             let pendingRows = pendingInputRows(outpoint: outpoint)
             if releaseIsVetoed(
+                walletId: walletId,
                 outpoint: outpoint,
                 txo: txo,
                 pendingRows: pendingRows,
@@ -2574,9 +2576,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// that can go stale forever, and letting it refuse an authoritative
     /// release would strand the coin.
     ///
+    /// Nor does one that only a block of another wallet's settles (see
+    /// `blockIsEvidence(of:for:)`).
+    ///
     /// Fails closed on a network-final claimant whose bytes do not decode:
     /// this is the last guard against re-crediting a consumed coin.
     private func releaseIsVetoed(
+        walletId: Data,
         outpoint: Data,
         txo: PersistentTxo?,
         pendingRows: [PersistentPendingInput],
@@ -2598,7 +2604,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         func survives(_ txid: Data) -> PersistentTransaction? {
             guard !round.sweptTxids.contains(txid),
                   let claimant = fetchTransactionRow(txid: txid),
-                  claimant.context >= TransactionContextType.instantSend.rawValue
+                  claimant.context >= TransactionContextType.instantSend.rawValue,
+                  !isMinedForOthersAlone(claimant, than: walletId)
             else { return nil }
             return claimant
         }
@@ -3542,7 +3549,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let ordinary = pendingRows
                 .sorted(by: { $0.createdAt < $1.createdAt })
                 .filter { !$0.isSweptTombstone }
-            let spenders = try ordinary.map { try resolveSpender($0) }
+            // Another wallet's claim can stand on a block a fork took from this
+            // one. It stays that wallet's: a spend this wallet sees arrives with
+            // its own record.
+            let claims = try ordinary.map { (pending: $0, spender: try resolveSpender($0)) }
+                .filter { claim in
+                    guard claim.pending.walletId != resolvedWalletId, let spender = claim.spender
+                    else { return true }
+                    return !isMinedForOthersAlone(spender, than: resolvedWalletId)
+                }
             // A tombstone is not an observation — it is a sweep's settled
             // verdict that its winner consumed this coin — so it outranks
             // every ordinary row regardless of age, and a drained tombstone
@@ -3577,7 +3592,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // ordinary row moments before the sweep, and that row — not
             // the tombstone — carries the link and the right vin index.
             var adoptedAny = false
-            for (pending, resolved) in zip(ordinary, spenders) {
+            for (pending, resolved) in claims {
                 guard let spending = resolved else { continue }
                 adoptSpendObservation(txo: record, spender: spending, inputIndex: pending.inputIndex)
                 if record.spendingTransaction?.txid == spending.txid {
@@ -3585,7 +3600,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 }
             }
             if !adoptedAny, tombstones.isEmpty,
-               let newest = pendingRows.max(by: { $0.createdAt < $1.createdAt }) {
+               let newest = claims.last?.pending {
                 // No row resolved a spending tx this flush: carry the
                 // newest claim's vin index forward the way the old
                 // single-row path did; the linkage itself catches up on
@@ -3594,7 +3609,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 record.spendingInputIndex = newest.inputIndex
             }
             record.lastUpdated = Date()
-            for row in pendingRows {
+            for row in tombstones + claims.map(\.pending) {
                 backgroundContext.delete(row)
             }
         }
@@ -10844,19 +10859,35 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
-    /// The context of the shared `row` as far as it says something to
-    /// `walletId`.
+    /// Whether the shared `row` is in a block as far as `walletId` can tell.
     ///
     /// A fork takes the wallet's part out of a row whose block is gone, while
-    /// the row can keep that block for a wallet that has yet to follow. So a
-    /// block is evidence to the wallets with a part in the row alone. A wallet
-    /// gets its part back only with a new record, which replaces the block too.
+    /// the row can keep that block for a wallet that has yet to follow, or
+    /// never will. So a block is evidence to the wallets with a part in the row
+    /// alone. A wallet gets its part back only with a new record, which
+    /// replaces the block too. No fork replaces a chain-locked block, which is
+    /// evidence to every wallet.
+    private static func blockIsEvidence(of row: PersistentTransaction, for walletId: Data) -> Bool {
+        row.context == TransactionContextType.inChainLockedBlock.rawValue
+            || spendIsInBlock(row) && wallets(withAPartIn: row).contains(walletId)
+    }
+
+    /// The context of the shared `row` as far as it says something to
+    /// `walletId`. A lock is a fact to every wallet, a block is not.
     private func contextAsEvidence(of row: PersistentTransaction, for walletId: Data) throws -> UInt32 {
-        guard Self.spendIsInBlock(row), !Self.wallets(withAPartIn: row).contains(walletId) else {
+        guard Self.spendIsInBlock(row), !Self.blockIsEvidence(of: row, for: walletId) else {
             return row.context
         }
         let locked = try Self.hasInstantLock(row) || fundsFinalizedAssetLock(txid: row.txid)
         return (locked ? TransactionContextType.instantSend : .mempool).rawValue
+    }
+
+    /// Whether only a block that is no evidence to `walletId` settles `row`. A
+    /// failed read answers no, which keeps the coin spent.
+    private func isMinedForOthersAlone(_ row: PersistentTransaction, than walletId: Data) -> Bool {
+        guard Self.spendIsInBlock(row), let context = try? contextAsEvidence(of: row, for: walletId)
+        else { return false }
+        return context < TransactionContextType.instantSend.rawValue
     }
 
     /// `AccountTypeTagFFI` discriminant for a watch-only DashPay external
@@ -13766,7 +13797,9 @@ extension PlatformWalletPersistenceHandler {
         try onQueue {
             guard let wallet = try fetchWalletRecord(walletId: walletId) else {
                 // A deleted wallet took its rows along.
-                _ = try Self.planFork(planner, replaced: [], spenders: [], locks: [], linkedCoins: [:])
+                _ = try Self.planFork(
+                    planner, walletId: walletId, replaced: [], spenders: [], locks: [], linkedCoins: [:]
+                )
                 return
             }
             let fork = truncation.height
@@ -13783,6 +13816,7 @@ extension PlatformWalletPersistenceHandler {
             }
             let plan = try Self.planFork(
                 planner,
+                walletId: walletId,
                 replaced: replaced,
                 // Any of them can claim a restored coin that links another one.
                 spenders: truncation.restored_outpoints_count == 0 ? [] : storedTransactions(),
@@ -13847,6 +13881,7 @@ extension PlatformWalletPersistenceHandler {
     /// C rows point into.
     private static func planFork(
         _ planner: OpaquePointer,
+        walletId: Data,
         replaced: [PersistentTransaction],
         spenders: [PersistentTransaction],
         locks: Set<Data>,
@@ -13867,7 +13902,7 @@ extension PlatformWalletPersistenceHandler {
         for row in spenders {
             var ffi = StoredSpenderFFI()
             copyBytes(row.txid, into: &ffi.txid)
-            ffi.has_block = spendIsInBlock(row)
+            ffi.has_block = blockIsEvidence(of: row, for: walletId)
             ffi.block_height = row.blockHeight
             ffi.has_instant_lock = hasInstantLock(row)
             ffi.funds_locked_asset_lock = locks.contains(row.txid)
@@ -13950,10 +13985,13 @@ extension PlatformWalletPersistenceHandler {
         }.filter { Self.resolvedWalletId(of: $0) == walletId }
     }
 
-    /// Every stored transaction, with the coins its lock is read from.
+    /// Every stored transaction, with the relationships its lock and the
+    /// wallets with a part in it are read from.
     private func storedTransactions() throws -> [PersistentTransaction] {
         var descriptor = FetchDescriptor<PersistentTransaction>()
-        descriptor.relationshipKeyPathsForPrefetching = [\.outputs]
+        descriptor.relationshipKeyPathsForPrefetching = [
+            \.outputs, \.inputs, \.pendingInputs, \.involvedAccounts, \.walletAccounting,
+        ]
         return try modelFetcher.fetch(descriptor, in: backgroundContext)
     }
 
