@@ -206,6 +206,16 @@ from protocol version 16, the state before the block.
   `WalletWriteEvidenceResult` alone for the two key updates, whose plain calls
   return nothing. `updateKeyLimits`, the direct key limits update, has no twin
   yet.
+- The wallet's Platform address writes: `fundFromAssetLockToDestinations`,
+  `resumeFundFromAssetLockToDestinations`,
+  `resumeFundFromAssetLockToRecordedRecipients` and `withdrawWithP2pqkh` with a
+  fee limit (`withdrawWithP2pqkhWithWaitResult`) return `WalletWriteResult`
+  with the updated balances; `refundUnpayableExternalFunding`, which returns
+  nothing, returns the `WalletWriteEvidenceResult` alone. A refund called again
+  after it executed and its record could not be stored sends nothing, and its
+  evidence has no steps. The other address writes (the transfers, the other
+  withdrawals and the fundings to fixed P2PKH rows or to someone else's
+  address) have no twin yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. An
@@ -223,7 +233,10 @@ give today; every other step of the key update, DPNS, proposal, moderation,
 masternode and fee share writes holds what its wait established. The DPNS
 marketplace and the proposal writes are document writes and name their steps as
 those do, the six moderation writes all name `contract_user_moderation`, and a
-masternode withdrawal names `identity_credit_withdrawal`.
+masternode withdrawal names `identity_credit_withdrawal`. A Platform address
+funding, its resume and a refund name `address_funding_from_asset_lock`, and an
+address withdrawal `address_credit_withdrawal`; they give no absent reason
+either.
 
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(

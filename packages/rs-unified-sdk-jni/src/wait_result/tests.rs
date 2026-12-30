@@ -276,6 +276,18 @@ const APP_TRANSITION_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/AppTransitionNative.kt"
 ));
+const WALLET_MANAGER_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/WalletManagerNative.kt"
+));
+const P2PQKH_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/P2pqkhNative.kt"
+));
+const PLATFORM_ADDRESS_AMOUNTS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/PlatformAddressAmountsNative.kt"
+));
 const CONTRACT_FEE_SHARES_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/ContractFeeSharesNative.kt"
@@ -1184,4 +1196,248 @@ fn should_leave_the_direct_key_limits_update_as_it_was() {
             "Unit".to_string()
         ),
     );
+}
+
+/// The Platform address writes whose evidence form SwiftExampleApp reaches: the fundings and
+/// resume to typed destinations of this wallet, the resume to recorded recipients, the refund of
+/// an unpayable external funding and the withdrawal within a fee limit. Each keeps its changeset
+/// and takes the evidence's slot last.
+#[test]
+fn should_declare_the_platform_address_writes_as_the_exports_take_them() {
+    for (kotlin, name, parameters, returns) in [
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLockTyped",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockTyped",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockToRecordedRecipients",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletRefundUnpayableExternalFunding",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "withdrawWithinFeeLimit",
+            types(&[
+                "Long",
+                "Int",
+                "String",
+                "Int",
+                "Long",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The Platform address writes whose evidence form no SwiftExampleApp caller reaches keep their
+/// declarations, no slot, and their JNI exports call the plain C form.
+#[test]
+fn should_leave_the_platform_address_writes_that_wait_on_the_bridging_rule_as_they_were() {
+    for (kotlin, name, parameters, returns) in [
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressTransfer",
+            types(&["Long", "Int", "ByteArray", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressTransferTyped",
+            types(&["Long", "Int", "ByteArray", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressWithdraw",
+            types(&["Long", "Int", "String", "Int", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressWithdrawExplicit",
+            types(&["Long", "Int", "ByteArray", "String", "Int", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLock",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLock",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLockExternal",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "AssetLockBuiltBridge?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockExternal",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLockExternalTyped",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "AssetLockBuiltBridge?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockExternalTyped",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "transfer",
+            types(&["Long", "Int", "ByteArray?", "ByteArray", "Long", "Long"]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "withdraw",
+            types(&["Long", "Int", "ByteArray?", "String", "Int", "Long", "Long"]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "withdrawAmount",
+            types(&["Long", "Int", "Long", "String", "Int", "Long", "Long"]),
+            "ByteArray",
+        ),
+        (
+            PLATFORM_ADDRESS_AMOUNTS_NATIVE_KT,
+            "withdrawAmount",
+            types(&["Long", "Int", "Long", "String", "Int", "Long"]),
+            "ByteArray",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
 }

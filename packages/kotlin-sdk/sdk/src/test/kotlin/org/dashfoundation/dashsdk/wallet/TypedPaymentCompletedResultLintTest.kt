@@ -9,7 +9,8 @@ import org.junit.Test
  * every wallet write that hands out the evidence of its waits (identity
  * credits, tokens, documents, data contracts, the contract fee claim, identity
  * key updates, DPNS registration, marketplace and give-up, proposals, contract
- * moderation, masternode votes and withdrawals, and fee shares) and its
+ * moderation, masternode votes and withdrawals, fee shares and the Platform address
+ * writes) and its
  * `...WithWaitResult` twin, and `Dashpay.sendPayment`, runs its blocking
  * JNI call through
  * `opReturningCompletedResult`, so a transfer, funding or payment that
@@ -38,26 +39,30 @@ class TypedPaymentCompletedResultLintTest {
         for ((path, names) in TYPED_PAYMENTS) {
             val src = File(root, path).readText()
             for (name in names) {
-                // A member, or an extension with its receiver (`Tokens.setPriceTiers`).
-                val header = Regex("""suspend fun (?:\w+\.)?$name\(""").find(src)
-                if (header == null) {
+                // A member, or an extension with its receiver (`Tokens.setPriceTiers`). Every
+                // overload of the name is held to it (`withdrawWithP2pqkh` has four).
+                val headers = Regex("""suspend fun (?:\w+\.)?$name\(""").findAll(src).toList()
+                if (headers.isEmpty()) {
                     violations += "$path: suspend fun $name not found"
                     continue
                 }
-                // Walk to the matching close paren of the parameter list.
-                var depth = 1
-                var i = header.range.last + 1
-                while (depth > 0 && i < src.length) {
-                    when (src[i]) {
-                        '(' -> depth++
-                        ')' -> depth--
+                for (header in headers) {
+                    // Walk to the matching close paren of the parameter list.
+                    var depth = 1
+                    var i = header.range.last + 1
+                    while (depth > 0 && i < src.length) {
+                        when (src[i]) {
+                            '(' -> depth++
+                            ')' -> depth--
+                        }
+                        i++
                     }
-                    i++
-                }
-                val rest = src.substring(i)
-                if (!COMPLETED_RESULT_OPENER.containsMatchIn(rest.take(160)) && !blockBodyOpensCompletedResult(rest)) {
-                    violations += "$path: suspend fun $name does not open with " +
-                        "gate.opReturningCompletedResult"
+                    val rest = src.substring(i)
+                    if (!COMPLETED_RESULT_OPENER.containsMatchIn(rest.take(160)) && !blockBodyOpensCompletedResult(rest)) {
+                        val line = src.substring(0, header.range.first).count { it == '\n' } + 1
+                        violations += "$path:$line: suspend fun $name does not open with " +
+                            "gate.opReturningCompletedResult"
+                    }
                 }
             }
         }
@@ -100,10 +105,10 @@ class TypedPaymentCompletedResultLintTest {
 
     private companion object {
         val COMPLETED_RESULT_OPENER =
-            Regex("""^\s*:\s*[\w<>?, ]+\s*=\s*(?:gate|teardownGate)\.opReturningCompletedResult \{""")
+            Regex("""^\s*:\s*[\w<>?,. ]+\s*=\s*(?:gate|teardownGate)\.opReturningCompletedResult \{""")
 
         /** A block body: an optional return type, then `{`. */
-        val BLOCK_BODY_OPENER = Regex("""^\s*(?::\s*[\w<>?, ]+\s*)?\{""")
+        val BLOCK_BODY_OPENER = Regex("""^\s*(?::\s*[\w<>?,. ]+\s*)?\{""")
 
         /** Any call into a teardown gate. */
         val GATE_CALL = Regex("""\b(?:gate|teardownGate)\.op\w*\b""")
@@ -270,17 +275,26 @@ class TypedPaymentCompletedResultLintTest {
                 "masternodeWithdraw",
                 "masternodeWithdrawWithWaitResult",
             ),
+            "wallet/ManagedPlatformWalletP2pqkh.kt" to listOf(
+                "transferWithP2pqkh",
+                "withdrawWithP2pqkh",
+                "withdrawWithP2pqkhWithWaitResult",
+            ),
             "wallet/PlatformWalletManagerTrackedMasternodes.kt" to listOf(
                 "trackedMasternodeWithdraw",
                 "trackedMasternodeWithdrawWithWaitResult",
             ),
             "wallet/ManagedPlatformWallet.kt" to listOf(
                 "fundFromAssetLockToDestinations",
+                "fundFromAssetLockToDestinationsWithWaitResult",
                 "resumeFundFromAssetLockToDestinations",
+                "resumeFundFromAssetLockToDestinationsWithWaitResult",
                 "fundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockToRecordedRecipients",
+                "resumeFundFromAssetLockToRecordedRecipientsWithWaitResult",
                 "refundUnpayableExternalFunding",
+                "refundUnpayableExternalFundingWithWaitResult",
                 "transferCreditsToDestinations",
             ),
         )
