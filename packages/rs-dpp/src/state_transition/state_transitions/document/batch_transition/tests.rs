@@ -259,8 +259,7 @@ mod batch_transition_tests {
 
     #[test]
     fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() {
-        let mut v = PlatformVersion::latest().clone();
-        v.fee_version.batch_rewind_fee = 101;
+        let v = PlatformVersion::latest();
         let bytes = ArchiveBytes {
             tx_bytes: 200,
             declared_witness_bytes: 5191,
@@ -297,11 +296,11 @@ mod batch_transition_tests {
             .state_transition_min_fees
             .document_batch_sub_transition
             + 62_000_000;
-        let required = raw + raw * 17 / 100 + 101 + archive_fee(bytes, &v).unwrap();
+        let required = raw + raw * 17 / 100 + archive_fee(bytes, v).unwrap();
         for balance in [0, required - 1, required] {
             assert_eq!(
                 batch
-                    .validate_batch_fee_floor_v2(balance, bytes, &v)
+                    .validate_batch_fee_floor_v2(balance, bytes, v)
                     .unwrap()
                     .is_valid(),
                 balance == required
@@ -310,9 +309,8 @@ mod batch_transition_tests {
     }
 
     #[test]
-    fn should_keep_purchase_principal_and_rewind_out_of_the_floor_increase() {
-        let mut v = PlatformVersion::latest().clone();
-        v.fee_version.batch_rewind_fee = 31;
+    fn should_keep_purchase_principal_out_of_the_floor_increase() {
+        let v = PlatformVersion::latest();
         let mut batch = make_batch_v1(vec![
             BatchedTransition::Document(make_purchase_transition(1, 101)),
             BatchedTransition::Document(make_purchase_transition(2, 103)),
@@ -320,17 +318,16 @@ mod batch_transition_tests {
         batch.user_fee_increase = 100;
         let batch = BatchTransition::V1(batch);
         let required = 204
-            + 31
             + 4 * v
                 .fee_version
                 .state_transition_min_fees
                 .document_batch_sub_transition;
         assert!(!batch
-            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), &v)
+            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), v)
             .unwrap()
             .is_valid());
         assert!(batch
-            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), &v)
+            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), v)
             .unwrap()
             .is_valid());
     }
@@ -466,14 +463,23 @@ mod batch_transition_tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn v0_set_transitions_filters_out_token_transitions() {
+    fn should_refuse_to_set_transitions_a_version_0_batch_cannot_hold() {
         let mut batch = make_batch_v0(vec![make_delete_transition(1)]);
         let mixed = vec![
             BatchedTransition::Document(make_delete_transition(2)),
             BatchedTransition::Token(make_token_burn_transition(3, 100)),
         ];
-        batch.set_transitions(mixed);
-        // Token transitions should be filtered out, only document kept
+        let before = batch.clone();
+        // Refused as a whole, rather than keeping the document and dropping the token
+        assert!(matches!(
+            batch.set_transitions(mixed),
+            Err(ProtocolError::NotSupported(_))
+        ));
+        assert_eq!(batch, before);
+
+        batch
+            .set_transitions(vec![BatchedTransition::Document(make_delete_transition(2))])
+            .expect("a version 0 batch holds documents");
         assert_eq!(batch.transitions.len(), 1);
     }
 
@@ -664,7 +670,9 @@ mod batch_transition_tests {
             BatchedTransition::Document(make_delete_transition(1)),
             BatchedTransition::Token(make_token_burn_transition(2, 100)),
         ];
-        batch.set_transitions(transitions);
+        batch
+            .set_transitions(transitions)
+            .expect("a version 1 batch holds every kind");
         assert_eq!(batch.transitions.len(), 2);
     }
 
@@ -685,6 +693,7 @@ mod batch_transition_tests {
                     use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
                     assert_eq!(tok.identity_contract_nonce(), 99);
                 }
+                BatchedTransition::Share(_) => unreachable!("the batch holds no fee share item"),
             }
         }
     }

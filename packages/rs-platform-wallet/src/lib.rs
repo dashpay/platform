@@ -83,7 +83,8 @@ pub use wallet::core::{
     ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
-pub use wallet::identity::network::ContactRequestRoute;
+#[cfg(feature = "shielded")]
+pub use wallet::identity::network::AskedContactRequest;
 pub use wallet::identity::network::ShownContactCode;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
@@ -114,6 +115,9 @@ pub use wallet::identity::network::{
     private_document_recipient_key_choices, NewPrivateDocumentEntry, PrivateDocumentEntryCreated,
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
+};
+pub use wallet::identity::network::{
+    ContactRequestIntent, ContactRequestOutcome, ContactRequestRoute,
 };
 pub use wallet::identity::network::{
     IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,

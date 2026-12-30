@@ -624,6 +624,7 @@ mod tests {
                 message: cause.to_string(),
                 cause: Some(cause),
                 receipt: None,
+                state_around_block: None,
             }),
         )
         .into();

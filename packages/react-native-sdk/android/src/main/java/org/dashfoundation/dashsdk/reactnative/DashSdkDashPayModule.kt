@@ -149,24 +149,27 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         DashPayMarshal.contactCodeKind(Dashpay.contactCodeKind(Marshal.present(code, "code")))
     }
 
-    /** `dashpay.sendContactRequestFromQr(senderIdentityId, uri, signerHandle, mnemonicResolverHandle)`. */
+    /** `dashpay.sendContactRequestFromQr(senderIdentityId, uri, intent, signerHandle, mnemonicResolverHandle)`. */
     override fun sendContactRequestFromQr(
         managerId: String?,
         walletId: String?,
         senderIdentityId: String?,
         uri: String?,
+        intent: String?,
         promise: Promise,
     ) = calls.run(promise) {
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
         val link = Marshal.present(uri, "uri")
+        val asked = DashPayMarshal.contactRequestIntent(Marshal.present(intent, "intent"), "intent")
         val entry = entry(managerId)
-        entry.wallet(walletIdBytes(walletId)).dashpay.sendContactRequestFromQr(
+        val sent = entry.wallet(walletIdBytes(walletId)).dashpay.sendContactRequestFromQr(
             senderIdentityId = sender,
             uri = link,
+            intent = asked,
             signerHandle = entry.manager.signerHandle,
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
-        ).close()
-        null
+        )
+        takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
     }
 
     // ── Contacts and requests ──────────────────────────────────────────

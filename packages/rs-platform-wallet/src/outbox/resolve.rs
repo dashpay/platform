@@ -26,6 +26,7 @@ use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
 use super::policy::ResumePolicy;
 use super::record::{
     CannotLandReason, DispatchState, LandedBy, OperationId, OperationState, PendingOperation,
+    PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
@@ -93,6 +94,9 @@ pub(crate) struct WaitProof<'a> {
     pub(crate) result: &'a StateTransitionProofResult,
     /// The metadata of the proof.
     pub(crate) metadata: &'a ResponseMetadata,
+    /// The verified block result of the attempt that was waited for, when the
+    /// answer carried it: what [`OutcomeSource::receipt`] reads.
+    pub(crate) receipt: Option<VerifiedTransactionReceipt>,
 }
 
 /// Where resolving an operation left it.
@@ -433,7 +437,20 @@ impl Outbox {
         record: &mut PendingOperation,
         wait: Option<WaitProof<'_>>,
     ) -> Result<Finding, ResolveError> {
-        if let Some(WaitProof { result, metadata }) = wait {
+        if let Some(WaitProof {
+            result,
+            metadata,
+            receipt,
+        }) = wait
+        {
+            // Proved already: a lookup that no node answers now must not
+            // leave it unconfirmed.
+            if let Some(receipt) = receipt.filter(|receipt| !receipt.proved_included_paid()) {
+                return Ok(Finding::Outcome(OperationState::Landed {
+                    height: receipt.block_height,
+                    by: LandedBy::Hash,
+                }));
+            }
             match Self::attribute(context, record, Evidence::WaitProof { result, metadata }).await?
             {
                 Attribution::Landed { height } => {
@@ -447,7 +464,8 @@ impl Outbox {
                 Attribution::NotLanded
                 | Attribution::Unknown
                 | Attribution::InputConsumed { .. }
-                | Attribution::ReadBehind => {}
+                | Attribution::ReadBehind
+                | Attribution::FailedPaid { .. } => {}
             }
         }
 
@@ -480,8 +498,11 @@ impl Outbox {
         }
         Ok(match Self::judge(source, context, record, lookups).await? {
             // No attempt executed and none can: what is known of the
-            // operation is the failure it paid for.
-            Finding::Outcome(OperationState::CannotLand { .. }) => Finding::Outcome(failed_paid),
+            // operation is the failure it paid for, with the code its block
+            // gives.
+            Finding::Outcome(
+                OperationState::CannotLand { .. } | OperationState::FailedPaid { .. },
+            ) => Finding::Outcome(failed_paid),
             Finding::StillPossible => Finding::AttemptFailedPaid(failure),
             found @ (Finding::Outcome(_)
             | Finding::AttemptFailedPaid(_)
@@ -640,6 +661,7 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
+                    Attribution::FailedPaid { by_height } => failed_paid_by(by_height),
                     // The engine's own read already gave the height.
                     Attribution::Unknown | Attribution::InputConsumed { .. } => {
                         return Ok(consumed_unattributed(record, consumed_by_height, lookups))
@@ -662,6 +684,7 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
+                    Attribution::FailedPaid { by_height } => failed_paid_by(by_height),
                     // Nothing shows the input consumed, and a read that was
                     // behind shows as little as one that could not tell.
                     Attribution::Unknown | Attribution::ReadBehind => {
@@ -678,6 +701,15 @@ impl Outbox {
             Err(error) => return Err(ResolveError::Source(error)),
         };
         Ok(Finding::Outcome(outcome))
+    }
+}
+
+/// The outcome of an operation whose handler found, without the block, that it
+/// failed and paid for it by `height`.
+fn failed_paid_by(height: u64) -> OperationState {
+    OperationState::FailedPaid {
+        height,
+        code: PAID_FAILURE_CODE_NOT_KNOWN,
     }
 }
 
@@ -728,7 +760,7 @@ fn lookup_cannot_answer(error: &dash_sdk::Error) -> bool {
 }
 
 /// The transition of the operation's latest attempt, from its stored bytes.
-fn latest_transition(
+pub(crate) fn latest_transition(
     record: &PendingOperation,
 ) -> Result<
     (

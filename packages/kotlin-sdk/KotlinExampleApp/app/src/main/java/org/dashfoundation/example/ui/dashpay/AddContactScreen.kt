@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -53,6 +54,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -198,7 +200,23 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // back yet, or the contact has it already. The screen only offers to close,
     // never to submit again, as the send screen does for an unconfirmed spend.
     val unsettledMessage = recipientKey?.let { requests.unsettledMessage(it, holds, sentThroughKeyExchange) }
-    val finalNotice = ownEnd?.end?.closingNotice
+    // Another request of an older type, which costs again: never for a scanned code. Offered once
+    // the wallet said how the one before it went.
+    val again by produceState<Request?>(null, ownEnd?.number, form.submittedFromQr, wallet) {
+        value = null
+        val ended = ownEnd?.takeUnless { form.submittedFromQr } ?: return@produceState
+        val sentTo = ownKey?.contactIdHex?.hexToBytes() ?: return@produceState
+        val isPrivatePair = try {
+            (wallet ?: return@produceState).dashpay.privateContact(idBytes, sentTo) != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Not known which kind the wallet would take: none is offered.
+            return@produceState
+        }
+        value = ended.toSendAgain(isPrivatePair)
+    }
+    val finalNotice = again?.let(ContactRequestClosingNotice::alreadySentOfferingAgain) ?: ownEnd?.end?.closingNotice
     val canSend = !recipientIsSelf && !isSending && loadedRoute != null && loadedRoute.missingKeys == null &&
         finalNotice == null && offers.submit
     // Whether the wallet may be asked again about the first request, or the
@@ -395,6 +413,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                                 w.dashpay.sendContactRequestFromQr(
                                     senderIdentityId = idBytes,
                                     uri = code,
+                                    intent = ContactRequestIntent.FIRST,
                                     signerHandle = m.signerHandle,
                                     coreSignerHandle = m.mnemonicResolverHandle,
                                 )
@@ -583,6 +602,21 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         request = requestOf(submission),
         dpnsLabel = submission.dpnsLabel,
     ) { w, m -> sendFirstRequest(w, m, idBytes, submission) }
+
+    // Send the request the contact had before once more, as it was chosen at that tap.
+    fun sendAgain(recipient: ByteArray, request: Request) = submit(
+        contactId = recipient,
+        request = request,
+    ) { w, m ->
+        val submission = ContactRequestSubmission(
+            recipient = recipient,
+            route = Dashpay.ContactRequestRoute.CLASSICAL,
+            sendPrivately = request.way == Way.PRIVATE,
+            accountLabel = request.accountLabel,
+            dpnsLabel = null,
+        )
+        sendFirstRequest(w, m, idBytes, submission, ContactRequestIntent.AGAIN)
+    }
 
     /**
      * Read the private stores, which settles a pending private request, then
@@ -986,6 +1020,14 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         if (form.submittedFromQr) "dashpay.qr.notice.done" else "dashpay.addContact.submitted.done",
                     ),
                 ) { Text("Done") }
+            },
+            dismissButton = again?.let { request ->
+                {
+                    TextButton(
+                        onClick = { ownKey?.let { sendAgain(it.contactIdHex.hexToBytes(), request) } },
+                        modifier = Modifier.testTag("dashpay.addContact.sendAgain"),
+                    ) { Text("Send again") }
+                }
             },
         )
     }

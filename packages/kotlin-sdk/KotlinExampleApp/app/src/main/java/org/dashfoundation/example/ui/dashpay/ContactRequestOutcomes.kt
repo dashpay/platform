@@ -248,7 +248,7 @@ sealed interface ContactRequestSubmissionOutcome {
          */
         const val PUBLIC_REQUEST_DELIVERED_MESSAGE = "Your earlier public request to this " +
             "contact did arrive, so it is already public that you are connected. A private " +
-            "request cannot hide that. To send one as well, send again."
+            "request cannot hide that. To send one as well, tap Send Request, then Send again."
 
         /** The wallet's last restoration of its private payments failed. */
         fun restoreFailedMessage(reason: String): String =
@@ -382,6 +382,24 @@ data class ContactRequestClosingNotice(val title: String, val message: String) {
     companion object {
         val ALREADY_SENT =
             ContactRequestClosingNotice("Already sent", ContactRequestSubmissionOutcome.ALREADY_SENT_MESSAGE)
+
+        /**
+         * The contact has a request, and [again], one of an older type, can be sent to them
+         * once more. Says what "Send again" is for and what it costs. ← Swift
+         * `alreadySent(offeringAgain:isPrivatePair:)`.
+         */
+        internal fun alreadySentOfferingAgain(again: ContactRequestCoordinator.Request): ContactRequestClosingNotice {
+            val price = if (again.way == ContactRequestCoordinator.Way.PUBLIC) {
+                "Its fee is paid from this identity's credits each time."
+            } else {
+                "It is paid from this wallet's shielded balance, about 0.002 DASH each time."
+            }
+            return ALREADY_SENT.copy(
+                message = "${ALREADY_SENT.message}\n\nIf ${again.contactName} cannot pay you, you can send the request " +
+                    "again. $price It carries the same Dash addresses as before; only the shielded address " +
+                    "in it is new.",
+            )
+        }
 
         /**
          * The notice after a send or accept that ended in [outcome] with

@@ -13,8 +13,11 @@ use crate::consensus::basic::contract_group::{
 };
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, ContractModerationSelfTargetError,
-    DocumentActionFeesWithoutModerationError, InvalidContractModerationConfigError,
-    InvalidContractModerationDocumentFieldsError, InvalidContractModerationReasonDocumentsError,
+    DocumentActionFeesWithoutModerationError, FeeSharePurchaseFromOurselfError,
+    FeeShareTransferToOurselfError, InvalidContractFeeSharesError,
+    InvalidContractModerationConfigError, InvalidContractModerationDocumentFieldsError,
+    InvalidContractModerationReasonDocumentsError, InvalidFeeShareAgreedPriceError,
+    InvalidFeeShareAmountError, InvalidFeeSharePriceError,
 };
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
@@ -979,6 +982,36 @@ pub enum BasicError {
     // (protocol version 16).
     #[error(transparent)]
     IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
+
+    // A contract's fee shares declaration (`config.feeShares`) breaking one of its pure-data
+    // rules. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    InvalidContractFeeSharesError(InvalidContractFeeSharesError),
+
+    // A fee share transition (the `share` kind of a batch) naming no shares or more than a
+    // contract can have. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    InvalidFeeShareAmountError(InvalidFeeShareAmountError),
+
+    // A transfer of fee shares to the identity that signs it. No protocol version selects fee
+    // shares yet.
+    #[error(transparent)]
+    FeeShareTransferToOurselfError(FeeShareTransferToOurselfError),
+
+    // An offer of fee shares for sale at no credits a share, or costing as a whole more
+    // credits than there are. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    InvalidFeeSharePriceError(InvalidFeeSharePriceError),
+
+    // A purchase of fee shares agreeing to a price no offer could ask for. No protocol version
+    // selects fee shares yet.
+    #[error(transparent)]
+    InvalidFeeShareAgreedPriceError(InvalidFeeShareAgreedPriceError),
+
+    // A purchase of fee shares from the identity that signs it. No protocol version selects
+    // fee shares yet.
+    #[error(transparent)]
+    FeeSharePurchaseFromOurselfError(FeeSharePurchaseFromOurselfError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1369,6 +1402,54 @@ mod tests {
                 IdentityPublicKeyTypeNotAllowedForMasterError::new(1, KeyType::ML_DSA_65)
             )),
             228
+        );
+        // A contract's fee shares declaration breaking one of its rules.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidContractFeeSharesError(
+                InvalidContractFeeSharesError::new("reason".to_string())
+            )),
+            229
+        );
+        // A fee share transition naming a number of shares no contract can have.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeShareAmountError(
+                InvalidFeeShareAmountError::new(Identifier::from([1; 32]), 0, 1_000_000)
+            )),
+            230
+        );
+        // A transfer of fee shares to the signer.
+        assert_eq!(
+            discriminant_of(BasicError::FeeShareTransferToOurselfError(
+                FeeShareTransferToOurselfError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([2; 32])
+                )
+            )),
+            231
+        );
+        // An offer of fee shares at a price no offer may have.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeSharePriceError(
+                InvalidFeeSharePriceError::new(Identifier::from([1; 32]), 5, 0, 9)
+            )),
+            232
+        );
+        // A purchase of fee shares agreeing to a price no offer could ask for.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeShareAgreedPriceError(
+                InvalidFeeShareAgreedPriceError::new(Identifier::from([1; 32]), 5, 4, 9)
+            )),
+            233
+        );
+        // A purchase of fee shares from the signer.
+        assert_eq!(
+            discriminant_of(BasicError::FeeSharePurchaseFromOurselfError(
+                FeeSharePurchaseFromOurselfError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([2; 32])
+                )
+            )),
+            234
         );
     }
 

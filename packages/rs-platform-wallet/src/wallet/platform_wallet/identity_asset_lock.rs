@@ -4,6 +4,7 @@
 //! The SDK gives no generic answer for a transition an asset lock pays for, so without a receipt
 //! only proved reads of the lock's outpoint and of the identity it creates decide.
 
+use dash_sdk::platform::transition::outcome::asset_lock_records_paid_failure;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyID;
@@ -12,13 +13,14 @@ use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 use super::*;
-use crate::changeset::{AssetLockChangeSet, KeyWithBreadcrumb, PersistenceCapabilities};
+use crate::changeset::{KeyWithBreadcrumb, Merge, PersistenceCapabilities};
 use crate::outbox::kind::{
     ApplyError, AssetLockIdentityCreate, Attribution, DurablyApplied, Evidence,
 };
-use crate::outbox::record::{Attempt, OperationState, PendingOperation};
+use crate::outbox::record::{Attempt, DispatchState, OperationState, PendingOperation};
 use crate::wallet::asset_lock::unfinished::{OutpointRead, RegisteredIdentity};
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
@@ -34,8 +36,10 @@ impl PlatformWallet {
     ///
     /// Without the identity, only a lock proved used up shows that the registration can no longer
     /// execute, and only when the identity was read no earlier than that: it may have been created
-    /// between the two reads. A lock that is untouched or holds a rest can still pay, and on a
-    /// network that does not serve the read of the lock nothing but the identity shows anything.
+    /// between the two reads. A lock that holds a rest shows it too when it records that this very
+    /// registration failed and was charged to it. Otherwise a lock that is untouched or holds a rest
+    /// can still pay, and on a network that does not serve the read of the lock nothing but the
+    /// identity shows anything.
     pub(crate) async fn attribute_asset_lock_identity_create(
         &self,
         create: &AssetLockIdentityCreate,
@@ -66,16 +70,18 @@ impl PlatformWallet {
             Evidence::GatesConsumed { .. } => Attribution::Unknown,
             Evidence::NoGenericAnswer => {
                 let lock = self.asset_locks().read_outpoint(&create.out_point).await;
-                self.attribute_from_lock(create, &signed, lock).await
+                self.attribute_from_lock(create, record, &signed, lock)
+                    .await
             }
         }
     }
 
-    /// Whether the registration `create`, signed with the keys `signed`, executed, now that a read
-    /// of its lock gave `lock`.
+    /// Whether the registration `create` of `record`, signed with the keys `signed`, executed, now
+    /// that a read of its lock gave `lock`.
     async fn attribute_from_lock(
         &self,
         create: &AssetLockIdentityCreate,
+        record: &PendingOperation,
         signed: &[IdentityPublicKeyInCreation],
         lock: OutpointRead,
     ) -> Attribution {
@@ -85,6 +91,11 @@ impl PlatformWallet {
                 height,
                 ..
             } => Some(height),
+            OutpointRead::Proved { state, height, .. }
+                if every_sent_attempt_failed(record, &state) =>
+            {
+                return Attribution::FailedPaid { by_height: height }
+            }
             OutpointRead::Proved { .. } | OutpointRead::Failed => return Attribution::Unknown,
             OutpointRead::NotServed => None,
         };
@@ -248,20 +259,16 @@ impl PlatformWallet {
 fn store_identity_and_lock(
     persister: &WalletPersister,
     identity: Option<PlatformWalletChangeSet>,
-    lock: Option<AssetLockChangeSet>,
+    lock: Option<PlatformWalletChangeSet>,
 ) -> Result<DurablyApplied, ApplyError> {
-    let lock = lock.map(|lock| PlatformWalletChangeSet {
-        asset_locks: Some(lock),
-        ..Default::default()
-    });
     let is_atomic = persister
         .persistence_capabilities()
         .contains(PersistenceCapabilities::ATOMIC_CHANGESETS);
     let stores = match (identity, lock) {
-        (Some(identity), Some(lock)) if is_atomic => vec![PlatformWalletChangeSet {
-            asset_locks: lock.asset_locks,
-            ..identity
-        }],
+        (Some(mut identity), Some(lock)) if is_atomic => {
+            identity.merge(lock);
+            vec![identity]
+        }
         (identity, lock) => identity.into_iter().chain(lock).collect(),
     };
     stores
@@ -291,6 +298,27 @@ fn signed_keys(
             None
         }
     }
+}
+
+/// Whether `lock` records that every attempt of `record` that may have reached a node failed and
+/// was charged to it. Platform refuses each of them from then on, whoever sends it.
+fn every_sent_attempt_failed(record: &PendingOperation, lock: &StoredAssetLockInfo) -> bool {
+    let failed = |attempt: &Attempt| {
+        let recorded = PlatformVersion::get(attempt.protocol_version)
+            .map_err(|error| dash_sdk::Error::Protocol(error.into()))
+            .and_then(|version| asset_lock_records_paid_failure(&attempt.raw(), lock, version));
+        recorded.unwrap_or_else(|error| {
+            tracing::warn!(operation = %record.id, %error,
+                "cannot tell whether an asset lock was charged for a registration");
+            false
+        })
+    };
+    let mut sent = record
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.dispatch != DispatchState::NotYet)
+        .peekable();
+    sent.peek().is_some() && sent.all(failed)
 }
 
 /// Whether the identity the lock of `create` paid for, proved at `height` to hold `keys`, was

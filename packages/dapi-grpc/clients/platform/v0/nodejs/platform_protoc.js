@@ -37,6 +37,7 @@ goog.exportSymbol('proto.org.dash.platform.dapi.v0.CompactedAddressBalanceChange
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.CompactedAddressBalanceChange.OperationCase', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.CompactedAddressBalanceUpdateEntries', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.CompactedBlockAddressBalanceChanges', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.ContractFeeShareHolding', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.ContractGroupDocumentTypeMember', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.ContractGroupTokenMember', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.ContractModerationDocument', null, { proto });
@@ -170,6 +171,23 @@ goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeePotsResponse.Co
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeePotsResponse.GetContractFeePotsResponseV0', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeePotsResponse.GetContractFeePotsResponseV0.ResultCase', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeePotsResponse.VersionCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.VersionCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.ResultCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.VersionCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.VersionCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.ResultCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.VersionCase', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractGroupInfoRequest', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractGroupInfoRequest.GetContractGroupInfoRequestV0', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractGroupInfoRequest.VersionCase', null, { proto });
@@ -919,6 +937,7 @@ goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultR
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.VersionCase', null, { proto });
@@ -4193,6 +4212,258 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, null);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.ContractFeeShareHolding, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.displayName = 'proto.org.dash.platform.dapi.v0.ContractFeeShareHolding';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.oneofGroups_);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0 = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, null);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.oneofGroups_);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, null);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0 = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.oneofGroups_);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.oneofGroups_);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0 = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, null);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.oneofGroups_);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, null);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.repeatedFields_, null);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0 = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.oneofGroups_);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.displayName = 'proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
 proto.org.dash.platform.dapi.v0.GetContractGroupsForContractRequest = function(opt_data) {
   jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.GetContractGroupsForContractRequest.oneofGroups_);
 };
@@ -6261,6 +6532,27 @@ if (goog.DEBUG && !COMPILED) {
    * @override
    */
   proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.displayName = 'proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock';
+}
+/**
+ * Generated by JsPbCodeGenerator.
+ * @param {Array=} opt_data Optional initial data array, typically from a
+ * server response, or constructed directly in Javascript. The array is used
+ * in place and becomes part of the constructed object. It is not cloned.
+ * If no data is provided, the constructed object will be empty, but still
+ * valid.
+ * @extends {jspb.Message}
+ * @constructor
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, null);
+};
+goog.inherits(proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock, jspb.Message);
+if (goog.DEBUG && !COMPILED) {
+  /**
+   * @public
+   * @override
+   */
+  proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.displayName = 'proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -47957,6 +48249,2642 @@ proto.org.dash.platform.dapi.v0.GetContractFeePotsResponse.prototype.hasV0 = fun
 
 
 
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    shares: jspb.Message.getFieldWithDefault(msg, 1, 0),
+    settledIndex: msg.getSettledIndex_asB64(),
+    unclaimed: jspb.Message.getFieldWithDefault(msg, 3, "0")
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.ContractFeeShareHolding;
+  return proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = /** @type {number} */ (reader.readUint32());
+      msg.setShares(value);
+      break;
+    case 2:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setSettledIndex(value);
+      break;
+    case 3:
+      var value = /** @type {string} */ (reader.readUint64String());
+      msg.setUnclaimed(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getShares();
+  if (f !== 0) {
+    writer.writeUint32(
+      1,
+      f
+    );
+  }
+  f = message.getSettledIndex_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      2,
+      f
+    );
+  }
+  f = message.getUnclaimed();
+  if (parseInt(f, 10) !== 0) {
+    writer.writeUint64String(
+      3,
+      f
+    );
+  }
+};
+
+
+/**
+ * optional uint32 shares = 1;
+ * @return {number}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.getShares = function() {
+  return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 1, 0));
+};
+
+
+/**
+ * @param {number} value
+ * @return {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} returns this
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.setShares = function(value) {
+  return jspb.Message.setProto3IntField(this, 1, value);
+};
+
+
+/**
+ * optional bytes settled_index = 2;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.getSettledIndex = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, ""));
+};
+
+
+/**
+ * optional bytes settled_index = 2;
+ * This is a type-conversion wrapper around `getSettledIndex()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.getSettledIndex_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getSettledIndex()));
+};
+
+
+/**
+ * optional bytes settled_index = 2;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getSettledIndex()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.getSettledIndex_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getSettledIndex()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} returns this
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.setSettledIndex = function(value) {
+  return jspb.Message.setProto3BytesField(this, 2, value);
+};
+
+
+/**
+ * optional uint64 unclaimed = 3;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.getUnclaimed = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 3, "0"));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} returns this
+ */
+proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.prototype.setUnclaimed = function(value) {
+  return jspb.Message.setProto3StringIntField(this, 3, value);
+};
+
+
+
+/**
+ * Oneof group definitions for this message. Each group defines the field
+ * numbers belonging to that group. When of these fields' value is set, all
+ * other fields in the group are cleared. During deserialization, if multiple
+ * fields are encountered for a group, only the last value seen will be kept.
+ * @private {!Array<!Array<number>>}
+ * @const
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.oneofGroups_ = [[1]];
+
+/**
+ * @enum {number}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.VersionCase = {
+  VERSION_NOT_SET: 0,
+  V0: 1
+};
+
+/**
+ * @return {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.VersionCase}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.prototype.getVersionCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.oneofGroups_[0]));
+};
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.deserializeBinaryFromReader);
+      msg.setV0(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getV0();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.serializeBinaryToWriter
+    );
+  }
+};
+
+
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    contractId: msg.getContractId_asB64(),
+    identityId: msg.getIdentityId_asB64(),
+    prove: jspb.Message.getBooleanFieldWithDefault(msg, 3, false)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setContractId(value);
+      break;
+    case 2:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setIdentityId(value);
+      break;
+    case 3:
+      var value = /** @type {boolean} */ (reader.readBool());
+      msg.setProve(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getContractId_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      1,
+      f
+    );
+  }
+  f = message.getIdentityId_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      2,
+      f
+    );
+  }
+  f = message.getProve();
+  if (f) {
+    writer.writeBool(
+      3,
+      f
+    );
+  }
+};
+
+
+/**
+ * optional bytes contract_id = 1;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.getContractId = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 1, ""));
+};
+
+
+/**
+ * optional bytes contract_id = 1;
+ * This is a type-conversion wrapper around `getContractId()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.getContractId_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getContractId()));
+};
+
+
+/**
+ * optional bytes contract_id = 1;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getContractId()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.getContractId_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getContractId()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.setContractId = function(value) {
+  return jspb.Message.setProto3BytesField(this, 1, value);
+};
+
+
+/**
+ * optional bytes identity_id = 2;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.getIdentityId = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, ""));
+};
+
+
+/**
+ * optional bytes identity_id = 2;
+ * This is a type-conversion wrapper around `getIdentityId()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.getIdentityId_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getIdentityId()));
+};
+
+
+/**
+ * optional bytes identity_id = 2;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getIdentityId()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.getIdentityId_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getIdentityId()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.setIdentityId = function(value) {
+  return jspb.Message.setProto3BytesField(this, 2, value);
+};
+
+
+/**
+ * optional bool prove = 3;
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.getProve = function() {
+  return /** @type {boolean} */ (jspb.Message.getBooleanFieldWithDefault(this, 3, false));
+};
+
+
+/**
+ * @param {boolean} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.prototype.setProve = function(value) {
+  return jspb.Message.setProto3BooleanField(this, 3, value);
+};
+
+
+/**
+ * optional GetContractFeeShareHoldingRequestV0 v0 = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.prototype.getV0 = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.prototype.setV0 = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.prototype.clearV0 = function() {
+  return this.setV0(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingRequest.prototype.hasV0 = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+
+/**
+ * Oneof group definitions for this message. Each group defines the field
+ * numbers belonging to that group. When of these fields' value is set, all
+ * other fields in the group are cleared. During deserialization, if multiple
+ * fields are encountered for a group, only the last value seen will be kept.
+ * @private {!Array<!Array<number>>}
+ * @const
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.oneofGroups_ = [[1]];
+
+/**
+ * @enum {number}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.VersionCase = {
+  VERSION_NOT_SET: 0,
+  V0: 1
+};
+
+/**
+ * @return {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.VersionCase}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.prototype.getVersionCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.oneofGroups_[0]));
+};
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.deserializeBinaryFromReader);
+      msg.setV0(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getV0();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.serializeBinaryToWriter
+    );
+  }
+};
+
+
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    holding: (f = msg.getHolding()) && proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.toObject(includeInstance, f),
+    potCredits: jspb.Message.getFieldWithDefault(msg, 2, "0"),
+    paidOut: msg.getPaidOut_asB64()
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.ContractFeeShareHolding;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.deserializeBinaryFromReader);
+      msg.setHolding(value);
+      break;
+    case 2:
+      var value = /** @type {string} */ (reader.readUint64String());
+      msg.setPotCredits(value);
+      break;
+    case 3:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setPaidOut(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getHolding();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.serializeBinaryToWriter
+    );
+  }
+  f = message.getPotCredits();
+  if (parseInt(f, 10) !== 0) {
+    writer.writeUint64String(
+      2,
+      f
+    );
+  }
+  f = /** @type {!(string|Uint8Array)} */ (jspb.Message.getField(message, 3));
+  if (f != null) {
+    writer.writeBytes(
+      3,
+      f
+    );
+  }
+};
+
+
+/**
+ * optional ContractFeeShareHolding holding = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.ContractFeeShareHolding}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.getHolding = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.ContractFeeShareHolding, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.ContractFeeShareHolding|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.setHolding = function(value) {
+  return jspb.Message.setWrapperField(this, 1, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.clearHolding = function() {
+  return this.setHolding(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.hasHolding = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+/**
+ * optional uint64 pot_credits = 2;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.getPotCredits = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, "0"));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.setPotCredits = function(value) {
+  return jspb.Message.setProto3StringIntField(this, 2, value);
+};
+
+
+/**
+ * optional bytes paid_out = 3;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.getPaidOut = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 3, ""));
+};
+
+
+/**
+ * optional bytes paid_out = 3;
+ * This is a type-conversion wrapper around `getPaidOut()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.getPaidOut_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getPaidOut()));
+};
+
+
+/**
+ * optional bytes paid_out = 3;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getPaidOut()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.getPaidOut_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getPaidOut()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.setPaidOut = function(value) {
+  return jspb.Message.setField(this, 3, value);
+};
+
+
+/**
+ * Clears the field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.clearPaidOut = function() {
+  return jspb.Message.setField(this, 3, undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.prototype.hasPaidOut = function() {
+  return jspb.Message.getField(this, 3) != null;
+};
+
+
+
+/**
+ * Oneof group definitions for this message. Each group defines the field
+ * numbers belonging to that group. When of these fields' value is set, all
+ * other fields in the group are cleared. During deserialization, if multiple
+ * fields are encountered for a group, only the last value seen will be kept.
+ * @private {!Array<!Array<number>>}
+ * @const
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.oneofGroups_ = [[1,2]];
+
+/**
+ * @enum {number}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.ResultCase = {
+  RESULT_NOT_SET: 0,
+  HOLDING_STATE: 1,
+  PROOF: 2
+};
+
+/**
+ * @return {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.ResultCase}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.getResultCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.ResultCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.oneofGroups_[0]));
+};
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    holdingState: (f = msg.getHoldingState()) && proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.toObject(includeInstance, f),
+    proof: (f = msg.getProof()) && proto.org.dash.platform.dapi.v0.Proof.toObject(includeInstance, f),
+    metadata: (f = msg.getMetadata()) && proto.org.dash.platform.dapi.v0.ResponseMetadata.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.deserializeBinaryFromReader);
+      msg.setHoldingState(value);
+      break;
+    case 2:
+      var value = new proto.org.dash.platform.dapi.v0.Proof;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.Proof.deserializeBinaryFromReader);
+      msg.setProof(value);
+      break;
+    case 3:
+      var value = new proto.org.dash.platform.dapi.v0.ResponseMetadata;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.ResponseMetadata.deserializeBinaryFromReader);
+      msg.setMetadata(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getHoldingState();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.serializeBinaryToWriter
+    );
+  }
+  f = message.getProof();
+  if (f != null) {
+    writer.writeMessage(
+      2,
+      f,
+      proto.org.dash.platform.dapi.v0.Proof.serializeBinaryToWriter
+    );
+  }
+  f = message.getMetadata();
+  if (f != null) {
+    writer.writeMessage(
+      3,
+      f,
+      proto.org.dash.platform.dapi.v0.ResponseMetadata.serializeBinaryToWriter
+    );
+  }
+};
+
+
+/**
+ * optional ContractFeeShareHoldingState holding_state = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.getHoldingState = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.setHoldingState = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.clearHoldingState = function() {
+  return this.setHoldingState(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.hasHoldingState = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+/**
+ * optional Proof proof = 2;
+ * @return {?proto.org.dash.platform.dapi.v0.Proof}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.getProof = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.Proof} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.Proof, 2));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.Proof|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.setProof = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.clearProof = function() {
+  return this.setProof(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.hasProof = function() {
+  return jspb.Message.getField(this, 2) != null;
+};
+
+
+/**
+ * optional ResponseMetadata metadata = 3;
+ * @return {?proto.org.dash.platform.dapi.v0.ResponseMetadata}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.getMetadata = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.ResponseMetadata} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.ResponseMetadata, 3));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.ResponseMetadata|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.setMetadata = function(value) {
+  return jspb.Message.setWrapperField(this, 3, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.clearMetadata = function() {
+  return this.setMetadata(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.prototype.hasMetadata = function() {
+  return jspb.Message.getField(this, 3) != null;
+};
+
+
+/**
+ * optional GetContractFeeShareHoldingResponseV0 v0 = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.prototype.getV0 = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.prototype.setV0 = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.prototype.clearV0 = function() {
+  return this.setV0(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldingResponse.prototype.hasV0 = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+
+/**
+ * Oneof group definitions for this message. Each group defines the field
+ * numbers belonging to that group. When of these fields' value is set, all
+ * other fields in the group are cleared. During deserialization, if multiple
+ * fields are encountered for a group, only the last value seen will be kept.
+ * @private {!Array<!Array<number>>}
+ * @const
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.oneofGroups_ = [[1]];
+
+/**
+ * @enum {number}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.VersionCase = {
+  VERSION_NOT_SET: 0,
+  V0: 1
+};
+
+/**
+ * @return {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.VersionCase}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.prototype.getVersionCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.oneofGroups_[0]));
+};
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.deserializeBinaryFromReader);
+      msg.setV0(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getV0();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.serializeBinaryToWriter
+    );
+  }
+};
+
+
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    contractId: msg.getContractId_asB64(),
+    startAfter: msg.getStartAfter_asB64(),
+    limit: jspb.Message.getFieldWithDefault(msg, 3, 0),
+    prove: jspb.Message.getBooleanFieldWithDefault(msg, 4, false)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setContractId(value);
+      break;
+    case 2:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setStartAfter(value);
+      break;
+    case 3:
+      var value = /** @type {number} */ (reader.readUint32());
+      msg.setLimit(value);
+      break;
+    case 4:
+      var value = /** @type {boolean} */ (reader.readBool());
+      msg.setProve(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getContractId_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      1,
+      f
+    );
+  }
+  f = /** @type {!(string|Uint8Array)} */ (jspb.Message.getField(message, 2));
+  if (f != null) {
+    writer.writeBytes(
+      2,
+      f
+    );
+  }
+  f = /** @type {number} */ (jspb.Message.getField(message, 3));
+  if (f != null) {
+    writer.writeUint32(
+      3,
+      f
+    );
+  }
+  f = message.getProve();
+  if (f) {
+    writer.writeBool(
+      4,
+      f
+    );
+  }
+};
+
+
+/**
+ * optional bytes contract_id = 1;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getContractId = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 1, ""));
+};
+
+
+/**
+ * optional bytes contract_id = 1;
+ * This is a type-conversion wrapper around `getContractId()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getContractId_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getContractId()));
+};
+
+
+/**
+ * optional bytes contract_id = 1;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getContractId()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getContractId_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getContractId()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.setContractId = function(value) {
+  return jspb.Message.setProto3BytesField(this, 1, value);
+};
+
+
+/**
+ * optional bytes start_after = 2;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getStartAfter = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, ""));
+};
+
+
+/**
+ * optional bytes start_after = 2;
+ * This is a type-conversion wrapper around `getStartAfter()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getStartAfter_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getStartAfter()));
+};
+
+
+/**
+ * optional bytes start_after = 2;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getStartAfter()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getStartAfter_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getStartAfter()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.setStartAfter = function(value) {
+  return jspb.Message.setField(this, 2, value);
+};
+
+
+/**
+ * Clears the field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.clearStartAfter = function() {
+  return jspb.Message.setField(this, 2, undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.hasStartAfter = function() {
+  return jspb.Message.getField(this, 2) != null;
+};
+
+
+/**
+ * optional uint32 limit = 3;
+ * @return {number}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getLimit = function() {
+  return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 3, 0));
+};
+
+
+/**
+ * @param {number} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.setLimit = function(value) {
+  return jspb.Message.setField(this, 3, value);
+};
+
+
+/**
+ * Clears the field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.clearLimit = function() {
+  return jspb.Message.setField(this, 3, undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.hasLimit = function() {
+  return jspb.Message.getField(this, 3) != null;
+};
+
+
+/**
+ * optional bool prove = 4;
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.getProve = function() {
+  return /** @type {boolean} */ (jspb.Message.getBooleanFieldWithDefault(this, 4, false));
+};
+
+
+/**
+ * @param {boolean} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.prototype.setProve = function(value) {
+  return jspb.Message.setProto3BooleanField(this, 4, value);
+};
+
+
+/**
+ * optional GetContractFeeShareHoldersRequestV0 v0 = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.prototype.getV0 = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.prototype.setV0 = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.prototype.clearV0 = function() {
+  return this.setV0(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersRequest.prototype.hasV0 = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+
+/**
+ * Oneof group definitions for this message. Each group defines the field
+ * numbers belonging to that group. When of these fields' value is set, all
+ * other fields in the group are cleared. During deserialization, if multiple
+ * fields are encountered for a group, only the last value seen will be kept.
+ * @private {!Array<!Array<number>>}
+ * @const
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.oneofGroups_ = [[1]];
+
+/**
+ * @enum {number}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.VersionCase = {
+  VERSION_NOT_SET: 0,
+  V0: 1
+};
+
+/**
+ * @return {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.VersionCase}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.prototype.getVersionCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.oneofGroups_[0]));
+};
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.deserializeBinaryFromReader);
+      msg.setV0(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getV0();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.serializeBinaryToWriter
+    );
+  }
+};
+
+
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    identityId: msg.getIdentityId_asB64(),
+    holding: (f = msg.getHolding()) && proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setIdentityId(value);
+      break;
+    case 2:
+      var value = new proto.org.dash.platform.dapi.v0.ContractFeeShareHolding;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.deserializeBinaryFromReader);
+      msg.setHolding(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getIdentityId_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      1,
+      f
+    );
+  }
+  f = message.getHolding();
+  if (f != null) {
+    writer.writeMessage(
+      2,
+      f,
+      proto.org.dash.platform.dapi.v0.ContractFeeShareHolding.serializeBinaryToWriter
+    );
+  }
+};
+
+
+/**
+ * optional bytes identity_id = 1;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.getIdentityId = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 1, ""));
+};
+
+
+/**
+ * optional bytes identity_id = 1;
+ * This is a type-conversion wrapper around `getIdentityId()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.getIdentityId_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getIdentityId()));
+};
+
+
+/**
+ * optional bytes identity_id = 1;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getIdentityId()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.getIdentityId_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getIdentityId()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.setIdentityId = function(value) {
+  return jspb.Message.setProto3BytesField(this, 1, value);
+};
+
+
+/**
+ * optional ContractFeeShareHolding holding = 2;
+ * @return {?proto.org.dash.platform.dapi.v0.ContractFeeShareHolding}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.getHolding = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.ContractFeeShareHolding} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.ContractFeeShareHolding, 2));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.ContractFeeShareHolding|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.setHolding = function(value) {
+  return jspb.Message.setWrapperField(this, 2, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.clearHolding = function() {
+  return this.setHolding(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.prototype.hasHolding = function() {
+  return jspb.Message.getField(this, 2) != null;
+};
+
+
+
+/**
+ * List of repeated fields within this message type.
+ * @private {!Array<number>}
+ * @const
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.repeatedFields_ = [1];
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    holdersList: jspb.Message.toObjectList(msg.getHoldersList(),
+    proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.toObject, includeInstance)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.deserializeBinaryFromReader);
+      msg.addHolders(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getHoldersList();
+  if (f.length > 0) {
+    writer.writeRepeatedMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder.serializeBinaryToWriter
+    );
+  }
+};
+
+
+/**
+ * repeated ContractFeeShareHolder holders = 1;
+ * @return {!Array<!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder>}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.prototype.getHoldersList = function() {
+  return /** @type{!Array<!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder>} */ (
+    jspb.Message.getRepeatedWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder, 1));
+};
+
+
+/**
+ * @param {!Array<!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder>} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.prototype.setHoldersList = function(value) {
+  return jspb.Message.setRepeatedWrapperField(this, 1, value);
+};
+
+
+/**
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder=} opt_value
+ * @param {number=} opt_index
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.prototype.addHolders = function(opt_value, opt_index) {
+  return jspb.Message.addToRepeatedWrapperField(this, 1, opt_value, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolder, opt_index);
+};
+
+
+/**
+ * Clears the list making it empty but non-null.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.prototype.clearHoldersList = function() {
+  return this.setHoldersList([]);
+};
+
+
+
+/**
+ * Oneof group definitions for this message. Each group defines the field
+ * numbers belonging to that group. When of these fields' value is set, all
+ * other fields in the group are cleared. During deserialization, if multiple
+ * fields are encountered for a group, only the last value seen will be kept.
+ * @private {!Array<!Array<number>>}
+ * @const
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.oneofGroups_ = [[1,2]];
+
+/**
+ * @enum {number}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.ResultCase = {
+  RESULT_NOT_SET: 0,
+  HOLDERS: 1,
+  PROOF: 2
+};
+
+/**
+ * @return {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.ResultCase}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.getResultCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.ResultCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.oneofGroups_[0]));
+};
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    holders: (f = msg.getHolders()) && proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.toObject(includeInstance, f),
+    proof: (f = msg.getProof()) && proto.org.dash.platform.dapi.v0.Proof.toObject(includeInstance, f),
+    metadata: (f = msg.getMetadata()) && proto.org.dash.platform.dapi.v0.ResponseMetadata.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0;
+  return proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.deserializeBinaryFromReader);
+      msg.setHolders(value);
+      break;
+    case 2:
+      var value = new proto.org.dash.platform.dapi.v0.Proof;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.Proof.deserializeBinaryFromReader);
+      msg.setProof(value);
+      break;
+    case 3:
+      var value = new proto.org.dash.platform.dapi.v0.ResponseMetadata;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.ResponseMetadata.deserializeBinaryFromReader);
+      msg.setMetadata(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getHolders();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders.serializeBinaryToWriter
+    );
+  }
+  f = message.getProof();
+  if (f != null) {
+    writer.writeMessage(
+      2,
+      f,
+      proto.org.dash.platform.dapi.v0.Proof.serializeBinaryToWriter
+    );
+  }
+  f = message.getMetadata();
+  if (f != null) {
+    writer.writeMessage(
+      3,
+      f,
+      proto.org.dash.platform.dapi.v0.ResponseMetadata.serializeBinaryToWriter
+    );
+  }
+};
+
+
+/**
+ * optional ContractFeeShareHolders holders = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.getHolders = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.ContractFeeShareHolders|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.setHolders = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.clearHolders = function() {
+  return this.setHolders(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.hasHolders = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+/**
+ * optional Proof proof = 2;
+ * @return {?proto.org.dash.platform.dapi.v0.Proof}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.getProof = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.Proof} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.Proof, 2));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.Proof|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.setProof = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.clearProof = function() {
+  return this.setProof(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.hasProof = function() {
+  return jspb.Message.getField(this, 2) != null;
+};
+
+
+/**
+ * optional ResponseMetadata metadata = 3;
+ * @return {?proto.org.dash.platform.dapi.v0.ResponseMetadata}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.getMetadata = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.ResponseMetadata} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.ResponseMetadata, 3));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.ResponseMetadata|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.setMetadata = function(value) {
+  return jspb.Message.setWrapperField(this, 3, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.clearMetadata = function() {
+  return this.setMetadata(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.prototype.hasMetadata = function() {
+  return jspb.Message.getField(this, 3) != null;
+};
+
+
+/**
+ * optional GetContractFeeShareHoldersResponseV0 v0 = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.prototype.getV0 = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} returns this
+*/
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.prototype.setV0 = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.oneofGroups_[0], value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.prototype.clearV0 = function() {
+  return this.setV0(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetContractFeeShareHoldersResponse.prototype.hasV0 = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+
 /**
  * Oneof group definitions for this message. Each group defines the field
  * numbers belonging to that group. When of these fields' value is set, all
@@ -72029,7 +74957,8 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
     successWithOwnerBalance: (f = msg.getSuccessWithOwnerBalance()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.toObject(includeInstance, f),
     metadata: (f = msg.getMetadata()) && proto.org.dash.platform.dapi.v0.ResponseMetadata.toObject(includeInstance, f),
     stateBeforeBlock: (f = msg.getStateBeforeBlock()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(includeInstance, f),
-    transactionReceipt: (f = msg.getTransactionReceipt()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.toObject(includeInstance, f)
+    transactionReceipt: (f = msg.getTransactionReceipt()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.toObject(includeInstance, f),
+    stateAfterBlock: (f = msg.getStateAfterBlock()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -72095,6 +75024,11 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
       var value = new proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.deserializeBinaryFromReader);
       msg.setTransactionReceipt(value);
+      break;
+    case 7:
+      var value = new proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.deserializeBinaryFromReader);
+      msg.setStateAfterBlock(value);
       break;
     default:
       reader.skipField();
@@ -72171,6 +75105,14 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
       6,
       f,
       proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.serializeBinaryToWriter
+    );
+  }
+  f = message.getStateAfterBlock();
+  if (f != null) {
+    writer.writeMessage(
+      7,
+      f,
+      proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.serializeBinaryToWriter
     );
   }
 };
@@ -72976,6 +75918,43 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
 };
 
 
+/**
+ * optional StateAfterBlock state_after_block = 7;
+ * @return {?proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.getStateAfterBlock = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock, 7));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} returns this
+*/
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.setStateAfterBlock = function(value) {
+  return jspb.Message.setWrapperField(this, 7, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} returns this
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.clearStateAfterBlock = function() {
+  return this.setStateAfterBlock(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.hasStateAfterBlock = function() {
+  return jspb.Message.getField(this, 7) != null;
+};
+
+
 
 
 
@@ -73174,6 +76153,208 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBefore
  * @return {boolean}
  */
 proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.prototype.hasMetadata = function() {
+  return jspb.Message.getField(this, 2) != null;
+};
+
+
+
+
+
+if (jspb.Message.GENERATE_TO_OBJECT) {
+/**
+ * Creates an object representation of this proto.
+ * Field names that are reserved in JavaScript and will be renamed to pb_name.
+ * Optional fields that are not set will be set to undefined.
+ * To access a reserved field use, foo.pb_<name>, eg, foo.pb_default.
+ * For the list of reserved names please see:
+ *     net/proto2/compiler/js/internal/generator.cc#kKeyword.
+ * @param {boolean=} opt_includeInstance Deprecated. whether to include the
+ *     JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @return {!Object}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.toObject(opt_includeInstance, this);
+};
+
+
+/**
+ * Static version of the {@see toObject} method.
+ * @param {boolean|undefined} includeInstance Deprecated. Whether to include
+ *     the JSPB instance for transitional soy proto support:
+ *     http://goto/soy-param-migration
+ * @param {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} msg The msg instance to transform.
+ * @return {!Object}
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.toObject = function(includeInstance, msg) {
+  var f, obj = {
+    proof: (f = msg.getProof()) && proto.org.dash.platform.dapi.v0.Proof.toObject(includeInstance, f),
+    metadata: (f = msg.getMetadata()) && proto.org.dash.platform.dapi.v0.ResponseMetadata.toObject(includeInstance, f)
+  };
+
+  if (includeInstance) {
+    obj.$jspbMessageInstance = msg;
+  }
+  return obj;
+};
+}
+
+
+/**
+ * Deserializes binary data (in protobuf wire format).
+ * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.deserializeBinary = function(bytes) {
+  var reader = new jspb.BinaryReader(bytes);
+  var msg = new proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock;
+  return proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.deserializeBinaryFromReader(msg, reader);
+};
+
+
+/**
+ * Deserializes binary data (in protobuf wire format) from the
+ * given reader into the given message object.
+ * @param {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} msg The message object to deserialize into.
+ * @param {!jspb.BinaryReader} reader The BinaryReader to use.
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.deserializeBinaryFromReader = function(msg, reader) {
+  while (reader.nextField()) {
+    if (reader.isEndGroup()) {
+      break;
+    }
+    var field = reader.getFieldNumber();
+    switch (field) {
+    case 1:
+      var value = new proto.org.dash.platform.dapi.v0.Proof;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.Proof.deserializeBinaryFromReader);
+      msg.setProof(value);
+      break;
+    case 2:
+      var value = new proto.org.dash.platform.dapi.v0.ResponseMetadata;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.ResponseMetadata.deserializeBinaryFromReader);
+      msg.setMetadata(value);
+      break;
+    default:
+      reader.skipField();
+      break;
+    }
+  }
+  return msg;
+};
+
+
+/**
+ * Serializes the message to binary data (in protobuf wire format).
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.serializeBinary = function() {
+  var writer = new jspb.BinaryWriter();
+  proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.serializeBinaryToWriter(this, writer);
+  return writer.getResultBuffer();
+};
+
+
+/**
+ * Serializes the given message to binary data (in protobuf wire
+ * format), writing to the given BinaryWriter.
+ * @param {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} message
+ * @param {!jspb.BinaryWriter} writer
+ * @suppress {unusedLocalVariables} f is only used for nested messages
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.serializeBinaryToWriter = function(message, writer) {
+  var f = undefined;
+  f = message.getProof();
+  if (f != null) {
+    writer.writeMessage(
+      1,
+      f,
+      proto.org.dash.platform.dapi.v0.Proof.serializeBinaryToWriter
+    );
+  }
+  f = message.getMetadata();
+  if (f != null) {
+    writer.writeMessage(
+      2,
+      f,
+      proto.org.dash.platform.dapi.v0.ResponseMetadata.serializeBinaryToWriter
+    );
+  }
+};
+
+
+/**
+ * optional Proof proof = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.Proof}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.getProof = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.Proof} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.Proof, 1));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.Proof|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} returns this
+*/
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.setProof = function(value) {
+  return jspb.Message.setWrapperField(this, 1, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} returns this
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.clearProof = function() {
+  return this.setProof(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.hasProof = function() {
+  return jspb.Message.getField(this, 1) != null;
+};
+
+
+/**
+ * optional ResponseMetadata metadata = 2;
+ * @return {?proto.org.dash.platform.dapi.v0.ResponseMetadata}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.getMetadata = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.ResponseMetadata} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.ResponseMetadata, 2));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.ResponseMetadata|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} returns this
+*/
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.setMetadata = function(value) {
+  return jspb.Message.setWrapperField(this, 2, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock} returns this
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.clearMetadata = function() {
+  return this.setMetadata(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateAfterBlock.prototype.hasMetadata = function() {
   return jspb.Message.getField(this, 2) != null;
 };
 

@@ -302,6 +302,12 @@ impl ErrorWithCode for BasicError {
             Self::ContractModerationReasonTooLongError(_) => 10903,
             Self::InvalidContractModerationReasonDocumentsError(_) => 10904,
             Self::InvalidContractModerationDocumentFieldsError(_) => 10905,
+            Self::InvalidContractFeeSharesError(_) => 10906,
+            Self::InvalidFeeShareAmountError(_) => 10907,
+            Self::FeeShareTransferToOurselfError(_) => 10908,
+            Self::InvalidFeeSharePriceError(_) => 10909,
+            Self::InvalidFeeShareAgreedPriceError(_) => 10910,
+            Self::FeeSharePurchaseFromOurselfError(_) => 10911,
 
             // Moderation Team Errors: 11000-11099
             Self::ModerationCharterMalformedFieldError(_) => 11000,
@@ -553,6 +559,14 @@ impl ErrorWithCode for StateError {
             Self::ContractDocumentAlreadyRestoredError(_) => 41122,
             Self::DocumentFieldNotChangeableByModeratorsError(_) => 41123,
             Self::DocumentModeratorFieldNotWritableError(_) => 41124,
+            Self::ContractFeeShareIdentityNotFoundError(_) => 41125,
+            Self::ContractFeeSharesNotDeclaredError(_) => 41126,
+            Self::FeeShareHoldingInsufficientError(_) => 41127,
+            Self::ContractFeeSharesLockedError(_) => 41128,
+            Self::FeeSharesNotReleasedError(_) => 41129,
+            Self::FeeShareOfferNotFoundError(_) => 41130,
+            Self::FeeShareOfferInsufficientError(_) => 41131,
+            Self::FeeSharePurchasePriceTooLowError(_) => 41132,
 
             // Contract moderation team errors: 41200-41299
             Self::ContractModeratedDocumentTypeNotYetUsableError(_) => 41200,

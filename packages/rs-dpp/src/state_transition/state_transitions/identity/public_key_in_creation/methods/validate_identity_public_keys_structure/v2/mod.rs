@@ -29,14 +29,21 @@ pub(super) fn may_be_added(
 /// Whether a key of `key_type` may be added at the MASTER security level from protocol version
 /// 16.
 ///
-/// A master key replaces every other key of its identity, itself included, so it is held to
-/// more than the other keys: it must hold even if the lattice problem under ML-DSA is broken.
+/// A master key replaces every other key of its identity, itself included, so a post-quantum
+/// master key is held to more than the other keys: it must hold even if the lattice problem
+/// under ML-DSA is broken.
 /// - ML_DSA_65_ECDSA_P384 needs both of its halves broken, and so does
 ///   ML_DSA_65_ECDSA_P384_HASH256, the hash of such a key;
 /// - SLH_DSA_SHA2_128S rests on its hash function alone.
 ///
-/// A key that rests on ML-DSA alone may be added at every level below MASTER, and one already on
-/// an identity as a master key keeps working.
+/// ECDSA_SECP256K1 is taken too, for another reason: it is the master key type of every
+/// identity registered before protocol version 16, and of the identities applications built
+/// for those versions still create. The move to post-quantum master keys is a transition, not
+/// a cut, so such an application keeps working. A later protocol version ends this.
+///
+/// A key that rests on ML-DSA alone is new with protocol version 16, so nothing built before
+/// depends on it as a master key, and it is not taken as one. It may be added at every level
+/// below MASTER, and one already on an identity as a master key keeps working.
 ///
 /// The match is exhaustive on purpose: a key type added later does not compile until it says
 /// whether it may be a master key.
@@ -49,9 +56,10 @@ fn may_be_a_master_key(key_type: KeyType) -> bool {
         KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 | KeyType::ML_DSA_44 => false,
         // A key to encrypt to signs nothing.
         KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => false,
+        // Classical, and still taken while identities move to post-quantum keys.
+        KeyType::ECDSA_SECP256K1 => true,
         // Classical.
-        KeyType::ECDSA_SECP256K1
-        | KeyType::BLS12_381
+        KeyType::BLS12_381
         | KeyType::ECDSA_HASH160
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::EDDSA_25519_HASH160
@@ -65,10 +73,10 @@ fn may_be_a_master_key(key_type: KeyType) -> bool {
 /// That of a post-quantum type always is. A key of a classical type, one a quantum computer
 /// breaks, may only where the exposure is bounded, the use has no post-quantum replacement yet,
 /// or the type is the one identities are moving away from:
-/// - an ECDSA_SECP256K1 key below the MASTER security level, for every purpose and with or
-///   without an expiry. It is the key type of every identity registered before protocol version
-///   16, and it stays addable while wallets and applications move to post-quantum keys: the
-///   move is a transition, not a cut. A later protocol version ends this;
+/// - an ECDSA_SECP256K1 key, at every security level, for every purpose and with or without an
+///   expiry. It is the key type of every identity registered before protocol version 16, and it
+///   stays addable while wallets and applications move to post-quantum keys: the move is a
+///   transition, not a cut. A later protocol version ends this;
 /// - an ECDSA_P384 key with an expiry, a temporary key (the limit rule allows an expiry on
 ///   AUTHENTICATION keys below MASTER only, and a budget alone bounds no time). A temporary key
 ///   is held to two bounds, which this answer does not cover ([`is_temporary_classical`]): how
@@ -76,7 +84,7 @@ fn may_be_a_master_key(key_type: KeyType) -> bool {
 /// - an ECDSA_P384 key at the MEDIUM security level (structure validation 1 holds it to
 ///   AUTHENTICATION).
 ///
-/// A classical MASTER key is not accepted: [`may_be_a_master_key`] holds a master key to more.
+/// No other classical key is accepted at MASTER: [`may_be_a_master_key`] decides that level.
 ///
 /// No answer depends on the purpose while an ECDSA_SECP256K1 key is accepted for all of them
 /// (structure validation 1 still decides which purposes a key type serves).
@@ -101,7 +109,7 @@ fn is_quantum_exposure_accepted(
         | KeyType::ML_DSA_44
         // Post-quantum while its ML-KEM-768 half holds, whatever becomes of its P-384 half.
         | KeyType::ML_KEM_768_ECDH_P384 => true,
-        KeyType::ECDSA_SECP256K1 => security_level != SecurityLevel::MASTER,
+        KeyType::ECDSA_SECP256K1 => true,
         KeyType::ECDSA_P384 => has_expiry || security_level == SecurityLevel::MEDIUM,
         KeyType::BLS12_381
         | KeyType::ECDSA_HASH160
@@ -123,7 +131,7 @@ fn is_quantum_exposure_accepted(
 ///   block that adds the key or moves the expiry later (checked by Drive ABCI, which has the
 ///   block time).
 ///
-/// An ECDSA_SECP256K1 key below MASTER with an expiry is not one, and neither is an ECDSA_P384
+/// An ECDSA_SECP256K1 key with an expiry is not one, and neither is an ECDSA_P384
 /// key at MEDIUM with an expiry: each may be added without the expiry. That leaves an
 /// ECDSA_P384 key above MEDIUM. A key stored before protocol version 16 can be one of a type
 /// that may no longer be added at all (a BLS12_381 key with an expiry), and a key limits update
@@ -370,13 +378,18 @@ mod tests {
     }
 
     /// A key of a classical type without an expiry is refused for every purpose and security
-    /// level a user may add it at, but for the exceptions (an ECDSA_SECP256K1 key below MASTER
-    /// is one); every such key of the set is reported.
+    /// level a user may add it at, but for the exceptions (an ECDSA_SECP256K1 key is one);
+    /// every such key of the set is reported.
     #[test]
     fn should_refuse_a_lasting_classical_key() {
         for (key_type, purpose, security_level) in [
             (
-                KeyType::ECDSA_SECP256K1,
+                KeyType::ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+            ),
+            (
+                KeyType::ECDSA_HASH160,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::MASTER,
             ),
@@ -471,7 +484,7 @@ mod tests {
     }
 
     /// An ECDSA_SECP256K1 key, the type of every identity from before protocol version 16, may
-    /// still be added below MASTER while identities move to post-quantum keys: for every purpose
+    /// still be added while identities move to post-quantum keys. Below MASTER: for every purpose
     /// and security level protocol version 15 took one at, with no expiry and no budget, and
     /// next to a post-quantum master key in the largest set one transition may carry.
     #[test]
@@ -538,33 +551,78 @@ mod tests {
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 
-    /// An ECDSA_SECP256K1 key at MASTER is still refused, as a classical key, in an identity
-    /// create and in an identity update.
+    /// An ECDSA_SECP256K1 key may still be a MASTER key, in an identity create and in an
+    /// identity update: the key set an application built for protocol version 15 registers, a
+    /// secp256k1 master key with secp256k1 keys below it, is taken as it was there.
     #[test]
-    fn should_refuse_a_secp256k1_master_key() {
+    fn should_accept_a_secp256k1_master_key() {
+        let keys = [
+            key(
+                0,
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                None,
+            ),
+            key(
+                1,
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                None,
+            ),
+            key(
+                2,
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                None,
+            ),
+            key(
+                3,
+                KeyType::ECDSA_SECP256K1,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
+                None,
+            ),
+        ];
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
         for in_create_identity in [false, true] {
-            let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
-                &[
-                    key(
-                        0,
-                        KeyType::ECDSA_SECP256K1,
-                        Purpose::AUTHENTICATION,
-                        SecurityLevel::MASTER,
-                        None,
-                    ),
-                    key(
-                        1,
-                        KeyType::ECDSA_SECP256K1,
-                        Purpose::AUTHENTICATION,
-                        SecurityLevel::HIGH,
-                        None,
-                    ),
-                ],
-                in_create_identity,
-                PlatformVersion::latest(),
-            )
-            .expect("expected validation to run");
-            assert_eq!(refused_key_ids(&result), vec![0], "{in_create_identity}");
+            for version in [version_15, PlatformVersion::latest()] {
+                let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+                    &keys,
+                    in_create_identity,
+                    version,
+                )
+                .expect("expected validation to run");
+                assert!(
+                    result.is_valid(),
+                    "create {in_create_identity} at {}: {:?}",
+                    version.protocol_version,
+                    result.errors
+                );
+            }
+        }
+    }
+
+    /// No other classical type may be a MASTER key: each is refused as a classical key.
+    #[test]
+    fn should_refuse_every_other_classical_master_key() {
+        for key_type in [
+            KeyType::BLS12_381,
+            KeyType::ECDSA_HASH160,
+            KeyType::BIP13_SCRIPT_HASH,
+            KeyType::EDDSA_25519_HASH160,
+            KeyType::ECDSA_P384,
+        ] {
+            let result = validate(&[key(
+                0,
+                key_type,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                None,
+            )]);
+            assert_eq!(refused_key_ids(&result), vec![0], "{key_type}");
             assert_eq!(result.errors[0].code(), 10541);
         }
     }
@@ -807,13 +865,13 @@ mod tests {
     }
 
     /// The exact set of key types a master key may have from protocol version 16, over every key
-    /// type there is, and the error each other type gets: a classical type the one it gets at
-    /// every level, a type that encrypts the one for its purpose, and only the post-quantum
-    /// types left out of the set the one for MASTER. The public decision agrees with the check,
-    /// and an expiry admits no further type: whether a MASTER key may have one is not its
-    /// question.
+    /// type there is, and the error each other type gets: a classical type other than
+    /// ECDSA_SECP256K1 the one it gets at every level, a type that encrypts the one for its
+    /// purpose, and only the post-quantum types left out of the set the one for MASTER. The
+    /// public decision agrees with the check, and an expiry admits no further type: whether a
+    /// MASTER key may have one is not its question.
     #[test]
-    fn should_accept_only_composite_and_slh_dsa_master_keys() {
+    fn should_accept_only_composite_slh_dsa_and_secp256k1_master_keys() {
         let mut accepted = vec![];
         for key_type in KeyType::all_key_types() {
             let result = validate(&[key(
@@ -827,13 +885,13 @@ mod tests {
             let expected: &[u32] = match key_type {
                 KeyType::ML_DSA_65_ECDSA_P384
                 | KeyType::ML_DSA_65_ECDSA_P384_HASH256
-                | KeyType::SLH_DSA_SHA2_128S => &[],
+                | KeyType::SLH_DSA_SHA2_128S
+                | KeyType::ECDSA_SECP256K1 => &[],
                 KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 | KeyType::ML_DSA_44 => &[10543],
                 KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
                     &[10540]
                 }
-                KeyType::ECDSA_SECP256K1
-                | KeyType::BLS12_381
+                KeyType::BLS12_381
                 | KeyType::ECDSA_HASH160
                 | KeyType::BIP13_SCRIPT_HASH
                 | KeyType::EDDSA_25519_HASH160
@@ -863,6 +921,7 @@ mod tests {
         assert_eq!(
             accepted,
             [
+                KeyType::ECDSA_SECP256K1,
                 KeyType::SLH_DSA_SHA2_128S,
                 KeyType::ML_DSA_65_ECDSA_P384,
                 KeyType::ML_DSA_65_ECDSA_P384_HASH256
@@ -940,7 +999,7 @@ mod tests {
 
         let result = validate(&[
             master(1, KeyType::ML_DSA_65),
-            master(2, KeyType::ECDSA_SECP256K1),
+            master(2, KeyType::ECDSA_HASH160),
             temporary_without_budget,
         ]);
         assert_eq!(refused_key_ids(&result), vec![2]);
@@ -1027,6 +1086,14 @@ mod tests {
         for (key_type, purpose, security_level, has_expiry, at_15, at_latest) in [
             (
                 KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                false,
+                true,
+                true,
+            ),
+            (
+                KeyType::ECDSA_HASH160,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::MASTER,
                 false,

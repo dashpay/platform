@@ -34,6 +34,7 @@ import {
   syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
+  ContactRequestIntent,
   KeyExchangeRequestIntent,
   SendContactRequestArgs,
   SendKeyExchangeContactRequestArgs,
@@ -49,7 +50,11 @@ import {
 } from '../../inputs';
 import { useSession } from '../../session';
 import { useAcceptQuestion } from './AcceptQuestion';
-import { alreadySentMessage } from './contactRequestNotices';
+import {
+  alreadySentMessage,
+  olderAlreadySentMessage,
+  OLDER_REQUEST_INTENT_NOTE,
+} from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
 import { contactRequests, endOfSend } from './contactRequests';
 import type { RequestKind } from './contactRequests';
@@ -60,11 +65,15 @@ export function ContactsScreen() {
   const { managerId, walletId, identityId } = useSession();
 
   const [requestRecipientId, setRequestRecipientId] = useState('');
+  const [requestIntent, setRequestIntent] =
+    useState<ContactRequestIntent>('first');
   const [requestAccountLabel, setRequestAccountLabel] = useState('');
   const [requestAutoAcceptProof, setRequestAutoAcceptProof] = useState('');
 
   const [privateAccount, setPrivateAccount] = useState('');
   const [privateRecipientId, setPrivateRecipientId] = useState('');
+  const [privateIntent, setPrivateIntent] =
+    useState<ContactRequestIntent>('first');
   const [privateAccountLabel, setPrivateAccountLabel] = useState('');
   const [privateAutoAcceptProof, setPrivateAutoAcceptProof] = useState('');
 
@@ -123,7 +132,8 @@ export function ContactsScreen() {
       <Action
         call="sendContactRequest"
         pays
-        note="Uses managerId, walletId and identityId (senderId). This request is public: anybody can see on chain which two identities it connects. Both identities need the classical DashPay keys. One created at protocol version 16 has none until it adds them: Identities > Identity > Keys > Add or disable keys."
+        note={`Uses managerId, walletId and identityId (senderId). This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} Both identities need the classical DashPay keys. One created at protocol version 16 has none until it adds them: Identities > Identity > Keys > Add or disable keys.`}
+        noteOf={olderAlreadySentMessage}
         run={() =>
           contactRequests.unlessBusy(pairWith(requestRecipientId), () =>
             sendContactRequest(
@@ -132,6 +142,7 @@ export function ContactsScreen() {
               withoutOmitted<SendContactRequestArgs>({
                 senderId: identityId,
                 recipientId: requestRecipientId,
+                intent: requestIntent,
                 accountLabel: optionalText(requestAccountLabel),
                 autoAcceptProof: optionalText(requestAutoAcceptProof),
               }),
@@ -144,6 +155,13 @@ export function ContactsScreen() {
           label="recipientId"
           value={requestRecipientId}
           onChangeText={setRequestRecipientId}
+        />
+        <ChoiceField
+          testID="sendContactRequest-intent"
+          label="intent"
+          options={['first', 'again'] as const}
+          value={requestIntent}
+          onChange={setRequestIntent}
         />
         <TextField
           testID="sendContactRequest-accountLabel-input"
@@ -162,7 +180,8 @@ export function ContactsScreen() {
       <Action
         call="sendPrivateContactRequest"
         pays
-        note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account."
+        note={`Uses managerId, walletId and identityId (senderId). Paid from the shielded account. ${OLDER_REQUEST_INTENT_NOTE}`}
+        noteOf={olderAlreadySentMessage}
         run={() =>
           contactRequests.unlessBusy(pairWith(privateRecipientId), () =>
             sendPrivateContactRequest(
@@ -172,6 +191,7 @@ export function ContactsScreen() {
                 account: requiredNumberArg(privateAccount),
                 senderId: identityId,
                 recipientId: privateRecipientId,
+                intent: privateIntent,
                 accountLabel: optionalText(privateAccountLabel),
                 autoAcceptProof: optionalText(privateAutoAcceptProof),
               }),
@@ -190,6 +210,13 @@ export function ContactsScreen() {
           label="recipientId"
           value={privateRecipientId}
           onChangeText={setPrivateRecipientId}
+        />
+        <ChoiceField
+          testID="sendPrivateContactRequest-intent"
+          label="intent"
+          options={['first', 'again'] as const}
+          value={privateIntent}
+          onChange={setPrivateIntent}
         />
         <TextField
           testID="sendPrivateContactRequest-accountLabel-input"

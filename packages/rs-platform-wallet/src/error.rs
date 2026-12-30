@@ -804,7 +804,8 @@ pub enum PlatformWalletError {
     /// The wallet recorded it as sent, and signed and paid for nothing: a `contactRequest`
     /// document already names both identities on chain, which a private request sent after it
     /// cannot undo, so the user is told before they pay for one. The pair is free again: a
-    /// private request asked for after this is sent, beside the public one.
+    /// private request asked for after this with [`crate::ContactRequestIntent::Again`] is sent,
+    /// beside the public one.
     #[error(
         "a public contact request to {0} was delivered, so the two identities are already \
          linked on chain; no private request was signed or paid for"
@@ -2311,6 +2312,8 @@ impl PlatformWalletError {
 
     /// The SDK error a [`ContextProvider::get_quorum_public_key`] backed by
     /// [`SpvRuntime::get_quorum_public_key`] reports for this lookup failure.
+    /// An unavailable list or an unverified key says nothing about the node
+    /// that named the quorum.
     ///
     /// [`ContextProvider::get_quorum_public_key`]: dash_sdk::platform::ContextProvider::get_quorum_public_key
     ///
@@ -2320,7 +2323,7 @@ impl PlatformWalletError {
             Self::QuorumHistoryNotCovered(height) => {
                 ContextProviderError::QuorumHistoryNotCovered(*height)
             }
-            Self::QuorumNotVerified { .. } => {
+            Self::QuorumNotVerified { .. } | Self::MasternodeListUnavailable(_) => {
                 ContextProviderError::QuorumSourceUnavailable(self.to_string())
             }
             _ => ContextProviderError::Generic(self.to_string()),
@@ -2593,6 +2596,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         | dash_sdk::Error::NonceOverflow(_)
         | dash_sdk::Error::IdentityNonceNotFound(_)
         | dash_sdk::Error::DriveInternalError(_)
+        | dash_sdk::Error::DriveCheckTxFailed(_)
         | dash_sdk::Error::Generic(_)
         | dash_sdk::Error::ContextProviderError(_)
         | dash_sdk::Error::Cancelled(_)
@@ -2924,6 +2928,7 @@ mod platform_verdict_tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             }),
             dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
         ];
@@ -2959,6 +2964,7 @@ mod platform_verdict_tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -3027,6 +3033,7 @@ mod token_operation_failed_tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -3235,6 +3242,7 @@ mod identity_insufficient_balance_tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         });
         assert_promoted(promote_identity_insufficient_balance_or(err, |_| {
             panic!("a balance refusal must not reach the fallback")
@@ -3368,6 +3376,16 @@ mod invitation_error_mapping_tests {
 mod quorum_lookup_context_error_tests {
     use super::*;
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
+
+    #[test]
+    fn should_map_an_unavailable_list_to_quorum_source_unavailable() {
+        let error = PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::NotRunning,
+        );
+        assert!(matches!(error.quorum_lookup_context_error(),
+            ContextProviderError::QuorumSourceUnavailable(reason) if reason == error.to_string()
+        ));
+    }
 
     #[test]
     fn should_map_an_unverified_quorum_to_quorum_source_unavailable() {

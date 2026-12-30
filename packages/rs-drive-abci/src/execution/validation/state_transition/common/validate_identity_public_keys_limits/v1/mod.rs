@@ -183,7 +183,7 @@ mod tests {
     }
 
     /// The bound is for keys that may be added only because they expire: a post-quantum key,
-    /// an ECDSA_SECP256K1 key below MASTER and an ECDSA_P384 key at MEDIUM may be added without
+    /// an ECDSA_SECP256K1 key and an ECDSA_P384 key at MEDIUM may be added without
     /// an expiry and so take any.
     #[test]
     fn should_leave_the_expiry_of_other_keys_unbounded() {

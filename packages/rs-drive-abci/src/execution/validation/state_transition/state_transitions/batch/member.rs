@@ -2,8 +2,8 @@ use crate::error::{execution::ExecutionError, Error};
 use crate::execution::validation::state_transition::authorization::ExecutionInput;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::{
-    document_transition::DocumentTransitionV0Methods, token_transition::TokenTransitionV0Methods,
-    BatchedTransitionRef,
+    document_transition::DocumentTransitionV0Methods, share_transition::ShareTransitionV0Methods,
+    token_transition::TokenTransitionV0Methods, BatchedTransitionRef,
 };
 use dpp::state_transition::batch_transition::BatchTransition;
 use drive::state_transition_action::batch::batched_transition::{
@@ -18,19 +18,21 @@ pub(in crate::execution) fn prepare_batch_action(
     input: &ExecutionInput,
     action: Option<&mut StateTransitionAction>,
 ) -> Result<Vec<usize>, Error> {
-    // The transformer groups documents by contract and type, then tokens by contract,
-    // preserving order within each group. Witnesses stay in the original signed order.
+    // The transformer groups documents by contract and type, then tokens by contract, then
+    // fee share items by contract, preserving order within each group. Witnesses stay in the
+    // original signed order.
     let mut indices: Vec<_> = batch
         .transitions_iter()
         .enumerate()
         .map(|(index, member)| {
             let key = match member {
                 BatchedTransitionRef::Document(doc) => (
-                    false,
+                    0u8,
                     doc.data_contract_id(),
                     doc.document_type_name().as_str(),
                 ),
-                BatchedTransitionRef::Token(token) => (true, token.data_contract_id(), ""),
+                BatchedTransitionRef::Token(token) => (1, token.data_contract_id(), ""),
+                BatchedTransitionRef::Share(share) => (2, share.data_contract_id(), ""),
             };
             (key, index)
         })

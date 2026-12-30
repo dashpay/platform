@@ -6,8 +6,8 @@
 use dpp::prelude::Identifier;
 
 use super::kind::{
-    OperationKind, KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_WITHDRAWAL,
-    KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
+    OperationKind, KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_TRANSFER,
+    KIND_IDENTITY_CREDIT_WITHDRAWAL, KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
 };
 use super::policy::ResumePolicy;
 use super::record::{OperationState, OperationSummary};
@@ -45,6 +45,13 @@ pub enum PendingOperationKind {
         /// The identity it creates.
         identity_id: Identifier,
     },
+    /// A transfer of an identity's credits to another identity.
+    IdentityCreditTransfer {
+        /// The identity the credits are taken from.
+        identity_id: Identifier,
+        /// The identity they go to.
+        recipient_id: Identifier,
+    },
     /// A kind this build does not know, stored under this tag.
     Unknown {
         /// The stored tag of the kind.
@@ -65,6 +72,7 @@ impl PendingOperationKind {
             PendingOperationKind::IdentityCreateFromAssetLock { .. } => {
                 KIND_IDENTITY_CREATE_FROM_ASSET_LOCK
             }
+            PendingOperationKind::IdentityCreditTransfer { .. } => KIND_IDENTITY_CREDIT_TRANSFER,
             PendingOperationKind::Unknown { tag } => *tag,
         }
     }
@@ -82,11 +90,11 @@ pub enum PendingOperationStatus {
         /// The height it is known to have executed by.
         height: u64,
     },
-    /// A block holds it with an error it paid for.
+    /// It failed in a block with an error it paid for.
     FailedPaid {
-        /// The height of the block.
+        /// The height it is known to have failed by.
         height: u64,
-        /// The code of the error.
+        /// The code of the error, 0 when it is not known.
         code: u32,
     },
     /// It did not execute and never will.
@@ -169,6 +177,12 @@ impl PendingOperationInfo {
             Some(OperationKind::IdentityCreateFromAssetLock(create)) => {
                 PendingOperationKind::IdentityCreateFromAssetLock {
                     identity_id: create.identity_id(),
+                }
+            }
+            Some(OperationKind::IdentityCreditTransfer(transfer)) => {
+                PendingOperationKind::IdentityCreditTransfer {
+                    identity_id: transfer.identity_id,
+                    recipient_id: transfer.recipient_id,
                 }
             }
             #[cfg(any(test, feature = "test-utils"))]

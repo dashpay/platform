@@ -135,6 +135,7 @@ impl ConflictSource for Fake {
                 .into(),
             item_index: self.index,
             receipt: Some(PAID),
+            state_around_block: None,
         })))
     }
     async fn submit_raw(&self) -> Result<RawStateTransition> {

@@ -71,7 +71,9 @@ use platform_wallet::{AutoAcceptProofSource, PrivateReplyPayment};
 use zeroize::Zeroizing;
 
 #[cfg(feature = "shielded")]
-use crate::dashpay::read_auto_accept_proof;
+use crate::dashpay::{
+    hand_out_contact_request, read_auto_accept_proof, read_contact_request_intent,
+};
 #[cfg(feature = "shielded")]
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 #[cfg(feature = "shielded")]
@@ -477,8 +479,14 @@ pub unsafe extern "C" fn platform_wallet_get_private_payments_restore_failure(
 /// authority and the DashPay keys. `signer_handle` is the identity signer
 /// the public send takes (`platform_wallet_send_contact_request_with_signer`):
 /// it signs the request with one of the sender's authentication keys, as it
-/// signs a transition. Writes a handle into `CONTACT_REQUEST_STORAGE` to
-/// `out_request_handle` (release with `contact_request_destroy`).
+/// signs a transition.
+///
+/// `intent` is one of the `CONTACT_REQUEST_INTENT_*` values, and the user's to
+/// say. Writes the request the contact has to `out_request_handle`, a handle into
+/// `CONTACT_REQUEST_STORAGE` (release with `contact_request_destroy`), and one of
+/// the `CONTACT_REQUEST_OUTCOME_*` values to `out_outcome`: only that says whether
+/// this call paid. On an error the handle is null and `out_outcome` is as the
+/// caller set it.
 ///
 /// Errors follow the shielded spend contract: `ErrorShieldedSpendUnconfirmed`
 /// means the payment may already be on chain; do not send again.
@@ -495,7 +503,7 @@ pub unsafe extern "C" fn platform_wallet_get_private_payments_restore_failure(
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`
 ///   produced by `dash_sdk_signer_create_with_ctx`; the caller retains
 ///   ownership and pins it for the call.
-/// - `out_request_handle` must be a valid, writable pointer.
+/// - `out_request_handle` and `out_outcome` must be valid, writable pointers.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -506,11 +514,13 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
     account: u32,
     sender_identity_id: *const u8,
     recipient_identity_id: *const u8,
+    intent: u8,
     account_label: *const c_char,
     auto_accept_proof: *const u8,
     auto_accept_proof_len: usize,
     signer_handle: *mut SignerHandle,
     out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
 ) -> PlatformWalletFFIResult {
     // A panic in the proving task must not reach this `extern "C"` frame; the
     // notes may already be spent when it strikes, so the ambiguous
@@ -523,11 +533,13 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
             account,
             sender_identity_id,
             recipient_identity_id,
+            intent,
             account_label,
             auto_accept_proof,
             auto_accept_proof_len,
             signer_handle,
             out_request_handle,
+            out_outcome,
         )
     })
 }
@@ -546,17 +558,21 @@ unsafe fn send_private_contact_request_inner(
     account: u32,
     sender_identity_id: *const u8,
     recipient_identity_id: *const u8,
+    intent: u8,
     account_label: *const c_char,
     auto_accept_proof: *const u8,
     auto_accept_proof_len: usize,
     signer_handle: *mut SignerHandle,
     out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
 ) -> PlatformWalletFFIResult {
+    check_ptr!(out_request_handle);
+    unsafe { *out_request_handle = NULL_HANDLE };
+    check_ptr!(out_outcome);
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
     check_ptr!(signer_handle);
-    check_ptr!(out_request_handle);
-    unsafe { *out_request_handle = NULL_HANDLE };
+    let intent = unwrap_result_or_return!(read_contact_request_intent(intent));
 
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
@@ -572,8 +588,23 @@ unsafe fn send_private_contact_request_inner(
         Err(result) => return result,
     };
 
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(pair) => pair,
+    let wallet = match resolve_manager_wallet(handle, &wallet_id) {
+        Ok(wallet) => wallet,
+        Err(result) => return result,
+    };
+    // Before the host is asked for the mnemonic, which can wait for its user: a
+    // request another call sends meanwhile is then found and not paid for again.
+    let asked = {
+        let wallet = Arc::clone(&wallet);
+        block_on_worker(async move {
+            wallet
+                .ask_for_private_contact_request(&sender, &recipient, intent)
+                .await
+        })
+    };
+    let asked = unwrap_result_or_return!(asked);
+    let coordinator = match resolve_shielded_coordinator(handle) {
+        Ok(coordinator) => coordinator,
         Err(result) => return result,
     };
     let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
@@ -601,8 +632,7 @@ unsafe fn send_private_contact_request_inner(
                 &coordinator,
                 seed.as_ref(),
                 account,
-                &sender,
-                &recipient,
+                asked,
                 label,
                 AutoAcceptProofSource::from_option(proof),
                 signer,
@@ -614,8 +644,8 @@ unsafe fn send_private_contact_request_inner(
         result
     });
     match result {
-        Ok(request) => {
-            unsafe { *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request) };
+        Ok(outcome) => {
+            unsafe { hand_out_contact_request(outcome, out_request_handle, out_outcome) };
             PlatformWalletFFIResult::ok()
         }
         Err(error) => seed_mismatch_result(error)
@@ -1032,6 +1062,8 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "shielded")]
+    use crate::dashpay::CONTACT_REQUEST_INTENT_FIRST;
     use key_wallet::Seed;
     use std::ffi::CStr;
 
@@ -1147,7 +1179,7 @@ mod tests {
         let sender = [2u8; 32];
         let recipient = [3u8; 32];
         let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
-        let mut out = 0xDEAD_BEEF;
+        let (mut out, mut outcome) = (0xDEAD_BEEF, 9u8);
         let result = unsafe {
             platform_wallet_manager_send_private_contact_request(
                 0xDEAD_BEEF,
@@ -1156,14 +1188,117 @@ mod tests {
                 0,
                 sender.as_ptr(),
                 recipient.as_ptr(),
+                CONTACT_REQUEST_INTENT_FIRST,
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
                 std::ptr::null_mut(),
                 &mut out,
+                &mut outcome,
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!((out, outcome), (NULL_HANDLE, 9));
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_refuse_an_unknown_intent_on_the_private_send() {
+        let id = [1u8; 32];
+        let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let (mut out, mut outcome) = (0xDEAD_BEEF, 9u8);
+        let result = unsafe {
+            platform_wallet_manager_send_private_contact_request(
+                0xDEAD_BEEF,
+                id.as_ptr(),
+                resolver,
+                0,
+                id.as_ptr(),
+                id.as_ptr(),
+                2,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                signer,
+                &mut out,
+                &mut outcome,
+            )
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert_eq!((out, outcome), (NULL_HANDLE, 9));
+    }
+
+    /// The host can wait for its user before it gives the mnemonic, and another call can send a
+    /// request to the contact meanwhile. So what was sent before is noted first: where it cannot be,
+    /// as the wallet's state is gone, the host is not asked at all.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_note_what_was_sent_before_the_host_is_asked_for_the_mnemonic() {
+        use crate::dashpay::CONTACT_REQUEST_INTENT_AGAIN;
+        use crate::runtime::runtime;
+        use crate::test_fixtures::{mock_manager, refusing_signer, CountingResolver};
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+        let manager = mock_manager();
+        let dir = tempfile::tempdir().expect("a folder");
+        let wallet = runtime().block_on(async {
+            manager
+                .configure_shielded(dir.path().join("tree.sqlite"))
+                .await
+                .expect("a shielded store");
+            manager
+                .create_wallet_from_seed_bytes(
+                    key_wallet::Network::Testnet,
+                    &[11; 64],
+                    WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("a wallet")
+        });
+        let wallet_id = wallet.wallet_id();
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+        let host = CountingResolver::new(None);
+        let (resolver, signer) = (host.handle(), refusing_signer());
+        let id = [2u8; 32];
+        for (has_state, asked) in [(true, 1), (false, 1)] {
+            if !has_state {
+                wallet
+                    .wallet_manager()
+                    .blocking_write()
+                    .remove_wallet(&wallet_id)
+                    .expect("the wallet's state");
+            }
+            let (mut request, mut outcome) = (NULL_HANDLE, 9u8);
+            let result = unsafe {
+                platform_wallet_manager_send_private_contact_request(
+                    handle,
+                    wallet_id.as_ptr(),
+                    resolver,
+                    0,
+                    id.as_ptr(),
+                    [3u8; 32].as_ptr(),
+                    CONTACT_REQUEST_INTENT_AGAIN,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    signer,
+                    &mut request,
+                    &mut outcome,
+                )
+            };
+            assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(host.asked(), asked, "with its state: {has_state}");
+        }
+        unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
+            rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+        }
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
     }
 
     /// As the private send: the reply is signed by the identity signer.

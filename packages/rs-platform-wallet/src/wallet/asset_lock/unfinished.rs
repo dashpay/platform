@@ -27,12 +27,13 @@ use super::manager::AssetLockManager;
 use super::registration_slot::registration_slot;
 use super::tracked::AssetLockStatus;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet, RegisteredAtSlot};
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::{BlockTime, WalletResult};
 
+#[cfg(feature = "shielded")]
+mod drain;
 mod list;
 mod rule;
 pub use list::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
@@ -199,10 +200,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await;
         match advanced {
             Ok(Some(changes)) => {
-                if let Err(error) = self.persister.store_or_owe(PlatformWalletChangeSet {
-                    asset_locks: Some(changes),
-                    ..Default::default()
-                }) {
+                if let Err(error) = self.persister.store_or_owe(changes) {
                     tracing::warn!(
                         outpoint = %out_point,
                         %error,

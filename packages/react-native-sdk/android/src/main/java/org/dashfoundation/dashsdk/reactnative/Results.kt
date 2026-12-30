@@ -5,6 +5,8 @@ import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceSource
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
+import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedLocalBalanceState
 import org.dashfoundation.dashsdk.wallet.ShieldedTipRecipient
@@ -20,6 +22,8 @@ import org.json.JSONObject
  * copied; nothing is renamed, filtered, sorted or defaulted.
  */
 internal object Results {
+    private const val NOTE_COMMITMENT_BYTES = 32
+
     /** The profile JSON of `Dashpay.getProfile` and `getContactProfile`: a key the profile does not publish is absent from it. */
     private val PROFILE_FIELDS = listOf(
         "displayName",
@@ -132,6 +136,32 @@ internal object Results {
         )
     }
 
+    /** `NativeReceivedShieldedPayments`. */
+    fun receivedPayments(received: ReceivedShieldedPayments): Map<String, Any?> = mapOf(
+        "isEstablished" to received.isEstablished,
+        "isAccountProved" to received.isAccountProved,
+        "isEveryContactKnown" to received.isEveryContactKnown,
+        "loneTransferFee" to Marshal.decimal(received.loneTransferFee),
+        "movableCredits" to Marshal.decimal(received.movableCredits),
+        "unspentFromContacts" to Marshal.decimal(received.unspentFromContacts),
+        "payments" to received.payments.map { payment ->
+            mapOf(
+                "noteCommitment" to Marshal.hex(payment.noteCommitment),
+                "paidTo" to when (val paidTo = payment.paidTo) {
+                    PaidShieldedAddress.Other -> mapOf("kind" to "other")
+                    is PaidShieldedAddress.OfContact ->
+                        mapOf("kind" to "contact", "contactId" to Marshal.hex(paidTo.contactId))
+                    PaidShieldedAddress.OfUnknownContact -> mapOf("kind" to "unknownContact")
+                },
+                "credits" to Marshal.decimal(payment.credits),
+                "seenAtHeight" to Marshal.decimal(payment.seenAtHeight),
+                "firstSeenMs" to payment.firstSeenMs?.let { Marshal.decimal(it) },
+                "isSpent" to payment.isSpent,
+                "needsOthersToSpend" to payment.needsOthersToSpend,
+            )
+        },
+    )
+
     /**
      * `NativeShieldedActivityEntry` from a stored row. The numbers are the
      * stored ones; an empty byte field is `null`, as the row stores "none".
@@ -152,6 +182,9 @@ internal object Results {
         "counterparty" to hexOrNull(entry.counterparty),
         "memo" to hexOrNull(entry.memo),
         "memoText" to memoText,
+        "noteCommitments" to entry.noteCmxs.asList().chunked(NOTE_COMMITMENT_BYTES)
+            .filter { it.size == NOTE_COMMITMENT_BYTES }
+            .map { Marshal.hex(it.toByteArray()) },
     )
 
     /** `NativeContactLists`. */

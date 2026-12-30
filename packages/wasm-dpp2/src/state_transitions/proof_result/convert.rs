@@ -39,7 +39,7 @@ use super::token::{
 };
 use super::voting::{VerifiedMasternodeVoteWasm, VerifiedNextDistributionWasm};
 use crate::IdentifierWasm;
-use crate::error::WasmDppResult;
+use crate::error::{WasmDppError, WasmDppResult};
 use crate::utils::JsMapExt;
 use dpp::data_contract::config::moderation::ContractModerationListStatus;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -515,6 +515,30 @@ pub fn convert_proof_result(
             build_nullifier_map(nullifiers),
         )
         .into(),
+        // The claim of a holding of a contract's fee shares, which no protocol version
+        // admits yet. It has no JavaScript type until the SDKs take fee shares.
+        StateTransitionProofResult::VerifiedContractFeeShareClaim(..) => {
+            return Err(WasmDppError::generic(
+                "the proof result of a fee share claim is not supported yet",
+            ));
+        }
+        // The transfer of fee shares, likewise.
+        StateTransitionProofResult::VerifiedContractFeeShareTransfer(..) => {
+            return Err(WasmDppError::generic(
+                "the proof result of a fee share transfer is not supported yet",
+            ));
+        }
+        // The setting of a price and the purchase of fee shares, likewise.
+        StateTransitionProofResult::VerifiedContractFeeShareOffer(..) => {
+            return Err(WasmDppError::generic(
+                "the proof result of a fee share offer is not supported yet",
+            ));
+        }
+        StateTransitionProofResult::VerifiedContractFeeSharePurchase(..) => {
+            return Err(WasmDppError::generic(
+                "the proof result of a fee share purchase is not supported yet",
+            ));
+        }
     };
 
     Ok(js_value.into())

@@ -4,8 +4,9 @@ use crate::internal_cache::IdentityContractPair;
 use crate::platform::emergency_switches::{
     EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
 };
+use crate::error::test_statuses::failed_check_tx;
 use crate::platform::transition::broadcast::retry_tests::{retrying_broadcast, Attempt};
-use crate::platform::transition::broadcast::{batch_broadcast_error, default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult, WaitPolicy};
+use crate::platform::transition::broadcast::{batch_broadcast_error, broadcast_and_wait_at, default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
     decode_submission, sign_identity_transition, wait_request, BroadcastRequestForStateTransition,
     TransitionSubmission,
@@ -83,7 +84,11 @@ use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    StateAfterBlock, StateBeforeBlock as StateBeforeBlockInResponse,
+};
 use drive_proof_verifier::block_proof::fixtures::CHAIN_ID;
+use drive_proof_verifier::{RefusalStateAroundBlock, RefusalStateVerification, StateBeforeBlock};
 use drive_proof_verifier::block_proof::fixtures::{
     block_answer, owner_answer, state_proofs_around, TestQuorum,
 };
@@ -1576,6 +1581,7 @@ async fn should_preserve_inclusion_even_when_the_node_hint_cannot_be_decoded() {
             code: 10431,
             item_index: None,
             receipt: Some(_),
+            state_around_block: None,
             message,
         } if message == "node hint"
     ));
@@ -2182,6 +2188,55 @@ async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
         let dapi = sdk.mock_dapi().lock().await;
         assert_eq!(dapi.request_count(&request), 1);
         assert_eq!(dapi.request_count(&wait), 1);
+    }
+}
+
+/// A resend that only gets a failed CheckTx has nothing of its own to wait for, but an earlier
+/// send of the same bytes may have delivered them.
+#[tokio::test]
+async fn should_wait_after_a_failed_check_tx_only_when_an_earlier_send_may_have_delivered() {
+    for sent_before in [false, true] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (mut key, signer) = signer();
+        key.set_purpose(Purpose::TRANSFER);
+        let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let request = raw.broadcast_request_for_state_transition().unwrap();
+        let wait = default_wait_request(raw.id(), &version);
+        {
+            let mut dapi = sdk.mock_dapi().lock().await;
+            dapi.expect(
+                &request,
+                &Err(refused(failed_check_tx("drive failed"), false)),
+            )
+            .unwrap();
+            dapi.expect(
+                &wait,
+                &Ok(response(WaitForStateTransitionResultResponse::default())),
+            )
+            .unwrap();
+        }
+        let mut possibly_admitted = sent_before;
+        let error = broadcast_and_wait_at(
+            &raw,
+            &sdk,
+            StateTransitionProofGuarantee::AffectedState,
+            None,
+            Some(&mut possibly_admitted),
+            &version,
+        )
+        .await
+        .expect_err("neither path proves a result");
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert!(possibly_admitted);
+        let dapi = sdk.mock_dapi().lock().await;
+        assert_eq!(
+            dapi.request_count(&wait),
+            usize::from(sent_before),
+            "{error:?}"
+        );
     }
 }
 
@@ -2798,6 +2853,82 @@ async fn should_remember_uncertain_batch_dispatch_before_a_later_witness_refusal
     }
 }
 
+/// A relay whose node answers that Drive failed to evaluate the CheckTx of the pair.
+struct FailedCheckTxRelay;
+
+#[async_trait]
+impl SplitBatchTransport for FailedCheckTxRelay {
+    async fn broadcast_pair(&self, _: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        Err(
+            DapiClientError::Transport(TransportError::Grpc(failed_check_tx("drive failed")))
+                .into(),
+        )
+    }
+}
+
+/// A failed CheckTx is one node's word: it leaves the batch unresolved, on the split relay and
+/// on the legacy fallback, whether or not the batch was sent before.
+#[tokio::test]
+async fn should_keep_a_batch_unresolved_when_a_failed_check_tx_follows_a_possible_delivery() {
+    for (legacy, delivered_before) in [(false, false), (false, true), (true, false), (true, true)] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let witness_limit = if legacy { 0 } else { 9999 };
+        let mut intent = two(u64::MAX)
+            .with_verified_max_witness_bytes(witness_limit)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let request = intent.attempts()[0]
+            .raw()
+            .broadcast_request_for_state_transition()
+            .unwrap();
+        if delivered_before {
+            if legacy {
+                let mut dapi = sdk.mock_dapi().lock().await;
+                dapi.expect(
+                    &request,
+                    &Err(refused(Status::deadline_exceeded("timeout"), true)),
+                )
+                .unwrap();
+                drop(dapi);
+                assert!(intent.submit(&signer, None, None).await.is_err());
+                assert!(sdk.mock_dapi().lock().await.remove(&request));
+            } else {
+                assert!(intent
+                    .submit(&signer, None, Some(&TimedOutRelay))
+                    .await
+                    .is_err());
+            }
+        }
+        let result = if legacy {
+            sdk.mock_dapi()
+                .lock()
+                .await
+                .expect(
+                    &request,
+                    &Err(refused(failed_check_tx("drive failed"), false)),
+                )
+                .unwrap();
+            intent.submit(&signer, None, None).await
+        } else {
+            intent
+                .submit(&signer, None, Some(&FailedCheckTxRelay))
+                .await
+        };
+        let Err(BatchError::Sdk(error)) = result else {
+            panic!("expected the broadcast to fail: {result:?}");
+        };
+        assert!(
+            error.is_state_transition_result_unconfirmed(),
+            "legacy {legacy}, delivered before {delivered_before}: {error:?}"
+        );
+        assert_eq!(intent.attempts().len(), 1);
+        assert!(!intent.is_resolved());
+    }
+}
+
 enum PriorLegacyDispatch {
     None,
     Accepted,
@@ -3084,4 +3215,212 @@ async fn should_wait_for_a_receipt_after_nonce_discovery_without_changing_the_si
     assert!(matches!(intent.wait().await, Err(BatchError::Refused(_))));
     assert_eq!(intent.resolution().unwrap().0, signed.id());
     assert_eq!(intent.attempts()[0].raw(), &signed);
+}
+
+/// A batch intent that stops after one attempt, so a refused answer ends its wait.
+async fn one_attempt_intent<'s>(sdk: &'s Sdk, version: &'s PlatformVersion) -> BatchIntent<'s> {
+    let (key, signer) = signer();
+    two(u64::MAX)
+        .with_settings(PutSettings {
+            request_settings: RequestSettings {
+                retries: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .build_at(sdk, &key, &signer, None, version)
+        .await
+        .unwrap()
+}
+
+/// [`refusal`] with its consensus detail (`with_detail`) or without it, and with the state of
+/// the batch's keys at the block before the receipt's block and at that block, the two proofs
+/// naming those blocks as an honest node's do.
+fn refusal_with_pair(
+    attempt: &BatchAttempt,
+    with_detail: bool,
+) -> WaitForStateTransitionResultResponseV1 {
+    let mut wait = refusal(attempt, true);
+    if !with_detail {
+        let Some(WaitResult::Error(error)) = wait.result.as_mut() else {
+            unreachable!("a refusal")
+        };
+        error.data.clear();
+    }
+    let block = wait
+        .transaction_receipt
+        .as_ref()
+        .and_then(|receipt| receipt.block_proof.as_ref())
+        .unwrap();
+    let (before, after) = state_proofs_around(block);
+    let metadata_at = |height| ResponseMetadata {
+        height,
+        chain_id: CHAIN_ID.into(),
+        protocol_version: PlatformVersion::latest().protocol_version,
+        ..Default::default()
+    };
+    wait.state_before_block = Some(StateBeforeBlockInResponse {
+        proof: Some(before),
+        metadata: Some(metadata_at(41)),
+    });
+    wait.state_after_block = Some(StateAfterBlock {
+        proof: Some(after),
+        metadata: Some(metadata_at(42)),
+    });
+    wait
+}
+
+/// The pair the stubbed reader returns for a refused batch: the owner's balance and the batch's
+/// keys at block 41 and block 42.
+fn batch_refusal_pair() -> RefusalStateAroundBlock {
+    let side = |height, balance| StateBeforeBlock {
+        state: StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
+        owner_balance: Some(balance),
+        metadata: ResponseMetadata {
+            height,
+            chain_id: CHAIN_ID.into(),
+            ..Default::default()
+        },
+        proof: Default::default(),
+    };
+    RefusalStateAroundBlock {
+        before: side(41, 10_000),
+        after: side(42, 9_877),
+    }
+}
+
+/// Stub the reading of the two state proofs of the pair `attempt`'s wait carries.
+async fn stub_refusal_state(sdk: &Sdk, attempt: &BatchAttempt, state: RefusalStateVerification) {
+    let submission = TransitionSubmission::from_request(
+        attempt.transition(),
+        attempt
+            .raw()
+            .broadcast_request_for_state_transition()
+            .unwrap(),
+    );
+    sdk.stub_mock_refusal_state(submission.id(), state).await;
+}
+
+/// The receipt and the pair of a refused batch, whichever form of refusal its wait returns.
+fn batch_refusal_proof(
+    error: &BatchError,
+) -> (
+    Option<VerifiedTransactionReceipt>,
+    Option<&RefusalStateAroundBlock>,
+) {
+    match error {
+        BatchError::Refused(refusal) => (refusal.receipt, refusal.state_around_block.as_deref()),
+        BatchError::MissingDetail {
+            receipt,
+            state_around_block,
+            ..
+        } => (*receipt, state_around_block.as_deref()),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// A refused batch whose answer carries its receipt and the pair around its block returns both
+/// through its intent's wait, in the refusal form with the node's detail and in the one
+/// without it: the pair is read once, beside the receipt, and joined to the refusal where any
+/// other refusal's is. The refusal's `Display` names the pair's blocks, not its proofs.
+#[tokio::test]
+async fn should_return_the_receipt_and_both_sides_of_a_refused_batch_through_its_intent() {
+    for with_detail in [true, false] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let mut intent = one_attempt_intent(&sdk, &version).await;
+        let attempt = &intent.attempts()[0];
+        answer(&sdk, attempt, refusal_with_pair(attempt, with_detail)).await;
+        stub_refusal_state(
+            &sdk,
+            attempt,
+            RefusalStateVerification::Verified(Box::new(batch_refusal_pair())),
+        )
+        .await;
+
+        let error = intent.wait().await.unwrap_err();
+
+        assert_eq!(
+            matches!(error, BatchError::Refused(_)),
+            with_detail,
+            "{error:?}"
+        );
+        let (receipt, state) = batch_refusal_proof(&error);
+        assert_eq!(
+            receipt,
+            Some(VerifiedTransactionReceipt {
+                block_height: 42,
+                code: 10431,
+                gas_used: 123
+            })
+        );
+        assert_eq!(state, Some(&batch_refusal_pair()));
+        assert!(intent.resolution().is_some());
+        if with_detail {
+            assert!(
+                error
+                    .to_string()
+                    .contains("before_height: 41, after_height: 42"),
+                "{error}"
+            );
+        }
+    }
+}
+
+/// A refused batch whose answer carries its receipt and no pair, or a pair this SDK does not
+/// read, returns the receipt and no pair, in both refusal forms.
+#[tokio::test]
+async fn should_return_a_refused_batch_with_its_receipt_and_no_pair_when_none_is_read() {
+    for with_detail in [true, false] {
+        for carried in [false, true] {
+            let sdk = sdk(0).await;
+            let version = version();
+            let mut intent = one_attempt_intent(&sdk, &version).await;
+            let attempt = &intent.attempts()[0];
+            let mut wait = refusal_with_pair(attempt, with_detail);
+            if carried {
+                stub_refusal_state(&sdk, attempt, RefusalStateVerification::NotReadable).await;
+            } else {
+                wait.state_before_block = None;
+                wait.state_after_block = None;
+            }
+            answer(&sdk, attempt, wait).await;
+
+            let error = intent.wait().await.unwrap_err();
+
+            let (receipt, state) = batch_refusal_proof(&error);
+            assert_eq!(receipt.map(|receipt| receipt.block_height), Some(42));
+            assert_eq!(state, None, "detail {with_detail}, carried {carried}");
+        }
+    }
+}
+
+/// A pair that does not verify fails a batch intent's wait as a whole: no refusal, receipt or
+/// pair is returned, and the intent is not resolved by it. The real reader refuses the test
+/// proofs, which hold no state.
+#[tokio::test]
+async fn should_fail_a_batch_intents_wait_when_the_pair_of_its_refusal_does_not_verify() {
+    let sdk = sdk(0).await;
+    let version = version();
+    let mut intent = one_attempt_intent(&sdk, &version).await;
+    let attempt = &intent.attempts()[0];
+    answer(&sdk, attempt, refusal_with_pair(attempt, true)).await;
+
+    let error = intent.wait().await.unwrap_err();
+
+    let BatchError::Sdk(error) = error else {
+        panic!("expected the answer to fail, got {error:?}")
+    };
+    let error = match *error {
+        Error::NoAvailableAddressesToRetry(inner) => *inner,
+        error => error,
+    };
+    assert!(
+        matches!(
+            error,
+            Error::Proof(drive_proof_verifier::Error::ResponseDecodeError { .. })
+        ),
+        "{error:?}"
+    );
+    assert!(intent.resolution().is_none());
 }

@@ -1180,8 +1180,8 @@ pub enum PlatformWalletFFIResultCode {
     /// and reports the lock's class instead: `LockHeld` with the lock while it
     /// can still fund a registration. The host registers the identity without
     /// the pair. (A protocol version 15 key set that crosses the activation of
-    /// 16 while its lock waits is refused first for its secp256k1 master key,
-    /// not with this code: that host derives the whole key set again.) It asks before adding the pair
+    /// 16 while its lock waits carries the pair too, and is refused with this
+    /// code: its secp256k1 keys are still taken at 16.) It asks before adding the pair
     /// (`platform_wallet_new_identity_takes_classical_dashpay_keys`, or
     /// `NewIdentityKeysFFI::takes_classical_dashpay_keys`) and never infers
     /// it.
@@ -1484,8 +1484,8 @@ pub enum PlatformWalletFFIResultCode {
     /// the wallet's read proved the public one on Platform. The wallet recorded it as sent, and
     /// signed and paid for nothing: the two identities are linked on chain already, which a
     /// private request cannot undo. Not retryable as it is. A host says that the public request
-    /// was delivered and lets the user choose whether to send a private one too; the same call,
-    /// made again, sends it.
+    /// was delivered and lets the user choose whether to send a private one too, with
+    /// `CONTACT_REQUEST_INTENT_AGAIN`.
     ///
     /// Message: the wallet error's text, naming the recipient. It is not a stable format.
     /// Swift mirror: `PlatformWalletError.publicContactRequestAlreadyDelivered`.
@@ -4562,6 +4562,51 @@ mod tests {
         assert_eq!(msg, rendered, "Display payload must survive verbatim");
     }
 
+    /// A failed CheckTx is one node's word: a signed write keeps the SDK error instead of
+    /// folding it into text, so the host gets code 20 and must not submit again.
+    #[test]
+    fn should_report_a_failed_check_tx_as_unconfirmed_through_wallet_ffi() {
+        use dash_sdk::dapi_client::transport::TransportError;
+        use dash_sdk::dapi_client::DapiClientError;
+        use dash_sdk::dapi_grpc::tonic::metadata::MetadataValue;
+        use dash_sdk::dapi_grpc::tonic::Status;
+        use dpp::platform_value::string_encoding::{encode, Encoding};
+        use dpp::platform_value::{platform_value, Value};
+
+        let cbor = |value: Value| value.to_cbor_buffer().expect("encode CBOR");
+        let info = encode(
+            &cbor(platform_value!({ "message": "storage: identity: drive failed" })),
+            Encoding::Base64,
+        );
+        let mut status = Status::internal("drive failed");
+        status
+            .metadata_mut()
+            .insert("code", "13".parse().expect("header value"));
+        status.metadata_mut().insert_bin(
+            "drive-error-data-bin",
+            MetadataValue::from_bytes(&cbor(platform_value!({ "code": 13, "message": info }))),
+        );
+        let source = SdkError::from(DapiClientError::Transport(TransportError::Grpc(status)));
+
+        let error = platform_wallet::error::preserve_signer_key_unavailable_or(source, |e| {
+            PlatformWalletError::InvalidIdentityData(format!("Failed to transfer credits: {e}"))
+        });
+        let mut result = PlatformWalletFFIResult::from(error);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+        assert!(
+            message_of(&result).ends_with("Drive internal error: storage: identity: drive failed")
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
     #[test]
     fn should_preserve_unconfirmed_sdk_submission_through_wallet_ffi() {
         for token_wrapper in [false, true] {
@@ -4626,6 +4671,7 @@ mod tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             })
         };
         for error in [
@@ -4679,6 +4725,7 @@ mod tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             })
         };
         let cases = [
@@ -6032,6 +6079,7 @@ mod tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -6367,8 +6415,8 @@ mod private_contact_request_error_tests {
     }
 
     /// Code 131 is ABI, mirrored by hand in the host enums. Nothing was signed or paid, and the
-    /// same call is not to be offered as a retry: it would send a private request beside the
-    /// public one, which is the user's choice.
+    /// same call is not to be offered as a retry: a private request beside the public one is the
+    /// user's choice.
     ///
     /// Both paths that report it carry it so: the blanket conversion, and the shielded spend
     /// contract the private send uses, which gives an error it does not name the generic wallet

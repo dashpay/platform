@@ -519,7 +519,7 @@ async fn should_keep_the_settings_signer_when_a_fee_agreement_is_added() {
         assert_eq!(batch.owner_id(), EDITOR, "{built}");
         let carried = batch.first_transition().and_then(|first| match first {
             BatchedTransitionRef::Document(document) => document.base().action_fee_agreement(),
-            BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
         });
         assert_eq!(carried, Some(agreement), "{built} carries the agreement");
     }

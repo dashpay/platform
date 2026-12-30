@@ -13,6 +13,8 @@ use crate::serialization::ValueConvertible;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 #[cfg(feature = "state-transitions")]
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+#[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
@@ -283,6 +285,17 @@ impl ContractBounds {
                 token.data_contract_id(),
                 token.base().token_contract_position(),
             ),
+            // A fee share transition is contract-wide, as a token operation is: a key bound to
+            // the whole contract covers it and a document-type bound never does. A contract
+            // group has documents and tokens as members and no fee shares, so a group bound
+            // covers none.
+            (SingleContract { id }, BatchedTransitionRef::Share(share)) => {
+                allowed_if(share.data_contract_id() == *id)
+            }
+            (
+                SingleContractDocumentType { .. } | ContractGroup { .. },
+                BatchedTransitionRef::Share(_),
+            ) => Denied,
         }
     }
 }

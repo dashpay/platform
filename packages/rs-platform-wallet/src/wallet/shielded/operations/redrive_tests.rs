@@ -659,6 +659,7 @@ fn nullifier_already_spent_is_a_success_signal() {
         message: "state error".to_string(),
         cause: Some(cause),
         receipt: None,
+        state_around_block: None,
     });
     assert!(is_nullifier_already_spent(&err));
     assert!(carries_consensus_rejection(&err));
@@ -683,6 +684,7 @@ fn redrive_broadcast_classification_matrix() {
             message: "state error".to_string(),
             cause: Some(already_spent),
             receipt: None,
+            state_around_block: None,
         });
     assert_eq!(
         classify_redrive_broadcast(&Err(already_spent_err)),
@@ -702,6 +704,7 @@ fn redrive_broadcast_classification_matrix() {
             message: "state error".to_string(),
             cause: Some(other_rejection),
             receipt: None,
+            state_around_block: None,
         });
     assert_eq!(
         classify_redrive_broadcast(&Err(rejection_err)),
@@ -2834,6 +2837,7 @@ fn nonce_verdict(on_the_wait: bool) -> dash_sdk::Error {
             message: "rejected".to_string(),
             cause: Some(verdict),
             receipt: None,
+            state_around_block: None,
         })
     } else {
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(verdict)))
