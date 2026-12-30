@@ -39,7 +39,9 @@ use dpp::prelude::Identifier;
 use platform_wallet::{
     panicked_payment_class, ContractFeeClaimEligibility, ModeratorsPotTeam, PlatformWalletError,
 };
-use rs_sdk_ffi::{contract_fee_pot_json, SignerHandle, VTableSigner};
+use rs_sdk_ffi::{
+    contract_fee_pot_json, contract_fee_share_holding_json, SignerHandle, VTableSigner,
+};
 use serde_json::{json, Value as JsonValue};
 
 use crate::check_ptr;
@@ -163,11 +165,7 @@ fn shared_owner_pot_json(claim: &SharedOwnerPotClaim) -> JsonValue {
     json!({
         "claimantId": base58(&claim.state.claimant_id),
         "payout": shared_owner_pot_payout_name(claim.payout),
-        "holding": claim.state.holding.map(|holding| json!({
-            "shares": holding.shares,
-            "settledIndex": holding.settled_index.to_string(),
-            "unclaimed": holding.unclaimed,
-        })),
+        "holding": claim.state.holding.as_ref().map(contract_fee_share_holding_json),
         "owed": claim.state.owed,
         "paidOut": claim.state.paid_out.to_string(),
     })

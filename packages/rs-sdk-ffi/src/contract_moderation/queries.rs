@@ -56,7 +56,7 @@ async fn removals_page_string(
 ///
 /// # Safety
 /// `limit` must be null or point to a readable `u32`.
-unsafe fn page_limit(limit: *const u32) -> Result<Option<u16>, FFIError> {
+pub(crate) unsafe fn page_limit(limit: *const u32) -> Result<Option<u16>, FFIError> {
     if limit.is_null() {
         return Ok(None);
     }
