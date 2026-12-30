@@ -6,7 +6,9 @@ import org.junit.Test
 
 /**
  * Source-scanning guard: every typed-destination method that moves funds,
- * and `Dashpay.sendPayment`, runs its blocking JNI call through
+ * every identity credit write that hands out the evidence of its waits and
+ * its `...WithWaitResult` twin, and `Dashpay.sendPayment`, runs its blocking
+ * JNI call through
  * `opReturningCompletedResult`, so a transfer, funding or payment that
  * completed natively after its caller was cancelled still hands its result
  * back instead of a `CancellationException`. Dropping it would hide a
@@ -80,10 +82,36 @@ class TypedPaymentCompletedResultLintTest {
         /** Source file (under the SDK root) to its fund-moving methods. */
         val TYPED_PAYMENTS = mapOf(
             "tokens/Dashpay.kt" to listOf("sendPayment"),
-            "credits/IdentityCredits.kt" to listOf("transferToDestinations", "topUpIdentityFromAccountAddresses"),
+            "credits/IdentityCredits.kt" to listOf(
+                "transfer",
+                "transferWithWaitResult",
+                "transferToDestinations",
+                "transferToDestinationsWithWaitResult",
+                "withdraw",
+                "withdrawWithWaitResult",
+                "topUpIdentityFromAddresses",
+                "topUpIdentityFromAddressesWithWaitResult",
+                "topUpIdentityFromAccountAddresses",
+                "topUpIdentityFromAccountAddressesWithWaitResult",
+                "topUpFromCore",
+                "topUpFromCoreWithWaitResult",
+                "resumeTopUpWithExistingAssetLock",
+                "resumeTopUpWithExistingAssetLockWithWaitResult",
+                "reclaimInvitationAsTopUp",
+                "reclaimInvitationAsTopUpWithWaitResult",
+                "resumeTopUpToRecordedRecipient",
+                "resumeTopUpToRecordedRecipientWithWaitResult",
+            ),
             "identity/IdentityRegistration.kt" to listOf(
                 "registerFromAddressesAuto",
                 "registerFromAccountAddresses",
+                "registerFromAccountAddressesWithWaitResult",
+                "registerWithWalletFunding",
+                "registerWithWalletFundingWithWaitResult",
+                "resumeWithExistingAssetLock",
+                "resumeWithExistingAssetLockWithWaitResult",
+                "reclaimInvitationAsNewIdentity",
+                "reclaimInvitationAsNewIdentityWithWaitResult",
             ),
             "wallet/ManagedPlatformWallet.kt" to listOf(
                 "fundFromAssetLockToDestinations",

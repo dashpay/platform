@@ -29,7 +29,7 @@ class IdentityAddressTopUpTest {
     fun `top up of any identity marshals to its own bridge and returns its balance`() = runTest {
         val calls = mutableListOf<List<Any>>()
         val credits = IdentityCredits(
-            addressTopUpNative = AddressTopUpNativeCall { wallet, identity, blob, signer ->
+            addressTopUpNative = AddressTopUpNativeCall { wallet, identity, blob, signer, _ ->
                 calls += listOf(wallet, identity, blob, signer)
                 777L
             },
@@ -65,7 +65,7 @@ class IdentityAddressTopUpTest {
         val calls = mutableListOf<List<Any>>()
         val credits = IdentityCredits(
             accountAddressTopUpNative = AccountAddressTopUpNativeCall {
-                    wallet, identity, account, amount, reserve, signer, resolver ->
+                    wallet, identity, account, amount, reserve, signer, resolver, _ ->
                 calls += listOf(wallet, identity.toList(), account, amount, reserve, signer, resolver)
                 777L
             },
@@ -101,14 +101,14 @@ class IdentityAddressTopUpTest {
             val entered = CountDownLatch(1)
             val release = CountDownLatch(1)
             val received = CompletableDeferred<Long>()
-            val native = AddressTopUpNativeCall { _, _, _, _ ->
+            val native = AddressTopUpNativeCall { _, _, _, _, _ ->
                 entered.countDown()
                 // The blocking JNI call does not observe cancellation; it
                 // completes only after the caller has been cancelled.
                 release.await()
                 777L
             }
-            val unused = AddressTopUpNativeCall { _, _, _, _ -> error("wrong bridge") }
+            val unused = AddressTopUpNativeCall { _, _, _, _, _ -> error("wrong bridge") }
             val credits = when (route) {
                 TopUpRoute.ANY_IDENTITY ->
                     IdentityCredits(gate = gate, addressTopUpNative = native, managedAddressTopUpNative = unused)
@@ -117,8 +117,8 @@ class IdentityAddressTopUpTest {
                 TopUpRoute.ACCOUNT_ADDRESSES -> IdentityCredits(
                     gate = gate,
                     addressTopUpNative = unused,
-                    accountAddressTopUpNative = AccountAddressTopUpNativeCall { wallet, identity, _, _, _, signer, _ ->
-                        native.call(wallet, identity, ByteArray(0), signer)
+                    accountAddressTopUpNative = AccountAddressTopUpNativeCall { wallet, identity, _, _, _, signer, _, _ ->
+                        native.call(wallet, identity, ByteArray(0), signer, null)
                     },
                     managerSignerHandle = { 5 },
                     managerMnemonicResolverHandle = { 6 },
@@ -221,7 +221,7 @@ class IdentityAddressTopUpTest {
     fun `empty inputs reach the native bridge for Rust to judge`() = runTest {
         var blob: ByteArray? = null
         val credits = IdentityCredits(
-            addressTopUpNative = AddressTopUpNativeCall { _, _, b, _ ->
+            addressTopUpNative = AddressTopUpNativeCall { _, _, b, _, _ ->
                 blob = b
                 0L
             },
@@ -245,7 +245,7 @@ class IdentityAddressTopUpTest {
         delivery: PaymentDelivery? = null,
         retryable: Boolean = false,
     ): Throwable? {
-        val failing = AddressTopUpNativeCall { _, _, _, _ ->
+        val failing = AddressTopUpNativeCall { _, _, _, _, _ ->
             throw DashSDKException(
                 code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + platformWalletCode,
                 message = "native failure $platformWalletCode",
@@ -254,7 +254,7 @@ class IdentityAddressTopUpTest {
                 retryable = retryable,
             )
         }
-        val unused = AddressTopUpNativeCall { _, _, _, _ -> error("wrong bridge") }
+        val unused = AddressTopUpNativeCall { _, _, _, _, _ -> error("wrong bridge") }
         val identityId = ByteArray(32) { 9 }
         val inputs = listOf(FundingInput(addressType = 0, hash = ByteArray(20) { 7 }, credits = 1_000))
         return runCatching {

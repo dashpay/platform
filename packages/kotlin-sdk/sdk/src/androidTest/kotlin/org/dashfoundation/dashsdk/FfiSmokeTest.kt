@@ -1652,7 +1652,7 @@ class FfiSmokeTest {
             listOf(FundingInput(addressType = 0, hash = ByteArray(20) { 7 }, credits = 1_000)),
         )
         val error = assertThrows(DashSDKException::class.java) {
-            CreditsNative.topUpIdentityFromAddresses(0L, ByteArray(32) { 9 }, inputs, 0L)
+            CreditsNative.topUpIdentityFromAddresses(0L, ByteArray(32) { 9 }, inputs, 0L, null)
         }
         assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 3, error.code)
     }

@@ -158,6 +158,55 @@ preference on the Sync tab and applies it to each manager it builds.
 `isStateTransitionWatchRunning()` and `isStateTransitionWatchStreaming()`
 report the watch.
 
+## The evidence of a write
+
+These writes have a twin ending in `WithWaitResult`, with the same parameters.
+Besides what the plain call returns, it returns what Rust verified about the
+wait: the proof's guarantee, the owner's balance, the block, the receipt and,
+from protocol version 16, the state before the block.
+
+- The vote writes of `Sdk` (`decisionProposals`, `multipleChoiceProposals`,
+  `emergencySwitches`, `VoteCasting`): the twin returns `WaitEvidence`.
+- The wallet's identity credit writes on `manager.identityCredits` and
+  `manager.identityRegistration`: `transfer`, `transferToDestinations`,
+  `withdraw`, `topUpIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`,
+  `topUpFromCore`, `resumeTopUpWithExistingAssetLock`, `reclaimInvitationAsTopUp`,
+  `resumeTopUpToRecordedRecipient`, `registerWithWalletFunding`,
+  `resumeWithExistingAssetLock`, `reclaimInvitationAsNewIdentity` and
+  `registerFromAccountAddresses`. The twin returns `WalletWriteResult` (the value
+  and its `evidence`), or the `WalletWriteEvidenceResult` alone for
+  `transferWithWaitResult` and `withdrawWithWaitResult`, whose plain calls
+  return nothing. `transferToAddresses`, the deprecated `topUpFromAddresses`,
+  `topUpExternalIdentityFromCore`, `registerFromAddresses` and
+  `registerFromAddressesAuto` have no twin yet, nor do the wallet's other writes.
+
+A wallet write's evidence has one step per state transition, in the order they
+were sent, each with its `WaitEvidence` or the reason this call has none:
+
+```kotlin
+val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
+    walletHandle, identityId, amountDuffs = 500_000, accountIndex = 0, manager.mnemonicResolverHandle,
+)
+println(topUp.value) // the new balance, as the plain call returns it
+when (val evidence = topUp.evidence) {
+    is WalletWriteEvidenceResult.Available ->
+        evidence.evidence.steps.forEach { println("${it.step.name} ${it.wait}") }
+    WalletWriteEvidenceResult.NotWritten -> println("succeeded, no evidence handed back")
+    is WalletWriteEvidenceResult.Unreadable -> println("succeeded, evidence unreadable: ${evidence.reason}")
+}
+```
+
+A returned result means the write succeeded, whether or not its evidence could
+be read: evidence that is missing or unreadable is never thrown. A thrown error
+does not by itself mean that nothing was sent, for a twin as for the plain
+call: read the error's payment class (`DashSdkError.delivery`). Run the write
+again only when it is `NOT_SENT` and `isRetryable` is true. Under `MAYBE_SENT`
+the payment may execute or already has; under `LOCK_HELD` it goes on only by
+resuming that asset lock (`heldAssetLock`); no class at all is not proven safe
+to retry. A credit transfer or withdrawal whose outcome is not known stays a
+pending operation (`manager.pendingOperations(walletId)`): resolve it before
+sending another.
+
 ## Prerequisites
 
 - JDK 17+
