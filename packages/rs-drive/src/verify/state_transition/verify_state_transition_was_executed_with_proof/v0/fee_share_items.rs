@@ -38,9 +38,12 @@ fn corrupted(description: &str) -> Error {
     Error::Proof(ProofError::CorruptedProof(description.to_string()))
 }
 
+/// A key of the state: the path of its tree and the key in it.
+type StateKey = (Vec<Vec<u8>>, Vec<u8>);
+
 /// The keys the proof of a fee share item answers for, each read once: one that is missing is
 /// an incomplete proof, and one that is left over is not a key of the item.
-struct Answers(BTreeMap<(Vec<Vec<u8>>, Vec<u8>), Option<Element>>);
+struct Answers(BTreeMap<StateKey, Option<Element>>);
 
 impl Answers {
     fn take(&mut self, path: Vec<Vec<u8>>, key: &Identifier) -> Result<Option<Element>, Error> {

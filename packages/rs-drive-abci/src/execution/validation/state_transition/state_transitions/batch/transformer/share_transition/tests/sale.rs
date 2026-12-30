@@ -12,7 +12,9 @@ use dpp::balances::credits::MAX_CREDITS;
 use dpp::dash_to_credits;
 use dpp::data_contract::config::fee_shares::{
     ContractFeeShareOffer, ContractFeeShareOfferState, ContractFeeSharePurchaseState,
+    FeeShareOfferChange, FeeSharePurchaseSettlement,
 };
+use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -1537,10 +1539,7 @@ async fn should_leave_nothing_changed_by_a_batch_whose_last_item_is_refused() {
         assert_eq!(credits_before - setup.credits_in_trees(&transaction), gas);
         // The first item's nonce is used, so the batch cannot be sent again.
         let nonce = setup.contract_nonce(signer, contract_id, tx);
-        assert_eq!(
-            nonce & dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER,
-            first_nonce
-        );
+        assert_eq!(nonce & IDENTITY_NONCE_VALUE_FILTER, first_nonce);
         setup.commit(transaction);
     }
 }
@@ -1776,10 +1775,10 @@ async fn should_reserve_the_reads_of_the_sale_items_whose_state_was_not_read() {
         .fee_version
         .document_reference
         .lookup_query_credits_reserved;
-    let settlement = dpp::data_contract::config::fee_shares::FeeSharePurchaseSettlement {
+    let settlement = FeeSharePurchaseSettlement {
         seller: FeeShareHoldingAfterTransfer::Removed,
         buyer: ContractFeeShareHolding::new_allocated(5),
-        offer: dpp::data_contract::config::fee_shares::FeeShareOfferChange::Removed,
+        offer: FeeShareOfferChange::Removed,
         price: 25,
     };
 

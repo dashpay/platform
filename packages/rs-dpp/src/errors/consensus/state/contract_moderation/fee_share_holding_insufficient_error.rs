@@ -8,8 +8,9 @@ use platform_serialization_derive::{
 use platform_value::Identifier;
 use thiserror::Error;
 
-/// A fee share transition moving more shares than the signer holds. An identity without a
-/// holding holds none.
+/// A fee share transition moving more shares than their holder holds. An identity without a
+/// holding holds none. The holder is the signer of a transfer and of an offer of shares for
+/// sale, and the seller of a purchase.
 #[derive(
     Error,
     Debug,
@@ -58,7 +59,8 @@ impl FeeShareHoldingInsufficientError {
         self.contract_id
     }
 
-    /// The identity that signed the transition.
+    /// The identity whose shares the transition moves: the signer of a transfer and of an
+    /// offer, the seller of a purchase.
     pub fn identity_id(&self) -> Identifier {
         self.identity_id
     }
