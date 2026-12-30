@@ -66,14 +66,12 @@ struct NoopHandler;
 impl EventHandler for NoopHandler {}
 impl PlatformEventHandler for NoopHandler {}
 
-pub(crate) fn open(path: &Path) -> Arc<SqlitePersister> {
+fn open(path: &Path) -> Arc<SqlitePersister> {
     Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(path)).expect("open persister"))
 }
 
 /// A fresh process: a new manager over `persister`, restored from it.
-pub(crate) async fn relaunch(
-    persister: &Arc<SqlitePersister>,
-) -> Arc<PlatformWalletManager<SqlitePersister>> {
+async fn relaunch(persister: &Arc<SqlitePersister>) -> Arc<PlatformWalletManager<SqlitePersister>> {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
     let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -99,7 +97,7 @@ pub(crate) async fn relaunch(
 /// balance/spend handlers -> the shared `wallets` map, so dropping the
 /// manager with the wallet still registered never frees the wallet, nor the
 /// persister handles it carries.
-pub(crate) async fn close(
+async fn close(
     manager: Arc<PlatformWalletManager<SqlitePersister>>,
     wallet: Arc<PlatformWallet>,
     persister: Arc<SqlitePersister>,
