@@ -1,6 +1,7 @@
 use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractApplyMethodVersions, DriveContractCostsMethodVersions,
+    DriveContractFeeShareMethodVersions, DriveContractInsertMethodVersions,
     DriveContractMethodVersions, DriveContractUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
@@ -132,6 +133,16 @@ use crate::version::drive_versions::{
 /// * **Removing nothing from a balance** (protocol v16 note 60): `remove_from_identity_balance`
 ///   1 estimates a removal of 0 credits as one of 1 credit, where generation 0 failed to
 ///   estimate a removal it applies. Applying, and every other amount, is as in generation 0.
+/// * **Fee share holdings** (not active): `contract.insert` `insert_contract` 4 is generation 3,
+///   and a contract whose config declares fee shares (`config.feeShares`) also gets its fee
+///   shares tree, under key `80` of its other tree: one holding per allocation, an empty tree
+///   for offers and what the shareholders were paid out, 0. `update_contract` 4 creates the
+///   same for the update that adds fee shares to a contract that had none. The `fee_shares`
+///   methods, `None` in every earlier table, are `Some(0)`: they create that tree and read a
+///   holding and what was paid out. No protocol version admits a contract declaring fee shares
+///   (the contract tables' `validate_fee_shares` is `None`), so on a network `insert_contract`
+///   4 writes what generation 3 writes, `update_contract` 4 what it wrote without this, and
+///   nothing reaches the `fee_shares` methods.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -164,8 +175,18 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 estimated_contract_fetch_cost: Some(0), // changed in v11: check tx reserves the fetch of another contract a permission role reads (note 28)
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
+            insert: DriveContractInsertMethodVersions {
+                insert_contract: 4, // changed in v11: a contract that declares fee shares gets its fee shares tree; no protocol version admits such a contract yet
+                ..DRIVE_VERSION_V10.methods.contract.insert
+            },
+            fee_shares: DriveContractFeeShareMethodVersions {
+                insert_contract_fee_shares: Some(0), // changed in v11: the fee shares tree of a contract that declares fee shares, which no protocol version admits yet
+                fetch_contract_fee_share_holding: Some(0),
+                fetch_contract_fee_shares_paid_out: Some(0),
+                add_estimation_costs_for_contract_fee_shares: Some(0),
+            },
             update: DriveContractUpdateMethodVersions {
-                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51)
+                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51); the update that adds fee shares creates the fee shares tree
                 update_description: 1, // changed in v11: a contract without a description has its description entries deleted, and the lookup of the entries is charged (protocol v16 note 51)
                 update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, clearing them all leaves no empty group, and the lookup of the entries is charged (protocol v16 note 51)
             },

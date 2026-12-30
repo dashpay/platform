@@ -355,6 +355,69 @@ pub const CONTRACT_LAST_OWNER_FEE_CLAIM_KEY: u8 = 32;
 /// Absent until the first claim. Below `128`, so the banlist stays on top of the other tree.
 pub const CONTRACT_LAST_MODERATORS_FEE_CLAIM_KEY: u8 = 96;
 
+/// The key under a contract's other tree (`[64, id, 2]`) of its fee shares tree: who holds how
+/// many of the shares the contract's config declares (`config.feeShares`), what is offered for
+/// sale, and what the shareholders were paid out of the owner fee pot. Present only for a
+/// contract that declares fee shares, created with the contract or by the update that adds the
+/// declaration. No protocol version admits such a contract yet. Never read by a document
+/// transition (an action fee is charged into the pot without it), so it sits below `128`,
+/// between the version item at `64` and the last moderators claim at `96`. The banlist stays on
+/// top of the other tree where it is the median of the keys created together; beside the version
+/// item and the banlist alone, fee shares are on top and the banlist is one level down.
+pub const CONTRACT_FEE_SHARES_KEY: u8 = 80;
+
+/// The key, under a contract's fee shares tree, of the holdings: `identity id -> Item(shares,
+/// u32 big-endian, the settled index, u64 big-endian, the unclaimed credits, u64 big-endian)`,
+/// see `encode_fee_share_holding`.
+pub const CONTRACT_FEE_SHARE_HOLDINGS_KEY: &[u8; 1] = b"H";
+
+/// The key, under a contract's fee shares tree, of the offers of shares for sale. Empty until
+/// offers are built.
+pub const CONTRACT_FEE_SHARE_OFFERS_KEY: &[u8; 1] = b"O";
+
+/// The key, under a contract's fee shares tree, of what the shareholders were ever paid out of
+/// the contract's owner fee pot: an item of credits, u64 big-endian.
+pub const CONTRACT_FEE_SHARES_PAID_OUT_KEY: &[u8; 1] = b"P";
+
+/// `[64, contract id, 2, 80]`: the contract's fee shares tree.
+pub fn contract_fee_shares_path(contract_id: &[u8]) -> [&[u8]; 4] {
+    [
+        Into::<&[u8; 1]>::into(RootTree::DataContractDocuments),
+        contract_id,
+        &[CONTRACT_OTHER_KEY],
+        &[CONTRACT_FEE_SHARES_KEY],
+    ]
+}
+
+/// `[64, contract id, 2, 80]`: the contract's fee shares tree.
+pub fn contract_fee_shares_path_vec(contract_id: &[u8]) -> Vec<Vec<u8>> {
+    vec![
+        Into::<&[u8; 1]>::into(RootTree::DataContractDocuments).to_vec(),
+        contract_id.to_vec(),
+        vec![CONTRACT_OTHER_KEY],
+        vec![CONTRACT_FEE_SHARES_KEY],
+    ]
+}
+
+/// `[64, contract id, 2, 80, H]`: the holdings of the contract's fee shares, keyed by identity
+/// id.
+pub fn contract_fee_share_holdings_path(contract_id: &[u8]) -> [&[u8]; 5] {
+    [
+        Into::<&[u8; 1]>::into(RootTree::DataContractDocuments),
+        contract_id,
+        &[CONTRACT_OTHER_KEY],
+        &[CONTRACT_FEE_SHARES_KEY],
+        CONTRACT_FEE_SHARE_HOLDINGS_KEY,
+    ]
+}
+
+/// `[64, contract id, 2, 80, H]`: the holdings of the contract's fee shares.
+pub fn contract_fee_share_holdings_path_vec(contract_id: &[u8]) -> Vec<Vec<u8>> {
+    let mut path = contract_fee_shares_path_vec(contract_id);
+    path.push(CONTRACT_FEE_SHARE_HOLDINGS_KEY.to_vec());
+    path
+}
+
 /// The key, under the prefunded specialized balances tree, of the sum tree of a kind of pot.
 pub fn contract_fee_pots_key(pot: ContractFeePot) -> &'static [u8; 1] {
     match pot {

@@ -1,6 +1,7 @@
 mod contract_document_already_restored_error;
 mod contract_document_removal_not_found_error;
 mod contract_fee_claim_not_allowed_error;
+mod contract_fee_share_identity_not_found_error;
 mod contract_fees_already_claimed_this_epoch_error;
 mod contract_fees_nothing_to_claim_error;
 mod contract_moderated_document_type_not_yet_usable_error;
@@ -40,6 +41,7 @@ mod settled_deletion_not_restorable_error;
 pub use contract_document_already_restored_error::*;
 pub use contract_document_removal_not_found_error::*;
 pub use contract_fee_claim_not_allowed_error::*;
+pub use contract_fee_share_identity_not_found_error::*;
 pub use contract_fees_already_claimed_this_epoch_error::*;
 pub use contract_fees_nothing_to_claim_error::*;
 pub use contract_moderated_document_type_not_yet_usable_error::*;
