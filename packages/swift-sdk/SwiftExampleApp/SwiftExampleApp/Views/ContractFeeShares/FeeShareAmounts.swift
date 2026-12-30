@@ -17,14 +17,6 @@ enum FeeShareAmounts {
         UInt64(digits(text))
     }
 
-    /// What `shares` cost at `pricePerShare`, for the hint a purchase form
-    /// shows beside the total the user types; `nil` when 64 bits do not hold
-    /// it. The total a purchase agrees to is always the user's own number.
-    static func cost(shares: UInt32, pricePerShare: UInt64) -> UInt64? {
-        let (cost, overflow) = UInt64(shares).multipliedReportingOverflow(by: pricePerShare)
-        return overflow ? nil : cost
-    }
-
     private static func digits(_ text: String) -> String {
         text.filter { !$0.isWhitespace && $0 != "," && $0 != "_" }
     }

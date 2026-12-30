@@ -31,15 +31,6 @@ final class FeeShareAmountsTests: XCTestCase {
         }
     }
 
-    /// The hint beside a purchase's total: the cost at the price shown, and
-    /// nothing when 64 bits do not hold it.
-    func testShouldShowTheCostAtThePriceShownOrNothingWhenItOverflows() {
-        XCTAssertEqual(FeeShareAmounts.cost(shares: 50_000, pricePerShare: 1_000), 50_000_000)
-        XCTAssertEqual(FeeShareAmounts.cost(shares: 0, pricePerShare: .max), 0)
-        XCTAssertEqual(FeeShareAmounts.cost(shares: 1, pricePerShare: .max), .max)
-        XCTAssertNil(FeeShareAmounts.cost(shares: 2, pricePerShare: .max))
-    }
-
     /// Two wallets can hold one identity: the wallet is part of an actor's id.
     func testShouldTellTheSameIdentityInTwoWalletsApart() {
         let identity = "GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec"
