@@ -44,6 +44,10 @@
 //! credits that exist: at 64 bits a pot that turned over about 184 million Dash would have
 //! stopped paying for good. What is unclaimed and what a holding is owed never exceed the pot
 //! and stay credits.
+//!
+//! Two public queries read them, with proofs: one identity's holding with the pot and what was
+//! paid out of it (`contract_fee_share_holding_state_query`), which together say what the holding
+//! is owed, and the holders of a contract, paged (`contract_fee_share_holders_query`).
 
 #[cfg(feature = "server")]
 mod add_to_contract_fee_pot;
@@ -62,6 +66,8 @@ mod fetch_contract_fee_pot;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_pot_credits;
 #[cfg(feature = "server")]
+mod fetch_contract_fee_share_holders;
+#[cfg(feature = "server")]
 mod fetch_contract_fee_share_holding;
 #[cfg(feature = "server")]
 mod fetch_contract_fee_shares_paid_out;
@@ -71,6 +77,10 @@ mod insert_contract_fee_pot_trees;
 mod insert_contract_fee_shares;
 #[cfg(feature = "server")]
 mod prove_contract_fee_pots;
+#[cfg(feature = "server")]
+mod prove_contract_fee_share_holders;
+#[cfg(feature = "server")]
+mod prove_contract_fee_share_holding_state;
 mod queries;
 #[cfg(feature = "server")]
 mod remove_contract_fee_share_holding;
@@ -84,6 +94,9 @@ pub mod types;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_share_claim_tests;
+#[cfg(test)]
+#[cfg(feature = "server")]
+mod fee_share_query_tests;
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod fee_shares_tests;

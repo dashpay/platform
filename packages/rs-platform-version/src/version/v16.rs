@@ -1459,6 +1459,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       balance when the transition insists on it, and passed over for the signer when it does
 ///       not, with the amounts those refusals named. This covers the moderators part too, which
 ///       a sponsor owes on every contract and which reached the same error.
+///     - The queries `getContractFeeShareHolding` and `getContractFeeShareHolders` are answered,
+///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). Until a
+///       contract can declare fee shares they answer that there are none.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)

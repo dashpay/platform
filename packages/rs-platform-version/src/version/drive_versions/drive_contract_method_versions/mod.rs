@@ -105,6 +105,13 @@ pub struct DriveContractFeeShareMethodVersions {
     pub remove_contract_fee_share_holding: OptionalFeatureVersion,
     /// Adds to what the shareholders of a contract were paid out of its owner fee pot
     pub add_to_contract_fee_shares_paid_out: OptionalFeatureVersion,
+    /// Proves one identity's holding of a contract's fee shares, the owner fee pot and what the
+    /// shareholders were paid out of it, for the query
+    pub prove_contract_fee_share_holding_state: OptionalFeatureVersion,
+    /// Reads one page of the holders of a contract's fee shares, for the query
+    pub fetch_contract_fee_share_holders: OptionalFeatureVersion,
+    /// Proves one page of the holders of a contract's fee shares, for the query
+    pub prove_contract_fee_share_holders: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

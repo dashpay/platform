@@ -262,6 +262,24 @@ Platform.getContractFeePots = {
   responseType: platform_pb.GetContractFeePotsResponse
 };
 
+Platform.getContractFeeShareHolding = {
+  methodName: "getContractFeeShareHolding",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetContractFeeShareHoldingRequest,
+  responseType: platform_pb.GetContractFeeShareHoldingResponse
+};
+
+Platform.getContractFeeShareHolders = {
+  methodName: "getContractFeeShareHolders",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetContractFeeShareHoldersRequest,
+  responseType: platform_pb.GetContractFeeShareHoldersResponse
+};
+
 Platform.getDocumentHistory = {
   methodName: "getDocumentHistory",
   service: Platform,
@@ -1615,6 +1633,68 @@ PlatformClient.prototype.getContractFeePots = function getContractFeePots(reques
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getContractFeePots, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getContractFeeShareHolding = function getContractFeeShareHolding(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getContractFeeShareHolding, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getContractFeeShareHolders = function getContractFeeShareHolders(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getContractFeeShareHolders, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,

@@ -111,7 +111,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // Derive features for versioned messages
     //
     // "GetConsensusParamsRequest" is excluded as this message does not support proofs
-    const VERSIONED_REQUESTS: [&str; 80] = [
+    const VERSIONED_REQUESTS: [&str; 82] = [
         "GetContractModerationStatusRequest",
         "GetContractModerationEntriesRequest",
         "GetContractDocumentRemovalsRequest",
@@ -119,6 +119,8 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetContractTeamActionSignersRequest",
         "GetContractModerationActionCountsRequest",
         "GetContractFeePotsRequest",
+        "GetContractFeeShareHoldingRequest",
+        "GetContractFeeShareHoldersRequest",
         "GetContractGroupInfoRequest",
         "GetContractGroupMembersRequest",
         "GetContractGroupsForContractRequest",
@@ -209,7 +211,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // - "GetIdentityByNonUniquePublicKeyHashResponse" (V0 carries two proofs)
     //
     //  "GetEvonodesProposedEpochBlocksResponse" is used for 2 Requests
-    const VERSIONED_RESPONSES: [&str; 73] = [
+    const VERSIONED_RESPONSES: [&str; 75] = [
         "GetContractModerationStatusResponse",
         "GetContractModerationEntriesResponse",
         "GetContractDocumentRemovalsResponse",
@@ -217,6 +219,8 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetContractTeamActionSignersResponse",
         "GetContractModerationActionCountsResponse",
         "GetContractFeePotsResponse",
+        "GetContractFeeShareHoldingResponse",
+        "GetContractFeeShareHoldersResponse",
         "GetContractGroupInfoResponse",
         "GetContractGroupMembersResponse",
         "GetContractGroupsForContractResponse",
