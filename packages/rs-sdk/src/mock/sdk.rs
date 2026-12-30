@@ -21,7 +21,7 @@ use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::dashcore::Network;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::{FromProof, StateBeforeBlockVerification};
+use drive_proof_verifier::{FromProof, RefusalStateVerification, StateBeforeBlockVerification};
 use rs_dapi_client::mock::MockError;
 use rs_dapi_client::{
     mock::{Key, MockDapiClient},
@@ -54,6 +54,9 @@ pub struct MockDashPlatformSdk {
             StateBeforeBlockVerification,
         ),
     >,
+    /// The reading of the two state proofs around the block of a refusal that a wait stubs, by
+    /// transaction id. The receipt and the block ids the pair names are still verified.
+    pub(crate) refusal_states: BTreeMap<[u8; 32], RefusalStateVerification>,
     dapi: Arc<Mutex<MockDapiClient>>,
     sdk: ArcSwapOption<Sdk>,
     /// The block time the metadata of a response answered from an expectation reports
@@ -126,6 +129,7 @@ impl MockDashPlatformSdk {
         Self {
             from_proof_expectations: Default::default(),
             batch_snapshots: Default::default(),
+            refusal_states: Default::default(),
             dapi,
             sdk: ArcSwapOption::new(None),
             response_time_ms: 0,
@@ -691,6 +695,32 @@ impl MockDashPlatformSdk {
         let rich: R = prepare(query.query(&settings).expect("query must be correct"));
         let wire: W = rich.query(&settings).expect("wire encoding must succeed");
         (rich, wire)
+    }
+
+    /// Remove a [FetchMany] expectation set with [`Self::expect_fetch_many`], so that another can be
+    /// set for the same query. Returns whether there was one.
+    pub async fn remove_fetch_many_expectation<K: Ord, O: FetchMany<K, R>, Q, R>(
+        &mut self,
+        query: Q,
+    ) -> bool
+    where
+        Q: Query<<O as FetchMany<K, R>>::Query>,
+        R: FromIterator<(K, Option<O>)>
+            + MockResponse
+            + FromProof<
+                <O as FetchMany<K, R>>::Query,
+                Request = <O as FetchMany<K, R>>::Query,
+                Response = <<O as FetchMany<K, R>>::Request as TransportRequest>::Response,
+            > + Sync
+            + Send
+            + Default,
+    {
+        let (rich, wire) = self
+            .encode_rich_to_wire::<Q, <O as FetchMany<K, R>>::Query, <O as FetchMany<K, R>>::Request>(
+                query,
+                <O as FetchMany<K, R>>::prepare_query,
+            );
+        self.remove(&rich, wire).await
     }
 
     /// Save expectations for a request.

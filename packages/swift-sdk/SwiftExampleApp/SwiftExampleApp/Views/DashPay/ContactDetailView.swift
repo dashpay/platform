@@ -354,7 +354,7 @@ struct ContactDetailView: View {
                 // Broken payment channel. Re-enables
                 // reactively when a new request flips the flag.
                 Label(
-                    "Payment channel broken — ask the contact to send a new request",
+                    "Payment channel broken — ask the contact to send you another request: Add Contact, Send Request, and Send again if it was sent already",
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.caption)

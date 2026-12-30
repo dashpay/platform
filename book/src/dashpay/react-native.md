@@ -581,8 +581,8 @@ requests through a key exchange of version 16.
 |---|---|
 | Fetch incoming requests | `syncContactRequests(manager, walletId)`, `syncContactRequestsReporting(manager, walletId)`, which names the identities it did not cover, or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read. At protocol version 16 also `syncKeyExchangeContactRequests(manager, walletId)`, for those that came through a key exchange |
 | Read the lists | `contactLists(manager, walletId, identityId)`: the identity ids of `incoming`, `outgoing` and `established` contacts |
-| Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
-| Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
+| Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, intent, accountLabel, autoAcceptProof })` |
+| Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, intent, account, accountLabel, autoAcceptProof })` |
 | Accept a request | `acceptContactRequest(manager, walletId, ourIdentityId, senderIdentityId, account)` |
 | Ask which kind of request goes to a contact now | `contactRequestRoute(manager, walletId, identityId, contactId)`, after `syncKeyExchangeContactRequests` |
 | Send, or rotate, through a key exchange | `sendKeyExchangeContactRequest(manager, walletId, { account, senderId, recipientId, intent, accountLabel })` |
@@ -599,6 +599,9 @@ requests through a key exchange of version 16.
   `prepareClassicalDashPayKeys(manager, walletId, identityId)` to `updateIdentity` unchanged
   (`[]` means it needs none). `accountLabel` and `autoAcceptProof` are optional.
 - `sendPrivateContactRequest` is paid from the shielded account `account`.
+- `intent` of both, and of `sendContactRequestFromQr`, is the user's to say
+  ([Sending again](contacts.md#sending-a-request-again)). They resolve with `sent` or
+  `alreadySent`; with the second one nothing was sent or paid.
 - `acceptContactRequest` replies the way the request came: privately, paid from the shielded
   account `account`, to a private request, and with a `contactRequest` otherwise. When the
   wallet holds no incoming request from that sender it rejects with a `bridge` error and
@@ -745,7 +748,8 @@ those calls:
     that read itself: when it finds the public request on Platform it records it, signs and
     pays for nothing, and rejects with wallet code 131
     (`PublicContactRequestAlreadyDelivered`, `notSent`), because the two identities are
-    linked on chain already. Tell the user; calling again sends a private request as well.
+    linked on chain already. Tell the user; a call with `intent: 'again'` sends a private
+    request as well.
   - A request through a key exchange is settled by `syncKeyExchangeContactRequests`, which
     reads it back. One whose payment never lands is given up only by a shielded sync
     (`syncShieldedNow`): run it before that read, then ask `latestContactRequests`. A first

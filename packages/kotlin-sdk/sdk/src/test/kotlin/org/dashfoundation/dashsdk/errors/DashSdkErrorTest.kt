@@ -1,5 +1,9 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
+import org.dashfoundation.dashsdk.batch.IdentityStateBeforeBlock
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertArrayEquals
@@ -18,7 +22,7 @@ class DashSdkErrorTest {
         val text = String::class.java
         val boolean = Boolean::class.javaPrimitiveType!!
         val exception = DashSDKException::class.java
-        exception.getConstructor(int, text, int, int, text, text)
+        exception.getConstructor(int, text, int, int, text, text, text)
         exception.getConstructor(int, text, int, int, int, boolean, ByteArray::class.java, boolean, text)
     }
 
@@ -49,6 +53,55 @@ class DashSdkErrorTest {
             assertEquals(41107, error.consensusError?.code)
         }
         assertNull(DashSdkError.fromNative(DashSDKException(5, "refused")).refusalReceipt)
+    }
+
+    /**
+     * The state around a refusal's block rs-sdk-ffi writes beside its receipt
+     * reaches [DashSdkError.refusalStateAroundBlock] as it was written, each
+     * side decoded into the type the state before a block already has, on a
+     * settled refusal and on an unconfirmed one; the class Rust gave the error
+     * is kept either way. A pair that does not decode is dropped, never the
+     * error or its receipt.
+     */
+    @Test
+    fun shouldReadTheStateAroundTheRefusalsBlockRustWroteBesideItsReceipt() {
+        val receiptJson = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        fun side(height: Int, balance: Int) = "{\"type\":\"verified_identity\",\"tag\":4," +
+            "\"identity\":{\"identity_id\":\"a\",\"balance\":$balance,\"revision\":2}," +
+            "\"owner_balance\":null,\"metadata\":{\"height\":$height,\"core_chain_locked_height\":7," +
+            "\"epoch\":3,\"time_ms\":1,\"protocol_version\":16,\"chain_id\":\"c\"}}"
+        val pairJson = "{\"before\":${side(41, 10000)},\"after\":${side(42, 5679)}}"
+        fun verified(height: Int, balance: Int) = StateBeforeBlockVerification.VerifiedIdentity(
+            IdentityStateBeforeBlock("a", balance.toULong(), 2u),
+            null,
+            BatchResponseMetadata(height.toULong(), 7u, 3u, 1u, 16u, "c"),
+        )
+        val pair = RefusalStateAroundBlock(verified(41, 10000), verified(42, 5679))
+
+        val settled = DashSdkError.fromNative(
+            DashSDKException(5, "refused", 41107, 4, null, receiptJson, pairJson),
+        )
+        assertEquals(pair, settled.refusalStateAroundBlock)
+        assertEquals(42uL, settled.refusalReceipt?.blockHeight)
+        assertEquals(41107, settled.consensusError?.code)
+        assertFalse(settled is DashSdkError.StateTransitionResultUnconfirmed)
+
+        val unconfirmed = DashSdkError.fromNative(
+            DashSDKException(11, "unconfirmed", 0, 0, null, receiptJson, pairJson),
+        )
+        assertEquals(pair, unconfirmed.refusalStateAroundBlock)
+        assertNull(unconfirmed.consensusError)
+        assertTrue(unconfirmed is DashSdkError.StateTransitionResultUnconfirmed)
+
+        for (unreadable in listOf(null, "", "{", "[]", "{\"before\":${side(41, 1)}}")) {
+            val error = DashSdkError.fromNative(
+                DashSDKException(5, "refused", 41107, 4, null, receiptJson, unreadable),
+            )
+            assertNull(unreadable, error.refusalStateAroundBlock)
+            assertEquals(42uL, error.refusalReceipt?.blockHeight)
+            assertEquals(41107, error.consensusError?.code)
+        }
+        assertNull(DashSdkError.fromNative(DashSDKException(5, "refused")).refusalStateAroundBlock)
     }
 
     @Test

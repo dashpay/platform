@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 mod batch;
 pub use batch::*;
 
-#[derive(Debug, PartialEq, strum::Display, derive_more::TryInto)]
+#[derive(Debug, Clone, PartialEq, strum::Display, derive_more::TryInto)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)

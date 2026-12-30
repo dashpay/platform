@@ -280,11 +280,17 @@ struct AddViaQRSheet: View {
                     ContactRequestActivity.shared.send(
                         .init(kind: .request, way: .publicly, contactName: username), to: owner)
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                    request = try await wallet.sendContactRequestFromQR(
+                    let sent = try await wallet.sendContactRequestFromQR(
                         senderIdentityId: identity.identityId,
                         uri: code,
+                        intent: .first,
                         signer: signer
                     )
+                    if case .alreadySent = sent {
+                        closingNotice = .alreadySent
+                        return
+                    }
+                    request = sent.request
                 case .keyExchange:
                     sendingOn = route
                     let sent = try await walletManager.sendThroughKeyExchange(submission, wallet: wallet, of: owner)

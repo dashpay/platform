@@ -460,24 +460,25 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     // ── Contacts ───────────────────────────────────────────────────────
 
-    /** `dashpay.sendContactRequest(sender, recipient, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof)`. */
+    /** `dashpay.sendContactRequest(sender, recipient, intent, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof)`. */
     override fun sendContactRequest(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         call(promise) {
             val entry = entry(managerId)
             val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
             val request = Args.of(args, "args")
-            dashpay.sendContactRequest(
+            val sent = dashpay.sendContactRequest(
                 senderIdentityId = request.hex("senderId", ByteLength.IDENTITY_ID),
                 recipientIdentityId = request.hex("recipientId", ByteLength.IDENTITY_ID),
+                intent = DashPayMarshal.contactRequestIntent(request.string("intent"), "args.intent"),
                 signerHandle = entry.manager.signerHandle,
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
                 accountLabel = request.optString("accountLabel"),
                 autoAcceptProof = request.optBytes("autoAcceptProof"),
-            ).close()
-            null
+            )
+            takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
         }
 
-    /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, accountLabel, autoAcceptProof, account)`. */
+    /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, intent, accountLabel, autoAcceptProof, account)`. */
     override fun sendPrivateContactRequest(
         managerId: String?,
         walletId: String?,
@@ -486,15 +487,16 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     ) = call(promise) {
         val manager = manager(managerId)
         val request = Args.of(args, "args")
-        manager.sendPrivateContactRequest(
+        val sent = manager.sendPrivateContactRequest(
             walletId = walletIdBytes(walletId),
             senderIdentityId = request.hex("senderId", ByteLength.IDENTITY_ID),
             recipientIdentityId = request.hex("recipientId", ByteLength.IDENTITY_ID),
+            intent = DashPayMarshal.contactRequestIntent(request.string("intent"), "args.intent"),
             accountLabel = request.optString("accountLabel"),
             autoAcceptProof = request.optBytes("autoAcceptProof"),
             account = request.count("account"),
-        ).close()
-        null
+        )
+        takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
     }
 
     /** `dashpay.syncContactRequests()`. */

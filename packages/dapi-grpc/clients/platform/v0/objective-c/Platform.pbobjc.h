@@ -499,6 +499,7 @@ CF_EXTERN_C_BEGIN
 @class TenderdashTransactionProof;
 @class WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0;
 @class WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1;
+@class WaitForStateTransitionResultResponse_StateAfterBlock;
 @class WaitForStateTransitionResultResponse_StateBeforeBlock;
 @class WaitForStateTransitionResultResponse_SuccessWithOwnerBalance;
 @class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0;
@@ -9157,6 +9158,10 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
  * `state_before_block` is a merged proof of the keys its items name, as
  * its `proof` is, of the block before. A version 1 response carries
  * `transaction_receipt` whether or not this flag is set.
+ *
+ * A refusal the signer paid for is in a block too, and a version 1
+ * response carries its pair as `state_before_block` and
+ * `state_after_block` beside the `error`.
  **/
 @property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
 
@@ -9313,6 +9318,7 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_SuccessWithOwnerBalance = 4,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateBeforeBlock = 5,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_TransactionReceipt = 6,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateAfterBlock = 7,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase) {
@@ -9352,6 +9358,10 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
  * the same keys as `proof`, each present or absent at the block before the
  * one that executed the batch: a key several items name is there once, with
  * the state it held before any of them.
+ *
+ * On a paid refusal it is present beside `state_after_block`, which then
+ * holds what `proof` and `metadata` hold on a success: the block is the
+ * one that refused the transition.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
 /** Test to see if @c stateBeforeBlock has been set. */
@@ -9367,10 +9377,44 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
  * Beside `state_before_block` it ties the two state proofs to the
  * transition's block, by the two block id checks the V0 field describes,
  * and an answer without a receipt has no `state_before_block`.
+ *
+ * On a paid refusal it does the same for `state_before_block` and
+ * `state_after_block`.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
 /** Test to see if @c transactionReceipt has been set. */
 @property(nonatomic, readwrite) BOOL hasTransactionReceipt;
+
+/**
+ * The state of the transition's keys at the block that refused it after
+ * its signer paid: what `proof` and `metadata` are on a success, which a
+ * refusal has no place for, since `result` holds its `error`.
+ *
+ * Present only on a paid refusal (`result` is `error` and
+ * `transaction_receipt.code` is not 0) of a wait that set `prove` and
+ * `prove_state_before_block`, when the node made the two proofs and
+ * could build the receipt of that block. It always comes with
+ * `state_before_block` and `transaction_receipt`, and never beside
+ * `proof`. With `state_before_block` it shows what the block changed in
+ * those keys, the fee the refusal cost its signer included, and
+ * `transaction_receipt` ties both to the block by the two block id checks
+ * the V0 receipt describes, with this field's proof in the place of
+ * `proof`. A client that receives one of the two state fields without
+ * the other, or either without a receipt of a refusal, should refuse the
+ * answer.
+ *
+ * Both proofs are of the keys the transition names, made by the prover a
+ * success is proved with. The transition did not execute, so the keys
+ * are read as they stand, each a value or absent, and are not held to
+ * what an execution would have left.
+ *
+ * Absent on a refusal that never entered a block, on a version 0 answer,
+ * from a node before protocol version 16, and whenever the node has no
+ * pair, as `state_before_block` is on a success.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateAfterBlock *stateAfterBlock;
+/** Test to see if @c stateAfterBlock has been set. */
+@property(nonatomic, readwrite) BOOL hasStateAfterBlock;
 
 @end
 
@@ -9462,6 +9506,31 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumb
  * block after this one is what the response's `transaction_receipt` proves.
  **/
 GPB_FINAL @interface WaitForStateTransitionResultResponse_StateBeforeBlock : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+/** Test to see if @c proof has been set. */
+@property(nonatomic, readwrite) BOOL hasProof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+#pragma mark - WaitForStateTransitionResultResponse_StateAfterBlock
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_StateAfterBlock_FieldNumber) {
+  WaitForStateTransitionResultResponse_StateAfterBlock_FieldNumber_Proof = 1,
+  WaitForStateTransitionResultResponse_StateAfterBlock_FieldNumber_Metadata = 2,
+};
+
+/**
+ * A proof of a state transition's keys at the block that holds it, with
+ * that block's metadata, for an answer whose `result` is not that proof: a
+ * refusal the signer paid for. That the transition is in this block, with
+ * its result code, is what the response's `transaction_receipt` proves.
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultResponse_StateAfterBlock : GPBMessage
 
 @property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
 /** Test to see if @c proof has been set. */

@@ -350,6 +350,7 @@ fn wait_response(
                 metadata: Some(metadata),
                 state_before_block,
                 transaction_receipt,
+                state_after_block: None,
             },
         )),
     }

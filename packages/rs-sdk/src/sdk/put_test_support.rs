@@ -452,6 +452,7 @@ pub(crate) async fn expect_executed(
             block_proof: Some(block_proof),
             transaction_proof: included.proof,
         }),
+        state_after_block: None,
     };
     sdk.mock()
         .expect_wait_with_state_before_block(transition, answer.into(), outcome, read)
