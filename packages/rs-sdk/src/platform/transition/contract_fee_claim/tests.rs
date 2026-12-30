@@ -475,11 +475,8 @@ async fn should_fetch_the_contract_again_only_once_in_a_wait() {
 #[tokio::test]
 async fn should_keep_the_first_reading_when_the_contract_held_is_not_from_before_the_fee_shares() {
     type Shown = fn() -> Result<Option<bool>, drive_proof_verifier::Error>;
-    let cases: [(
-        bool,
-        Shown,
-        fn() -> Result<StateTransitionResultAroundBlock, Error>,
-    ); 5] = [
+    type Read = fn() -> Result<StateTransitionResultAroundBlock, Error>;
+    let cases: [(bool, Shown, Read); 5] = [
         // Held with the fee shares: the proof is not even asked.
         (
             true,
