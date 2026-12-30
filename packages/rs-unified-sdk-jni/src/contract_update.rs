@@ -211,6 +211,7 @@ mod tests {
                     "String?",
                     "Long",
                     "Long",
+                    "Array<String?>?", // wait_result_out
                 ]),
                 "ByteArray".to_string()
             )

@@ -613,6 +613,7 @@ internal object IdentityNative {
         description: String?,
         configJson: String?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
@@ -642,5 +643,6 @@ internal object IdentityNative {
         configJson: String?,
         expectedCurrentVersion: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 }
