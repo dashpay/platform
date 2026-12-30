@@ -303,7 +303,9 @@ internal fun initializePlatformWalletNativeManager(
  *   [ManagedPlatformWallet] find none, and those that count or derive them
  *   throw the storage-unsupported error. On, native derives them when a
  *   wallet is registered, looks for what they hold in every Platform address
- *   sync and counts it in the wallet's credits.
+ *   sync and counts it in the wallet's credits. The addresses past a used
+ *   group need the mnemonic again: call [discoverP2pqkhAddresses] once when
+ *   a wallet is restored and once each time it is unlocked.
  */
 class PlatformWalletManager(
     val sdk: Sdk,
@@ -370,6 +372,13 @@ class PlatformWalletManager(
      * files (`PlatformWalletManagerWalletDrain.kt`).
      */
     internal val teardownGate = TeardownGate()
+
+    /**
+     * The searches for P2PQKH addresses ([discoverP2pqkhAddresses]) running
+     * under [teardownGate]. [closeSuspending] stops them before it waits on
+     * the gate: a search left alone runs for several network round trips.
+     */
+    internal val runningP2pqkhDiscoveries = RunningP2pqkhDiscoveries()
 
     /**
      * Typed sync events fanned from the native `EventHandlerCallbacks`
@@ -5427,6 +5436,11 @@ class PlatformWalletManager(
     }
 
     private suspend fun closeInternal(bundle: Long) {
+        // A search for P2PQKH addresses holds the teardown gate for many
+        // balance passes. Stop each one first, and each that still starts:
+        // Rust ends a stopped search before its next step, so a search
+        // holds the gate below for one more pass at most.
+        runningP2pqkhDiscoveries.stopAll()
         // The native emitter stops with the manager, so what it last sent
         // would otherwise stay on screen for good.
         synchronized(shieldedBalancesLock) {

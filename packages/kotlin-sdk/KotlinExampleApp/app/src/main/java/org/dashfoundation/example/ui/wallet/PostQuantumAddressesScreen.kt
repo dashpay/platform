@@ -50,6 +50,7 @@ import org.dashfoundation.dashsdk.wallet.p2pqkhBalance
 import org.dashfoundation.dashsdk.wallet.p2pqkhReceiveAddress
 import org.dashfoundation.dashsdk.wallet.refreshP2pqkhAddresses
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.services.P2pqkhSearch
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
@@ -74,10 +75,15 @@ private enum class PostQuantumAction { DERIVING, ASKING_PLATFORM }
  * wallet's Platform Balance menu.
  *
  * Rust decides which addresses exist, which one to receive at and how many
- * are missing. This screen shows that and passes on two requests: derive the
- * missing addresses (Rust reads the recovery phrase) and ask Platform what
- * the listed ones hold. It reads the wallet again whenever a sync or a
- * request rewrote a stored row.
+ * are missing. This screen shows that and passes on three requests: find
+ * every address that holds or held credits (ADDR-26: Rust derives what is
+ * missing and syncs until nothing is), derive the missing addresses (Rust
+ * reads the recovery phrase) and ask Platform what the listed ones hold. It
+ * reads the wallet again whenever a sync or a request rewrote a stored row.
+ *
+ * The search runs on the app container, which also starts one for each
+ * wallet it loads: the screen shows how the last one ended and holds no
+ * native handle.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,8 +102,13 @@ fun PostQuantumAddressesScreen(walletIdHex: String, navController: NavHostContro
     var running by remember { mutableStateOf<PostQuantumAction?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var copiedAddress by remember { mutableStateOf<String?>(null) }
+    // How the last search for this wallet's addresses ended: plain data the
+    // app container keeps, from before this screen opened too.
+    val searches by container.p2pqkhDiscoveryCoordinator.searches.collectAsStateWithLifecycle()
+    val search = searches[walletIdHex.lowercase()]
 
-    LaunchedEffect(wallet, storedRows, readEpoch) {
+    // Read again when a search ends as well: it may have derived addresses.
+    LaunchedEffect(wallet, storedRows, readEpoch, search) {
         val w = wallet ?: return@LaunchedEffect
         snapshot = PostQuantumSnapshot(
             records = attempt { w.p2pqkhAddresses() },
@@ -217,6 +228,40 @@ fun PostQuantumAddressesScreen(walletIdHex: String, navController: NavHostContro
                 Caption(
                     "What the last proofs showed. Asking now tells the answering node that the addresses " +
                         "belong together; the regular sync does not need it.",
+                )
+            }
+
+            FormSection(title = "Address Search") {
+                LabeledContent(
+                    "Last search",
+                    PostQuantumSearchText.status(search),
+                    modifier = Modifier.testTag("pqAddresses.search.status"),
+                )
+                PostQuantumSearchText.lastSearch(search)?.let {
+                    Caption(it, Modifier.testTag("pqAddresses.search.result"))
+                }
+                // Shown unless the last search was complete: only then is
+                // nothing missing. A search that ended short or failed reads
+                // as an error, one still to come or under way as a note.
+                PostQuantumSearchText.incompleteHint(search)?.let { hint ->
+                    if (search is P2pqkhSearch.Ended || search is P2pqkhSearch.Failed) {
+                        ErrorText(hint, "pqAddresses.search.incomplete")
+                    } else {
+                        Caption(hint, Modifier.testTag("pqAddresses.search.incomplete"))
+                    }
+                }
+                OutlinedButton(
+                    onClick = { container.findPostQuantumAddresses(walletIdHex) },
+                    enabled = wallet != null && search != P2pqkhSearch.Running,
+                    modifier = Modifier.testTag("pqAddresses.search.button"),
+                ) {
+                    Text(if (search == P2pqkhSearch.Running) "Searching…" else "Find All Addresses")
+                }
+                Caption(
+                    "Derives the addresses this wallet is missing and asks Platform about them until no " +
+                        "further one is used. It runs by itself when the app starts and when a wallet is " +
+                        "created or restored, and reads the recovery phrase from the Keystore only when an " +
+                        "address is missing.",
                 )
             }
 

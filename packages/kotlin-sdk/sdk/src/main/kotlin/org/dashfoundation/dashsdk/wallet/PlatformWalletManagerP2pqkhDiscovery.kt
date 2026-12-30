@@ -1,0 +1,289 @@
+package org.dashfoundation.dashsdk.wallet
+
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.ffi.NativeCleaner
+import org.dashfoundation.dashsdk.ffi.P2pqkhNative
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+// The search for a wallet's own post-quantum (P2PQKH) Platform addresses:
+// one call in which Rust derives the addresses the wallet lacks, runs a
+// balance pass, and does both again until a pass finds no further address
+// used (`platform_wallet_manager_discover_p2pqkh_addresses` in
+// `rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs`). The
+// Swift SDK wraps the same C calls under the same names.
+//
+// A wallet cannot extend these addresses without its seed, which it does not
+// keep, so a balance sync can mark an address used and cannot derive the
+// ones after it. A host calls [discoverP2pqkhAddresses] once when a wallet is
+// restored and once each time it is unlocked. When to derive more, how many
+// and when the search is done are Rust's to decide: this file marshals, and
+// a host never loops over `deriveP2pqkhAddresses` and a sync itself.
+
+/**
+ * How a search for a wallet's P2PQKH addresses ended: Kotlin mirror of
+ * Rust's `P2pqkhDiscoveryEndFFI`, whose numbers [raw] carries. Only
+ * [COMPLETE] says that the wallet holds every address it should and knows
+ * what each holds.
+ */
+enum class P2pqkhDiscoveryEnd(val raw: Int) {
+    /** The search has no end to report. Also what a number this build does not know reads as. */
+    NOT_ENDED(0),
+
+    /**
+     * The wallet holds every address up to Rust's gap limit past the highest
+     * used one in each account, and a balance pass of this session looked at
+     * every one.
+     */
+    COMPLETE(1),
+
+    /**
+     * The network does not have the address type yet. The addresses the
+     * wallet lacked were derived and stored, and no pass looked at them.
+     */
+    NETWORK_WITHOUT_ADDRESS_TYPE(2),
+
+    /**
+     * Several passes in a row found no further address used and still left
+     * the state of an address unknown. A further address may be used.
+     */
+    UNRESOLVED(3),
+
+    /**
+     * The search ran as many passes as one search may and was not done. The
+     * same call continues from where this one ended.
+     */
+    PASS_LIMIT(4),
+
+    /** The search was stopped ([P2pqkhDiscoveryStop.stop], or its caller was cancelled). */
+    STOPPED(5),
+
+    /**
+     * The wallet's platform address sync state was reset while the search
+     * ran, or the manager's balance sync takes no pass because a reset or a
+     * shutdown is under way.
+     */
+    SYNC_CLOSED(6),
+    ;
+
+    companion object {
+        /**
+         * The end [raw] numbers. A newer native library can report an end
+         * this build predates: it reads as [NOT_ENDED], never as [COMPLETE],
+         * so the host shows the balance as incomplete and searches again
+         * later. Callers that want to tell the two apart check [isKnownRaw].
+         */
+        fun fromRaw(raw: Int): P2pqkhDiscoveryEnd = entries.firstOrNull { it.raw == raw } ?: NOT_ENDED
+
+        /** True when [raw] is a number this build knows. */
+        fun isKnownRaw(raw: Int): Boolean = entries.any { it.raw == raw }
+    }
+}
+
+/**
+ * What a search for a wallet's P2PQKH addresses did and how it ended.
+ *
+ * @property end how the search ended.
+ * @property derived how many addresses the search derived and stored.
+ * @property passes how many balance passes the search ran.
+ */
+data class P2pqkhDiscovery(val end: P2pqkhDiscoveryEnd, val derived: Long, val passes: Int) {
+    /**
+     * Whether nothing is missing: true for [P2pqkhDiscoveryEnd.COMPLETE]
+     * only. For every other end, show the wallet's P2PQKH balance as
+     * incomplete and search again later.
+     */
+    val isComplete: Boolean get() = end == P2pqkhDiscoveryEnd.COMPLETE
+}
+
+/**
+ * Ends one search for a wallet's P2PQKH addresses early
+ * ([discoverP2pqkhAddresses]). Make it before the search starts and pass it
+ * to the search: [stop] then ends that search whenever it is called after
+ * this, from any thread, also before the search took its first step.
+ *
+ * For a host that locks the wallet or goes to the background while a search
+ * holds the seed. A search handed a stop that was already used ends at once,
+ * so make a new one for the next search. Keep it open until the search
+ * returned, then [close] it; a `Cleaner` frees one that was dropped.
+ *
+ * It owns a native handle: hold it in a view model or a service, never in
+ * composition.
+ */
+class P2pqkhDiscoveryStop : AutoCloseable {
+    /** Held by [stop] and [close], so no stop is sent to a handle that was freed. */
+    private val lock = Any()
+    private val handleRef = AtomicLong(mapNativeErrors { P2pqkhNative.discoveryStopCreate() })
+    private val cleanable = NativeCleaner.register(this, Cleanup(handleRef))
+
+    /** The native handle the search is handed. Throws once closed: 0 would mean a search nothing stops. */
+    internal val nativeHandle: Long
+        get() = handleRef.get().also { check(it != 0L) { "P2pqkhDiscoveryStop has been closed" } }
+
+    /**
+     * End the search that was handed this stop: it returns with
+     * [P2pqkhDiscoveryEnd.STOPPED] before its next step. A balance pass under
+     * way is finished first, so the search may take as long as one pass to
+     * return, and what it derived and found so far stays. Returns at once
+     * and asks nothing of the network. Does nothing once closed.
+     */
+    fun stop() {
+        synchronized(lock) {
+            val handle = handleRef.get()
+            if (handle != 0L) mapNativeErrors { P2pqkhNative.discoveryStop(handle) }
+        }
+    }
+
+    /** Free the stop. A search that was handed it keeps running and can no longer be stopped by it. */
+    override fun close() {
+        synchronized(lock) { cleanable.clean() }
+    }
+
+    private class Cleanup(private val handleRef: AtomicLong) : Runnable {
+        override fun run() {
+            val handle = handleRef.getAndSet(0L)
+            if (handle != 0L) P2pqkhNative.discoveryStopDestroy(handle)
+        }
+    }
+}
+
+/**
+ * The searches of one manager that are running, so that its teardown ends
+ * them instead of waiting for each to finish: a search holds the manager's
+ * teardown gate for several network round trips.
+ */
+internal class RunningP2pqkhDiscoveries {
+    private val stops = LinkedHashSet<Runnable>()
+    private var closed = false
+
+    /**
+     * Count [stop]'s search as running. One that starts after [stopAll] is
+     * stopped at once: Rust then ends it before its first step.
+     */
+    fun add(stop: Runnable) {
+        synchronized(this) {
+            stops.add(stop)
+            if (closed) runCatching { stop.run() }
+        }
+    }
+
+    fun remove(stop: Runnable) {
+        synchronized(this) { stops.remove(stop) }
+    }
+
+    /** Stop every running search and each one that starts from now on. */
+    fun stopAll() {
+        synchronized(this) {
+            closed = true
+            stops.forEach { runCatching { it.run() } }
+        }
+    }
+}
+
+/**
+ * [search]'s result, with [stop] called when the caller is cancelled while
+ * the blocking [search] runs, or was cancelled before it started. [search]
+ * is expected to return soon after [stop]; the cancellation is then thrown
+ * in place of its result.
+ *
+ * Call it on a dispatcher with more than one thread: [search] blocks the
+ * thread it runs on, and [stop] runs on another.
+ */
+internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T): T = coroutineScope {
+    val returned = AtomicBoolean(false)
+    // Undispatched, so the watcher is waiting before the search starts: a
+    // cancellation at any time after this line reaches `stop`.
+    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!returned.get()) runCatching(stop)
+        }
+    }
+    try {
+        search()
+    } finally {
+        returned.set(true)
+        watcher.cancel()
+    }
+}
+
+/**
+ * Find every P2PQKH address of the wallet [walletId] that holds or held
+ * credits, in one call: Rust derives the addresses of [keyType] the wallet
+ * lacks, runs a balance pass over the wallet, and does both again until a
+ * pass finds no further address used.
+ *
+ * Call it once when a wallet is restored and once each time it is unlocked,
+ * at a moment the mnemonic can be read. Do not loop over
+ * [deriveP2pqkhAddresses] and a sync instead: when to derive more is this
+ * call's to decide. [deriveP2pqkhAddresses] stays for a screen that needs an
+ * address now.
+ *
+ * Rust reads the mnemonic through the manager's resolver at most once, when
+ * the search first has an address to derive, keeps the seed until the search
+ * ends and wipes it then. A search of a wallet that lacks none reads no
+ * mnemonic, and when a pass of this session already looked at every address
+ * it asks the network nothing either.
+ *
+ * Suspends until the search ends, which takes several network round trips
+ * for every stretch of used addresses; the blocking call runs off the
+ * caller's thread, under the manager's teardown gate. A second call for the
+ * same wallet waits for the first. Three things end it early, each as
+ * [P2pqkhDiscoveryEnd.STOPPED]: [stop], made before this call; cancelling
+ * the caller, which then gets the cancellation in place of a result; and
+ * closing the manager. A balance pass under way is finished first.
+ * [PlatformWalletManager.resetPlatformAddressSyncState] ends it as
+ * [P2pqkhDiscoveryEnd.SYNC_CLOSED].
+ *
+ * Only [P2pqkhDiscovery.isComplete] says that nothing is missing: for every
+ * other end, show the wallet's P2PQKH balance as incomplete and call again
+ * later. Whatever the end, and after a failure too, the wallet keeps and has
+ * handed to the store the addresses derived and the balances found before
+ * the call returned, so the same call continues from there and
+ * [p2pqkhAddresses] shows them.
+ *
+ * @param stop ends this search early; null for a search only cancellation
+ *   and the manager's teardown end. It stays the caller's to close.
+ *   Cancellation and teardown end the search through it, so it is used
+ *   after either: make a new one for the next search.
+ * @throws org.dashfoundation.dashsdk.errors.DashSdkError without reading the
+ *   mnemonic when no wallet is registered under [walletId], on a manager that
+ *   does not store P2PQKH addresses, and for a key type no such address may
+ *   use; with the resolver's own failure when it gives no seed; and when the
+ *   seed is another wallet's, the store refuses the derived addresses, a
+ *   balance pass fails, or other balance passes keep the turn for two
+ *   minutes while the search finds nothing new.
+ * @throws IllegalStateException when [stop] was closed or the manager is.
+ */
+suspend fun PlatformWalletManager.discoverP2pqkhAddresses(
+    walletId: ByteArray,
+    keyType: Int = P2pqkhDefaults.keyType,
+    stop: P2pqkhDiscoveryStop? = null,
+): P2pqkhDiscovery = teardownGate.op {
+    // The stop exists before the native call starts, so none is lost.
+    val owned = if (stop == null) P2pqkhDiscoveryStop() else null
+    val active = stop ?: checkNotNull(owned)
+    try {
+        val stopHandle = active.nativeHandle
+        val signal = Runnable { active.stop() }
+        runningP2pqkhDiscoveries.add(signal)
+        try {
+            stoppingWhenCancelled(stop = active::stop) {
+                P2pqkhCodec.discovery(
+                    mapNativeErrors {
+                        P2pqkhNative.discover(managerHandle, walletId, keyType, mnemonicResolverHandle, stopHandle)
+                    },
+                )
+            }
+        } finally {
+            runningP2pqkhDiscoveries.remove(signal)
+        }
+    } finally {
+        owned?.close()
+    }
+}

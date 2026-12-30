@@ -16,18 +16,21 @@ import org.json.JSONObject
 // calls that count or derive addresses throw the storage-unsupported error.
 //
 // Every level of their derivation path is hardened, so the wallet cannot
-// extend them without its mnemonic, and it does so in groups. A host tops
-// them up itself, at a moment the mnemonic can be read:
+// extend them without its mnemonic, and it does so in groups. A balance sync
+// can therefore mark an address used and cannot derive the ones after it. A
+// host hands the wallet its mnemonic for that once when the wallet is
+// restored and once each time it is unlocked, with the one call that finds
+// every address (`PlatformWalletManagerP2pqkhDiscovery.kt`):
 //
-//     if (wallet.p2pqkhAddressesToDerive() > 0) {
-//         wallet.deriveP2pqkhAddresses(manager.mnemonicResolverHandle)
-//     }
+//     val found = manager.discoverP2pqkhAddresses(wallet.walletId)
+//     if (!found.isComplete) { /* show the balance as incomplete, call again later */ }
 //
-// Do so once after turning the storage on for a wallet that is already
-// stored, and from time to time after that: receiving at an address makes
-// the wallet want a further one. How many addresses, which keys and which
-// address comes next are all `platform-wallet`'s to decide; this file copies
-// values.
+// Rust derives what is missing, syncs, and does both again until nothing is
+// missing. A host never loops over `deriveP2pqkhAddresses` and a sync itself.
+// `p2pqkhAddressesToDerive` and `deriveP2pqkhAddresses` stay for a screen
+// that needs an address now and finds none to receive at. How many
+// addresses, which keys and which address comes next are all
+// `platform-wallet`'s to decide; this file copies values.
 
 /**
  * One P2PQKH address in each form it is used in, as Rust writes it out. A
@@ -176,6 +179,23 @@ internal object P2pqkhCodec {
         )
     }
 
+    /** What `P2pqkhNative.discover` returns: `{"end","derived","passes"}`. */
+    fun discovery(json: String): P2pqkhDiscovery {
+        val value = JSONObject(json)
+        // Read as a Long: narrowing a number past an Int could land on a
+        // known end, and an end Kotlin does not know must not read as one.
+        val end = value.getLong("end")
+        return P2pqkhDiscovery(
+            end = if (end == end.toInt().toLong()) {
+                P2pqkhDiscoveryEnd.fromRaw(end.toInt())
+            } else {
+                P2pqkhDiscoveryEnd.NOT_ENDED
+            },
+            derived = value.getLong("derived"),
+            passes = value.getInt("passes"),
+        )
+    }
+
     /** The hashes of [addresses] end to end, as `P2pqkhNative.refresh` takes them. */
     fun hashes(addresses: List<P2pqkhAddress>): ByteArray =
         addresses.fold(ByteArray(0)) { packed, address -> packed + address.hash }
@@ -229,8 +249,10 @@ suspend fun ManagedPlatformWallet.p2pqkhReceiveAddress(
 /**
  * How many P2PQKH addresses the wallet should hold and does not: those of
  * [keyType], and those missing from its addresses of other key types. Above
- * zero, [deriveP2pqkhAddresses] is due. No mnemonic and no network call.
- * Port of Swift's `p2pqkhAddressesToDerive(keyType:)`.
+ * zero, [deriveP2pqkhAddresses] derives them. No mnemonic and no network
+ * call. For a screen that shows the count or needs an address now: at
+ * restore and at unlock call [discoverP2pqkhAddresses], which asks this
+ * itself. Port of Swift's `p2pqkhAddressesToDerive(keyType:)`.
  */
 suspend fun ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType: Int = P2pqkhDefaults.keyType): Long = gate.op {
     mapNativeErrors { P2pqkhNative.addressesToDerive(handle, keyType) }
@@ -243,6 +265,11 @@ suspend fun ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType: Int = P2pqkhD
  * call only when an address is missing, so call it while the mnemonic can
  * be read. A failure to store the addresses fails the call, and the same
  * call derives them again. Port of Swift's `deriveP2pqkhAddresses(keyType:storage:)`.
+ *
+ * For a screen that needs an address now. It derives one group and runs no
+ * sync, so it does not find the addresses past a used group: at restore and
+ * at unlock call [discoverP2pqkhAddresses] instead, and do not loop over
+ * this and a sync.
  */
 suspend fun ManagedPlatformWallet.deriveP2pqkhAddresses(
     resolverHandle: Long,
