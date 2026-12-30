@@ -5731,7 +5731,7 @@ class PlatformWalletPersistenceHandlerTest {
         // outright, and holds its own wallet's coins. The winner is in a block
         // wallet A has not recorded, so A's coin is left as A knew it, with a
         // claim that outlives the row. Each wallet's own callback then applies
-        // ITS released set to ITS rows, by outpoint — so a later callback for
+        // ITS released set to ITS rows, by outpoint, so a later callback for
         // the same loser, finding no row, still frees what it was entitled to.
         // Wallet B (which releases nothing) runs first.
         val walletB = ByteArray(32) { 9 }
@@ -5863,8 +5863,8 @@ class PlatformWalletPersistenceHandlerTest {
         // own records (every input of the loser that the winner did not
         // take and no surviving record of that wallet still claims), so
         // both wallets name both coins. The first callback (A) deletes its
-        // own released claim, detaches B's — B's verdict is not in yet, and
-        // the winner is in a block B has not recorded — and deletes the row;
+        // own released claim and the row. It detaches B's claim: B's verdict
+        // is not in yet, and the winner is in a block B has not recorded.
         // B's callback, finding no row, still finds its claim by the loser's
         // txid and deletes it. No row and no claim survives, and never a freed
         // tombstone.
@@ -6602,7 +6602,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         // Second sweep: X beats W. Wallet A's callback runs first, releasing
         // pA and rB (X took only pB) — its own claims on those are deleted,
-        // B's tombstones stay as they are until B speaks — and deletes W's row.
+        // B's tombstones stay as they are until B speaks, and deletes W's row.
         sweepRound(walletId, listOf(sharedWinner), finalWinner, released = listOf(pA, rB))
         assertNull(
             "sanity: wallet A's callback deleted the shared winner row — the premise " +
