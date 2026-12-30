@@ -32,7 +32,7 @@ class AccountTxoQueriesTest {
     @Before
     fun setUp() {
         db = DashDatabase.createInMemory(context)
-        handler = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined)
+        handler = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined, storeRules = GoldenStoreRules)
         assertEquals(0, handler.onPersistWalletMetadata(walletId, 1, ByteArray(32) { 9 }, 0))
     }
 

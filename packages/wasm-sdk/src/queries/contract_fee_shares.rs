@@ -315,9 +315,8 @@ fn holders_to_js(
 impl WasmSdk {
     /// What one identity holds of a contract's fee shares, with the credits in the contract's
     /// owner fee pot and what the shareholders were paid out of it (protocol version 16). Pass
-    /// the contract to `owed` to know what a claim of the `owner` pot would pay the identity. No
-    /// contract can declare fee shares yet, so on a network `holding` and `paidOut` are
-    /// undefined.
+    /// the contract to `owed` to know what a claim of the `owner` pot would pay the identity.
+    /// For a contract that declares no fee shares `holding` and `paidOut` are undefined.
     ///
     /// # Example
     /// ```javascript
@@ -356,8 +355,7 @@ impl WasmSdk {
 
     /// One page of the holders of a contract's fee shares, in identity id order (protocol version
     /// 16). Pass the page's `nextStartAfter` as the next query's `startAfter`; a page without one
-    /// is the last. A contract that declares no fee shares, as every contract on a network today,
-    /// has an empty page.
+    /// is the last. A contract that declares no fee shares has an empty page.
     ///
     /// # Example
     /// ```javascript

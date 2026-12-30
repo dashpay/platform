@@ -44,7 +44,6 @@ use dpp::state_transition::batch_transition::share_transfer_transition::{
     ShareTransferTransition, ShareTransferTransitionV0,
 };
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 use grovedb::PathQuery;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -54,9 +53,9 @@ const SELLER: u8 = 0x41;
 const HOLDER: u8 = 0x42;
 const NEWCOMER: u8 = 0x43;
 
-/// The platform version that selects fee shares. No network runs it.
+/// The latest protocol version, which selects fee shares.
 fn fee_shares_version() -> &'static PlatformVersion {
-    &TEST_PLATFORM_V10
+    PlatformVersion::latest()
 }
 
 fn id(byte: u8) -> Identifier {
@@ -388,7 +387,7 @@ fn should_refuse_the_offer_methods_where_no_table_selects_them() {
         Err(Error::Drive(DriveError::VersionNotActive { .. }))
     ));
 
-    let mut unknown = TEST_PLATFORM_V10;
+    let mut unknown = PlatformVersion::latest().clone();
     unknown
         .drive
         .methods
@@ -1019,7 +1018,7 @@ fn should_refuse_the_conversions_of_the_sale_where_no_table_selects_them() {
         Err(Error::Drive(DriveError::VersionNotActive { .. }))
     ));
 
-    let mut unknown = TEST_PLATFORM_V10;
+    let mut unknown = PlatformVersion::latest().clone();
     unknown
         .drive
         .methods

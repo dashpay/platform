@@ -3,8 +3,8 @@
 //! order of the claims, the pot always covers what is owed, a refusal is paid for and changes
 //! nothing else, and the proof of a claim shows the claimant's balance and holding.
 //!
-//! No protocol version admits a contract that declares fee shares yet, so these run under the
-//! test version that selects them.
+//! A contract may declare fee shares from protocol version 16: these run under the latest
+//! protocol version.
 
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::state_transitions::contract_user_moderation::tests::{
@@ -56,7 +56,6 @@ use drive::drive::Drive;
 use drive::grovedb::{Element, Transaction};
 use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
 use drive::util::batch::DriveOperation;
-use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -64,9 +63,9 @@ const CONTRACT_FEES_ALREADY_CLAIMED_THIS_EPOCH: u32 = 41111;
 const CONTRACT_FEES_NOTHING_TO_CLAIM: u32 = 41112;
 const CONTRACT_FEE_CLAIM_NOT_ALLOWED: u32 = 41113;
 
-/// The platform version that selects fee shares. No network runs it.
+/// The latest protocol version, which selects fee shares.
 fn version() -> &'static PlatformVersion {
-    &TEST_PLATFORM_V10
+    PlatformVersion::latest()
 }
 
 /// A platform with a contract owner, two partners and a stranger, and one contract the owner

@@ -24,9 +24,7 @@ impl DataContractCreateStateTransitionBasicStructureValidationV4 for DataContrac
     /// is refused without a fee, like every other refusal here. A contract declaring no fee
     /// shares is judged as by generation 3.
     ///
-    /// That the identities named exist is checked against the state. No protocol version
-    /// admits a contract that declares fee shares yet: decoding refuses it as not active
-    /// before this runs.
+    /// That the identities named exist is checked against the state.
     fn validate_basic_structure_v4(
         &self,
         network_type: Network,
