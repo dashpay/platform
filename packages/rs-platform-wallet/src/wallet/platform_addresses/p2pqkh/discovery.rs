@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dash_sdk::platform::address_sync::{AddressProvider, AddressSyncConfig};
+use dash_sdk::platform::address_sync::AddressProvider;
 use dpp::identity::KeyType;
-use tokio::sync::Mutex;
-use tokio::time::{sleep, timeout_at, Instant};
+use tokio::sync::{Mutex, MutexGuard};
+use tokio::time::{sleep, timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -34,6 +34,11 @@ const TURN_WAIT: Duration = Duration::from_millis(50);
 /// How long a search waits for other balance passes, for the turn they keep and for one that
 /// runs over this wallet, without finding anything new meanwhile, before it fails.
 const TURN_WAIT_LIMIT: Duration = Duration::from_secs(120);
+
+/// How long a reset of a wallet's platform address sync state waits for the search that runs to
+/// end. The search is told first and ends before its next step, so the wait is for one step: a
+/// derivation, a question to the network, or the balance pass it is in.
+const RESET_WAIT_FOR_A_SEARCH: Duration = Duration::from_secs(30);
 
 /// How many times in a row the wallet may lack an address and a derivation add none before the
 /// search fails. Another caller's derivation can come first once; more than that would be a
@@ -187,8 +192,7 @@ pub(crate) enum P2pqkhDiscoveryPass {
     Ran,
     /// Another pass has the turn. Nothing ran.
     Busy,
-    /// No pass is taken: a reset or a shutdown is under way, or the wallet's sync state was
-    /// reset since the search was started. Nothing ran.
+    /// No pass is taken: a reset or a shutdown is under way. Nothing ran.
     Closed,
 }
 
@@ -207,60 +211,69 @@ enum SearchStep {
     NotStored,
 }
 
-/// What the searches of one wallet share: one runs at a time, and a reset of the wallet's
-/// platform address sync state ends every one that was started before it.
+/// What the searches of one wallet and the resets of its platform address sync state share.
+///
+/// One of them runs at a time: a search holds `running` from before its first step to its end,
+/// and a reset holds it while it clears. So a reset never clears between two steps of a search,
+/// and a search never derives, stores or syncs while a reset clears. `running` is taken before
+/// the provider lock and the wallet-manager lock, by both.
 #[derive(Debug, Default)]
 pub(crate) struct P2pqkhDiscoveryControl {
     running: Mutex<()>,
-    /// How many times the sync state was reset. Only ever counted up, so a search that waits
-    /// its turn cannot take a reset back.
+    /// Counted up when a reset begins and again when it ends, and never down. A search reads
+    /// it when it is started and ends once it reads another number: that ends the search that
+    /// runs so the reset need not wait long, and every search started before or during the
+    /// reset, the ones that waited for `running` included.
     resets: AtomicU64,
 }
 
+/// A reset of the wallet's platform address sync state under way: no search for the wallet's
+/// `P2pqkh` addresses runs while this is held, and every search started before it is dropped
+/// ends as [`P2pqkhDiscoveryEnd::SyncClosed`].
+pub(crate) struct P2pqkhResetHold<'a> {
+    control: &'a P2pqkhDiscoveryControl,
+    _no_search_runs: Option<MutexGuard<'a, ()>>,
+}
+
+impl Drop for P2pqkhResetHold<'_> {
+    fn drop(&mut self) {
+        // Before the lock is given back, so the search that takes it next reads the new count.
+        self.control.resets.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 impl PlatformAddressWallet {
-    /// Ends every search for this wallet's `P2pqkh` addresses that was started, the ones that
-    /// wait their turn included, as [`P2pqkhDiscoveryEnd::SyncClosed`]: the wallet's platform
-    /// address sync state is being reset. Called before the reset waits for the provider lock.
-    pub(crate) fn end_p2pqkh_discoveries_for_a_reset(&self) {
-        self.p2pqkh_discovery.resets.fetch_add(1, Ordering::AcqRel);
+    /// Begins a reset of the wallet's platform address sync state as far as the searches for
+    /// its `P2pqkh` addresses go: tells the search that runs, and the ones that wait, to end as
+    /// [`P2pqkhDiscoveryEnd::SyncClosed`], waits for the one that runs, and keeps every other
+    /// from running until the returned hold is dropped. Called before the reset takes the
+    /// provider lock.
+    ///
+    /// # Errors
+    /// [`PlatformWalletError::PlatformAddressStateBusy`] when the search that runs did not end
+    /// in time: it is in a step that takes long, a balance pass on a slow network or a wait for
+    /// the host to read the seed. Nothing was reset, the search still ends, and the reset can
+    /// be made again.
+    pub(crate) async fn hold_p2pqkh_discoveries_for_a_reset(
+        &self,
+    ) -> WalletResult<P2pqkhResetHold<'_>> {
+        let control: &P2pqkhDiscoveryControl = &self.p2pqkh_discovery;
+        control.resets.fetch_add(1, Ordering::AcqRel);
+        let mut hold = P2pqkhResetHold {
+            control,
+            _no_search_runs: None,
+        };
+        let no_search_runs = timeout(RESET_WAIT_FOR_A_SEARCH, control.running.lock())
+            .await
+            .map_err(|_| PlatformWalletError::PlatformAddressStateBusy)?;
+        hold._no_search_runs = Some(no_search_runs);
+        Ok(hold)
     }
 
-    /// How many times the wallet's platform address sync state was reset. A search reads it
-    /// when it is started and ends once it reads another number.
+    /// How many times a reset of the wallet's platform address sync state began or ended. A
+    /// search reads it when it is started and ends once it reads another number.
     fn p2pqkh_discovery_resets(&self) -> u64 {
         self.p2pqkh_discovery.resets.load(Ordering::Acquire)
-    }
-
-    /// One balance pass over the wallet for a search that read `resets` when it was started
-    /// ([`Self::sync_balances`]). `false`, and nothing asked of the network or written, when
-    /// the sync state was reset since.
-    ///
-    /// The reset is looked for under the provider lock the pass holds to its end. A reset
-    /// counts itself before it waits for that lock, so a reset that came first is seen here,
-    /// and one that comes later runs after the pass has stored what it found.
-    pub(crate) async fn sync_balances_for_p2pqkh_discovery(
-        &self,
-        config: Option<AddressSyncConfig>,
-        resets: u64,
-    ) -> WalletResult<bool> {
-        let mut reset = false;
-        let synced = self
-            .run_pass(config, async |provider, config, last_sync_timestamp| {
-                if self.p2pqkh_discovery_resets() != resets {
-                    reset = true;
-                    return Err(dash_sdk::Error::Generic(
-                        "the platform address sync state was reset".to_string(),
-                    ));
-                }
-                self.sdk
-                    .sync_address_balances(provider, config, last_sync_timestamp)
-                    .await
-            })
-            .await;
-        if reset {
-            return Ok(false);
-        }
-        synced.map(|_| true)
     }
 
     /// What a search for the addresses of `key_type` has left to do.
@@ -294,16 +307,18 @@ impl PlatformAddressWallet {
 
     /// The search behind `PlatformAddressSyncManager::discover_p2pqkh_addresses`, which says
     /// what it does. `pass` asks for one balance pass over the wallet, and the search runs at
-    /// most `pass_limit` of them. It hands `pass` the number of resets the search read when it
-    /// was started ([`Self::sync_balances_for_p2pqkh_discovery`]).
+    /// most `pass_limit` of them.
     pub(crate) async fn discover_p2pqkh_addresses_with(
         &self,
         key_type: KeyType,
         seed: P2pqkhSeedResolver<'_>,
         ends: P2pqkhDiscoveryEnds<'_>,
         pass_limit: u32,
-        mut pass: impl AsyncFnMut(u64) -> WalletResult<P2pqkhDiscoveryPass>,
+        mut pass: impl AsyncFnMut() -> WalletResult<P2pqkhDiscoveryPass>,
     ) -> WalletResult<P2pqkhDiscovery> {
+        // Read before anything is awaited, so a reset that begins at any time after the search
+        // was started ends it.
+        let resets = self.p2pqkh_discovery_resets();
         let mut found = P2pqkhDiscovery {
             end: P2pqkhDiscoveryEnd::Stopped,
             derived: 0,
@@ -311,8 +326,6 @@ impl PlatformAddressWallet {
         };
         // Refuses a wallet that takes no seed for these addresses, before anything else.
         self.p2pqkh_addresses_to_derive(key_type).await?;
-        // Read before the wait for another search, so a reset during that wait ends this one.
-        let resets = self.p2pqkh_discovery_resets();
         let control = Arc::clone(&self.p2pqkh_discovery);
         let _running = match ends.unless_ended(control.running.lock()).await {
             Ok(running) => running,
@@ -338,6 +351,8 @@ impl PlatformAddressWallet {
         };
         let mut on_network = false;
         found.end = loop {
+            // A reset began: it waits for this search to end before it clears anything. Or one
+            // ran while this search waited for another.
             if self.p2pqkh_discovery_resets() != resets {
                 break P2pqkhDiscoveryEnd::SyncClosed;
             }
@@ -404,7 +419,10 @@ impl PlatformAddressWallet {
             if let Some(end) = ends.ended() {
                 break end;
             }
-            match pass(resets).await? {
+            if self.p2pqkh_discovery_resets() != resets {
+                break P2pqkhDiscoveryEnd::SyncClosed;
+            }
+            match pass().await? {
                 P2pqkhDiscoveryPass::Ran => {
                     found.passes += 1;
                     passes_that_found_none += 1;
@@ -416,7 +434,9 @@ impl PlatformAddressWallet {
                     if last_progress.elapsed() >= TURN_WAIT_LIMIT {
                         return Err(waited_too_long());
                     }
-                    sleep(TURN_WAIT).await;
+                    if let Err(end) = ends.unless_ended(sleep(TURN_WAIT)).await {
+                        break end;
+                    }
                 }
                 P2pqkhDiscoveryPass::Closed => break P2pqkhDiscoveryEnd::SyncClosed,
             }

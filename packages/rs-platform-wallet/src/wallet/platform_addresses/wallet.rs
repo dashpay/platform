@@ -805,6 +805,13 @@ impl PlatformAddressWallet {
     /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer the one registered
     /// under its id. Nothing is reset then: the store's rows and the managed accounts under the id
     /// would be those of another registration.
+    ///
+    /// A search for the wallet's `P2pqkh` addresses
+    /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`) that runs is ended first, as
+    /// `SyncClosed`, and so is every one started before the reset returns: none of them writes
+    /// after the reset. [`PlatformWalletError::PlatformAddressStateBusy`] when the search that
+    /// runs did not end within half a minute. Nothing is reset then and the call can be made
+    /// again.
     pub async fn reset_sync_state(&self) -> WalletResult<()> {
         // Hold the provider write lock across the store's reset, the
         // managed-account balance clear AND the provider reset, so the
@@ -820,9 +827,12 @@ impl PlatformAddressWallet {
         // `reconcile_address_infos` uses — so the paths can't deadlock.
         // Stores run under both locks elsewhere too
         // (`reconcile_address_infos_with_persistence`).
-        // A search for the wallet's `P2pqkh` addresses runs passes of its own. It is told
-        // before the reset waits for the provider lock, so it begins none after the reset.
-        self.end_p2pqkh_discoveries_for_a_reset();
+        //
+        // A search for the wallet's `P2pqkh` addresses derives, stores and runs passes of
+        // its own over several steps. It and the reset exclude each other for as long as
+        // either runs: the reset ends the search and takes its place before it takes the
+        // locks below.
+        let _no_search = self.hold_p2pqkh_discoveries_for_a_reset().await?;
         let mut guard = self.provider.write().await;
         let mut state = self.ledger.write().await?;
         self.store_registered(&state, |persister| persister.reset_platform_address_state())

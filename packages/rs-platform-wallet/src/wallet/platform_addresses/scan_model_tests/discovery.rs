@@ -77,7 +77,7 @@ fn ends(stop: &P2pqkhDiscoveryStop) -> P2pqkhDiscoveryEnds<'_> {
     }
 }
 
-async fn no_pass(_resets: u64) -> WalletResult<P2pqkhDiscoveryPass> {
+async fn no_pass() -> WalletResult<P2pqkhDiscoveryPass> {
     panic!("the search must not ask for a balance pass")
 }
 
@@ -95,7 +95,7 @@ async fn search(
             seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| pass(wallet, chain, plan).await,
+            async || pass(wallet, chain, plan).await,
         )
         .await
 }
@@ -222,7 +222,7 @@ async fn should_keep_what_it_found_when_a_later_pass_fails_and_go_on_from_there(
             &seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 let plan = Plan {
                     fails: passes.fetch_add(1, Ordering::SeqCst) == 1,
                     ..Default::default()
@@ -321,7 +321,7 @@ async fn should_finish_when_a_later_pass_resolves_what_an_earlier_one_left_unkno
             &no_seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 let first = passes.fetch_add(1, Ordering::SeqCst) == 0;
                 let plan = Plan {
                     unresolved: first.then_some(0),
@@ -351,7 +351,7 @@ async fn should_stop_at_the_pass_limit_and_not_read_as_complete() {
     let seed = counting_seed(&asked);
 
     let found = platform
-        .discover_p2pqkh_addresses_with(KEY_TYPE, &seed, ends(&no_stop()), 1, async |_| {
+        .discover_p2pqkh_addresses_with(KEY_TYPE, &seed, ends(&no_stop()), 1, async || {
             pass(&wallet, &chain, Plan::default()).await
         })
         .await
@@ -392,7 +392,7 @@ async fn should_stop_before_its_next_step_when_asked_and_keep_what_it_found() {
             &seed,
             ends(&stop),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 let ran = pass(&wallet, &chain, Plan::default()).await;
                 stop.stop();
                 ran
@@ -502,7 +502,7 @@ async fn should_run_one_search_at_a_time_and_stop_the_one_that_waits_without_the
         &no_seed,
         ends(&stop_of_the_first),
         P2PQKH_DISCOVERY_PASS_LIMIT,
-        async |_| {
+        async || {
             release.notified().await;
             pass(&wallet, &chain, Plan::default()).await
         },
@@ -512,7 +512,7 @@ async fn should_run_one_search_at_a_time_and_stop_the_one_that_waits_without_the
         &no_seed,
         ends(&stop_of_the_second),
         P2PQKH_DISCOVERY_PASS_LIMIT,
-        async |_| {
+        async || {
             passes_of_the_second.fetch_add(1, Ordering::SeqCst);
             pass(&wallet, &chain, Plan::default()).await
         },
@@ -543,56 +543,6 @@ async fn should_run_one_search_at_a_time_and_stop_the_one_that_waits_without_the
     assert_eq!(first.passes, 1);
 }
 
-/// A reset leaves the wallet without balances until its host asks for a sync. A search that
-/// was between two passes when the reset ran must not sync the balances back.
-#[tokio::test]
-async fn should_run_no_pass_after_a_reset_of_the_sync_state() {
-    let (wallet, _store) = registered_wallet().await;
-    let platform = wallet.platform();
-    let chain = chain_with_used(32);
-    let asked = AtomicUsize::new(0);
-    let seed = counting_seed(&asked);
-
-    let passes = AtomicUsize::new(0);
-    let ended = platform
-        .discover_p2pqkh_addresses_with(
-            KEY_TYPE,
-            &seed,
-            ends(&no_stop()),
-            P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
-                passes.fetch_add(1, Ordering::SeqCst);
-                let ran = pass(&wallet, &chain, Plan::default()).await;
-                platform.reset_sync_state().await.expect("the reset");
-                ran
-            },
-        )
-        .await
-        .expect("the search ends well");
-    assert_eq!(
-        ended,
-        P2pqkhDiscovery {
-            end: P2pqkhDiscoveryEnd::SyncClosed,
-            derived: 0,
-            passes: 1,
-        }
-    );
-    assert_eq!(passes.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        asked.load(Ordering::SeqCst),
-        0,
-        "nothing is derived after it"
-    );
-    assert_eq!(platform.p2pqkh_balance().proven, 0, "the reset stands");
-
-    // A reset that ended before a search began does not end that search.
-    let found = search(&wallet, &chain, Plan::default(), &seed)
-        .await
-        .expect("the search ends well");
-    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
-    assert_eq!(platform.p2pqkh_balance().proven, 32 * CREDITS);
-}
-
 #[tokio::test]
 async fn should_end_with_wallet_not_found_when_the_wallet_is_removed_while_it_runs() {
     let (manager, wallet, store) = registered_wallet_and_manager().await;
@@ -606,7 +556,7 @@ async fn should_end_with_wallet_not_found_when_the_wallet_is_removed_while_it_ru
             &no_seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 passes.fetch_add(1, Ordering::SeqCst);
                 let ran = pass(&wallet, &chain, Plan::default()).await;
                 manager.remove_wallet(&wallet.wallet_id()).await.unwrap();
@@ -639,7 +589,7 @@ async fn should_wait_for_a_turn_another_pass_has_and_end_when_no_pass_is_taken()
             &no_seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 if asked_for_a_turn.fetch_add(1, Ordering::SeqCst) < 2 {
                     return Ok(P2pqkhDiscoveryPass::Busy);
                 }
@@ -660,7 +610,7 @@ async fn should_wait_for_a_turn_another_pass_has_and_end_when_no_pass_is_taken()
             &no_seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| Ok(P2pqkhDiscoveryPass::Closed),
+            async || Ok(P2pqkhDiscoveryPass::Closed),
         )
         .await
         .expect("the search ends well");
@@ -691,7 +641,7 @@ async fn should_take_what_a_pass_of_another_caller_found_while_it_waited() {
             &seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 // The turn is another's, whose pass runs over the wallet meanwhile.
                 pass(&wallet, &chain, Plan::default()).await?;
                 Ok(P2pqkhDiscoveryPass::Busy)
@@ -722,7 +672,7 @@ async fn should_fail_when_other_passes_keep_the_turn() {
             &no_seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| Ok(P2pqkhDiscoveryPass::Busy),
+            async || Ok(P2pqkhDiscoveryPass::Busy),
         )
         .await;
     assert!(
@@ -870,34 +820,6 @@ async fn should_return_the_error_of_the_manager_s_pass_and_give_the_turn_back() 
     assert!(!sync.is_syncing(), "the turn was given back");
 }
 
-/// The manager's reset ends a search of the wallet through the wallet's own reset.
-#[tokio::test]
-async fn should_end_a_search_when_the_manager_resets_the_sync_state() {
-    let (manager, wallet, _store) = registered_wallet_and_manager().await;
-    let platform = wallet.platform();
-    let chain = chain_with_used(32);
-
-    let ended = platform
-        .discover_p2pqkh_addresses_with(
-            KEY_TYPE,
-            &no_seed,
-            ends(&no_stop()),
-            P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
-                let ran = pass(&wallet, &chain, Plan::default()).await;
-                manager
-                    .reset_platform_address_sync_state()
-                    .await
-                    .expect("the reset");
-                ran
-            },
-        )
-        .await
-        .expect("the search ends well");
-    assert_eq!(ended.end, P2pqkhDiscoveryEnd::SyncClosed);
-    assert_eq!(ended.passes, 1);
-}
-
 #[tokio::test(start_paused = true)]
 async fn should_wait_for_the_manager_s_turn_while_another_pass_has_it() {
     let (manager, wallet, _store) = registered_wallet_and_manager().await;
@@ -930,88 +852,6 @@ async fn should_wait_for_the_manager_s_turn_while_another_pass_has_it() {
         P2pqkhDiscoveryEnd::Stopped
     );
     sync.release_sync_slot_for_test();
-}
-
-/// The case the review found: a reset while one search runs and another waits its turn. The
-/// one that waited must not take the reset back and sync the balances in again.
-#[tokio::test]
-async fn should_end_a_search_that_waited_its_turn_while_the_sync_state_was_reset() {
-    let (wallet, _store) = registered_wallet().await;
-    let platform = wallet.platform();
-    let chain = chain_with_used(32);
-
-    let passes_of_the_second = AtomicUsize::new(0);
-    let stop_of_the_first = no_stop();
-    let stop_of_the_second = no_stop();
-    let first = platform.discover_p2pqkh_addresses_with(
-        KEY_TYPE,
-        &no_seed,
-        ends(&stop_of_the_first),
-        P2PQKH_DISCOVERY_PASS_LIMIT,
-        async |_| {
-            // The second search is waiting for this one by now.
-            for _ in 0..20 {
-                tokio::task::yield_now().await;
-            }
-            let ran = pass(&wallet, &chain, Plan::default()).await;
-            platform.reset_sync_state().await.expect("the reset");
-            ran
-        },
-    );
-    let second = platform.discover_p2pqkh_addresses_with(
-        KEY_TYPE,
-        &no_seed,
-        ends(&stop_of_the_second),
-        P2PQKH_DISCOVERY_PASS_LIMIT,
-        async |_| {
-            passes_of_the_second.fetch_add(1, Ordering::SeqCst);
-            pass(&wallet, &chain, Plan::default()).await
-        },
-    );
-
-    let (first, second) = tokio::join!(first, second);
-    assert_eq!(first.unwrap().end, P2pqkhDiscoveryEnd::SyncClosed);
-    assert_eq!(
-        second.unwrap(),
-        P2pqkhDiscovery {
-            end: P2pqkhDiscoveryEnd::SyncClosed,
-            derived: 0,
-            passes: 0,
-        }
-    );
-    assert_eq!(passes_of_the_second.load(Ordering::SeqCst), 0);
-    assert_eq!(platform.p2pqkh_balance().proven, 0, "the reset stands");
-}
-
-/// A pass the search asks for looks for a reset under the lock it holds to its end, so a reset
-/// that came between the search's last look and the pass is not undone.
-#[tokio::test]
-async fn should_run_no_pass_for_a_search_started_before_the_last_reset() {
-    let (wallet, _store) = registered_wallet().await;
-    let platform = wallet.platform();
-
-    let mut resets = 0;
-    let found = platform
-        .discover_p2pqkh_addresses_with(
-            KEY_TYPE,
-            &no_seed,
-            ends(&no_stop()),
-            P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |read_at_the_start| {
-                resets = read_at_the_start;
-                Ok(P2pqkhDiscoveryPass::Closed)
-            },
-        )
-        .await
-        .expect("the search ends well");
-    assert_eq!(found.end, P2pqkhDiscoveryEnd::SyncClosed);
-
-    platform.reset_sync_state().await.expect("the reset");
-    let ran = platform
-        .sync_balances_for_p2pqkh_discovery(None, resets)
-        .await
-        .expect("no pass is no error");
-    assert!(!ran, "the reset came after the search was started");
 }
 
 /// Addresses of a key type the search was not asked for are the wallet's too: a branch that
@@ -1079,7 +919,7 @@ async fn should_not_read_as_complete_while_the_store_did_not_take_what_a_pass_fo
             &seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 // The store refuses what the second pass, the last one, found.
                 if passes.fetch_add(1, Ordering::SeqCst) == 1 {
                     store.refuse_next_write.store(true, Ordering::SeqCst);
@@ -1128,7 +968,7 @@ async fn should_limit_the_wait_without_progress_and_not_the_wait_in_all() {
             &seed,
             ends(&no_stop()),
             P2PQKH_DISCOVERY_PASS_LIMIT,
-            async |_| {
+            async || {
                 tokio::time::sleep(Duration::from_secs(100)).await;
                 pass(&wallet, &chain, Plan::default()).await?;
                 Ok(P2pqkhDiscoveryPass::Busy)
@@ -1200,4 +1040,237 @@ async fn should_end_a_search_when_the_manager_shuts_its_sync_down() {
         }
     );
     assert!(wallet.platform().p2pqkh_addresses().is_empty());
+}
+
+/// Lets the other futures of a `join!` run until they wait for something.
+async fn let_the_others_run() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A reset leaves the wallet without balances until its host asks for a sync. A search that
+/// was in a pass when the reset was asked for ends before the reset clears anything, and
+/// writes nothing after it.
+#[tokio::test]
+async fn should_end_before_a_reset_of_the_sync_state_clears_and_write_nothing_after_it() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+    let asked = AtomicUsize::new(0);
+    let seed = counting_seed(&asked);
+
+    let in_a_pass = Notify::new();
+    let passes = AtomicUsize::new(0);
+    let stop = no_stop();
+    let search_under_way = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &seed,
+        ends(&stop),
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        async || {
+            passes.fetch_add(1, Ordering::SeqCst);
+            in_a_pass.notify_one();
+            // The reset is asked for while this pass runs.
+            let_the_others_run().await;
+            pass(&wallet, &chain, Plan::default()).await
+        },
+    );
+    let reset = async {
+        in_a_pass.notified().await;
+        platform.reset_sync_state().await
+    };
+
+    let (ended, reset) = tokio::join!(search_under_way, reset);
+    reset.expect("the reset");
+    assert_eq!(
+        ended.expect("the search ends well"),
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::SyncClosed,
+            derived: 0,
+            passes: 1,
+        }
+    );
+    assert_eq!(passes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "nothing is derived after it"
+    );
+    assert_eq!(platform.p2pqkh_balance().proven, 0, "the reset stands");
+    assert_eq!(platform.p2pqkh_addresses().len(), GAP);
+    assert!(store.stored().rows.values().all(|row| row.funds.is_none()));
+
+    // A search started after the reset returned runs.
+    let found = search(&wallet, &chain, Plan::default(), &seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+    assert_eq!(platform.p2pqkh_balance().proven, 32 * CREDITS);
+}
+
+/// The case the review found: a reset while one search runs and another waits its turn. The
+/// one that waited must not sync the balances in again after the reset.
+#[tokio::test]
+async fn should_end_a_search_that_waited_its_turn_while_the_sync_state_was_reset() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+
+    let in_a_pass = Notify::new();
+    let passes_of_the_second = AtomicUsize::new(0);
+    let stop_of_the_first = no_stop();
+    let stop_of_the_second = no_stop();
+    let first = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        ends(&stop_of_the_first),
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        async || {
+            in_a_pass.notify_one();
+            // The second search and the reset both wait for this one by the time it ends.
+            let_the_others_run().await;
+            pass(&wallet, &chain, Plan::default()).await
+        },
+    );
+    let second = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        ends(&stop_of_the_second),
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        async || {
+            passes_of_the_second.fetch_add(1, Ordering::SeqCst);
+            pass(&wallet, &chain, Plan::default()).await
+        },
+    );
+    let reset = async {
+        in_a_pass.notified().await;
+        platform.reset_sync_state().await
+    };
+
+    let (first, second, reset) = tokio::join!(first, second, reset);
+    reset.expect("the reset");
+    assert_eq!(first.unwrap().end, P2pqkhDiscoveryEnd::SyncClosed);
+    assert_eq!(
+        second.unwrap(),
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::SyncClosed,
+            derived: 0,
+            passes: 0,
+        }
+    );
+    assert_eq!(passes_of_the_second.load(Ordering::SeqCst), 0);
+    assert_eq!(platform.p2pqkh_balance().proven, 0, "the reset stands");
+}
+
+/// A search started while a reset clears waits for it, and ends too: its host asked for it
+/// before the reset returned.
+#[tokio::test]
+async fn should_end_a_search_started_while_a_reset_of_the_sync_state_runs() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+
+    let reset_under_way = platform
+        .hold_p2pqkh_discoveries_for_a_reset()
+        .await
+        .expect("no search runs");
+    let stop = no_stop();
+    let started_meanwhile = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        ends(&stop),
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        no_pass,
+    );
+    let (ended, ()) = tokio::join!(started_meanwhile, async {
+        let_the_others_run().await;
+        drop(reset_under_way);
+    });
+    assert_eq!(
+        ended.expect("the search ends well"),
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::SyncClosed,
+            derived: 0,
+            passes: 0,
+        }
+    );
+}
+
+/// A search in a step that takes long does not hold a reset up for good: the reset gives up,
+/// says the state is busy and resets nothing, and the search still ends.
+#[tokio::test(start_paused = true)]
+async fn should_refuse_a_reset_as_busy_when_the_search_does_not_end_in_time() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(1);
+
+    let in_a_pass = Notify::new();
+    let stop = no_stop();
+    let slow_search = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        ends(&stop),
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        async || {
+            in_a_pass.notify_one();
+            // A pass on a slow network.
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            pass(&wallet, &chain, Plan::default()).await
+        },
+    );
+    let reset = async {
+        in_a_pass.notified().await;
+        platform.reset_sync_state().await
+    };
+
+    let (ended, reset) = tokio::join!(slow_search, reset);
+    assert!(
+        matches!(reset, Err(PlatformWalletError::PlatformAddressStateBusy)),
+        "{reset:?}"
+    );
+    assert_eq!(
+        ended.expect("the search ends well").end,
+        P2pqkhDiscoveryEnd::SyncClosed
+    );
+    assert_eq!(
+        platform.p2pqkh_balance().proven,
+        CREDITS,
+        "nothing was reset, and the pass under way was recorded"
+    );
+    // With no search in its way the reset runs.
+    platform.reset_sync_state().await.expect("the reset");
+    assert_eq!(platform.p2pqkh_balance().proven, 0);
+}
+
+/// The manager's reset ends a search of the wallet through the wallet's own reset.
+#[tokio::test]
+async fn should_end_a_search_when_the_manager_resets_the_sync_state() {
+    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+
+    let in_a_pass = Notify::new();
+    let stop = no_stop();
+    let search_under_way = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        ends(&stop),
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        async || {
+            in_a_pass.notify_one();
+            let_the_others_run().await;
+            pass(&wallet, &chain, Plan::default()).await
+        },
+    );
+    let reset = async {
+        in_a_pass.notified().await;
+        manager.reset_platform_address_sync_state().await
+    };
+
+    let (ended, reset) = tokio::join!(search_under_way, reset);
+    reset.expect("the reset");
+    let ended = ended.expect("the search ends well");
+    assert_eq!(ended.end, P2pqkhDiscoveryEnd::SyncClosed);
+    assert_eq!(ended.passes, 1);
+    assert_eq!(platform.p2pqkh_balance().proven, 0, "the reset stands");
 }

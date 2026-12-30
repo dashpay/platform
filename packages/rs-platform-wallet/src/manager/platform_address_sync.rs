@@ -371,7 +371,9 @@ impl PlatformAddressSyncManager {
     /// first. `stop` ends it early, between two of its steps: the host makes the
     /// [`P2pqkhDiscoveryStop`] before it calls this, so a stop at any time after that is seen. A
     /// reset of the wallet's platform address sync state ends it too, as
-    /// [`P2pqkhDiscoveryEnd::SyncClosed`], and it runs no pass after the reset. So does a
+    /// [`P2pqkhDiscoveryEnd::SyncClosed`]: the reset waits for the search to end and no search
+    /// runs while it clears, so a search started before the reset returned writes nothing after
+    /// it. So does a
     /// shutdown of the manager, which waits for the search to end: a manager that shuts down
     /// starts none, and reads no seed for it.
     ///
@@ -398,6 +400,9 @@ impl PlatformAddressSyncManager {
     ///   and the SDK's error when the network's protocol version could not be asked.
     /// - [`PlatformWalletError::AddressSync`] when other passes kept the search waiting for
     ///   two minutes, for their turn or for the wallet, and it found nothing new meanwhile.
+    ///   The limit is on the waits before a pass is asked for. A pass the search asked for
+    ///   runs to its end, behind one a caller of
+    ///   [`PlatformAddressWallet::sync_balances`] began first if there is one.
     /// - [`PlatformWalletError::Persistence`] when every address was found and the store did
     ///   not take what a pass found for some of them. The wallet holds it until it restarts,
     ///   and the next balance pass stores it.
@@ -430,24 +435,14 @@ impl PlatformAddressSyncManager {
         };
         let wallet =
             wallet.ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
-        let pass = async |resets| {
+        let pass = async || {
             let _turn = match self.sync.admit() {
                 Admission::Admitted(turn) => turn,
                 Admission::Busy => return Ok(P2pqkhDiscoveryPass::Busy),
                 Admission::Closed => return Ok(P2pqkhDiscoveryPass::Closed),
             };
-            let config = self.current_config();
-            let ran = wallet
-                .platform()
-                .sync_balances_for_p2pqkh_discovery(config, resets)
-                .await;
-            // As after a pass of the loop, which may not be running.
-            wallet.settle_open_operations().await;
-            Ok(if ran? {
-                P2pqkhDiscoveryPass::Ran
-            } else {
-                P2pqkhDiscoveryPass::Closed
-            })
+            self.pass_over(&wallet).await?;
+            Ok(P2pqkhDiscoveryPass::Ran)
         };
         let ends = P2pqkhDiscoveryEnds {
             stop,
