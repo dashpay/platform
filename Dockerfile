@@ -14,6 +14,7 @@
 #
 # The following build arguments can be provided using --build-arg:
 # - CARGO_BUILD_PROFILE - set to `release` to build final binary, without debugging information
+# - CARGO_PROFILE_DEV_DEBUG - debug information level of `dev` builds; empty keeps the default of the profile
 # - NODE_ENV - node.js environment name to use to build the library
 # - ALPINE_VERSION - use different version of Alpine base image; requires also rust:apline...
 #   image to be available
@@ -383,7 +384,6 @@ RUN --mount=type=secret,id=AWS \
     --no-track \
     --no-confirm
 
-# Debug information level of `dev` builds; empty keeps the default of the profile
 ARG CARGO_PROFILE_DEV_DEBUG
 RUN if [ -n "${CARGO_PROFILE_DEV_DEBUG}" ]; then \
     echo "export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG}" >> /root/env; \

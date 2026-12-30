@@ -131,7 +131,8 @@ runs:
       uses: ./.github/actions/s3-layer-cache-settings
       id: layer_cache_settings
       with:
-        name: ${{ inputs.image_name }}
+        # The profiles share almost no layers, so each has a cache of its own.
+        name: ${{ inputs.image_name }}_${{ inputs.cargo_profile }}
         region: ${{ inputs.cache_region }}
         bucket: ${{ inputs.cache_bucket }}
         endpoint: ${{ inputs.cache_endpoint }}
