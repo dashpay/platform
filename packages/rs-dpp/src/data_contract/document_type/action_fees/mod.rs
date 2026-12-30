@@ -11,6 +11,7 @@ use crate::balances::credits::{Credits, MAX_CREDITS};
 use crate::block::epoch::EpochIndex;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::document_type::class_methods::{
     consensus_or_protocol_data_contract_error, consensus_or_protocol_value_error,
 };
@@ -105,7 +106,8 @@ impl ActionFeePricing {
 )]
 #[serde(rename_all = "camelCase")]
 pub enum ContractFeePot {
-    /// The pot the contract owner claims
+    /// The pot the contract owner claims, or, on a contract that declares fee shares
+    /// (`config.feeShares`), the pot the holders of the shares claim their holdings from
     Owner,
     /// The pot the contract's moderation team shares: equally for a declared team, by its
     /// proposal's reward split for a seated elected team
@@ -119,6 +121,10 @@ impl ContractFeePot {
     ///
     /// For an elected contract this is the interim's team, which may claim the moderators pot
     /// only until a charter is seated on the contract; the claim reads whether one is.
+    ///
+    /// The owner pot of a contract that declares fee shares is not paid to these: it belongs
+    /// to the holders of the shares, who are state and not named by the contract. Ask
+    /// [`Self::claims_fee_share_holding`] first.
     pub fn recipients(&self, contract: &DataContract) -> BTreeSet<Identifier> {
         let owner_id = contract.owner_id();
         match self {
@@ -129,6 +135,20 @@ impl ContractFeePot {
                 .map(|moderation| moderation.team(&owner_id))
                 .unwrap_or_default(),
         }
+    }
+
+    /// Whether a claim of this pot of `contract` is the claim of a holding of the contract's
+    /// fee shares: the owner pot of a contract that declares them (`config.feeShares`). That
+    /// pot belongs to the holders of the shares, each of whom claims what its own holding is
+    /// owed, so [`Self::recipients`] does not say who is paid out of it. The moderators pot of
+    /// such a contract is its moderation team's, as on any other contract.
+    ///
+    /// The claim's validation asks here. The proof of a claim of an owner pot does not: it is
+    /// of the same keys whatever the contract declares, since an update may add fee shares in
+    /// the block that pays the pot out, and a reader of the proof tells the two kinds of claim
+    /// apart by its contract and by whether the proved state holds fee shares.
+    pub fn claims_fee_share_holding(&self, contract: &DataContract) -> bool {
+        matches!(self, ContractFeePot::Owner) && contract.config().fee_shares().is_some()
     }
 
     /// The identities whose balances the proof of a claim of this pot of `contract` by
@@ -574,6 +594,46 @@ mod tests {
     use platform_value::{platform_value, Identifier, Value};
     use platform_version::version::PlatformVersion;
     use std::collections::BTreeMap;
+
+    /// Only the owner pot of a contract that declares fee shares is claimed as a holding: its
+    /// moderators pot, and both pots of a contract that declares none, are paid to the
+    /// recipients the contract names.
+    #[test]
+    fn should_tell_the_claim_of_a_fee_share_holding_from_the_payout_of_a_pot() {
+        use crate::data_contract::accessors::v0::DataContractV0Setters;
+        use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareAllocation, ContractFeeShares,
+        };
+        use crate::tests::fixtures::get_data_contract_fixture;
+        use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
+
+        let mut contract = get_data_contract_fixture(None, 0, TEST_PLATFORM_V10.protocol_version)
+            .data_contract_owned();
+        assert!(!ContractFeePot::Owner.claims_fee_share_holding(&contract));
+        assert!(!ContractFeePot::Moderators.claims_fee_share_holding(&contract));
+
+        let partner = Identifier::new([7; 32]);
+        contract.set_config(contract.config().clone().with_fee_shares(Some(
+            ContractFeeShares::V0(ContractFeeSharesV0 {
+                total: 10,
+                locked_until: None,
+                allocations: vec![ContractFeeShareAllocation {
+                    identity: partner,
+                    shares: 10,
+                    release: None,
+                }],
+            }),
+        )));
+        assert!(ContractFeePot::Owner.claims_fee_share_holding(&contract));
+        assert!(!ContractFeePot::Moderators.claims_fee_share_holding(&contract));
+        // The contract names its owner as the pot's recipient all the same: who holds the
+        // shares is state, which is why the claim asks first.
+        assert_eq!(
+            ContractFeePot::Owner.recipients(&contract),
+            BTreeSet::from([contract.owner_id()])
+        );
+    }
 
     /// A document type with one string property and the given `actionFees`.
     fn parse_with_action_fees(

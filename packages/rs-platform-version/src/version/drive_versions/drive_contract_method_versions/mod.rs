@@ -96,6 +96,15 @@ pub struct DriveContractFeeShareMethodVersions {
     /// Reads what the shareholders of a contract were paid out of its owner fee pot
     pub fetch_contract_fee_shares_paid_out: OptionalFeatureVersion,
     pub add_estimation_costs_for_contract_fee_shares: OptionalFeatureVersion,
+    /// Reads the credits in one of a contract's fee pots without its last claim, which the
+    /// claim of a holding has no use for
+    pub fetch_contract_fee_pot_credits: OptionalFeatureVersion,
+    /// Writes one identity's holding of a contract's fee shares
+    pub set_contract_fee_share_holding: OptionalFeatureVersion,
+    /// Removes one identity's holding of a contract's fee shares
+    pub remove_contract_fee_share_holding: OptionalFeatureVersion,
+    /// Adds to what the shareholders of a contract were paid out of its owner fee pot
+    pub add_to_contract_fee_shares_paid_out: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

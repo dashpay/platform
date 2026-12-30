@@ -1,5 +1,7 @@
 use dpp::balances::credits::Credits;
 use dpp::block::epoch::EpochIndex;
+pub use dpp::data_contract::config::fee_shares::ContractFeeShareHolding;
+use dpp::data_contract::config::fee_shares::{FeeSharesIndex, FeeSharesPaidOut};
 use dpp::data_contract::document_type::action_fees::{ContractFeePot, ContractFeePotLastClaim};
 use dpp::identifier::Identifier;
 use dpp::prelude::TimestampMillis;
@@ -89,39 +91,15 @@ pub fn decode_last_claim(value: &[u8]) -> Result<ContractFeePotLastClaim, String
     })
 }
 
-/// One identity's holding of a contract's fee shares, as Drive stores it. It stores no dates:
-/// what a release rule still locks is read from the contract, whose declaration never changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ContractFeeShareHolding {
-    /// How many of the contract's shares the identity holds
-    pub shares: u32,
-    /// The credits one share had earned when the holding was last settled: what the owner pot
-    /// had ever taken in then, divided by the contract's number of shares. 0 for a holding
-    /// that was never settled.
-    pub settled_index: u64,
-    /// The credits the holding earned up to its last settle and has not claimed
-    pub unclaimed: Credits,
-}
-
-impl ContractFeeShareHolding {
-    /// The holding an allocation of a fee shares declaration starts as: its shares, nothing
-    /// settled and nothing unclaimed.
-    pub fn new_allocated(shares: u32) -> Self {
-        Self {
-            shares,
-            settled_index: 0,
-            unclaimed: 0,
-        }
-    }
-}
-
-/// The stored size of a fee share holding: the shares (4 bytes), the settled index (8 bytes)
+/// The stored size of a fee share holding: the shares (4 bytes), the settled index (16 bytes)
 /// and the unclaimed credits (8 bytes). Every holding has this size, so a holding that
 /// replaces the one before it never changes the size of the item.
-pub const CONTRACT_FEE_SHARE_HOLDING_SIZE: usize = 4 + 8 + 8;
+pub const CONTRACT_FEE_SHARE_HOLDING_SIZE: usize = 4 + 16 + 8;
 
 /// The stored form of a fee share holding: the shares, four bytes big endian, the settled
-/// index, eight bytes big endian, and the unclaimed credits, eight bytes big endian.
+/// index, sixteen bytes big endian, and the unclaimed credits, eight bytes big endian. The
+/// settled index is a past value of the index, which grows for the contract's whole life, so
+/// it is 128 bits; what is unclaimed never exceeds the pot, so it is credits.
 pub fn encode_fee_share_holding(holding: &ContractFeeShareHolding) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(CONTRACT_FEE_SHARE_HOLDING_SIZE);
     bytes.extend_from_slice(&holding.shares.to_be_bytes());
@@ -140,11 +118,11 @@ pub fn decode_fee_share_holding(value: &[u8]) -> Result<ContractFeeShareHolding,
         )
     })?;
     let (shares, rest) = bytes.split_at(4);
-    let (settled_index, unclaimed) = rest.split_at(8);
+    let (settled_index, unclaimed) = rest.split_at(16);
     let malformed = |what: &str| format!("the {what} of a fee share holding has the wrong length");
     Ok(ContractFeeShareHolding {
         shares: u32::from_be_bytes(shares.try_into().map_err(|_| malformed("shares"))?),
-        settled_index: u64::from_be_bytes(
+        settled_index: FeeSharesIndex::from_be_bytes(
             settled_index
                 .try_into()
                 .map_err(|_| malformed("settled index"))?,
@@ -157,17 +135,18 @@ pub fn decode_fee_share_holding(value: &[u8]) -> Result<ContractFeeShareHolding,
     })
 }
 
-/// The stored size of what a contract's shareholders were paid out: credits, eight bytes.
-pub const CONTRACT_FEE_SHARES_PAID_OUT_SIZE: usize = 8;
+/// The stored size of what a contract's shareholders were paid out: sixteen bytes. It grows
+/// for the contract's whole life, as the same credits come back into the pot as fees, so it
+/// is wider than credits.
+pub const CONTRACT_FEE_SHARES_PAID_OUT_SIZE: usize = 16;
 
-/// The stored form of what a contract's shareholders were paid out: the credits, eight bytes
-/// big endian.
-pub fn encode_fee_shares_paid_out(credits: Credits) -> Vec<u8> {
-    credits.to_be_bytes().to_vec()
+/// The stored form of what a contract's shareholders were paid out: sixteen bytes big endian.
+pub fn encode_fee_shares_paid_out(paid_out: FeeSharesPaidOut) -> Vec<u8> {
+    paid_out.to_be_bytes().to_vec()
 }
 
-/// Reads the stored credits a contract's shareholders were paid out.
-pub fn decode_fee_shares_paid_out(value: &[u8]) -> Result<Credits, String> {
+/// Reads what a contract's shareholders were paid out, as stored.
+pub fn decode_fee_shares_paid_out(value: &[u8]) -> Result<FeeSharesPaidOut, String> {
     let bytes: [u8; CONTRACT_FEE_SHARES_PAID_OUT_SIZE] = value.try_into().map_err(|_| {
         format!(
             "expected {} bytes, got {}",
@@ -175,7 +154,7 @@ pub fn decode_fee_shares_paid_out(value: &[u8]) -> Result<Credits, String> {
             value.len()
         )
     })?;
-    Ok(Credits::from_be_bytes(bytes))
+    Ok(FeeSharesPaidOut::from_be_bytes(bytes))
 }
 
 #[cfg(test)]
@@ -210,18 +189,18 @@ mod tests {
     fn should_round_trip_a_fee_share_holding_through_its_stored_form() {
         let holding = ContractFeeShareHolding {
             shares: 0x0102_0304,
-            settled_index: 0x0506_0708_090a_0b0c,
-            unclaimed: 0x0d0e_0f10_1112_1314,
+            settled_index: 0x0506_0708_090a_0b0c_0d0e_0f10_1112_1314,
+            unclaimed: 0x1516_1718_191a_1b1c,
         };
         let stored = encode_fee_share_holding(&holding);
-        assert_eq!(stored, (1..=20).collect::<Vec<u8>>());
+        assert_eq!(stored, (1..=28).collect::<Vec<u8>>());
         assert_eq!(stored.len(), CONTRACT_FEE_SHARE_HOLDING_SIZE);
         assert_eq!(decode_fee_share_holding(&stored), Ok(holding));
 
         // The largest values of each part come back as they went in.
         let largest = ContractFeeShareHolding {
             shares: u32::MAX,
-            settled_index: u64::MAX,
+            settled_index: u128::MAX,
             unclaimed: Credits::MAX,
         };
         assert_eq!(
@@ -229,38 +208,60 @@ mod tests {
             Ok(largest)
         );
 
+        // A settled index one above what 64 bits hold, the old width of the stored form.
+        let above_64_bits = ContractFeeShareHolding {
+            shares: 1,
+            settled_index: u128::from(u64::MAX) + 1,
+            unclaimed: 0,
+        };
+        let stored = encode_fee_share_holding(&above_64_bits);
+        let mut expected = vec![0, 0, 0, 1];
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[0; 8]);
+        assert_eq!(stored, expected);
+        assert_eq!(decode_fee_share_holding(&stored), Ok(above_64_bits));
+
         // An allocation starts with its shares, nothing settled and nothing unclaimed.
         let allocated = ContractFeeShareHolding::new_allocated(600_000);
         let mut expected = 600_000u32.to_be_bytes().to_vec();
-        expected.extend_from_slice(&[0; 16]);
+        expected.extend_from_slice(&[0; 24]);
         assert_eq!(encode_fee_share_holding(&allocated), expected);
     }
 
     #[test]
     fn should_refuse_a_stored_fee_share_holding_of_another_size() {
-        for stored in [vec![], vec![0; 4], vec![0; 19], vec![0; 21]] {
+        // 20 bytes is what a holding with a 64 bit settled index took.
+        for stored in [vec![], vec![0; 4], vec![0; 20], vec![0; 27], vec![0; 29]] {
             let err =
                 decode_fee_share_holding(&stored).expect_err("expected the value to be refused");
-            assert!(err.contains("expected 20 bytes"), "{err}");
+            assert!(err.contains("expected 28 bytes"), "{err}");
         }
     }
 
     #[test]
-    fn should_round_trip_the_credits_paid_out_and_refuse_another_size() {
-        let stored = encode_fee_shares_paid_out(0x0102_0304_0506_0708);
-        assert_eq!(stored, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    fn should_round_trip_what_was_paid_out_and_refuse_another_size() {
+        let stored = encode_fee_shares_paid_out(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        assert_eq!(stored, (1..=16).collect::<Vec<u8>>());
         assert_eq!(
             decode_fee_shares_paid_out(&stored),
-            Ok(0x0102_0304_0506_0708)
+            Ok(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10)
         );
         assert_eq!(
             decode_fee_shares_paid_out(&encode_fee_shares_paid_out(0)),
             Ok(0)
         );
-        for stored in [vec![], vec![0; 7], vec![0; 9]] {
+        // One above what 64 bits hold, and the largest there is.
+        for paid_out in [u128::from(u64::MAX) + 1, u128::MAX] {
+            assert_eq!(
+                decode_fee_shares_paid_out(&encode_fee_shares_paid_out(paid_out)),
+                Ok(paid_out)
+            );
+        }
+        // 8 bytes is what the total took at 64 bits.
+        for stored in [vec![], vec![0; 8], vec![0; 15], vec![0; 17]] {
             let err =
                 decode_fee_shares_paid_out(&stored).expect_err("expected the value to be refused");
-            assert!(err.contains("expected 8 bytes"), "{err}");
+            assert!(err.contains("expected 16 bytes"), "{err}");
         }
     }
 }
