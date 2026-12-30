@@ -488,6 +488,22 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
+    @objc(receivedShieldedPayments:walletId:identityId:resolve:reject:)
+    public func receivedShieldedPayments(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let received = try await registry.entry(input.manager).manager.receivedShieldedPayments(
+                walletId: input.wallet, identityId: input.identity)
+            return DashSdkMarshal.receivedPayments(received)
+        }
+    }
+
     /// The Swift SDK's parser is static; the manager id is checked for its
     /// type and not used on iOS.
     @objc(parseShieldedTipAmount:text:resolve:reject:)
