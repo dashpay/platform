@@ -221,6 +221,21 @@ internal class RunningP2pqkhDiscoveries {
         search.returned.complete(Unit)
     }
 
+    /**
+     * Run the blocking [search] of [walletId] under [gate], counted as
+     * running from this call on. Not only from when [gate] has a thread for
+     * it: a reset that ran in between would not see it, and it would write
+     * the balances back.
+     */
+    suspend fun <T> run(gate: TeardownGate, walletId: String, stop: () -> Unit, search: () -> T): T {
+        val running = add(walletId, stop)
+        try {
+            return gate.op { stoppingWhenCancelled(stop, search) }
+        } finally {
+            remove(running)
+        }
+    }
+
     /** Stop every running search and each one that starts from now on. */
     fun stopAll() {
         synchronized(this) {
@@ -372,23 +387,18 @@ suspend fun PlatformWalletManager.discoverP2pqkhAddresses(
     walletId: ByteArray,
     keyType: Int = P2pqkhDefaults.keyType,
     stop: P2pqkhDiscoveryStop? = null,
-): P2pqkhDiscovery = teardownGate.op {
+): P2pqkhDiscovery {
     // The stop exists before the native call starts, so none is lost.
     val owned = if (stop == null) P2pqkhDiscoveryStop() else null
     val active = stop ?: checkNotNull(owned)
     try {
         val stopHandle = active.nativeHandle
-        val running = runningP2pqkhDiscoveries.add(walletId.toHex(), active::stop)
-        try {
-            stoppingWhenCancelled(stop = active::stop) {
-                P2pqkhCodec.discovery(
-                    mapNativeErrors {
-                        P2pqkhNative.discover(managerHandle, walletId, keyType, mnemonicResolverHandle, stopHandle)
-                    },
-                )
-            }
-        } finally {
-            runningP2pqkhDiscoveries.remove(running)
+        return runningP2pqkhDiscoveries.run(teardownGate, walletId.toHex(), active::stop) {
+            P2pqkhCodec.discovery(
+                mapNativeErrors {
+                    P2pqkhNative.discover(managerHandle, walletId, keyType, mnemonicResolverHandle, stopHandle)
+                },
+            )
         }
     } finally {
         owned?.close()

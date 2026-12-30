@@ -2174,8 +2174,10 @@ class PlatformWalletManager(
      * wallet without deleting anything use [resyncWallet].
      *
      * Ends every [discoverP2pqkhAddresses] called before this returns: none
-     * writes after the reset. Throws, with nothing reset, when one does not
-     * end within half a minute; call it again then.
+     * writes after the reset. Throws when one does not end within half a
+     * minute. The wallets are reset one after another, so the ones before it
+     * are reset then and it and the later ones are not: call this again until
+     * it succeeds before clearing any stored row.
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
         runningP2pqkhDiscoveries.stoppedDuringReset {

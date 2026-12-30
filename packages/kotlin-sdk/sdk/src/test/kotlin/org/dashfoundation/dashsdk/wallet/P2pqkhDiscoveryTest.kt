@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -284,6 +285,42 @@ class P2pqkhDiscoveryTest {
         events.clear()
         running.add("dd") { events += "stop after a failed reset" }
         assertTrue(events.isEmpty())
+    }
+
+    /**
+     * Every IO thread is busy, so the search was called and has not begun
+     * when the reset runs. It must begin stopped.
+     */
+    @Test
+    fun shouldStopASearchThatWaitsForAThreadWhenTheStateIsReset() = runBlocking {
+        val threads = maxOf(64, Runtime.getRuntime().availableProcessors())
+        val busy = CountDownLatch(threads)
+        val free = CountDownLatch(1)
+        val blockers = List(threads) {
+            launch(Dispatchers.IO) {
+                busy.countDown()
+                free.await(20, TimeUnit.SECONDS)
+            }
+        }
+        try {
+            assertTrue(busy.await(10, TimeUnit.SECONDS))
+            val running = RunningP2pqkhDiscoveries()
+            val stopped = AtomicBoolean(false)
+            val begun = AtomicBoolean(false)
+            val search = async(start = CoroutineStart.UNDISPATCHED) {
+                running.run(TeardownGate(), "aa", { stopped.set(true) }) {
+                    begun.set(true)
+                    stopped.get()
+                }
+            }
+            assertFalse("no thread is free for it", begun.get())
+            running.stoppedDuringReset {}
+            free.countDown()
+            assertTrue("it began after the reset, stopped", withTimeout(10_000) { search.await() })
+        } finally {
+            free.countDown()
+            blockers.forEach { it.join() }
+        }
     }
 
     /** Removing a wallet ends its search, waits for it, and leaves the other wallets' alone. */

@@ -211,33 +211,38 @@ class P2pqkhDiscoveryCoordinatorTest {
     }
 
     @Test
-    fun shouldSearchOnlyTheFailedWalletsAgainOnceSpvHasSynced() = runTest {
+    fun shouldSearchAFailedWalletOnceMoreAfterABalancePassSucceededForIt() = runTest {
         val fixture = Fixture(this)
-        val unverified = IllegalStateException("the proof could not be verified")
+        fun fail(call: Int) {
+            fixture.calls[call].answer.completeExceptionally(IllegalStateException("the proof could not be verified"))
+            runCurrent()
+        }
+        fun pass(manager: String, vararg wallets: String) {
+            fixture.coordinator.balancePassSucceeded(manager, wallets.toSet())
+            runCurrent()
+        }
         fixture.coordinator.searchLoadedWallets("testnet", setOf(walletA, walletB))
         runCurrent()
-        fixture.calls[0].answer.completeExceptionally(unverified)
-        runCurrent()
+        fail(0)
         fixture.calls[1].answer.complete(complete)
         runCurrent()
 
-        fixture.coordinator.searchFailedAgain("devnet")
-        runCurrent()
-        assertEquals("not this manager's", 2, fixture.calls.size)
+        pass("testnet", walletB)
+        pass("devnet", walletA)
+        assertEquals("no pass of this manager succeeded for the failed one", 2, fixture.calls.size)
 
-        fixture.coordinator.searchFailedAgain("testnet")
-        runCurrent()
+        pass("testnet", walletA.uppercase(), walletB)
         assertEquals(listOf(walletA, walletB, walletA), fixture.calls.map { it.walletIdHex })
+        fail(2)
+        // Every later pass, until a search is asked for.
+        pass("testnet", walletA, walletB)
+        assertEquals("one retry, not a loop", 3, fixture.calls.size)
 
-        // Synced while a search that began before still runs: one retry, not a loop.
-        fixture.coordinator.searchFailedAgain("testnet")
-        fixture.calls[2].answer.completeExceptionally(unverified)
+        fixture.coordinator.searchAgain("testnet", walletA)
         runCurrent()
-        assertEquals(4, fixture.calls.size)
-        fixture.calls[3].answer.completeExceptionally(unverified)
-        runCurrent()
-        assertEquals(4, fixture.calls.size)
-        assertEquals(P2pqkhSearch.Failed("the proof could not be verified"), fixture.state(walletA))
+        fail(3)
+        pass("testnet", walletA)
+        assertEquals(5, fixture.calls.size)
     }
 
     @Test
