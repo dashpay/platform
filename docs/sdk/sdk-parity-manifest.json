@@ -2622,13 +2622,21 @@
           "reason": "The on_persist_dashpay_payments_fn vtable slot lands PersistentDashpayPayment rows on every Rust store() round (live sends with memos, pending-to-confirmed sweep flips, reconstruction upserts), and the identity restore buffer's payments array feeds them back at load; refreshDashPayPayments has Rust store the history again through the same slot, in order with chain forks. Remains partial pending a process-death restart gate: the loadWalletList() round-trip test exercises the write-then-restore loop in-process against an in-memory container, which does not validate survival across a real app kill and relaunch."
         },
         "kotlin": {
-          "sdk": "not-applicable",
+          "sdk": "partial",
           "example_app": "not-applicable",
-          "restart": "not_applicable",
-          "reason": null
+          "restart": "required",
+          "reason": "The on_persist_dashpay_payments_fn vtable slot lands dashpay_payments rows in the Room transaction of the Rust store() round that records or changes a payment, and the identity restore data hands them back at load; refreshDashPayPayments has Rust store the history again through the same slot, in order with chain forks. The transaction enumeration slot (on_list_wallet_core_txids_fn) is not wired, so sent payments from before a restore are not reconstructed. Remains partial pending a process-death restart gate, as on Swift."
         }
       },
       "verification": [
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/sharedTest/kotlin/org/dashfoundation/dashsdk/persistence/ChainForkStoreTest.kt",
+          "id": "shouldStoreThePaymentsRustHandsOver",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ChainForkStoreJvmTest'",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
