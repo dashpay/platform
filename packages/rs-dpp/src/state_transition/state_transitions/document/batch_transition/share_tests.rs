@@ -399,11 +399,9 @@ async fn should_sign_a_lone_transfer_with_the_keys_the_network_takes() {
         );
         assert_eq!(result.is_ok(), taken, "split, {case}: {result:?}");
 
-        if purpose == Purpose::TRANSFER {
-            let mut with_key = unsigned.clone();
-            let result = with_key.sign(&key, &PRIVATE_KEY, &NativeBlsModule);
-            assert_eq!(result.is_ok(), taken, "with the key, {case}: {result:?}");
-        }
+        let mut with_key = unsigned.clone();
+        let result = with_key.sign(&key, &PRIVATE_KEY, &NativeBlsModule);
+        assert_eq!(result.is_ok(), taken, "with the key, {case}: {result:?}");
     }
 }
 
